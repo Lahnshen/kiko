@@ -1,8 +1,7 @@
 import { Copy01Icon, TextWrapIcon, Tick02Icon } from "@hugeicons/core-free-icons"
-import { IconButton } from "~/components/ui/button"
 import { useFlash } from "~/hooks/useFlash"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { memo, useState, type ReactNode } from "react"
+import { memo, useState } from "react"
 import { cn } from "~/lib/utils"
 import { highlightCode, SUGAR_HIGH } from "~/lib/code-highlight"
 import { isClipboardUnavailable, writeTextToClipboard } from "~/lib/clipboard"
@@ -13,9 +12,6 @@ export interface MarkdownCodeBlockProps {
   readonly title?: string | null
   readonly isStreaming?: boolean
   readonly className?: string
-  readonly diagram?: boolean
-  readonly viewToggle?: ReactNode
-  readonly children?: ReactNode
 }
 
 const COPY_FEEDBACK_MS = 1500
@@ -35,15 +31,12 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   language,
   title,
   isStreaming = false,
-  diagram = false,
-  viewToggle,
-  children,
   className,
 }: MarkdownCodeBlockProps) {
   const displayCode = code.endsWith("\n") ? code.slice(0, -1) : code
   const displayLang = (language ?? "").trim() || "text"
   // sugar-high is synchronous; a block still streaming in is coloured but not cached (its text keeps changing).
-  const html = diagram ? "" : highlightCode(displayCode, language, !isStreaming)
+  const html = highlightCode(displayCode, language, !isStreaming)
   const [wrapped, setWrapped] = useState(false)
   const [copied, flashCopied] = useFlash(COPY_FEEDBACK_MS)
 
@@ -52,25 +45,6 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
       if (!ok) return
       flashCopied(true)
     })
-  }
-
-  const copyButton = (
-    <IconButton size="icon-xs" variant="ghost-muted" label={copied ? "Copied" : "Copy code"} onClick={handleCopy}>
-      <AppIcon icon={copied ? Tick02Icon : Copy01Icon} className={cn("size-3", copied && "text-success")} aria-hidden="true" />
-    </IconButton>
-  )
-
-  // T3 Code MarkdownCodeBlock diagram frame, 1809b8df (MIT, see T3-LICENSE.txt).
-  if (diagram) {
-    return (
-      <div className="my-[0.65rem] border border-transparent" data-language={displayLang}>
-        <div className="flex items-center justify-end gap-0.5 pt-1.5 pr-1.5 select-none">
-          {viewToggle}
-          {copyButton}
-        </div>
-        {children}
-      </div>
-    )
   }
 
   return (
@@ -103,8 +77,24 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
           >
             <AppIcon icon={TextWrapIcon} className="size-3.5" aria-hidden="true" />
           </button>
-          {viewToggle}
-          {copyButton}
+          <button
+            type="button"
+            aria-label={copied ? "Copied" : "Copy code"}
+            title={copied ? "Copied" : "Copy code"}
+            onClick={handleCopy}
+            className={cn(
+              "inline-flex size-6 items-center justify-center rounded-sm transition-colors duration-snap ease-out",
+              copied
+                ? "text-success"
+                : "text-secondary hover:bg-fill-ghost-hover hover:text-primary",
+            )}
+          >
+            {copied ? (
+              <AppIcon icon={Tick02Icon} className="size-3.5" aria-hidden="true" />
+            ) : (
+              <AppIcon icon={Copy01Icon} className="size-3.5" aria-hidden="true" />
+            )}
+          </button>
         </span>
       </div>
       <div className="chat-markdown-code tk-scroll">

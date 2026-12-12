@@ -2,9 +2,74 @@ import { AlertCircleIcon, ArrowExpand01Icon, ArrowTurnBackwardIcon, Copy01Icon, 
 import { useFlash } from "~/hooks/useFlash"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { useEffect, useRef, useState } from "react"
-import { detectDiagramType, loadCore, loadDiagramType, retryDiagramLoad, sanitizeDiagramSvg, UNSAFE_MERMAID_SYNTAX } from "~/chat/markdown/MermaidDiagram"
+import DOMPurify from "dompurify"
+import type { DiagramType } from "pele/lazy"
 import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
 import { Button, IconButton } from "~/components/ui/button"
+
+type Pele = typeof import("pele/lazy")
+type PeleLoad = { readonly status: "loaded"; readonly pele: Pele } | { readonly status: "failed" }
+
+let coreLoad: Promise<PeleLoad> | null = null
+const diagramLoads = new Map<DiagramType, Promise<PeleLoad>>()
+
+function loadCore(): Promise<PeleLoad> {
+  coreLoad ??= import("pele/lazy").then(
+    (pele): PeleLoad => ({ status: "loaded", pele }),
+    (): PeleLoad => {
+      coreLoad = null
+      return { status: "failed" }
+    },
+  )
+  return coreLoad
+}
+
+function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
+  let load = diagramLoads.get(type)
+  if (!load) {
+    load = pele.load(type).then(
+      (ok): PeleLoad => {
+        if (ok === false) {
+          diagramLoads.delete(type)
+          return { status: "failed" }
+        }
+        return { status: "loaded", pele }
+      },
+      (): PeleLoad => {
+        diagramLoads.delete(type)
+        return { status: "failed" }
+      },
+    )
+    diagramLoads.set(type, load)
+  }
+  return load
+}
+
+function detectDiagramType(pele: Pele, source: string): DiagramType | null {
+  try {
+    return pele.detectType(source)
+  } catch {
+    return null
+  }
+}
+
+let purifier: ReturnType<typeof DOMPurify> | null = null
+
+function sanitizeDiagramSvg(svg: string): Node {
+  try {
+    purifier ??= DOMPurify(window)
+    return (
+      purifier.sanitize(svg, {
+        FORBID_ATTR: ["href", "xlink:href", "src", "srcset"],
+        FORBID_TAGS: ["a", "image", "foreignObject", "style"],
+        USE_PROFILES: { svg: true, svgFilters: true },
+        RETURN_DOM_FRAGMENT: true,
+      }) ?? document.createDocumentFragment()
+    )
+  } catch {
+    return document.createDocumentFragment()
+  }
+}
 
 const PELE_VARS = [
   "--pele-bg",
@@ -29,6 +94,9 @@ const PELE_VARS = [
   "--pele-series-7",
   "--pele-series-8",
 ] as const
+
+const UNSAFE_MERMAID_SYNTAX =
+  /%%\s*\{|^\s*---|<\/?(?!(?:br|b|strong|i|em|code|sub|sup)\b\s*\/?>)[A-Za-z]|<[!?]|@\s*\{|\b(?:img|image)\s*:|url\s*\(|@import|(?:https?|data|blob|file):/im
 
 function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
   const clone = svg.cloneNode(true) as SVGSVGElement
@@ -62,13 +130,13 @@ function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
 export interface MermaidViewerProps {
   readonly text: string
   readonly title?: string
+  readonly variant?: "panel" | "inline"
 }
 
-export default function MermaidViewer({ text, title }: MermaidViewerProps) {
+export default function MermaidViewer({ text, title, variant = "panel" }: MermaidViewerProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const failedType = useRef<ReturnType<typeof detectDiagramType>>(null)
   const [attempt, setAttempt] = useState(0)
   const [zoom, setZoom] = useState(1)
   const [copied, flashCopied] = useFlash(1600)
@@ -133,13 +201,12 @@ export default function MermaidViewer({ text, title }: MermaidViewerProps) {
       const loaded = detected ? await loadDiagramType(core.pele, detected) : core
       if (cancelled || !mountRef.current) return
       if (loaded.status === "failed") {
-        failedType.current = detected
         setStatus("error")
         setErrorMessage("Failed to load this diagram module.")
         return
       }
 
-      const fontSize = 13
+      const fontSize = variant === "inline" ? 12 : 13
       mounted = loaded.pele.mount(mountRef.current, trimmed, {
         links: false,
         images: false,
@@ -168,7 +235,7 @@ export default function MermaidViewer({ text, title }: MermaidViewerProps) {
       cancelled = true
       mounted?.destroy()
     }
-  }, [text, unsafe, attempt])
+  }, [text, unsafe, attempt, variant])
 
   if (unsafe) {
     return (
@@ -212,6 +279,73 @@ export default function MermaidViewer({ text, title }: MermaidViewerProps) {
     }
 
     setZoom((prev) => (prev === 1 ? 1.5 : 1))
+  }
+
+  if (variant === "inline") {
+    return (
+      <div className="group/mermaid relative my-3 rounded-xl border border-hairline bg-surface-panel">
+        {status === "ready" ? (
+          <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg border border-hairline bg-surface-popover/90 p-0.5 opacity-0 backdrop-blur-sm transition-opacity duration-fast focus-within:opacity-100 group-hover/mermaid:opacity-100 pointer-coarse:opacity-100">
+            <IconButton
+              size="icon-xs"
+              variant="ghost-muted"
+              label={copied ? "Copied Mermaid code" : "Copy Mermaid code"}
+              onClick={handleCopySource}
+            >
+              {copied ? (
+                <AppIcon icon={Tick02Icon} className="size-3.5 text-success" aria-hidden="true" />
+              ) : (
+                <AppIcon icon={Copy01Icon} className="size-3.5" aria-hidden="true" />
+              )}
+            </IconButton>
+            <IconButton
+              size="icon-xs"
+              variant="ghost-muted"
+              label="Expand diagram"
+              onClick={(event) => handleExpand(event.currentTarget)}
+            >
+              <AppIcon icon={ArrowExpand01Icon} className="size-3.5" aria-hidden="true" />
+            </IconButton>
+          </div>
+        ) : null}
+
+        <div className="tk-scroll relative overflow-x-auto p-4">
+          {status === "error" ? (
+            <div
+              role="alert"
+              className="flex flex-col items-center justify-center gap-2 py-4 text-center"
+            >
+              <p className="max-w-md text-footnote text-secondary wrap-anywhere">
+                {errorMessage ?? "Could not render Mermaid diagram."}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <Button type="button" size="xs" variant="ghost" onClick={handleCopySource}>
+                  {copied ? "Copied" : "Copy code"}
+                </Button>
+                <Button type="button" size="xs" variant="ghost" onClick={() => setAttempt((n) => n + 1)}>
+                  Try again
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {status === "loading" ? (
+            <div
+              className="flex min-h-24 items-center justify-center text-caption text-muted"
+              role="status"
+              aria-label="Rendering diagram"
+            >
+              Rendering diagram…
+            </div>
+          ) : null}
+
+          <div
+            ref={mountRef}
+            className="tk-pele flex min-w-max justify-center select-text [&_*]:animate-none! [&_svg]:h-auto [&_svg]:max-w-none [&_svg_text]:select-text"
+          />
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -286,11 +420,7 @@ export default function MermaidViewer({ text, title }: MermaidViewerProps) {
               {errorMessage ?? "Could not render Mermaid diagram."}
             </p>
             <p className="text-caption text-muted">Switch to source view to inspect the diagram code.</p>
-            <Button type="button" size="xs" variant="ghost" onClick={() => {
-              retryDiagramLoad(failedType.current)
-              failedType.current = null
-              setAttempt((n) => n + 1)
-            }}>
+            <Button type="button" size="xs" variant="ghost" onClick={() => setAttempt((n) => n + 1)}>
               Try again
             </Button>
           </div>

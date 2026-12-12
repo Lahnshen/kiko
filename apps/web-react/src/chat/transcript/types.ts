@@ -1,4 +1,3 @@
-import type { AssistantSegment } from "../markdown/splitOpenUISegments"
 import type { ReactNode } from "react"
 import type { SurfaceDocument } from "@kiko/protocol"
 
@@ -11,7 +10,6 @@ export interface OpenFileTarget {
 }
 
 export interface MarkdownRenderProps {
-  readonly segment?: AssistantSegment
   readonly content: string
   readonly isStreaming?: boolean
   readonly side?: "me" | "agent"

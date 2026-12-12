@@ -370,7 +370,6 @@ class FixtureRpcTransport {
     fullText: string,
     chunks = 60,
     intervalMs = 16,
-    initialDelayMs = 0,
   ): Promise<{ readonly deltas: number }> {
     const startSeq = (this.seq.get(sessionId) ?? 1) + 1
     this.seq.set(sessionId, startSeq)
@@ -382,7 +381,6 @@ class FixtureRpcTransport {
       live: runLive,
     })
 
-    if (initialDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, initialDelayMs))
     const stepSize = Math.max(1, Math.ceil(fullText.length / chunks))
     const msgTimestamp = Date.now()
     let rev = 0
@@ -404,7 +402,7 @@ class FixtureRpcTransport {
       await new Promise((r) => setTimeout(r, intervalMs))
     }
 
-    this.push(sessionId, [nextEntry("assistant", fullText, msgTimestamp)], null)
+    this.push(sessionId, [nextEntry("assistant", fullText)], null)
     return { deltas: rev }
   }
 }
@@ -423,10 +421,9 @@ export interface KikoVerifyHandle {
     fullText: string,
     chunks?: number,
     intervalMs?: number,
-    initialDelayMs?: number,
   ) => Promise<{ readonly deltas: number }>
   injectMentionMessage: (sessionId: string) => void
-  injectWorkLogTurn: (sessionId: string, output?: string) => void
+  injectWorkLogTurn: (sessionId: string) => void
   injectFastReasoningTurn: (sessionId: string, reasoning: string, reply: string) => void
   startMidTurnWork: (sessionId: string) => void
   finishMidTurnWork: (sessionId: string, reply?: string) => void
@@ -492,8 +489,8 @@ export function installFixtures(): void {
     let verifySeq = 0
 
     const verifyHandle: KikoVerifyHandle = {
-      emitStreamingTurn: (sessionId, fullText, chunks = 60, intervalMs = 16, initialDelayMs = 0) =>
-        transport.emitStreamingTurn(resolveSessionId(sessionId), fullText, chunks, intervalMs, initialDelayMs),
+      emitStreamingTurn: (sessionId, fullText, chunks = 60, intervalMs = 16) =>
+        transport.emitStreamingTurn(resolveSessionId(sessionId), fullText, chunks, intervalMs),
       injectMentionMessage: (sessionId) => {
         transport.push(
           resolveSessionId(sessionId),
@@ -742,7 +739,7 @@ export function installFixtures(): void {
           null,
         )
       },
-      injectWorkLogTurn: (sessionId, output) => {
+      injectWorkLogTurn: (sessionId) => {
         const seq = ++verifySeq
         const now = Date.now() + seq * 5000
         transport.push(
@@ -781,7 +778,7 @@ export function installFixtures(): void {
                   toolName: "bash",
                   isError: false,
                   timestamp: now - 800,
-                  content: [{ type: "text", text: output ?? "16 pass, 0 fail" }],
+                  content: [{ type: "text", text: "16 pass, 0 fail" }],
                 },
                 {
                   role: "assistant",
