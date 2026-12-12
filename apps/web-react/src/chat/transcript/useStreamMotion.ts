@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { growBubble, openBubble } from "./stream-motion"
 
 const radiusOf = (element: HTMLElement) => {
@@ -42,4 +42,28 @@ export function useStreamMotion<T extends HTMLElement>(streaming: boolean, text:
     return () => observer.disconnect()
   }, [streaming])
   return ref
+}
+
+/** How long the airy edge takes to firm up once a reply ends (index.css [data-air]). */
+const AIR_SETTLE_MS = 560
+
+/**
+ * The airy edge of a reply being written: "on" while it streams (its last lines dissolve into the bubble's open bottom
+ * edge), "off" for a moment after it ends so the edge firms up instead of snapping, then nothing.
+ */
+export function useAirEdge(streaming: boolean): "on" | "off" | undefined {
+  const [settling, setSettling] = useState(false)
+  const [wasStreaming, setWasStreaming] = useState(streaming)
+  if (wasStreaming !== streaming) {
+    setWasStreaming(streaming)
+    if (!streaming) setSettling(true)
+  }
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- ends the edge's settle once its transition has run
+  useEffect(() => {
+    if (!settling) return
+    const timer = window.setTimeout(() => setSettling(false), AIR_SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [settling])
+  if (streaming) return "on"
+  return settling ? "off" : undefined
 }

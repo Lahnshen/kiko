@@ -36,26 +36,22 @@ const FADE_MS = 140
 
 const still = () => prefersReducedMotion() || (typeof document !== "undefined" && document.hidden)
 
-/** The bottom inset a running clip animation shows now, so a new opening continues from where the last one is. */
-function insetNow(element: HTMLElement): number {
-  const match = /inset\(\s*[\d.]+px\s+[\d.]+px\s+([\d.]+)px/.exec(getComputedStyle(element).clipPath)
-  return match ? Number(match[1]) : 0
+/** How much of the reply's bottom a running opening still hides, so a new opening continues from where the last one is. */
+function hiddenNow(element: HTMLElement): number {
+  return Number.parseFloat(getComputedStyle(element).getPropertyValue("--tk-reveal")) || 0
 }
 
 /**
  * Opens `bubble` from `fromHeight` (what showed before this unit) to its laid-out height: the bubble is already its new
- * size, and the clip uncovers the added lines. `radius` keeps the corners round while clipped.
+ * size, and a soft edge (index.css [data-air]) sweeps down over the added lines, so new text surfaces through the
+ * airy bottom of the bubble instead of being cut by a hard line.
  */
-export function openBubble(bubble: HTMLElement, fromHeight: number, radius: string): void {
+export function openBubble(bubble: HTMLElement, fromHeight: number, _radius: string): void {
   const height = bubble.offsetHeight
   if (still() || fromHeight <= 0 || height <= fromHeight) return
-  const hidden = height - fromHeight + insetNow(bubble)
+  const hidden = height - fromHeight + hiddenNow(bubble)
   for (const running of bubble.getAnimations()) if (running.id === "tk-open") running.cancel()
-  const spring = ADD
-  bubble.animate(
-    [{ clipPath: `inset(0px 0px ${hidden}px 0px round ${radius})` }, { clipPath: `inset(0px 0px 0px 0px round ${radius})` }],
-    { id: "tk-open", duration: spring.duration, easing: spring.easing },
-  )
+  bubble.animate([{ "--tk-reveal": `${hidden}px` }, { "--tk-reveal": "0px" }], { id: "tk-open", duration: ADD.duration, easing: ADD.easing })
 }
 
 /** The first unit: the bubble grows from its top left corner. */
