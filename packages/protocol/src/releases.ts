@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.3",
+    releasedAt: "2026-12-12",
+    headline: "Answers as they arrive, diagrams that draw",
+    summary: "Replies stream in the moment they arrive, and Yuki draws diagrams you can preview, copy and download.",
+    unwrappedTitle: "What’s new in 0.3.3",
+    highlights: [
+      { title: "Streams on arrival", detail: "No playback delay: words show up as Yuki writes them", icon: "flash" },
+      { title: "Mermaid diagrams", detail: "Ask for a diagram and get a live preview, with source, copy and SVG download", icon: "sparkles" },
+      { title: "Steadier live visuals", detail: "Visuals build while Yuki is still writing them", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.2",
     releasedAt: "2026-12-12",
     headline: "Quicker to wake, delivered once",
