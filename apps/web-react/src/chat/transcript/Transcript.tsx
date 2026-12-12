@@ -111,6 +111,18 @@ export function Transcript({
     setScrollElement(node)
   }, [])
 
+  const lastScrollTopRef = useRef(0)
+  const lastInputRef = useRef(Number.NEGATIVE_INFINITY)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- notes when the reader moves the transcript, so only their scroll ends the follow
+  useEffect(() => {
+    if (!scrollElement) return
+    const touched = () => (lastInputRef.current = performance.now())
+    const types = ["wheel", "touchmove", "keydown", "pointerdown"] as const
+    for (const type of types) scrollElement.addEventListener(type, touched, { passive: true })
+    return () => {
+      for (const type of types) scrollElement.removeEventListener(type, touched)
+    }
+  }, [scrollElement])
   const handleScrollViewport = useCallback((node?: HTMLElement | null) => {
     const el = node ?? scrollRef.current ?? listRef.current?.getScrollableNode() ?? null
     if (!el) return
@@ -119,7 +131,12 @@ export function Transcript({
       setScrollElement(el)
     }
     const dist = distanceFromBottom(el.scrollTop, el.scrollHeight, el.clientHeight)
-    const atBottom = dist <= BOTTOM_THRESHOLD_PX
+    // A reply now lands a whole unit at a time (a paragraph, a diagram), so the end can move further than the
+    // threshold before the list catches up. Only the reader scrolling up stops the follow, never the content growing.
+    // Content that shrinks also lowers scrollTop; only a scroll the reader made (wheel, touch, keys, scrollbar) counts.
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1 && performance.now() - lastInputRef.current < 600
+    lastScrollTopRef.current = el.scrollTop
+    const atBottom = dist <= BOTTOM_THRESHOLD_PX || (followingRef.current && !scrolledUp)
     if (jumpingToBottomRef.current) {
       if (atBottom) {
         jumpingToBottomRef.current = false
@@ -133,7 +150,7 @@ export function Transcript({
     }
     followingRef.current = atBottom
     setFollowing((prev) => (prev === atBottom ? prev : atBottom))
-    const up = dist > BOTTOM_THRESHOLD_PX && el.scrollHeight > el.clientHeight + 8
+    const up = !atBottom && el.scrollHeight > el.clientHeight + 8
     if (!up) {
       if (showPillTimerRef.current !== undefined) {
         window.clearTimeout(showPillTimerRef.current)
@@ -150,7 +167,7 @@ export function Transcript({
           currentEl.scrollHeight,
           currentEl.clientHeight,
         )
-        if (currentDist > BOTTOM_THRESHOLD_PX && currentEl.scrollHeight > currentEl.clientHeight + 8) {
+        if (!followingRef.current && currentDist > BOTTOM_THRESHOLD_PX && currentEl.scrollHeight > currentEl.clientHeight + 8) {
           setScrolledUp(true)
         }
       }, 150)

@@ -24,7 +24,7 @@ import { MarkdownCodeBlock } from "./MarkdownCodeBlock"
 import { createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
 import { NO_ITEMS } from "~/lib/no-items"
 
-const LazyMermaidViewer = lazyChunk(() => import("~/components/files/MermaidViewer"))
+const LazyDiagramBlock = lazyChunk(() => import("./DiagramBlock"))
 
 export interface ChatMarkdownProps {
   readonly text: string
@@ -280,14 +280,14 @@ function rehypeUnits(ends: readonly number[]) {
     }
     const walk = (parent: { children: HastChildNode[] }, parentTag: string | null, depth = 0) => {
       if (depth >= MAX_HAST_DEPTH) return
-      const structural = parentTag !== null && STRUCTURAL_CONTAINER_TAGS.has(parentTag)
       const next: HastChildNode[] = []
       for (const child of parent.children) {
         if (child.type === "text" && "value" in child && typeof child.value === "string") {
           const position = (child as { position?: { start?: { offset?: number }; end?: { offset?: number } } }).position
           const start = position?.start?.offset
           const end = position?.end?.offset
-          if ((structural && child.value.trim() === "") || start === undefined || end === undefined) {
+          // Whitespace between blocks stays a bare text node, so a block element keeps its index (and its instance).
+          if (child.value.trim() === "" || start === undefined || end === undefined) {
             next.push(child)
             continue
           }
@@ -1217,7 +1217,25 @@ function MarkdownBlockquote({ children }: ComponentPropsWithoutRef<"blockquote">
   )
 }
 
-function makeMarkdownComponents(isStreaming: boolean): Components {
+/** The diagram card's shape while its code loads, so the card that replaces it does not move anything. */
+function DiagramPlaceholder({ code }: { readonly code: string }) {
+  return (
+    <div className="tk-diagram my-[0.65rem]">
+      <div className="tk-diagram-head" />
+      <div className="tk-diagram-body">
+        <pre className="tk-diagram-pending" aria-hidden="true">
+          {code}
+        </pre>
+      </div>
+    </div>
+  )
+}
+
+/** Whether the block a component renders in is still being written: read through context, so the same component
+ * functions serve both states and nothing remounts when a block closes. */
+const StreamingBlock = createContext(false)
+
+function makeMarkdownComponents(): Components {
   return {
     a: MarkdownAnchor,
     p: MarkdownParagraph,
@@ -1236,33 +1254,20 @@ function makeMarkdownComponents(isStreaming: boolean): Components {
     },
     table: MarkdownTable,
     img: MarkdownImage,
-    pre({ node, children }) {
+    pre: function MarkdownPre({ node, children }) {
+      const isStreaming = useContext(StreamingBlock)
       const extracted = extractCodeElement(node)
       if (!extracted) return <pre>{children}</pre>
-      if (!isStreaming && extracted.language?.toLowerCase() === "mermaid") {
+      if (extracted.language?.toLowerCase() === "mermaid") {
+        // One diagram card from the first streamed line to the end of the reply (DiagramBlock).
         return (
           <ErrorBoundary
             variant="inline"
             label="diagram"
-            fallback={
-              <MarkdownCodeBlock
-                code={extracted.code}
-                language={extracted.language}
-                title={extracted.title}
-                isStreaming={false}
-              />
-            }
+            fallback={<MarkdownCodeBlock code={extracted.code} language="mermaid" title={extracted.title} isStreaming={isStreaming} />}
           >
-            <Suspense
-              fallback={
-                <div className="my-3 h-32 animate-skeleton rounded-xl bg-surface-panel" />
-              }
-            >
-              <LazyMermaidViewer
-                variant="inline"
-                text={extracted.code}
-                title={extracted.title ?? undefined}
-              />
+            <Suspense fallback={<DiagramPlaceholder code={extracted.code} />}>
+              <LazyDiagramBlock code={extracted.code} streaming={isStreaming} {...(extracted.title ? { title: extracted.title } : {})} />
             </Suspense>
           </ErrorBoundary>
         )
@@ -1299,53 +1304,37 @@ function makeMarkdownComponents(isStreaming: boolean): Components {
   }
 }
 
-const SETTLED_COMPONENTS = makeMarkdownComponents(false)
-const STREAMING_COMPONENTS = makeMarkdownComponents(true)
-
-const SealedMarkdownBlock = memo(function SealedMarkdownBlock({
-  content,
-  lineBreaks,
-}: {
-  readonly content: string
-  readonly lineBreaks?: boolean
-}) {
-  const katex = useKatexPlugin(content)
-  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, null), [katex, lineBreaks])
-  return (
-    <Markdown
-      remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={plugins}
-      components={SETTLED_COMPONENTS}
-      urlTransform={kikoUrlTransform}
-    >
-      {content}
-    </Markdown>
-  )
-})
+const COMPONENTS = makeMarkdownComponents()
 
 /**
- * The block a reply is still writing. It only ever receives whole units (useWholeUnits), so it parses once per unit;
- * each unit is its own span and fades in once (index.css .tk-unit).
+ * One block of a reply. While it is the block still being written (`streaming`) it only ever receives whole units
+ * (useWholeUnits), so it parses once per unit, and each unit is its own span that fades in once (index.css .tk-unit).
+ * The same component renders it settled, so a block that closes, or a reply that ends, changes props and never
+ * remounts: a diagram or a code block inside keeps its place and state.
  */
-const TrailingMarkdownBlock = memo(function TrailingMarkdownBlock({
+const MarkdownBlock = memo(function MarkdownBlock({
   content,
+  streaming,
   lineBreaks,
 }: {
   readonly content: string
+  readonly streaming: boolean
   readonly lineBreaks?: boolean
 }) {
   const katex = useKatexPlugin(content)
-  const [ends, setEnds] = useState<{ readonly source: string; readonly ends: readonly number[] }>({ source: content, ends: [content.length] })
-  let units = ends.ends
-  if (ends.source !== content) {
-    units = content.startsWith(ends.source) ? [...ends.ends, content.length] : [content.length]
-    setEnds({ source: content, ends: units })
+  const [units, setUnits] = useState<{ readonly source: string; readonly ends: readonly number[] }>({ source: content, ends: [content.length] })
+  let ends = units.ends
+  if (units.source !== content) {
+    ends = content.startsWith(units.source) ? [...units.ends, content.length] : [content.length]
+    setUnits({ source: content, ends })
   }
-  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, units), [katex, lineBreaks, units])
+  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, streaming ? ends : null), [katex, lineBreaks, streaming, ends])
   return (
-    <Markdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={plugins} components={STREAMING_COMPONENTS} urlTransform={kikoUrlTransform}>
-      {content}
-    </Markdown>
+    <StreamingBlock value={streaming}>
+      <Markdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={plugins} components={COMPONENTS} urlTransform={kikoUrlTransform}>
+        {content}
+      </Markdown>
+    </StreamingBlock>
   )
 })
 
@@ -1388,29 +1377,9 @@ function ProseSegment({
   readonly lineBreaks?: boolean
 }) {
   const blocks = useMemo(() => createIncrementalBlockSplitter().push(text), [text])
-  if (blocks.length === 0) return null
-
-  if (!isStreaming) {
-    return (
-      <>
-        {blocks.map((block, index) => (
-          <SealedMarkdownBlock key={index} content={block} lineBreaks={lineBreaks} />
-        ))}
-      </>
-    )
-  }
-
-  const sealed = blocks.slice(0, -1)
-  const trailing = blocks[blocks.length - 1] ?? ""
-
-  return (
-    <>
-      {sealed.map((block, index) => (
-        <SealedMarkdownBlock key={index} content={block} lineBreaks={lineBreaks} />
-      ))}
-      <TrailingMarkdownBlock key={sealed.length} content={trailing} lineBreaks={lineBreaks} />
-    </>
-  )
+  return blocks.map((block, index) => (
+    <MarkdownBlock key={index} content={block} streaming={isStreaming && index === blocks.length - 1} lineBreaks={lineBreaks} />
+  ))
 }
 
 export function ChatMarkdown({

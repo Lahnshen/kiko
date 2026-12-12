@@ -13,7 +13,7 @@ type PeleLoad = { readonly status: "loaded"; readonly pele: Pele } | { readonly 
 let coreLoad: Promise<PeleLoad> | null = null
 const diagramLoads = new Map<DiagramType, Promise<PeleLoad>>()
 
-function loadCore(): Promise<PeleLoad> {
+export function loadCore(): Promise<PeleLoad> {
   coreLoad ??= import("pele/lazy").then(
     (pele): PeleLoad => ({ status: "loaded", pele }),
     (): PeleLoad => {
@@ -24,7 +24,7 @@ function loadCore(): Promise<PeleLoad> {
   return coreLoad
 }
 
-function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
+export function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
   let load = diagramLoads.get(type)
   if (!load) {
     load = pele.load(type).then(
@@ -45,7 +45,7 @@ function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
   return load
 }
 
-function detectDiagramType(pele: Pele, source: string): DiagramType | null {
+export function detectDiagramType(pele: Pele, source: string): DiagramType | null {
   try {
     return pele.detectType(source)
   } catch {
@@ -55,7 +55,7 @@ function detectDiagramType(pele: Pele, source: string): DiagramType | null {
 
 let purifier: ReturnType<typeof DOMPurify> | null = null
 
-function sanitizeDiagramSvg(svg: string): Node {
+export function sanitizeDiagramSvg(svg: string): Node {
   try {
     purifier ??= DOMPurify(window)
     return (
@@ -95,10 +95,10 @@ const PELE_VARS = [
   "--pele-series-8",
 ] as const
 
-const UNSAFE_MERMAID_SYNTAX =
+export const UNSAFE_MERMAID_SYNTAX =
   /%%\s*\{|^\s*---|<\/?(?!(?:br|b|strong|i|em|code|sub|sup)\b\s*\/?>)[A-Za-z]|<[!?]|@\s*\{|\b(?:img|image)\s*:|url\s*\(|@import|(?:https?|data|blob|file):/im
 
-function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
+export function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
   const clone = svg.cloneNode(true) as SVGSVGElement
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
   const computed = getComputedStyle(host)

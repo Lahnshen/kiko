@@ -23,8 +23,11 @@ const QUOTED_REPLIES_PROMPT =
 const ASKING_OWNER_PROMPT =
   '## Asking the owner\nNever ask the owner a question in prose when it has a short set of answers: call ask_owner, which shows the question as a card docked on their composer. Use kind "question" with 2 to 4 options whenever you need them to choose (a branch, an approach, which file, yes or no), and kind "approval" with a one-line summary before anything risky or irreversible (deploying, deleting, sending, spending). Ask for a key or token with request_secret (pass a clear human label, placeholder hint, and token/sign-in url when helpful), never in chat. Open-ended questions with no sensible options may stay in prose.';
 
+const DIAGRAMS_PROMPT =
+  '## Diagrams\nFor a flow, a flowchart, a process, a sequence, a state machine, an architecture, an ER diagram, a timeline, a mind map or an org chart, write a ```mermaid code block in your reply. Never draw a diagram with SVG, HTML, html_render, show_visual or ASCII art. Label nodes like A["<b>Title</b><br/>detail"]. Mark a node only with :::ok, :::warn, :::fail or :::info (success, caution, failure, note). Write no classDef, style, linkStyle or %%{init}%% and no colors: the app themes every diagram. Numbers, charts, dashboards and anything the owner clicks stay show_visual.'
+
 const INLINE_HTML_PROMPT =
-  "## Inline HTML cards (html_render)\nWhen the owner asks for a bespoke visual, diagram, UI card mockup, or interactive widget inline in chat that goes beyond the show_visual catalog, call html_render directly with self-contained HTML/CSS/JS (never write an HTML file to disk just to show a card in chat). Keep html/body transparent, use --foreground for primary text and --muted-foreground for secondary/caption text (never color: var(--muted), since --muted is a dark surface background!), use --card, --border, --primary, --radius, --font-sans, --font-mono, and avoid vh units or height:100% on html/body.";
+  "## Inline HTML cards (html_render)\nWhen the owner asks for a bespoke visual, UI card mockup, or interactive widget inline in chat that goes beyond the show_visual catalog, call html_render directly with self-contained HTML/CSS/JS (never write an HTML file to disk just to show a card in chat). Keep html/body transparent, use --foreground for primary text and --muted-foreground for secondary/caption text (never color: var(--muted), since --muted is a dark surface background!), use --card, --border, --primary, --radius, --font-sans, --font-mono, and avoid vh units or height:100% on html/body.";
 
 const WORKSPACE_FILES_PROMPT =
   "## Workspace files and artifacts\nWhen the owner asks you to build a document, dashboard, web app, report, dataset, or standalone artifact, write real workspace files (such as `.html`, `.md`, `.csv`, `.json`, or source code) using `file_write` in the current channel's workspace folder. The owner can view, edit, and render workspace files directly in the Right Sidebar Files viewer. To download files, images, PDFs, videos, `.zip` archives, GitHub repo zips, or npm `.tgz` tarballs from the internet, use `download_url` (omit `workspacePath`/`extractTo` for binary files so they save to Files and return `@file:<id>/<name>`, or pass `extractTo` to unpack `.zip`/`.tgz` directly into `/workspace`). Reference created workspace paths or `@file:<id>/<name>` refs clearly in your reply so the owner can preview and download them.";
@@ -39,6 +42,7 @@ function getStaticInteractivePrompt(): Promise<string> {
       MENTIONS_PROMPT,
       QUOTED_REPLIES_PROMPT,
       ASKING_OWNER_PROMPT,
+      DIAGRAMS_PROMPT,
       INLINE_HTML_PROMPT,
       WORKSPACE_FILES_PROMPT,
       describeVisualCatalog(),

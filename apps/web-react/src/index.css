@@ -1492,17 +1492,24 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   }
 }
 
-/* Pele Mermaid diagrams read colors through CSS custom properties on the wrapper so inline palette overrides cascade cleanly into Pele's inner <svg class="pele">. */
+/* Mermaid diagrams (pele) on the design's Yuki theme (Yuki-diagrams): tokens only, rounded panels, quiet borders, and
+   four tones a node can take (:::ok, :::warn, :::fail, :::info). chat/markdown/diagram-source.ts drops a diagram's own
+   styling, so every diagram looks like this one. */
 .tk-pele {
-  --pele-bg: var(--cds-surface-panel);
-  --pele-fg: var(--cds-text-primary);
-  --pele-muted: var(--cds-text-secondary);
-  --pele-accent: var(--cds-chart-categorical-1);
-  --pele-critical: var(--cds-text-danger);
-  --pele-error: var(--cds-text-danger);
-  --pele-font: var(--font-sans);
-  --pele-font-mono: var(--font-mono);
-  --pele-radius: 0px;
+  --pele-bg: var(--yk-n-2);
+  --pele-fg: var(--yk-text-primary);
+  --pele-muted: var(--yk-text-secondary);
+  --pele-accent: var(--yk-a-400);
+  --pele-critical: var(--yk-tint-orange);
+  --pele-error: var(--yk-tint-orange);
+  --pele-font: var(--yk-font-sans);
+  --pele-font-mono: var(--yk-font-mono);
+  --pele-radius: var(--yk-radius-panel);
+  --pele-bold-weight: 500;
+  --pele-surface: var(--yk-bg-field);
+  --pele-surface-alt: var(--yk-n-5);
+  --pele-border: var(--yk-line-subtle);
+  --pele-line: var(--yk-n-8);
   --pele-series-1: var(--cds-chart-categorical-1);
   --pele-series-2: var(--cds-chart-categorical-2);
   --pele-series-3: var(--cds-chart-categorical-3);
@@ -1511,10 +1518,147 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   --pele-series-6: var(--cds-chart-categorical-6);
   --pele-series-7: var(--cds-chart-categorical-7);
   --pele-series-8: var(--cds-chart-categorical-8);
-  --pele-surface: color-mix(in srgb, var(--cds-text-primary) 3%, var(--cds-surface-panel));
-  --pele-surface-alt: color-mix(in srgb, var(--cds-text-primary) 5%, var(--cds-surface-panel));
-  --pele-border: color-mix(in srgb, var(--cds-text-primary) 24%, transparent);
-  --pele-line: color-mix(in srgb, var(--cds-text-primary) 38%, transparent);
+}
+.tk-pele .pele-label tspan:not([font-weight]) { fill: var(--yk-text-secondary); }
+.tk-pele .pele-edge-label text { fill: var(--yk-text-muted); }
+.tk-pele .pele-node text { fill: var(--yk-text-primary); }
+.tk-pele .pele-node.ok { --tk-tone: var(--yk-tint-green); }
+.tk-pele .pele-node.warn { --tk-tone: var(--yk-tint-yellow); }
+.tk-pele .pele-node.fail { --tk-tone: var(--yk-tint-orange); }
+.tk-pele .pele-node.info { --tk-tone: var(--yk-tint-blue); }
+.tk-pele .pele-node:is(.ok, .warn, .fail, .info) :is(rect, path, polygon, circle, ellipse) {
+  fill: color-mix(in srgb, var(--tk-tone) 12%, var(--yk-bg-field)) !important;
+  stroke: color-mix(in srgb, var(--tk-tone) 29%, transparent) !important;
+}
+.tk-pele .pele-node:is(.ok, .warn, .fail, .info) tspan[font-weight] { fill: var(--tk-tone); }
+
+/* The diagram card: a code block's header over the diagram's own surface (Yuki-diagrams), one card from the first
+   streamed line to the end (chat/markdown/DiagramBlock.tsx). */
+.tk-diagram {
+  overflow: hidden;
+  border-radius: var(--yk-radius-panel);
+  background: var(--yk-n-2);
+}
+.tk-diagram-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  padding: 0 6px 0 12px;
+  font-size: var(--cds-font-size-caption);
+  color: var(--yk-text-secondary);
+  user-select: none;
+}
+.tk-diagram-live {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--yk-a-400);
+  animation: tk-diagram-live 1.2s var(--yk-ease-out) infinite;
+}
+@keyframes tk-diagram-live {
+  50% {
+    opacity: 0.35;
+  }
+}
+.tk-diagram-seg {
+  display: inline-flex;
+  margin-right: 2px;
+  padding: 2px;
+  border-radius: var(--yk-radius-pill);
+  background: var(--yk-fill-control);
+}
+.tk-diagram-seg button {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--yk-radius-pill);
+  color: var(--yk-text-secondary);
+  transition: background-color var(--yk-dur-base) var(--yk-ease-out), color var(--yk-dur-base) var(--yk-ease-out);
+}
+.tk-diagram-seg button[aria-selected="true"] {
+  background: var(--yk-state-selected-hover);
+  color: var(--yk-text-primary);
+}
+.tk-diagram-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--yk-radius-card);
+  color: var(--yk-text-secondary);
+}
+.tk-diagram-icon:hover:not(:disabled) {
+  background: var(--yk-state-hover);
+  color: var(--yk-text-primary);
+}
+.tk-diagram-icon:disabled {
+  opacity: 0.4;
+}
+.tk-diagram-body {
+  position: relative;
+  overflow-x: auto;
+  padding: 8px 16px 18px;
+}
+.tk-diagram-body .tk-pele {
+  display: flex;
+  justify-content: center;
+}
+.tk-diagram-body .tk-pele svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.tk-diagram-body .tk-pele[data-pending] {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+/* Until the first layout, the code itself stands in, quietly. */
+.tk-diagram-pending {
+  margin: 0;
+  max-height: 160px;
+  overflow: hidden;
+  font: 12.5px/19px var(--yk-font-mono);
+  color: var(--yk-text-muted);
+  white-space: pre-wrap;
+  mask-image: linear-gradient(to bottom, #000 60%, transparent);
+}
+.tk-diagram-code {
+  overflow-x: auto;
+  padding: 4px 16px 16px;
+}
+.tk-diagram-code pre {
+  margin: 0;
+  font: 12.5px/19px var(--yk-font-mono);
+}
+.tk-diagram-error {
+  margin: 0 0 8px;
+  font-size: var(--cds-font-size-caption);
+  color: var(--yk-tint-orange);
+}
+/* While the code streams, its latest line ticks under the diagram. */
+.tk-diagram-ticker {
+  display: flex;
+  height: 26px;
+  align-items: center;
+  overflow: hidden;
+  padding: 0 16px;
+  border-top: 1px solid var(--yk-line-subtle);
+  font: 11.5px/1 var(--yk-font-mono);
+  color: var(--yk-text-muted);
+  white-space: nowrap;
+}
+.tk-diagram-ticker code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: tk-ticker-in 220ms var(--yk-ease-out) both;
+}
+@keyframes tk-ticker-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
 }
 
 .tk-pele[data-rough-active="true"] svg text {
