@@ -123,6 +123,24 @@ export function Transcript({
       for (const type of types) scrollElement.removeEventListener(type, touched)
     }
   }, [scrollElement])
+  // The list keeps the end in view only when it is exactly at the end as a row grows, and a row can grow after it
+  // rendered (a diagram laid out, a chart measured) while the column is still sliding up from the last unit. While
+  // following, any growth of the column pins it to the end; the column slide then glides it there.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- pins the transcript to its end when its content grows while following
+  useEffect(() => {
+    if (!scrollElement || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => {
+      if (!followingRef.current || jumpingToBottomRef.current) return
+      if (performance.now() - lastInputRef.current < 600) return
+      if (distanceFromBottom(scrollElement.scrollTop, scrollElement.scrollHeight, scrollElement.clientHeight) < 1) return
+      scrollElement.scrollTop = scrollElement.scrollHeight
+    })
+    const content = scrollElement.firstElementChild
+    if (content) observer.observe(content)
+    const lane = scrollElement.querySelector("[data-timeline-root]")
+    if (lane) observer.observe(lane)
+    return () => observer.disconnect()
+  }, [scrollElement])
   const handleScrollViewport = useCallback((node?: HTMLElement | null) => {
     const el = node ?? scrollRef.current ?? listRef.current?.getScrollableNode() ?? null
     if (!el) return

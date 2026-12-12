@@ -84,27 +84,39 @@ export function fadeIn(elements: Iterable<Element>, delay: number): void {
  * Turns the list's jumps to its end into slides: when the reply grows while the reader is at the end, the list scrolls
  * by the growth at once; the content is moved back down by that much and glides up on ADD. Slides that overlap add up
  * (composite "add"), so a burst of units is one continuous glide. A reader's own scroll never slides.
+ *
+ * What slides is each part of the content (header, rows, footer) inside the content box, which clips them vertically:
+ * moved down, they would otherwise add to the list's scrollable height, and the list's own follow-to-end would scroll
+ * into that extra height and undo the glide in one frame.
  */
 export function installColumnSlide(viewport: HTMLElement): () => void {
+  // The content's laid-out height, not scrollHeight: a running slide's transform adds to the scrollable overflow.
+  const contentHeight = () => (viewport.firstElementChild instanceof HTMLElement ? viewport.firstElementChild.offsetHeight : 0)
   let top = viewport.scrollTop
-  let height = viewport.scrollHeight
+  let height = contentHeight()
   let input = 0
   const touched = () => (input = performance.now())
   const onScroll = () => {
     const nextTop = viewport.scrollTop
-    const nextHeight = viewport.scrollHeight
+    const nextHeight = contentHeight()
     const moved = nextTop - top
     const grew = nextHeight - height
     top = nextTop
     height = nextHeight
-    if (moved <= 0 || grew <= 0 || moved > 600 || performance.now() - input < 400 || still()) return
+    // Growth at the end slides the column up; something leaving the end (the reply's live footer when it settles)
+    // lowers it, and that glides down the same way.
+    const follows = (moved > 0 && grew > 0) || (moved < 0 && grew < 0)
+    if (!follows || Math.abs(moved) > 600 || performance.now() - input < 400 || still()) return
     const content = viewport.firstElementChild
     if (!(content instanceof HTMLElement)) return
-    content.animate([{ transform: `translateY(${moved}px)` }, { transform: "translateY(0px)" }], {
-      duration: ADD.duration,
-      easing: ADD.easing,
-      composite: "add",
-    })
+    content.style.overflowY = "clip"
+    for (const part of content.children) {
+      part.animate([{ transform: `translateY(${moved}px)` }, { transform: "translateY(0px)" }], {
+        duration: ADD.duration,
+        easing: ADD.easing,
+        composite: "add",
+      })
+    }
   }
   const options = { passive: true, capture: true } as const
   viewport.addEventListener("scroll", onScroll, { passive: true })
