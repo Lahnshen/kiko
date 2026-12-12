@@ -4,8 +4,8 @@ let cachedPrompt: string | null = null
 
 const STATIC_EXAMPLES = [
   `\`\`\`openui
-$tab = "overview"
 root = Card([header, tabs], "Weekly Rollout", "Live metrics")
+$tab = "overview"
 header = StatusBanner("running", "Deploying edge worker", "Step 2 of 3", 68)
 tabs = Tabs([{id: "overview", label: "Overview"}, {id: "details", label: "Breakdown"}], [overview, details], $tab)
 overview = TabPanel("overview", [stats, chart])
@@ -15,10 +15,10 @@ details = TabPanel("details", [steps])
 steps = StepPipeline([{label: "Build", status: "completed", duration: "4.1s"}, {label: "Deploy", status: "running"}])
 \`\`\``,
   `\`\`\`openui
+root = Stack([filterBar, countMetric, table, followups], "vertical", "md")
 $status = "all"
 rows = [{name: "Daily briefing", status: "active", runs: 14}, {name: "PR triage", status: "paused", runs: 6}]
 filtered = $status == "all" ? rows : @Filter(rows, "status", "==", $status)
-root = Stack([filterBar, countMetric, table, followups], "vertical", "md")
 filterBar = SegmentedControl([{value: "all", label: "All"}, {value: "active", label: "Active"}, {value: "paused", label: "Paused"}], $status)
 countMetric = AnimatedMetric("Matching items", @Count(filtered))
 table = DataTable([{key: "name", label: "Name"}, {key: "status", label: "Status", format: "badge"}, {key: "runs", label: "Runs", align: "right", format: "number"}], filtered)
@@ -28,11 +28,11 @@ followups = FollowUpBlock(["Pause all inactive routines", "Show run history"])
 
 const TOOL_EXAMPLES = [
   `\`\`\`openui
+root = Card([seg, stats, table], "Scheduled Routines", "Live from workspace")
 $filter = "all"
 routines = Query("list_routines", {}, {rows: []})
 active = @Filter(routines.rows, "enabled", "==", true)
 shown = $filter == "all" ? routines.rows : active
-root = Card([seg, stats, table], "Scheduled Routines", "Live from workspace")
 seg = SegmentedControl([{value: "all", label: "All"}, {value: "active", label: "Active only"}], $filter)
 stats = StatGrid([{label: "Total", value: @Count(routines.rows)}, {label: "Active", value: @Count(active)}], 2)
 table = DataTable([{key: "name", label: "Routine"}, {key: "schedule", label: "Schedule"}, {key: "lastStatus", label: "Last run", format: "badge"}], shown)
@@ -47,6 +47,10 @@ export function describeVisualCatalog(): string {
   if (cachedPrompt) return cachedPrompt
   cachedPrompt = getKikoProtocolLibrary().prompt({
     preamble: [
+      "## In-chat diagrams (Pele renders Mermaid)",
+      "For a diagram, flowchart, process, sequence, state machine, ER diagram, timeline, or a Mermaid or Pele request, reply with a fenced ```mermaid block. Unless the owner explicitly requests another format, never draw these with SVG, HTML, OpenUI, or tools.",
+      "Start with the correct type (flowchart TD, sequenceDiagram, stateDiagram-v2, erDiagram, timeline). Give each edge its own line, use stable IDs and short quoted labels, label decision branches, and preserve the requested direction. Avoid resource URLs, configuration, HTML and hard-coded styles. Optional flowchart classes :::ok, :::warn, :::info and :::fail use the chat theme.",
+      '```mermaid\nflowchart TD\n  A["Request"] --> B{"Approved?"}\n  B -->|Yes| C["Deploy"]:::ok\n  B -->|No| D["Revise"]:::warn\n```',
       "## Interactive In-Chat Visuals (OpenUI Lang)",
       "Use OpenUI Lang for rich interactive dashboards, charts, KPI cards, comparisons, forms, tables, carousels, and live-updating status trackers inside chat.",
       "- For streaming visuals inline in your reply, emit a fenced ```openui code block — it renders progressively line-by-line as tokens stream.",
@@ -62,6 +66,7 @@ export function describeVisualCatalog(): string {
     examples: STATIC_EXAMPLES,
     toolExamples: TOOL_EXAMPLES,
     additionalRules: [
+      "Write root first with named child references, then one complete statement per line in display order so the shell and each child appear as soon as possible.",
       "Prefer inline ```openui fenced blocks for normal in-chat visualizations so the user sees elements stream progressively.",
       "Use $variables with reactive controls (Tabs, SegmentedControl, Select, Slider, Switch, TextInput, RadioGroup, CheckBoxGroup) and built-ins (@Filter, @Sort, @Count, @Sum, @Avg, @Percent) so interactions update instantaneously on the client.",
       "Use Query(toolName, args, defaultValue) for live workspace dashboards, and Mutation + @Run(ref) on Button actions for explicit user-triggered mutations.",

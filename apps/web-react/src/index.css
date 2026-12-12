@@ -1,4 +1,4 @@
-/* Kiko React stylesheet: exact 1:1 Duet CSS from apps/web/src/index.css + cheap GPU backdrop blur & 4-slot fog streaming. */
+/* Kiko React stylesheet: exact 1:1 Duet CSS from apps/web/src/index.css + cheap GPU backdrop blur. */
 @layer theme, base, components, utilities;
 @import "./fonts/allo.css";
 @import "@fontsource-variable/source-serif-4";
@@ -678,31 +678,15 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   }
 }
 
-/* 4-slot airy blurry fog streaming frontier */
-.tk-fog-slot-0 {
-  opacity: calc(1 - var(--tk-fog, 1) * 0.08);
-  filter: blur(calc(var(--tk-fog, 1) * 0.4px));
-}
-.tk-fog-slot-1 {
-  opacity: calc(1 - var(--tk-fog, 1) * 0.28);
-  filter: blur(calc(var(--tk-fog, 1) * 1px));
-}
-.tk-fog-slot-2 {
-  opacity: calc(1 - var(--tk-fog, 1) * 0.55);
-  filter: blur(calc(var(--tk-fog, 1) * 1.8px));
-}
-.tk-fog-slot-3 {
-  opacity: calc(1 - var(--tk-fog, 1) * 0.82);
-  filter: blur(calc(var(--tk-fog, 1) * 2.6px));
-}
-@media (prefers-reduced-motion: reduce) {
-  .tk-fog-slot-0,
-  .tk-fog-slot-1,
-  .tk-fog-slot-2,
-  .tk-fog-slot-3 {
-    filter: none;
-    opacity: calc(1 - var(--tk-fog, 1) * 0.35);
+/* Arrivals are readable from frame one. The fade never controls text delivery. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-still]) .tk-arrival {
+    animation: tk-arrive 140ms ease-out;
   }
+}
+@keyframes tk-arrive {
+  from { opacity: 0.62; }
+  to { opacity: 1; }
 }
 
 /* Chat markdown rendering */
@@ -1224,6 +1208,67 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   color: var(--yk-bubble-yuki-ink);
   margin-inline-start: 6px;
 }
+/* Match a single reply line. The entrance delay filters quick round trips
+   without a timer or a minimum time on screen. */
+.tk-bubble-agent[data-typing] {
+  display: flex;
+  width: 58px;
+  height: 34px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transform-origin: bottom left;
+}
+.tk-bubble-agent[data-typing] i {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--yk-radius-full);
+  background: var(--yk-text-secondary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Grow only the fill from the typing footprint. Text is already laid
+     out at its final width and remains selectable throughout. */
+  html:not([data-still]) .tk-bubble-agent[data-arriving]:not(.tk-quote-flash) {
+    isolation: isolate;
+    background: transparent;
+  }
+  html:not([data-still]) .tk-bubble-agent[data-arriving]:not(.tk-quote-flash)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--yk-bubble-yuki);
+    animation: tk-reply-open 420ms cubic-bezier(.15,.8,.25,1);
+    animation-timing-function: linear(0, .0789, .2363, .4033, .5513, .6714, .7641, .8332, .8834, .9193, .9446, .9622, .9744, .9827, .9884, .9922, .9948, .9966, .9977, .9985, 1);
+  }
+  html:not([data-still]) .tk-bubble-agent[data-arriving]:dir(rtl)::before {
+    transform: scaleX(-1);
+  }
+  html:not([data-still]) [data-typing] {
+    animation: tk-typing-enter 300ms cubic-bezier(.2,.9,.25,1.12) 140ms backwards;
+    animation-timing-function: linear(0, .1012, .3118, .537, .7285, .8693, .9605, 1.0113, 1.0337, 1.0383, 1.0337, 1.0253, 1.0168, 1.0097, 1.0045, 1.0012, .9994, .9987, .9985, .9987, 1);
+  }
+  html:not([data-still]) [data-typing] i {
+    animation: tk-typing-lift 1s ease-in-out 140ms infinite backwards;
+  }
+  html:not([data-still]) [data-typing] i:nth-child(2) { animation-delay: 290ms; }
+  html:not([data-still]) [data-typing] i:nth-child(3) { animation-delay: 440ms; }
+}
+@keyframes tk-reply-open {
+  from { clip-path: inset(max(0px, 100% - 34px) max(0px, 100% - 58px) 0 0 round var(--yk-radius-bubble)); }
+  to { clip-path: inset(0 0 0 0 round 0); }
+}
+@keyframes tk-typing-enter {
+  from { transform: scale(.6); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes tk-typing-lift {
+  0%, 40%, 100% { opacity: .35; transform: translateY(0); }
+  20% { opacity: 1; transform: translateY(-4px); }
+}
+
 .tk-bubble-agent[data-group-next="true"] {
   border-end-start-radius: var(--yk-radius-bubble-inner);
 }
@@ -1414,6 +1459,12 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   line-height: inherit;
   color: inherit;
 }
+[data-visual-root][data-building]:empty {
+  min-height: 6rem;
+  border-radius: var(--yk-radius-card);
+  background: var(--yk-skeleton);
+}
+
 /* Calm airy arrival for newly streamed generative card sections (monotonic, never replayed on reload). */
 .tk-viz-in {
   animation:
@@ -1510,15 +1561,16 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
 
 /* Pele Mermaid diagrams read colors through CSS custom properties on the wrapper so inline palette overrides cascade cleanly into Pele's inner <svg class="pele">. */
 .tk-pele {
-  --pele-bg: var(--cds-surface-panel);
-  --pele-fg: var(--cds-text-primary);
-  --pele-muted: var(--cds-text-secondary);
-  --pele-accent: var(--cds-chart-categorical-1);
-  --pele-critical: var(--cds-text-danger);
-  --pele-error: var(--cds-text-danger);
-  --pele-font: var(--font-sans);
-  --pele-font-mono: var(--font-mono);
-  --pele-radius: 0px;
+  --pele-bg: var(--yk-n-2);
+  --pele-fg: var(--yk-text-primary);
+  --pele-muted: var(--yk-text-secondary);
+  --pele-accent: var(--yk-a-400);
+  --pele-critical: var(--yk-tint-orange);
+  --pele-error: var(--yk-tint-orange);
+  --pele-font: var(--yk-font-sans);
+  --pele-font-mono: var(--yk-font-mono);
+  --pele-radius: var(--yk-radius-panel);
+  --pele-bold-weight: 500;
   --pele-series-1: var(--cds-chart-categorical-1);
   --pele-series-2: var(--cds-chart-categorical-2);
   --pele-series-3: var(--cds-chart-categorical-3);
@@ -1527,10 +1579,24 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   --pele-series-6: var(--cds-chart-categorical-6);
   --pele-series-7: var(--cds-chart-categorical-7);
   --pele-series-8: var(--cds-chart-categorical-8);
-  --pele-surface: color-mix(in srgb, var(--cds-text-primary) 3%, var(--cds-surface-panel));
-  --pele-surface-alt: color-mix(in srgb, var(--cds-text-primary) 5%, var(--cds-surface-panel));
-  --pele-border: color-mix(in srgb, var(--cds-text-primary) 24%, transparent);
-  --pele-line: color-mix(in srgb, var(--cds-text-primary) 38%, transparent);
+  --pele-surface: var(--yk-bg-field);
+  --pele-surface-alt: var(--yk-n-5);
+  --pele-border: var(--yk-line-subtle);
+  --pele-line: var(--yk-n-8);
+}
+
+.tk-pele .pele-label tspan:not([font-weight]) { fill: var(--yk-text-secondary); }
+.tk-pele .pele-edge-label text { fill: var(--yk-text-muted); }
+.tk-pele .pele-node.ok { --node-tone: var(--yk-tint-green); }
+.tk-pele .pele-node.warn { --node-tone: var(--yk-tint-yellow); }
+.tk-pele .pele-node.fail { --node-tone: var(--yk-tint-orange); }
+.tk-pele .pele-node.info { --node-tone: var(--yk-tint-blue); }
+.tk-pele .pele-node:is(.ok, .warn, .fail, .info) rect {
+  fill: color-mix(in srgb, var(--node-tone) 13%, var(--yk-bg-field));
+  stroke: color-mix(in srgb, var(--node-tone) 30%, transparent);
+}
+.tk-pele .pele-node:is(.ok, .warn, .fail, .info) tspan[font-weight] {
+  fill: var(--node-tone);
 }
 
 .tk-pele[data-rough-active="true"] svg text {

@@ -16,18 +16,19 @@ import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { threadPath } from "~/lib/thread-path"
 import { safeHref } from "~/lib/safe-href"
+import { behavior } from "~/lib/behavior"
 import { cn } from "~/lib/utils"
 import { titleOf, useSessions } from "~/state/app-store"
 import { useSkillsQuery, useStoredFilesQuery } from "~/state/queries"
 import type { WorkspaceFile } from "~/state/workspace-source"
-import { FogTextLeaf, FogTotalReporter, StreamPlayoutScope } from "./AiryStreamingText"
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock"
-import { createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
+import { type AssistantSegment, createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
 import { NO_ITEMS } from "~/lib/no-items"
 
 const LazyMermaidViewer = lazyChunk(() => import("~/components/files/MermaidViewer"))
 
 export interface ChatMarkdownProps {
+  readonly segment?: AssistantSegment
   readonly text: string
   readonly isStreaming?: boolean
   readonly side?: "me" | "agent"
@@ -115,7 +116,7 @@ interface HastRootNode {
 type HastChildNode = HastTextNode | HastElementNode | { readonly type: string; readonly children?: HastChildNode[] }
 
 const MAX_HAST_DEPTH = 64
-const SKIP_FOG_SUBTREE_TAGS = new Set(["pre", "style", "script"])
+const SKIP_ARRIVAL_SUBTREE_TAGS = new Set(["pre", "style", "script", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"])
 const SKIP_MENTION_SUBTREE_TAGS = new Set(["pre", "code", "a", "style", "script"])
 const STRUCTURAL_CONTAINER_TAGS = new Set(["table", "thead", "tbody", "tfoot", "tr", "ul", "ol"])
 
@@ -267,57 +268,40 @@ function rehypeMentions() {
   }
 }
 
-function rehypeFogText() {
+// Keep only a bounded window of arrival boundaries. No playback clock, timers,
+// or text hidden behind a reveal cursor. A rewrite retires the old boundaries.
+function ArrivalText({ value }: { readonly value: string }) {
+  const [previous, setPrevious] = useState({ value, starts: [0] })
+  let starts = previous.starts
+  if (previous.value !== value) {
+    starts = value.startsWith(previous.value)
+      ? [...starts.slice(1 - behavior.arrivalWindows), previous.value.length]
+      : [0]
+    setPrevious({ value, starts })
+  }
+  return <>
+    {value.slice(0, starts[0])}
+    {starts.map((start, i) => (
+      <span key={start} className="tk-arrival">{value.slice(start, starts[i + 1])}</span>
+    ))}
+  </>
+}
+
+function rehypeArrivals() {
   return (tree: HastRootNode) => {
-    let offset = 0
-
-    const walk = (parent: { children: HastChildNode[] }, parentTag: string | null, depth = 0) => {
+    function walk(parent: { children: HastChildNode[] }, depth: number) {
       if (depth >= MAX_HAST_DEPTH) return
-      const nextChildren: HastChildNode[] = []
-      const structural = parentTag !== null && STRUCTURAL_CONTAINER_TAGS.has(parentTag)
-
-      for (const child of parent.children) {
-        if (child.type === "text" && "value" in child && typeof child.value === "string") {
-          const value = child.value
-          if (structural && value.trim() === "") {
-            nextChildren.push(child)
-            continue
-          }
-          const start = offset
-          offset += value.length
-          nextChildren.push({
-            type: "element",
-            tagName: "span",
-            properties: {
-              "data-tk-fog-start": String(start),
-              "data-tk-fog-text": value,
-            },
-            children: [],
-          })
-          continue
+      parent.children = parent.children.map((child) => {
+        if (child.type === "text" && "value" in child && child.value.trim()) {
+          return { type: "element", tagName: "span", properties: { "data-tk-arrival": child.value }, children: [] }
         }
-
-        if (child.type === "element" && "tagName" in child && Array.isArray(child.children)) {
-          if (!SKIP_FOG_SUBTREE_TAGS.has(child.tagName)) {
-            walk(child, child.tagName, depth + 1)
-          }
-          nextChildren.push(child)
-          continue
+        if (child.type === "element" && "tagName" in child && !SKIP_ARRIVAL_SUBTREE_TAGS.has(child.tagName)) {
+          walk(child, depth + 1)
         }
-
-        nextChildren.push(child)
-      }
-
-      parent.children = nextChildren
+        return child
+      })
     }
-
-    walk(tree, null)
-    tree.children.push({
-      type: "element",
-      tagName: "span",
-      properties: { "data-tk-fog-total": String(offset) },
-      children: [],
-    })
+    walk(tree, 0)
   }
 }
 
@@ -362,12 +346,12 @@ function rehypeLineBreaks() {
 
 const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkMath]
 /** rehype plugins per mode; KaTeX joins once it has loaded (chat/markdown/math.ts). */
-function rehypePlugins(katex: Pluggable | null, lineBreaks: boolean | undefined, fog: boolean): NonNullable<Options["rehypePlugins"]> {
+function rehypePlugins(katex: Pluggable | null, lineBreaks: boolean | undefined, streaming: boolean): NonNullable<Options["rehypePlugins"]> {
   return [
     ...(katex ? [katex] : []),
     rehypeMentions as never,
     ...(lineBreaks ? [rehypeLineBreaks as never] : []),
-    ...(fog ? [rehypeFogText as never] : []),
+    ...(streaming ? [rehypeArrivals as never] : []),
   ]
 }
 
@@ -444,8 +428,8 @@ function hastPlainText(node: unknown, depth = 0): string {
   if (candidate.type === "text" && typeof candidate.value === "string") return candidate.value
   if (candidate.type === "element") {
     const props = (node as { properties?: Record<string, unknown> }).properties
-    const fogText = props?.["data-tk-fog-text"] ?? props?.dataTkFogText
-    if (typeof fogText === "string") return fogText
+    const arrivalText = props?.["data-tk-arrival"] ?? props?.dataTkArrival
+    if (typeof arrivalText === "string") return arrivalText
   }
   if (!Array.isArray(candidate.children)) return ""
   let out = ""
@@ -822,10 +806,6 @@ function isIgnorableFileParagraphChild(child: HastChildNode): boolean {
   }
   if (isHastElementNode(child)) {
     if (child.tagName === "br") return true
-    if (child.tagName === "span") {
-      const fogText = child.properties?.["data-tk-fog-text"] ?? child.properties?.dataTkFogText
-      if (typeof fogText === "string" && fogText.trim() === "") return true
-    }
   }
   return false
 }
@@ -1226,7 +1206,21 @@ function MarkdownBlockquote({ children }: ComponentPropsWithoutRef<"blockquote">
   )
 }
 
-function makeMarkdownComponents(isStreaming: boolean, withFog: boolean): Components {
+const isDiagram = (lang: string) => /^(mermaid|mmd|pele|flowchart)$/i.test(lang)
+
+function Diagram({ text, streaming, title }: { readonly text: string; readonly streaming: boolean; readonly title?: string }) {
+  return (
+    <ErrorBoundary variant="inline" label="diagram" fallback={<MarkdownCodeBlock code={text} language="mermaid" />}>
+      <Suspense fallback={<div className="my-3 h-[min(22rem,50dvh)] animate-skeleton rounded-xl bg-surface-panel" />}>
+        <LazyMermaidViewer variant="inline" text={text} streaming={streaming} title={title} />
+      </Suspense>
+    </ErrorBoundary>
+  )
+}
+
+const StreamingBlock = createContext(false)
+
+function makeMarkdownComponents(): Components {
   return {
     a: MarkdownAnchor,
     p: MarkdownParagraph,
@@ -1245,36 +1239,12 @@ function makeMarkdownComponents(isStreaming: boolean, withFog: boolean): Compone
     },
     table: MarkdownTable,
     img: MarkdownImage,
-    pre({ node, children }) {
+    pre: function MarkdownPre({ node, children }) {
+      const isStreaming = useContext(StreamingBlock)
       const extracted = extractCodeElement(node)
       if (!extracted) return <pre>{children}</pre>
-      if (!isStreaming && extracted.language?.toLowerCase() === "mermaid") {
-        return (
-          <ErrorBoundary
-            variant="inline"
-            label="diagram"
-            fallback={
-              <MarkdownCodeBlock
-                code={extracted.code}
-                language={extracted.language}
-                title={extracted.title}
-                isStreaming={false}
-              />
-            }
-          >
-            <Suspense
-              fallback={
-                <div className="my-3 h-32 animate-skeleton rounded-xl bg-surface-panel" />
-              }
-            >
-              <LazyMermaidViewer
-                variant="inline"
-                text={extracted.code}
-                title={extracted.title ?? undefined}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        )
+      if (isDiagram(extracted.language)) {
+        return <Diagram text={extracted.code.replace(/\n$/, "")} streaming={isStreaming} title={extracted.title ?? undefined} />
       }
       return (
         <MarkdownCodeBlock
@@ -1302,80 +1272,40 @@ function makeMarkdownComponents(isStreaming: boolean, withFog: boolean): Compone
           />
         )
       }
-      if (withFog) {
-        const totalAttr = data["data-tk-fog-total"]
-        if (totalAttr !== undefined) {
-          const parsed = Number(totalAttr)
-          return <FogTotalReporter total={Number.isFinite(parsed) ? parsed : 0} />
-        }
-        const startAttr = data["data-tk-fog-start"]
-        const textAttr = data["data-tk-fog-text"]
-        if (startAttr !== undefined && typeof textAttr === "string") {
-          const start = Number(startAttr)
-          return <FogTextLeaf start={Number.isFinite(start) ? start : 0} value={textAttr} />
-        }
-      }
+      const arrival = data["data-tk-arrival"]
+      if (typeof arrival === "string") return <ArrivalText value={arrival} />
       const { node: _node, ...rest } = props
       return <span {...rest} />
     },
   }
 }
 
-const SETTLED_COMPONENTS = makeMarkdownComponents(false, false)
-const STREAMING_FOG_COMPONENTS = makeMarkdownComponents(true, true)
-const DRAINING_FOG_COMPONENTS = makeMarkdownComponents(false, true)
+const COMPONENTS = makeMarkdownComponents()
 
-const SealedMarkdownBlock = memo(function SealedMarkdownBlock({
+const MarkdownBlock = memo(function MarkdownBlock({
   content,
   lineBreaks,
+  streaming,
 }: {
   readonly content: string
   readonly lineBreaks?: boolean
+  readonly streaming: boolean
 }) {
   const katex = useKatexPlugin(content)
-  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, false), [katex, lineBreaks])
+  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, streaming), [katex, lineBreaks, streaming])
   return (
-    <Markdown
-      remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={plugins}
-      components={SETTLED_COMPONENTS}
-      urlTransform={kikoUrlTransform}
-    >
-      {content}
-    </Markdown>
+    <StreamingBlock value={streaming}>
+      <Markdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={plugins}
+        components={COMPONENTS}
+        urlTransform={kikoUrlTransform}
+      >
+        {content}
+      </Markdown>
+    </StreamingBlock>
   )
 })
-
-function TrailingMarkdownBlock({
-  content,
-  isStreaming,
-  lineBreaks,
-}: {
-  readonly content: string
-  readonly isStreaming: boolean
-  readonly lineBreaks?: boolean
-}) {
-  const katex = useKatexPlugin(content)
-  const fogPlugins = useMemo(() => rehypePlugins(katex, lineBreaks, true), [katex, lineBreaks])
-  return (
-    <StreamPlayoutScope isStreaming={isStreaming} initialEstimate={content.length}>
-      {(live) =>
-        live ? (
-          <Markdown
-            remarkPlugins={REMARK_PLUGINS}
-            rehypePlugins={fogPlugins}
-            components={isStreaming ? STREAMING_FOG_COMPONENTS : DRAINING_FOG_COMPONENTS}
-            urlTransform={kikoUrlTransform}
-          >
-            {content}
-          </Markdown>
-        ) : (
-          <SealedMarkdownBlock content={content} lineBreaks={lineBreaks} />
-        )
-      }
-    </StreamPlayoutScope>
-  )
-}
 
 function OpenUIFallbackCard({ code, isStreaming }: { readonly code: string; readonly isStreaming: boolean }) {
   const [expanded, setExpanded] = useState(false)
@@ -1415,38 +1345,20 @@ function ProseSegment({
   readonly isStreaming: boolean
   readonly lineBreaks?: boolean
 }) {
-  const blocks = useMemo(() => createIncrementalBlockSplitter().push(text), [text])
-  if (blocks.length === 0) return null
-
-  if (!isStreaming) {
-    return (
-      <>
-        {blocks.map((block, index) => (
-          <SealedMarkdownBlock key={index} content={block} lineBreaks={lineBreaks} />
-        ))}
-      </>
-    )
-  }
-
-  const sealed = blocks.slice(0, -1)
-  const trailing = blocks[blocks.length - 1] ?? ""
-
-  return (
-    <>
-      {sealed.map((block, index) => (
-        <SealedMarkdownBlock key={index} content={block} lineBreaks={lineBreaks} />
-      ))}
-      <TrailingMarkdownBlock
-        key={sealed.length}
-        content={trailing}
-        isStreaming={isStreaming}
-        lineBreaks={lineBreaks}
-      />
-    </>
-  )
+  const [splitter] = useState(createIncrementalBlockSplitter)
+  const blocks = useMemo(() => splitter.push(text), [splitter, text])
+  return blocks.map((content, index) => (
+    <MarkdownBlock
+      key={index}
+      content={content}
+      streaming={isStreaming && index === blocks.length - 1}
+      lineBreaks={lineBreaks}
+    />
+  ))
 }
 
 export function ChatMarkdown({
+  segment: supplied,
   text,
   isStreaming = false,
   side = "agent",
@@ -1480,7 +1392,7 @@ export function ChatMarkdown({
     [hasOpenFile, hasOpenThread, hasOpenImage],
   )
 
-  const segments = useMemo(() => splitOpenUISegments(text, isStreaming), [text, isStreaming])
+  const segments = useMemo(() => supplied ? [supplied] : splitOpenUISegments(text, isStreaming), [text, isStreaming, supplied])
 
   if (segments.length === 0) return null
 
@@ -1500,6 +1412,9 @@ export function ChatMarkdown({
         >
           {segments.map((segment, index) => {
             if (segment.kind === "visual") {
+              if (isDiagram(segment.lang)) {
+                return <Diagram key={index} text={segment.code} streaming={segment.open} />
+              }
               const visualIndex = visualCount++
               return (
                 <div key={`visual-${visualIndex}`} className="tk-viz-in my-2">

@@ -1,4 +1,4 @@
-import { Suspense, type ReactNode } from "react"
+import { Suspense, useLayoutEffect, useRef, type ReactNode } from "react"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { videoMimeType } from "@kiko/client/shared/video"
 import type { MessagesTimelineRow } from "@kiko/client/timeline/MessagesTimeline.logic"
@@ -191,7 +191,7 @@ export function renderTimelineMarkdown(
   )
 }
 
-function StreamingAssistantMessage({
+function AssistantMessageRow({
   row,
   timestamp,
   callbacks,
@@ -204,10 +204,20 @@ function StreamingAssistantMessage({
   // Mirrors T3 Code's TimelineAssistantRows.tsx:44 (`useAssistantMessageText`):
   // holds the unified timeline row stable while only the active streaming message's text grows at 60Hz.
   const liveText = useLiveMessageText(callbacks.sessionId, msg.id, Boolean(msg.streaming))
+  // LegendList can still be rendering the placeholder row when the live store
+  // clears. Keep that row's last committed text until its final props arrive.
+  const last = useRef<{ id: string; sessionId: string; text: string } | null>(null)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- retain the last painted message across the store-to-list handoff
+  useLayoutEffect(() => {
+    if (!msg.streaming) last.current = null
+    else if (liveText !== null) last.current = { id: msg.id, sessionId: callbacks.sessionId, text: liveText }
+  }, [callbacks.sessionId, liveText, msg.id, msg.streaming])
+  const retained = msg.streaming && last.current?.id === msg.id && last.current.sessionId === callbacks.sessionId
+    ? last.current.text : null
   return (
     <MessageBubble
       role="assistant"
-      text={liveText ?? msg.text}
+      text={liveText ?? retained ?? msg.text}
       messageRef={msg.id}
       timestamp={timestamp}
       isStreaming={msg.streaming}
@@ -262,32 +272,7 @@ export function renderTimelineMessage(
     )
   }
 
-  if (msg.streaming) {
-    return (
-      <StreamingAssistantMessage
-        row={row}
-        timestamp={timestamp}
-        callbacks={callbacks}
-      />
-    )
-  }
-
-  return (
-    <MessageBubble
-      role="assistant"
-      text={msg.text}
-      messageRef={msg.id}
-      timestamp={timestamp}
-      isStreaming={false}
-      sessionId={callbacks.sessionId}
-      groupedWithPrev={Boolean(row.groupedWithPrevious)}
-      groupedWithNext={Boolean(row.groupedWithNext)}
-      renderMarkdown={callbacks.renderMarkdown}
-      onOpenFile={callbacks.onOpenFile}
-      onOpenThread={callbacks.onOpenThread}
-      onOpenImage={callbacks.onOpenImage}
-    />
-  )
+  return <AssistantMessageRow row={row} timestamp={timestamp} callbacks={callbacks} />
 }
 
 const TERMINAL_ERROR_STATUSES: Readonly<Record<string, string>> = {

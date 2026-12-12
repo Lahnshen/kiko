@@ -288,7 +288,7 @@ export function createUiTools(deps: KikoToolsDeps): ToolRegistration[] {
   const htmlRenderTool = defineTool({
     name: HTML_RENDER_TOOL_NAME,
     description:
-      "Show a finished self-contained HTML snippet (chart, diagram, custom card, mockup, or interactive widget) inline in this chat thread. Pass title, html, optional height (80 to 2000 CSS px), and optional id to update an existing inline visual in place. Leave html/body transparent with no outer border or page background, never use vh units or height:100% on html/body, and style with theme CSS variables (--background, --foreground for primary text, --muted-foreground for secondary/caption text, --muted for subtle surface backgrounds never text, --card, --secondary, --border, --primary, --accent, --destructive, --warning, --success, --info, --radius, --font-sans, --font-mono).",
+      "Show a finished self-contained HTML snippet (chart, custom card, mockup, or interactive widget) inline in this chat thread. For diagrams use a fenced mermaid block in your reply instead. Pass title, html, optional height (80 to 2000 CSS px), and optional id to update an existing inline visual in place. Leave html/body transparent with no outer border or page background, never use vh units or height:100% on html/body, and style with theme CSS variables (--background, --foreground for primary text, --muted-foreground for secondary/caption text, --muted for subtle surface backgrounds never text, --card, --secondary, --border, --primary, --accent, --destructive, --warning, --success, --info, --radius, --font-sans, --font-mono).",
     parameters: HtmlRenderParams,
     execute: (args, api) =>
       runEffect(

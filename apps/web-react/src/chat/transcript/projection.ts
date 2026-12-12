@@ -106,6 +106,22 @@ export interface TimelineProjector {
   reset(): void
 }
 
+// The live timer belongs to steps. On a plain reply it would insert a divider
+// above the typing bubble and remove it again as the last text arrives.
+function replyRows(rows: MessagesTimelineRow[]) {
+  const tail = rows.at(-1)
+  const waiting = tail?.kind === "thinking" && !tail.label && !tail.groupId
+  const replying = tail?.kind === "message" && tail.message.role === "assistant" && tail.message.streaming
+  if (!waiting && !replying) return rows
+  const header = rows.findLastIndex((row) => row.kind === "working" && !row.compacting)
+  if (header < 0) return rows
+  for (let i = header + 1; i < rows.length - 1; i++) {
+    const row = rows[i]
+    if (row?.kind !== "message" || row.message.role !== "assistant") return rows
+  }
+  return rows.filter((_, index) => index !== header)
+}
+
 export function createTimelineProjector(): TimelineProjector {
   let stableTurnItems = keepUnchanged(
     (item: KikoTimelineInput["visibleTurnItems"][number]) => item.sourceItemId,
@@ -209,7 +225,7 @@ export function createTimelineProjector(): TimelineProjector {
       if (projection === null || !sameRowsInput(projection.input, rowsInput)) {
         projection = deriveMessagesTimelineRowsWithState(rowsInput, projection)
       }
-      stable = computeStableMessagesTimelineRows(projection.rows, stable)
+      stable = computeStableMessagesTimelineRows(replyRows(projection.rows), stable)
       const rows = stable.result
 
       const pendingApprovals = new Map<string, ThreadPendingApproval>(

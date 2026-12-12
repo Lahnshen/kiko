@@ -1,7 +1,19 @@
-import { AlertCircleIcon, ArrowExpand01Icon, ArrowTurnBackwardIcon, Copy01Icon, MinusSignIcon, PlusSignIcon, Tick02Icon } from "@hugeicons/core-free-icons"
+import {
+  AlertCircleIcon,
+  ArrowExpand01Icon,
+  ArrowTurnBackwardIcon,
+  Copy01Icon,
+  Download01Icon,
+  MinusSignIcon,
+  PlusSignIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons"
 import { useFlash } from "~/hooks/useFlash"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { useEffect, useRef, useState } from "react"
+import { downloadMedia } from "~/lib/mediaContent"
+import { behavior } from "~/lib/behavior"
+import { writeTextToClipboard } from "~/lib/clipboard"
+import { useEffect, useId, useRef, useState } from "react"
 import DOMPurify from "dompurify"
 import type { DiagramType } from "pele/lazy"
 import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
@@ -72,6 +84,7 @@ function sanitizeDiagramSvg(svg: string): Node {
 }
 
 const PELE_VARS = [
+  "--pele-bold-weight",
   "--pele-bg",
   "--pele-fg",
   "--pele-muted",
@@ -98,7 +111,7 @@ const PELE_VARS = [
 const UNSAFE_MERMAID_SYNTAX =
   /%%\s*\{|^\s*---|<\/?(?!(?:br|b|strong|i|em|code|sub|sup)\b\s*\/?>)[A-Za-z]|<[!?]|@\s*\{|\b(?:img|image)\s*:|url\s*\(|@import|(?:https?|data|blob|file):/im
 
-function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
+function diagramBlob(svg: SVGSVGElement, host: HTMLElement): Blob {
   const clone = svg.cloneNode(true) as SVGSVGElement
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
   const computed = getComputedStyle(host)
@@ -123,31 +136,47 @@ function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
     clone.setAttribute("style", existing ? `${inlineStyle.join(";")};${existing}` : inlineStyle.join(";"))
   }
 
+  // A standalone SVG cannot inherit the chat stylesheet's label and status colors.
+  const colored = ".pele-node rect, .pele-node tspan, .pele-edge-label text, .pele-label tspan"
+  const originals = svg.querySelectorAll(colored)
+  clone.querySelectorAll(colored).forEach((node, i) => {
+    const original = originals[i]
+    if (!original) return
+    const style = getComputedStyle(original)
+    node.setAttribute("fill", style.fill)
+    if (node.tagName === "rect") node.setAttribute("stroke", style.stroke)
+  })
   const markup = new XMLSerializer().serializeToString(clone)
-  return URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }))
+  return new Blob([markup], { type: "image/svg+xml;charset=utf-8" })
 }
 
 export interface MermaidViewerProps {
   readonly text: string
   readonly title?: string
+  readonly streaming?: boolean
   readonly variant?: "panel" | "inline"
 }
 
-export default function MermaidViewer({ text, title, variant = "panel" }: MermaidViewerProps) {
+export default function MermaidViewer({ text, title, streaming = false, variant = "panel" }: MermaidViewerProps) {
+  const [source, setSource] = useState(false)
+  const prefix = useId().replace(/[^a-z0-9]/gi, "")
+  const lastPaint = useRef(0)
   const mountRef = useRef<HTMLDivElement>(null)
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [zoom, setZoom] = useState(1)
   const [copied, flashCopied] = useFlash(1600)
-  const [naturalSize, setNaturalSize] = useState<{ readonly width: number; readonly height: number } | null>(null)
-
+  const [naturalSize, setNaturalSize] = useState<{
+    readonly width: number
+    readonly height: number
+  } | null>(null)
 
   const handleCopySource = () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard) return
-    void navigator.clipboard.writeText(text).then(() => {
-      flashCopied(true)
-    })
+    void writeTextToClipboard(text).then(
+      () => flashCopied(true),
+      () => setSource(true),
+    )
   }
 
   // Measure the unzoomed diagram size so zoom can be applied through layout
@@ -155,100 +184,95 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
   // zoomed edges outside the scrollable overflow area.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- measures the rendered SVG in the DOM to fit it
   useEffect(() => {
-    if (status !== "ready") return
+    if (variant === "inline" || status !== "ready") return
     const svg = mountRef.current?.querySelector<SVGSVGElement>("svg")
     if (!svg) return
     const rect = svg.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return
     const natural = { width: rect.width / zoom, height: rect.height / zoom }
     setNaturalSize((prev) =>
-      prev && Math.abs(prev.width - natural.width) < 1 && Math.abs(prev.height - natural.height) < 1
-        ? prev
-        : natural,
+      prev && Math.abs(prev.width - natural.width) < 1 && Math.abs(prev.height - natural.height) < 1 ? prev : natural,
     )
-  }, [status, zoom, text, attempt])
+  }, [status, zoom, text, attempt, variant])
 
   const unsafe = UNSAFE_MERMAID_SYNTAX.test(text)
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- renders the diagram into the mount node through mermaid, dropping stale renders
+  // A partial edge can be valid Mermaid with an unintended destination. Only
+  // preview terminated lines. Closing the fence bypasses the rate limit.
+  const program = streaming ? text.slice(0, text.lastIndexOf("\n") + 1) : text
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- atomically replace sanitized SVG after the diagram type loads
   useEffect(() => {
-    if (unsafe) return
-    const trimmed = text.trim()
     const mount = mountRef.current
     if (!mount) return
-
-    if (!trimmed) {
+    if (unsafe) {
+      mount.replaceChildren()
       setStatus("error")
-      setErrorMessage("This Mermaid diagram is empty.")
       return
     }
-
     let cancelled = false
-    let mounted: { destroy: () => void } | undefined
-    setStatus("loading")
-    setErrorMessage(null)
-    mount.replaceChildren()
-
-    void loadCore().then(async (core) => {
-      if (cancelled || !mountRef.current) return
-      if (core.status === "failed") {
-        setStatus("error")
-        setErrorMessage("The diagram renderer failed to load.")
+    const render = async () => {
+      if (!program.trim() || (streaming && !program.trim().includes("\n"))) {
+        mount.replaceChildren()
+        setStatus(streaming ? "loading" : "error")
         return
       }
-
-      const detected = detectDiagramType(core.pele, trimmed)
-      const loaded = detected ? await loadDiagramType(core.pele, detected) : core
-      if (cancelled || !mountRef.current) return
-      if (loaded.status === "failed") {
-        setStatus("error")
-        setErrorMessage("Failed to load this diagram module.")
-        return
-      }
-
-      const fontSize = variant === "inline" ? 12 : 13
-      mounted = loaded.pele.mount(mountRef.current, trimmed, {
+      const core = await loadCore()
+      if (cancelled) return
+      if (core.status === "failed") throw new Error("The diagram renderer failed to load.")
+      const type = detectDiagramType(core.pele, program)
+      const loaded = type ? await loadDiagramType(core.pele, type) : core
+      if (cancelled) return
+      if (loaded.status === "failed") throw new Error("Failed to load this diagram module.")
+      lastPaint.current = performance.now()
+      const fontSize = Number.parseFloat(getComputedStyle(mount).fontSize)
+      const result = loaded.pele.render(program, {
         links: false,
         images: false,
-        zoom: false,
         autoDirection: false,
+        idPrefix: "diagram-" + prefix + "-",
         fontSize,
-        sanitize: sanitizeDiagramSvg,
-        onRender: () => {
-          if (cancelled) return
-          setStatus("ready")
-          setErrorMessage(null)
-        },
-        onError: (cause) => {
-          if (cancelled) return
-          setStatus("error")
-          setErrorMessage(
-            cause instanceof Error ? cause.message : "The diagram could not be rendered.",
-          )
-        },
       })
-    }).catch(() => {
-      if (!cancelled) setStatus("error")
-    })
-
+      const fragment = sanitizeDiagramSvg(result.svg)
+      if (!fragment.hasChildNodes()) throw new Error("Could not display this diagram.")
+      // Keep existing labels steady. Only newly arrived nodes and edges fade in.
+      const ids = streaming
+        ? new Set(Array.from(mount.querySelectorAll("[data-id]"), (node) => node.getAttribute("data-id")))
+        : null
+      mount.replaceChildren(fragment)
+      if (ids) {
+        for (const node of mount.querySelectorAll(".pele-node[data-id], .pele-edge[data-id]")) {
+          if (!ids.has(node.getAttribute("data-id"))) node.classList.add("tk-arrival")
+        }
+      }
+      setStatus("ready")
+      setErrorMessage(null)
+    }
+    const update = () => {
+      void render().catch((error) => {
+        if (cancelled || streaming) return
+        mount.replaceChildren()
+        setStatus("error")
+        setErrorMessage(error instanceof Error ? error.message : "Could not render this diagram.")
+      })
+    }
+    const delay = streaming ? lastPaint.current + behavior.diagramPreviewMs - performance.now() : 0
+    const timer = delay > 0 ? window.setTimeout(update, delay) : undefined
+    if (timer === undefined) update()
     return () => {
       cancelled = true
-      mounted?.destroy()
+      window.clearTimeout(timer)
     }
-  }, [text, unsafe, attempt, variant])
+  }, [program, unsafe, attempt, variant, streaming, prefix])
 
-  if (unsafe) {
+  if (unsafe && variant === "panel") {
     return (
-      <div
-        role="alert"
-        className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
-      >
+      <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
         <span className="grid size-10 place-items-center rounded-lg bg-neutral text-secondary">
           <AppIcon icon={AlertCircleIcon} className="size-4" aria-hidden="true" />
         </span>
         <p className="max-w-md text-caption leading-relaxed text-secondary">
-          This diagram contains resource URLs, markup, node metadata, or custom configuration. Show
-          Mermaid source to inspect it safely.
+          This diagram contains resource URLs, markup, node metadata, or custom configuration. Show Mermaid source to
+          inspect it safely.
         </p>
       </div>
     )
@@ -260,7 +284,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
     if (!mount || !svg) return
 
     if (!isLightboxOpen()) {
-      const objectUrl = serializeSvgToBlobUrl(svg, mount)
+      const objectUrl = URL.createObjectURL(diagramBlob(svg, mount))
       const opened = openLightbox(
         [
           {
@@ -282,66 +306,75 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
   }
 
   if (variant === "inline") {
+    const fallback = unsafe || (!streaming && status === "error")
+    const showCode = source || fallback
+    const download = () => {
+      const mount = mountRef.current
+      const svg = mount?.querySelector("svg")
+      const name = title?.replace(/\.(mmd|mermaid)$/i, "") || "diagram"
+      if (showCode) {
+        void downloadMedia("", name + ".mmd", new Blob([text], { type: "text/plain;charset=utf-8" }))
+      } else if (mount && svg) {
+        void downloadMedia("", name + ".svg", diagramBlob(svg, mount))
+      }
+    }
     return (
-      <div className="group/mermaid relative my-3 rounded-xl border border-hairline bg-surface-panel">
-        {status === "ready" ? (
-          <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg border border-hairline bg-surface-popover/90 p-0.5 opacity-0 backdrop-blur-sm transition-opacity duration-fast focus-within:opacity-100 group-hover/mermaid:opacity-100 pointer-coarse:opacity-100">
+      <div
+        dir="ltr"
+        className="chat-markdown-codeblock my-3 flex h-[min(22rem,50dvh)] min-w-0 flex-col overflow-hidden rounded-xl border border-hairline bg-surface-panel"
+      >
+        <div className="chat-markdown-codeblock-header flex shrink-0 items-center justify-between gap-2 border-b border-hairline px-3 py-1.5">
+          <span className="truncate font-mono text-2xs text-secondary">{title ?? "mermaid"}</span>
+          <div className="flex items-center gap-1">
+            {!fallback && (
+              <Button type="button" size="xs" variant="ghost" aria-pressed={source} onClick={() => setSource(!source)}>
+                {source ? "Diagram" : "Code"}
+              </Button>
+            )}
             <IconButton
               size="icon-xs"
               variant="ghost-muted"
               label={copied ? "Copied Mermaid code" : "Copy Mermaid code"}
               onClick={handleCopySource}
             >
-              {copied ? (
-                <AppIcon icon={Tick02Icon} className="size-3.5 text-success" aria-hidden="true" />
-              ) : (
-                <AppIcon icon={Copy01Icon} className="size-3.5" aria-hidden="true" />
-              )}
+              <AppIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-3.5" aria-hidden="true" />
+            </IconButton>
+            <IconButton
+              size="icon-xs"
+              variant="ghost-muted"
+              label={showCode ? "Download Mermaid source" : "Download SVG"}
+              disabled={!showCode && status !== "ready"}
+              onClick={download}
+            >
+              <AppIcon icon={Download01Icon} className="size-3.5" aria-hidden="true" />
             </IconButton>
             <IconButton
               size="icon-xs"
               variant="ghost-muted"
               label="Expand diagram"
+              disabled={status !== "ready" || showCode}
               onClick={(event) => handleExpand(event.currentTarget)}
             >
               <AppIcon icon={ArrowExpand01Icon} className="size-3.5" aria-hidden="true" />
             </IconButton>
           </div>
-        ) : null}
-
-        <div className="tk-scroll relative overflow-x-auto p-4">
-          {status === "error" ? (
-            <div
-              role="alert"
-              className="flex flex-col items-center justify-center gap-2 py-4 text-center"
-            >
-              <p className="max-w-md text-footnote text-secondary wrap-anywhere">
-                {errorMessage ?? "Could not render Mermaid diagram."}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <Button type="button" size="xs" variant="ghost" onClick={handleCopySource}>
-                  {copied ? "Copied" : "Copy code"}
-                </Button>
-                <Button type="button" size="xs" variant="ghost" onClick={() => setAttempt((n) => n + 1)}>
-                  Try again
-                </Button>
-              </div>
-            </div>
-          ) : null}
-
-          {status === "loading" ? (
-            <div
-              className="flex min-h-24 items-center justify-center text-caption text-muted"
-              role="status"
-              aria-label="Rendering diagram"
-            >
-              Rendering diagram…
-            </div>
-          ) : null}
-
+        </div>
+        {fallback && (
+          <div role="status" className="px-3 pt-2 text-caption text-secondary">
+            {unsafe ? "Preview disabled for resource links or custom markup." : "Unable to preview this diagram."}
+          </div>
+        )}
+        {(showCode || status !== "ready") && (
+          <div className="tk-scroll min-h-0 flex-1 overflow-auto">
+            <pre>
+              <code>{text}</code>
+            </pre>
+          </div>
+        )}
+        <div className={showCode || status !== "ready" ? "hidden" : "tk-scroll flex min-h-0 flex-1 overflow-auto p-4"}>
           <div
             ref={mountRef}
-            className="tk-pele flex min-w-max justify-center select-text [&_*]:animate-none! [&_svg]:h-auto [&_svg]:max-w-none [&_svg_text]:select-text"
+            className="tk-pele text-caption m-auto flex shrink-0 justify-center [&_svg]:max-w-none! [&_svg_text]:select-text"
           />
         </div>
       </div>
@@ -386,12 +419,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
               <AppIcon icon={PlusSignIcon} className="size-3.5" aria-hidden="true" />
             </IconButton>
             {zoom !== 1 ? (
-              <IconButton
-                size="icon-xs"
-                variant="ghost-muted"
-                label="Reset zoom"
-                onClick={() => setZoom(1)}
-              >
+              <IconButton size="icon-xs" variant="ghost-muted" label="Reset zoom" onClick={() => setZoom(1)}>
                 <AppIcon icon={ArrowTurnBackwardIcon} className="size-3.5" aria-hidden="true" />
               </IconButton>
             ) : null}
@@ -409,10 +437,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
 
       <div className="tk-scroll [scrollbar-gutter:stable_both-edges] relative flex min-h-0 flex-1 overflow-auto bg-page p-6">
         {status === "error" ? (
-          <div
-            role="alert"
-            className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-center"
-          >
+          <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-center">
             <span className="grid size-10 place-items-center rounded-lg bg-neutral text-secondary">
               <AppIcon icon={AlertCircleIcon} className="size-4" aria-hidden="true" />
             </span>
@@ -458,7 +483,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
                 handleExpand(event.currentTarget)
               }
             }}
-            className="tk-pele flex w-full cursor-zoom-in justify-center rounded-lg bg-surface-panel p-4 shadow-card-ring outline-none focus-visible:shadow-focus [&_*]:animate-none! [&_svg]:h-auto [&_svg]:w-full [&_svg]:max-w-none"
+            className="tk-pele text-footnote flex w-full cursor-zoom-in justify-center rounded-lg bg-surface-panel p-4 shadow-card-ring outline-none focus-visible:shadow-focus [&_*]:animate-none! [&_svg]:h-auto [&_svg]:w-full [&_svg]:max-w-none"
           />
         </div>
       </div>
