@@ -20,6 +20,17 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.4",
+    releasedAt: "2026-12-12",
+    headline: "Diagrams, not drawings",
+    summary: "Yuki answers a flow, a sequence or an architecture with a Mermaid diagram in your theme, never a hand-drawn picture.",
+    unwrappedTitle: "What’s new in 0.3.4",
+    highlights: [
+      { title: "Mermaid for every diagram", detail: "Flows, sequences, state machines and timelines come as diagrams you can switch to code and copy", icon: "sparkles" },
+      { title: "On theme", detail: "Diagrams use the app’s colours and four tones instead of their own", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.3",
     releasedAt: "2026-12-12",
     headline: "Answers as they arrive, diagrams that draw",
