@@ -364,6 +364,30 @@ class FixtureRpcTransport {
     )
   }
 
+  /**
+   * Streams a reply the way a network delivers it: `feed` is [delay ms, text length after it] pairs, so a bench can
+   * replay a smooth, bursty or stalling arrival exactly.
+   */
+  async emitStreamingFeed(sessionId: string, fullText: string, feed: ReadonlyArray<readonly [number, number]>): Promise<{ readonly deltas: number }> {
+    const startSeq = (this.seq.get(sessionId) ?? 1) + 1
+    this.seq.set(sessionId, startSeq)
+    this.emitChatEvent(sessionId, { type: "update", seq: startSeq, entries: [], live: { run: { taskId: `fx-feed-${Date.now()}`, turns: 1 } } })
+    const msgTimestamp = Date.now()
+    let rev = 0
+    for (const [delay, end] of feed) {
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      rev += 1
+      this.emitChatEvent(sessionId, {
+        type: "streaming",
+        seq: startSeq,
+        message: { role: "assistant", stopReason: "stop", timestamp: msgTimestamp, content: [{ type: "text", text: fullText.slice(0, end) }] },
+        rev,
+      })
+    }
+    this.push(sessionId, [nextEntry("assistant", fullText, msgTimestamp)], null)
+    return { deltas: rev }
+  }
+
   /** Streams a mock assistant reply at ~60Hz for automated fog & isolation verification. */
   async emitStreamingTurn(
     sessionId: string,
@@ -416,6 +440,7 @@ export interface LiveVisualPatchPayload {
 }
 
 export interface KikoVerifyHandle {
+  emitStreamingFeed: (sessionId: string, fullText: string, feed: ReadonlyArray<readonly [number, number]>) => Promise<{ readonly deltas: number }>
   emitStreamingTurn: (
     sessionId: string,
     fullText: string,
@@ -489,6 +514,7 @@ export function installFixtures(): void {
     let verifySeq = 0
 
     const verifyHandle: KikoVerifyHandle = {
+      emitStreamingFeed: (sessionId, fullText, feed) => transport.emitStreamingFeed(resolveSessionId(sessionId), fullText, feed),
       emitStreamingTurn: (sessionId, fullText, chunks = 60, intervalMs = 16) =>
         transport.emitStreamingTurn(resolveSessionId(sessionId), fullText, chunks, intervalMs),
       injectMentionMessage: (sessionId) => {
