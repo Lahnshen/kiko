@@ -1003,7 +1003,7 @@ function WorkGroupToggleTimelineRow({ row }: { readonly row: Row<"work-toggle"> 
 // ---- TimelineWorkEntryRow.tsx ----
 
 const toolCallExpandedBodyClassName =
-  "max-h-64 cursor-text overflow-auto whitespace-pre-wrap break-words font-mono text-secondary text-(length:--font-size-code,var(--text-2xs)) select-text"
+  "cursor-text whitespace-pre-wrap break-words font-mono text-secondary text-(length:--font-size-code,var(--text-2xs)) select-text"
 
 function ReasoningEntryMarkdown({
   entry,
@@ -1294,13 +1294,14 @@ export function WorkEntryDetailRow({
         canExpandProjectedItem &&
         Boolean(expandedBody || (workEntry.projectedItem && plainOutput === undefined)) && (
           <WorkLogDetails
+            followLive={workEntry.toolLifecycleStatus === "inProgress"}
             kind={workEntry.projectedItem?.item.type === "file_change" ? "compact-panel" : "panel"}
           >
             {workEntry.projectedItem && <OmittedToolBody item={workEntry.projectedItem.item} />}
             {workEntry.projectedItem && plainOutput === undefined ? (
               <V2ItemInspector item={workEntry.projectedItem.item} />
             ) : (
-              <pre data-scrollable="" className={toolCallExpandedBodyClassName}>
+              <pre className={toolCallExpandedBodyClassName}>
                 {expandedBody}
               </pre>
             )}
@@ -1340,7 +1341,7 @@ function StructuredValue({
   if (!text) return null
   const resolvedLanguage = language ?? (highlightJson && isJsonToolText(text) ? "json" : undefined)
   return (
-    <pre className={cn("max-h-80 overflow-auto text-secondary", monoClassName)}>
+    <pre className={cn("text-secondary", monoClassName)}>
       {resolvedLanguage ? <SyntaxTokens text={text} language={resolvedLanguage} /> : text}
     </pre>
   )

@@ -232,11 +232,12 @@ export function WorkLogDetails({
         const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
         atLiveEdgeRef.current = scrollHeight - scrollTop - clientHeight <= LIVE_EDGE_PX
       }}
-      data-scrollable={kind === "text" ? "" : undefined}
+      data-scrollable=""
       className={cn(
-        "cursor-auto",
+        // Output never grows the log past this: it scrolls inside, following its live edge while the tool runs.
+        "cursor-auto max-h-[min(16rem,42dvh)] overflow-auto overscroll-contain scrollbar-gutter-stable",
         kind === "text"
-          ? "ms-7 flex max-h-96 flex-col gap-3 overflow-auto px-0.5 py-1 select-text"
+          ? "ms-7 flex flex-col gap-3 px-0.5 py-1 select-text"
           : kind === "panel"
             ? "ms-1 mt-0.5 mb-1.5 pb-2"
             : kind === "compact-panel"
