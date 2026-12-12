@@ -1,20 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { AiryStreamingText } from "./AiryStreamingText"
 import { ChatMarkdown } from "./ChatMarkdown"
-import {
-  createIncrementalBlockSplitter,
-  FOG_SLICE,
-  FOG_SPAN,
-  fogSlices,
-  playoutAt,
-  playoutDone,
-  splitOpenUISegments,
-  splitPendingMarker,
-  stepPlayout,
-  type PlayoutState,
-} from "./splitOpenUISegments"
+import { createIncrementalBlockSplitter, splitOpenUISegments, splitPendingMarker } from "./splitOpenUISegments"
 
 describe("splitPendingMarker", () => {
   it("holds bare markdown openers and partial openui fence headers while streaming", () => {
@@ -189,124 +177,7 @@ describe("createIncrementalBlockSplitter", () => {
   })
 })
 
-describe("stepPlayout", () => {
-  const run = (
-    state: PlayoutState,
-    input: { total: number; ended: boolean; reduced?: boolean },
-    ms: number,
-    frame = 16,
-  ) => {
-    let next = state
-    for (let at = 0; at < ms; at += frame) {
-      next = stepPlayout(next, { reduced: false, ...input }, frame)
-    }
-    return next
-  }
-
-  it("reveals the first character immediately once text arrives", () => {
-    expect(stepPlayout(playoutAt(0), { total: 40, ended: false, reduced: false }, 0).front).toBe(1)
-    expect(stepPlayout(playoutAt(0), { total: 0, ended: false, reduced: false }, 16).front).toBe(0)
-  })
-
-  it("paces advance speed by backlog between 45 and 2200 cps", () => {
-    expect(stepPlayout(playoutAt(100), { total: 102, ended: false, reduced: false }, 1000).front).toBe(102)
-    expect(stepPlayout(playoutAt(100), { total: 110, ended: false, reduced: false }, 100).front).toBeCloseTo(104.5)
-    expect(stepPlayout(playoutAt(0), { total: 100_000, ended: false, reduced: false }, 100).front).toBeCloseTo(220)
-    expect(stepPlayout(playoutAt(0), { total: 240, ended: false, reduced: false }, 16).front).toBeCloseTo(16)
-  })
-
-  it("advances monotonically and keeps the fog span bounded by FOG_SPAN", () => {
-    let state = playoutAt(0)
-    let total = 0
-    for (let frame = 0; frame < 400; frame++) {
-      if (frame < 200 && frame % 3 === 0) total += 11
-      const next = stepPlayout(state, { total, ended: frame >= 200, reduced: false }, 16)
-      expect(next.front).toBeGreaterThanOrEqual(state.front)
-      expect(next.tail).toBeGreaterThanOrEqual(state.tail)
-      expect(next.tail).toBeLessThanOrEqual(next.front)
-      expect(next.front - next.tail).toBeLessThanOrEqual(FOG_SPAN)
-      state = next
-    }
-    expect(playoutDone(state, total)).toBe(true)
-  })
-
-  it("drains remaining backlog and clears fog within 280ms when streaming ends", () => {
-    const streaming = run(playoutAt(0), { total: 3000, ended: false }, 160)
-    expect(streaming.front).toBeLessThan(3000)
-
-    const justEnded = stepPlayout(streaming, { total: 3000, ended: true, reduced: false }, 16)
-    expect(justEnded.front).toBeLessThan(3000)
-
-    const done = run(streaming, { total: 3000, ended: true }, 296)
-    expect(playoutDone(done, 3000)).toBe(true)
-    expect(done.resolving).toBe(false)
-  })
-
-  it("clears fog on a paused stream after idle grace and holds front while clearing", () => {
-    const caught = run(playoutAt(0), { total: 30, ended: false }, 1200)
-    expect(caught.front).toBe(30)
-    expect(caught.tail).toBe(30)
-
-    const paused = run(playoutAt(0), { total: 30, ended: false }, 800)
-    expect(paused.resolving).toBe(true)
-
-    const held = stepPlayout(paused, { total: 90, ended: false, reduced: false }, 16)
-    expect(held.front).toBe(30)
-    expect(held.fog).toBeLessThan(paused.fog)
-  })
-
-  it("reveals full chunks immediately under reduced motion and resolves cleanly", () => {
-    const chunk = stepPlayout(playoutAt(10), { total: 400, ended: false, reduced: true }, 16)
-    expect(chunk.front).toBe(400)
-    expect(chunk.tail).toBe(10)
-    expect(chunk.resolving).toBe(true)
-    expect(playoutDone(run(chunk, { total: 400, ended: false, reduced: true }, 220), 400)).toBe(true)
-  })
-})
-
-describe("fogSlices", () => {
-  it("splits settled prefix and four FOG_SLICE slots up to front", () => {
-    expect(FOG_SLICE).toBe(6)
-    expect(FOG_SPAN).toBe(24)
-
-    const value = "abcdefghijklmnopqrstuvwxyz0123456789"
-    const cut = fogSlices(value, 0, 30, 6)
-    expect(cut.prefix).toBe("abcdef")
-    expect(cut.slots).toEqual(["ghijkl", "mnopqr", "stuvwx", "yz0123"])
-    expect(cut.prefix + cut.slots.join("")).toBe(value.slice(0, 30))
-  })
-
-  it("slices a leaf relative to its document start offset", () => {
-    expect(fogSlices("hello", 100, 103, 80)).toEqual({ prefix: "", slots: ["", "", "", "hel"] })
-    expect(fogSlices("hello", 100, 120, 96)).toEqual({ prefix: "", slots: ["he", "llo", "", ""] })
-    expect(fogSlices("hello", 100, 90, 80)).toEqual({ prefix: "", slots: ["", "", "", ""] })
-    expect(fogSlices("hello", 100, 200, 200)).toEqual({ prefix: "hello", slots: ["", "", "", ""] })
-  })
-
-  it("never splits surrogate pairs, skin-tone modifiers, ZWJ emoji, or combining marks", () => {
-    const samples = ["ab👍🏽cd", "hi👨‍👩‍👧‍👦end", "cafe\u0301!"]
-    for (const value of samples) {
-      for (let front = 0; front <= value.length; front++) {
-        for (let tail = 0; tail <= front; tail += 2) {
-          const cut = fogSlices(value, 0, front, tail)
-          for (const piece of [cut.prefix, ...cut.slots]) {
-            expect(piece).toBe(piece.toWellFormed())
-          }
-          expect(cut.prefix + cut.slots.join("")).toBe(value.slice(0, (cut.prefix + cut.slots.join("")).length))
-        }
-      }
-    }
-  })
-})
-
-
-describe("ChatMarkdown & AiryStreamingText rendering", () => {
-  it("renders zero fog spans when settled", () => {
-    const html = renderToStaticMarkup(createElement(AiryStreamingText, { text: "Settled text.", isStreaming: false }))
-    expect(html).toBe("Settled text.")
-    expect(html).not.toContain("tk-fog-slot")
-  })
-
+describe("ChatMarkdown rendering", () => {
   it("renders GFM tables, code blocks, safe links, Kiko chips, citations, and OpenUI slots", () => {
     const citationHref =
       "t3-citation://v1/env-1/thr-42/msg-7?text=quoted+fact&start=0&end=11&prefix=&suffix="
@@ -367,15 +238,11 @@ describe("ChatMarkdown & AiryStreamingText rendering", () => {
     expect(closedHtml).toContain("Interactive visual")
   })
 
-  it("applies the rehype fog transform cleanly while streaming", () => {
-    const html = renderToStaticMarkup(
-      createElement(ChatMarkdown, {
-        text: "Hello **world**",
-        isStreaming: true,
-      }),
-    )
-    expect(html).toContain("<strong>")
-    expect(html).not.toContain("data-tk-fog-start")
-    expect(html).not.toContain("data-tk-fog-total")
+  it("marks a streaming block's units for their fade and leaves a settled block plain", () => {
+    const streaming = renderToStaticMarkup(createElement(ChatMarkdown, { text: "Hello **world**. Next one.", isStreaming: true }))
+    expect(streaming).toContain("<strong>")
+    expect(streaming).toContain('class="tk-unit"')
+    const settled = renderToStaticMarkup(createElement(ChatMarkdown, { text: "Hello **world**. Next one.", isStreaming: false }))
+    expect(settled).not.toContain("tk-unit")
   })
 })

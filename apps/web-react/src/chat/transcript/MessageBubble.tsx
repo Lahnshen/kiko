@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
 import { useFlash } from "~/hooks/useFlash"
+import { useStreamMotion } from "./useStreamMotion"
 import {
   formatChatTimestampTooltip,
   formatDayAwareTimestamp,
@@ -803,6 +804,7 @@ export function MessageBubble(props: MessageBubbleProps) {
     const parsedQuote = parseQuote(safeText)
     return { parsedQuote, displayBody: parsedQuote ? parsedQuote.body : safeText }
   }, [safeText])
+  const streamMotionRef = useStreamMotion<HTMLDivElement>(props.role === "assistant" && Boolean(props.isStreaming), safeText)
 
   if (props.role === "user") {
     const {
@@ -1029,6 +1031,7 @@ export function MessageBubble(props: MessageBubbleProps) {
 
     return (
       <div
+        ref={streamMotionRef}
         data-side="agent"
         data-ref={messageRef}
         className={cn(
@@ -1107,6 +1110,7 @@ export function MessageBubble(props: MessageBubbleProps) {
 
   return (
     <div
+      ref={streamMotionRef}
       data-side="agent"
       className={cn(
         "group group/assistant flex w-full flex-col",

@@ -1,4 +1,4 @@
-import { Suspense, type ReactNode } from "react"
+import { Suspense, useMemo, type ReactNode } from "react"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { videoMimeType } from "@kiko/client/shared/video"
 import type { MessagesTimelineRow } from "@kiko/client/timeline/MessagesTimeline.logic"
@@ -13,6 +13,7 @@ import { SkillInstallCard } from "~/chat/cards/SkillInstallCard"
 import { fileUrl, isImage, isVideo, splitFiles } from "~/chat/composer/attachments"
 import { cn } from "~/lib/utils"
 import { plainText, useLiveMessageText } from "~/state/app-store"
+import { useWholeUnits } from "~/chat/markdown/useWholeUnits"
 import { MessageBubble } from "./MessageBubble"
 
 /** html_render visuals are rare in a thread: their sandboxed frame loads with the first one. */
@@ -204,21 +205,30 @@ function StreamingAssistantMessage({
   // Mirrors T3 Code's TimelineAssistantRows.tsx:44 (`useAssistantMessageText`):
   // holds the unified timeline row stable while only the active streaming message's text grows at 60Hz.
   const liveText = useLiveMessageText(callbacks.sessionId, msg.id, Boolean(msg.streaming))
-  return (
-    <MessageBubble
-      role="assistant"
-      text={liveText ?? msg.text}
-      messageRef={msg.id}
-      timestamp={timestamp}
-      isStreaming={msg.streaming}
-      sessionId={callbacks.sessionId}
-      groupedWithPrev={Boolean(row.groupedWithPrevious)}
-      groupedWithNext={Boolean(row.groupedWithNext)}
-      renderMarkdown={callbacks.renderMarkdown}
-      onOpenFile={callbacks.onOpenFile}
-      onOpenThread={callbacks.onOpenThread}
-      onOpenImage={callbacks.onOpenImage}
-    />
+  // Whole units only: a sentence, an item, a line or a row shows once it ends, the moment it arrives.
+  const visible = useWholeUnits(liveText ?? msg.text, Boolean(msg.streaming))
+  const { sessionId, renderMarkdown, onOpenFile, onOpenThread, onOpenImage } = callbacks
+  const groupedWithPrev = Boolean(row.groupedWithPrevious)
+  const groupedWithNext = Boolean(row.groupedWithNext)
+  // A network frame that completes no unit renders nothing below this row.
+  return useMemo(
+    () => (
+      <MessageBubble
+        role="assistant"
+        text={visible}
+        messageRef={msg.id}
+        timestamp={timestamp}
+        isStreaming={msg.streaming}
+        sessionId={sessionId}
+        groupedWithPrev={groupedWithPrev}
+        groupedWithNext={groupedWithNext}
+        renderMarkdown={renderMarkdown}
+        onOpenFile={onOpenFile}
+        onOpenThread={onOpenThread}
+        onOpenImage={onOpenImage}
+      />
+    ),
+    [visible, msg.id, timestamp, msg.streaming, sessionId, groupedWithPrev, groupedWithNext, renderMarkdown, onOpenFile, onOpenThread, onOpenImage],
   )
 }
 

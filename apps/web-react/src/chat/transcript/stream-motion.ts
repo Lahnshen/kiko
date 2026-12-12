@@ -1,0 +1,116 @@
+import { prefersReducedMotion } from "~/lib/motion"
+
+/**
+ * The motion of a streaming reply, measured from the Claude Duet recording frame by frame (60 fps): each time a unit
+ * lands the column slides up on a critically damped spring at ω ≈ 14 (41% of the way in 100 ms, 77% by 200 ms, at rest
+ * by ~450 ms). The bubble opens on the same spring, so its bottom edge holds still on screen while the new line is
+ * uncovered from the top. The first unit grows the bubble from nothing on ω 22. New words fade in over 140 ms.
+ *
+ * Everything here is a Web Animation on transform, clip-path or opacity: the compositor runs it and no script runs
+ * per frame. A spring becomes a CSS `linear()` easing once, at module load.
+ */
+
+/** A spring's position over its settle time as a CSS `linear()` easing, sampled every ~1/40 of it. */
+export function springEasing(omega: number, zeta: number): { readonly easing: string; readonly duration: number } {
+  const position = (t: number) => {
+    if (zeta >= 1) return 1 - (1 + omega * t) * Math.exp(-omega * t)
+    const damped = omega * Math.sqrt(1 - zeta * zeta)
+    return 1 - Math.exp(-zeta * omega * t) * (Math.cos(damped * t) + ((zeta * omega) / damped) * Math.sin(damped * t))
+  }
+  // Settled once within 0.2% of rest for good.
+  let duration = 0.05
+  for (let t = 0.05; t < 3; t += 0.005) {
+    if (Math.abs(1 - position(t)) > 0.002) duration = t + 0.005
+  }
+  const steps = 40
+  const points: string[] = []
+  for (let i = 0; i <= steps; i++) points.push(position((duration * i) / steps).toFixed(4))
+  return { easing: `linear(${points.join(", ")})`, duration: Math.round(duration * 1000) }
+}
+
+/** A unit joining an open reply: the column slide and the bubble opening share it. */
+export const ADD = springEasing(14, 1)
+/** The first unit: the bubble grows in from nothing. */
+export const GROW = springEasing(22, 1)
+const FADE_MS = 140
+
+const still = () => prefersReducedMotion() || (typeof document !== "undefined" && document.hidden)
+
+/** The bottom inset a running clip animation shows now, so a new opening continues from where the last one is. */
+function insetNow(element: HTMLElement): number {
+  const match = /inset\(\s*[\d.]+px\s+[\d.]+px\s+([\d.]+)px/.exec(getComputedStyle(element).clipPath)
+  return match ? Number(match[1]) : 0
+}
+
+/**
+ * Opens `bubble` from `fromHeight` (what showed before this unit) to its laid-out height: the bubble is already its new
+ * size, and the clip uncovers the added lines. `radius` keeps the corners round while clipped.
+ */
+export function openBubble(bubble: HTMLElement, fromHeight: number, radius: string): void {
+  const height = bubble.offsetHeight
+  if (still() || fromHeight <= 0 || height <= fromHeight) return
+  const hidden = height - fromHeight + insetNow(bubble)
+  for (const running of bubble.getAnimations()) if (running.id === "tk-open") running.cancel()
+  const spring = ADD
+  bubble.animate(
+    [{ clipPath: `inset(0px 0px ${hidden}px 0px round ${radius})` }, { clipPath: `inset(0px 0px 0px 0px round ${radius})` }],
+    { id: "tk-open", duration: spring.duration, easing: spring.easing },
+  )
+}
+
+/** The first unit: the bubble grows from its top left corner. */
+export function growBubble(bubble: HTMLElement, radius: string): void {
+  if (still()) return
+  const width = bubble.offsetWidth
+  const height = bubble.offsetHeight
+  bubble.animate(
+    [
+      { clipPath: `inset(0px ${Math.max(0, width - 58)}px ${Math.max(0, height - 34)}px 0px round ${radius})`, opacity: 0.6 },
+      { clipPath: `inset(0px 0px 0px 0px round ${radius})`, opacity: 1 },
+    ],
+    { id: "tk-open", duration: GROW.duration, easing: GROW.easing },
+  )
+}
+
+/** New words fade in, a beat after the bubble starts to open. */
+export function fadeIn(elements: Iterable<Element>, delay: number): void {
+  if (still()) return
+  for (const element of elements) {
+    element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS, delay, easing: "ease-out", fill: "backwards" })
+  }
+}
+
+/**
+ * Turns the list's jumps to its end into slides: when the reply grows while the reader is at the end, the list scrolls
+ * by the growth at once; the content is moved back down by that much and glides up on ADD. Slides that overlap add up
+ * (composite "add"), so a burst of units is one continuous glide. A reader's own scroll never slides.
+ */
+export function installColumnSlide(viewport: HTMLElement): () => void {
+  let top = viewport.scrollTop
+  let height = viewport.scrollHeight
+  let input = 0
+  const touched = () => (input = performance.now())
+  const onScroll = () => {
+    const nextTop = viewport.scrollTop
+    const nextHeight = viewport.scrollHeight
+    const moved = nextTop - top
+    const grew = nextHeight - height
+    top = nextTop
+    height = nextHeight
+    if (moved <= 0 || grew <= 0 || moved > 600 || performance.now() - input < 400 || still()) return
+    const content = viewport.firstElementChild
+    if (!(content instanceof HTMLElement)) return
+    content.animate([{ transform: `translateY(${moved}px)` }, { transform: "translateY(0px)" }], {
+      duration: ADD.duration,
+      easing: ADD.easing,
+      composite: "add",
+    })
+  }
+  const options = { passive: true, capture: true } as const
+  viewport.addEventListener("scroll", onScroll, { passive: true })
+  for (const type of ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const) viewport.addEventListener(type, touched, options)
+  return () => {
+    viewport.removeEventListener("scroll", onScroll)
+    for (const type of ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const) viewport.removeEventListener(type, touched, options)
+  }
+}

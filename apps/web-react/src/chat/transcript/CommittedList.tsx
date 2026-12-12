@@ -43,6 +43,7 @@ import { registerQuotedMessageScroller } from "~/chat/quote"
 import { Skeleton } from "~/components/ui/skeleton"
 import { L0_HOLD_ATTRIBUTE, retireL0Paint } from "~/lib/l0"
 import { prefersReducedMotion } from "~/lib/motion"
+import { installColumnSlide } from "./stream-motion"
 import { cn } from "~/lib/utils"
 import {
   useConnection,
@@ -349,6 +350,10 @@ export const CommittedList = memo(function CommittedList({
       onViewportAttach?.(scrollable)
     }
   }, [onViewportAttach, sessionId])
+
+  // A reply that grows while the reader is at the end glides up instead of jumping (stream-motion.ts).
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- turns the list's follow-the-end jumps into compositor slides on its scroll node
+  useEffect(() => (viewportElement ? installColumnSlide(viewportElement) : undefined), [viewportElement])
 
   const handleLegendScroll = useCallback(() => {
     const scrollable = internalListRef.current?.getScrollableNode() ?? null

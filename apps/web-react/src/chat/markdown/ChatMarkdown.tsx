@@ -20,7 +20,6 @@ import { cn } from "~/lib/utils"
 import { titleOf, useSessions } from "~/state/app-store"
 import { useSkillsQuery, useStoredFilesQuery } from "~/state/queries"
 import type { WorkspaceFile } from "~/state/workspace-source"
-import { FogTextLeaf, FogTotalReporter, StreamPlayoutScope } from "./AiryStreamingText"
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock"
 import { createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
 import { NO_ITEMS } from "~/lib/no-items"
@@ -115,7 +114,7 @@ interface HastRootNode {
 type HastChildNode = HastTextNode | HastElementNode | { readonly type: string; readonly children?: HastChildNode[] }
 
 const MAX_HAST_DEPTH = 64
-const SKIP_FOG_SUBTREE_TAGS = new Set(["pre", "style", "script"])
+const SKIP_FOG_SUBTREE_TAGS = new Set(["pre", "code", "style", "script", "math", "svg"])
 const SKIP_MENTION_SUBTREE_TAGS = new Set(["pre", "code", "a", "style", "script"])
 const STRUCTURAL_CONTAINER_TAGS = new Set(["table", "thead", "tbody", "tfoot", "tr", "ul", "ol"])
 
@@ -267,57 +266,49 @@ function rehypeMentions() {
   }
 }
 
-function rehypeFogText() {
-  return (tree: HastRootNode) => {
-    let offset = 0
-
+/**
+ * Marks each unit of a streaming block (useWholeUnits: a sentence, an item, a line) with its own span, so a unit's
+ * words fade in once, when it lands. `ends` are where each unit ended in the block's source; text is split on them by
+ * its source position. Units only ever append, so earlier spans keep their place and never animate again.
+ */
+function rehypeUnits(ends: readonly number[]) {
+  return () => (tree: HastRootNode) => {
+    const unitAt = (offset: number) => {
+      let unit = 0
+      while (unit < ends.length - 1 && offset >= ends[unit]!) unit++
+      return unit
+    }
     const walk = (parent: { children: HastChildNode[] }, parentTag: string | null, depth = 0) => {
       if (depth >= MAX_HAST_DEPTH) return
-      const nextChildren: HastChildNode[] = []
       const structural = parentTag !== null && STRUCTURAL_CONTAINER_TAGS.has(parentTag)
-
+      const next: HastChildNode[] = []
       for (const child of parent.children) {
         if (child.type === "text" && "value" in child && typeof child.value === "string") {
-          const value = child.value
-          if (structural && value.trim() === "") {
-            nextChildren.push(child)
+          const position = (child as { position?: { start?: { offset?: number }; end?: { offset?: number } } }).position
+          const start = position?.start?.offset
+          const end = position?.end?.offset
+          if ((structural && child.value.trim() === "") || start === undefined || end === undefined) {
+            next.push(child)
             continue
           }
-          const start = offset
-          offset += value.length
-          nextChildren.push({
-            type: "element",
-            tagName: "span",
-            properties: {
-              "data-tk-fog-start": String(start),
-              "data-tk-fog-text": value,
-            },
-            children: [],
-          })
-          continue
-        }
-
-        if (child.type === "element" && "tagName" in child && Array.isArray(child.children)) {
-          if (!SKIP_FOG_SUBTREE_TAGS.has(child.tagName)) {
-            walk(child, child.tagName, depth + 1)
+          // Escapes and entities make the source longer than the text: such a node is one piece.
+          const cuts = end - start === child.value.length ? ends.filter((cut) => cut > start && cut < end) : []
+          let from = 0
+          for (const cut of [...cuts.map((at) => at - start), child.value.length]) {
+            const piece = child.value.slice(from, cut)
+            if (piece) next.push({ type: "element", tagName: "span", properties: { className: ["tk-unit"], "data-unit": String(unitAt(start + from)) }, children: [{ type: "text", value: piece }] })
+            from = cut
           }
-          nextChildren.push(child)
           continue
         }
-
-        nextChildren.push(child)
+        if (child.type === "element" && "tagName" in child && Array.isArray(child.children) && !SKIP_FOG_SUBTREE_TAGS.has(child.tagName)) {
+          walk(child, child.tagName, depth + 1)
+        }
+        next.push(child)
       }
-
-      parent.children = nextChildren
+      parent.children = next
     }
-
     walk(tree, null)
-    tree.children.push({
-      type: "element",
-      tagName: "span",
-      properties: { "data-tk-fog-total": String(offset) },
-      children: [],
-    })
   }
 }
 
@@ -362,12 +353,12 @@ function rehypeLineBreaks() {
 
 const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkMath]
 /** rehype plugins per mode; KaTeX joins once it has loaded (chat/markdown/math.ts). */
-function rehypePlugins(katex: Pluggable | null, lineBreaks: boolean | undefined, fog: boolean): NonNullable<Options["rehypePlugins"]> {
+function rehypePlugins(katex: Pluggable | null, lineBreaks: boolean | undefined, units: readonly number[] | null): NonNullable<Options["rehypePlugins"]> {
   return [
     ...(katex ? [katex] : []),
     rehypeMentions as never,
     ...(lineBreaks ? [rehypeLineBreaks as never] : []),
-    ...(fog ? [rehypeFogText as never] : []),
+    ...(units ? [rehypeUnits(units) as never] : []),
   ]
 }
 
@@ -1226,7 +1217,7 @@ function MarkdownBlockquote({ children }: ComponentPropsWithoutRef<"blockquote">
   )
 }
 
-function makeMarkdownComponents(isStreaming: boolean, withFog: boolean): Components {
+function makeMarkdownComponents(isStreaming: boolean): Components {
   return {
     a: MarkdownAnchor,
     p: MarkdownParagraph,
@@ -1302,28 +1293,14 @@ function makeMarkdownComponents(isStreaming: boolean, withFog: boolean): Compone
           />
         )
       }
-      if (withFog) {
-        const totalAttr = data["data-tk-fog-total"]
-        if (totalAttr !== undefined) {
-          const parsed = Number(totalAttr)
-          return <FogTotalReporter total={Number.isFinite(parsed) ? parsed : 0} />
-        }
-        const startAttr = data["data-tk-fog-start"]
-        const textAttr = data["data-tk-fog-text"]
-        if (startAttr !== undefined && typeof textAttr === "string") {
-          const start = Number(startAttr)
-          return <FogTextLeaf start={Number.isFinite(start) ? start : 0} value={textAttr} />
-        }
-      }
       const { node: _node, ...rest } = props
       return <span {...rest} />
     },
   }
 }
 
-const SETTLED_COMPONENTS = makeMarkdownComponents(false, false)
-const STREAMING_FOG_COMPONENTS = makeMarkdownComponents(true, true)
-const DRAINING_FOG_COMPONENTS = makeMarkdownComponents(false, true)
+const SETTLED_COMPONENTS = makeMarkdownComponents(false)
+const STREAMING_COMPONENTS = makeMarkdownComponents(true)
 
 const SealedMarkdownBlock = memo(function SealedMarkdownBlock({
   content,
@@ -1333,7 +1310,7 @@ const SealedMarkdownBlock = memo(function SealedMarkdownBlock({
   readonly lineBreaks?: boolean
 }) {
   const katex = useKatexPlugin(content)
-  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, false), [katex, lineBreaks])
+  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, null), [katex, lineBreaks])
   return (
     <Markdown
       remarkPlugins={REMARK_PLUGINS}
@@ -1346,36 +1323,31 @@ const SealedMarkdownBlock = memo(function SealedMarkdownBlock({
   )
 })
 
-function TrailingMarkdownBlock({
+/**
+ * The block a reply is still writing. It only ever receives whole units (useWholeUnits), so it parses once per unit;
+ * each unit is its own span and fades in once (index.css .tk-unit).
+ */
+const TrailingMarkdownBlock = memo(function TrailingMarkdownBlock({
   content,
-  isStreaming,
   lineBreaks,
 }: {
   readonly content: string
-  readonly isStreaming: boolean
   readonly lineBreaks?: boolean
 }) {
   const katex = useKatexPlugin(content)
-  const fogPlugins = useMemo(() => rehypePlugins(katex, lineBreaks, true), [katex, lineBreaks])
+  const [ends, setEnds] = useState<{ readonly source: string; readonly ends: readonly number[] }>({ source: content, ends: [content.length] })
+  let units = ends.ends
+  if (ends.source !== content) {
+    units = content.startsWith(ends.source) ? [...ends.ends, content.length] : [content.length]
+    setEnds({ source: content, ends: units })
+  }
+  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, units), [katex, lineBreaks, units])
   return (
-    <StreamPlayoutScope isStreaming={isStreaming} initialEstimate={content.length}>
-      {(live) =>
-        live ? (
-          <Markdown
-            remarkPlugins={REMARK_PLUGINS}
-            rehypePlugins={fogPlugins}
-            components={isStreaming ? STREAMING_FOG_COMPONENTS : DRAINING_FOG_COMPONENTS}
-            urlTransform={kikoUrlTransform}
-          >
-            {content}
-          </Markdown>
-        ) : (
-          <SealedMarkdownBlock content={content} lineBreaks={lineBreaks} />
-        )
-      }
-    </StreamPlayoutScope>
+    <Markdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={plugins} components={STREAMING_COMPONENTS} urlTransform={kikoUrlTransform}>
+      {content}
+    </Markdown>
   )
-}
+})
 
 function OpenUIFallbackCard({ code, isStreaming }: { readonly code: string; readonly isStreaming: boolean }) {
   const [expanded, setExpanded] = useState(false)
@@ -1436,12 +1408,7 @@ function ProseSegment({
       {sealed.map((block, index) => (
         <SealedMarkdownBlock key={index} content={block} lineBreaks={lineBreaks} />
       ))}
-      <TrailingMarkdownBlock
-        key={sealed.length}
-        content={trailing}
-        isStreaming={isStreaming}
-        lineBreaks={lineBreaks}
-      />
+      <TrailingMarkdownBlock key={sealed.length} content={trailing} lineBreaks={lineBreaks} />
     </>
   )
 }

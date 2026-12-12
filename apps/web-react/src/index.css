@@ -678,30 +678,14 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   }
 }
 
-/* 4-slot airy blurry fog streaming frontier */
-.tk-fog-slot-0 {
-  opacity: calc(1 - var(--tk-fog, 1) * 0.08);
-  filter: blur(calc(var(--tk-fog, 1) * 0.4px));
+/* A unit of a streaming reply (useWholeUnits: a sentence, an item, a line) fades in once as it lands, a beat after
+   the bubble starts opening (chat/transcript/stream-motion.ts). tokens.css stills it under reduced motion. */
+.tk-unit {
+  animation: tk-unit-in 140ms ease-out 60ms backwards;
 }
-.tk-fog-slot-1 {
-  opacity: calc(1 - var(--tk-fog, 1) * 0.28);
-  filter: blur(calc(var(--tk-fog, 1) * 1px));
-}
-.tk-fog-slot-2 {
-  opacity: calc(1 - var(--tk-fog, 1) * 0.55);
-  filter: blur(calc(var(--tk-fog, 1) * 1.8px));
-}
-.tk-fog-slot-3 {
-  opacity: calc(1 - var(--tk-fog, 1) * 0.82);
-  filter: blur(calc(var(--tk-fog, 1) * 2.6px));
-}
-@media (prefers-reduced-motion: reduce) {
-  .tk-fog-slot-0,
-  .tk-fog-slot-1,
-  .tk-fog-slot-2,
-  .tk-fog-slot-3 {
-    filter: none;
-    opacity: calc(1 - var(--tk-fog, 1) * 0.35);
+@keyframes tk-unit-in {
+  from {
+    opacity: 0;
   }
 }
 
