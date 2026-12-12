@@ -238,6 +238,12 @@ export default function MermaidViewer({ text, title, streaming = false, variant 
       const ids = streaming
         ? new Set(Array.from(mount.querySelectorAll("[data-id]"), (node) => node.getAttribute("data-id")))
         : null
+      // Fit modest overflow without shrinking dense graphs to illegible text.
+      // Keep native scrolling below the legibility floor, including on mobile.
+      if (variant === "inline") {
+        mount.style.width = result.width + "px"
+        mount.style.minWidth = result.width * 0.8 + "px"
+      }
       mount.replaceChildren(fragment)
       if (ids) {
         for (const node of mount.querySelectorAll(".pele-node[data-id], .pele-edge[data-id]")) {
@@ -374,7 +380,7 @@ export default function MermaidViewer({ text, title, streaming = false, variant 
         <div className={showCode || status !== "ready" ? "hidden" : "tk-scroll flex min-h-0 flex-1 overflow-auto p-4"}>
           <div
             ref={mountRef}
-            className="tk-pele text-caption m-auto flex shrink-0 justify-center [&_svg]:max-w-none! [&_svg_text]:select-text"
+            className="tk-pele text-caption m-auto flex max-w-full shrink-0 justify-center [&_svg]:w-full [&_svg]:h-auto [&_svg_text]:select-text"
           />
         </div>
       </div>
