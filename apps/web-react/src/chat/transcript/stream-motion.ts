@@ -90,7 +90,7 @@ export function enterParts(root: HTMLElement): () => void {
     for (const record of records) {
       for (const node of record.addedNodes) {
         if (!(node instanceof HTMLElement) || node.closest("svg")) continue
-        node.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "translateY(0px)" }], {
+        node.animate([{ opacity: 0.35, transform: "translateY(6px)" }, { opacity: 1, transform: "translateY(0px)" }], {
           duration: ADD.duration,
           easing: ADD.easing,
           composite: "add",
@@ -151,40 +151,101 @@ export function installRowGlide(viewport: HTMLElement, active: () => boolean): (
  * moved down, they would otherwise add to the list's scrollable height, and the list's own follow-to-end would scroll
  * into that extra height and undo the glide in one frame.
  */
-export function installColumnSlide(viewport: HTMLElement): () => void {
+export function installColumnSlide(viewport: HTMLElement, active: () => boolean): () => void {
   // The content's laid-out height, not scrollHeight: a running slide's transform adds to the scrollable overflow.
-  const contentHeight = () => (viewport.firstElementChild instanceof HTMLElement ? viewport.firstElementChild.offsetHeight : 0)
+  const contentOf = () => (viewport.firstElementChild instanceof HTMLElement ? viewport.firstElementChild : null)
   let top = viewport.scrollTop
-  let height = contentHeight()
-  let input = 0
-  const touched = () => (input = performance.now())
-  const onScroll = () => {
-    const nextTop = viewport.scrollTop
-    const nextHeight = contentHeight()
-    const moved = nextTop - top
-    const grew = nextHeight - height
-    top = nextTop
-    height = nextHeight
-    // Growth at the end slides the column up; something leaving the end (the reply's live footer when it settles)
-    // lowers it, and that glides down the same way.
-    const follows = (moved > 0 && grew > 0) || (moved < 0 && grew < 0)
-    if (!follows || Math.abs(moved) > 600 || performance.now() - input < 400 || still()) return
-    const content = viewport.firstElementChild
-    if (!(content instanceof HTMLElement)) return
+  let height = contentOf()?.offsetHeight ?? 0
+  let input = Number.NEGATIVE_INFINITY
+  let lastActive = Number.NEGATIVE_INFINITY
+  let sliding = 0
+  // The reader moving the transcript: a wheel or touch anywhere, a press inside it, a scrolling key outside a text field.
+  // Typing and sending in the composer is not reading, so the reply it starts still glides.
+  const touched = (event: Event) => {
+    if (event.type === "pointerdown" && !(event.target instanceof Node && viewport.contains(event.target))) return
+    if (event.type === "keydown") {
+      const key = (event as KeyboardEvent).key
+      const field = event.target instanceof HTMLElement && (event.target.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName))
+      if (field || !/^(?:PageUp|PageDown|Home|End|ArrowUp|ArrowDown| )$/.test(key)) return
+    }
+    input = performance.now()
+  }
+  const slide = (moved: number) => {
+    const content = contentOf()
+    if (!content) return
+    // The clip holds only while parts slide: at rest the content box lays out as the list expects.
     content.style.overflowY = "clip"
-    for (const part of content.children) {
+    sliding++
+    const slides = Array.from(content.children, (part) =>
       part.animate([{ transform: `translateY(${moved}px)` }, { transform: "translateY(0px)" }], {
         duration: ADD.duration,
         easing: ADD.easing,
         composite: "add",
-      })
-    }
+      }),
+    )
+    void Promise.allSettled(slides.map((each) => each.finished)).then(() => {
+      if (--sliding === 0) content.style.overflowY = ""
+    })
   }
+  /**
+   * Called the moment the scroll position may have changed, in the same frame (a scroll event only arrives a frame
+   * later, after the move has already painted). Only a turn's own movement slides: content growing at the end while the
+   * list follows it slides the column up, and the end shrinking (the reply's live footer leaving when it settles)
+   * lowers it the same way. What the reader opens, closes or scrolls keeps the list's own behaviour.
+   */
+  const settle = () => {
+    const nextTop = viewport.scrollTop
+    const nextHeight = contentOf()?.offsetHeight ?? 0
+    const moved = nextTop - top
+    const grew = nextHeight - height
+    top = nextTop
+    if (moved === 0) {
+      // Growth with no move yet: keep the old height so the move that follows still reads as following it.
+      if (grew < 0) height = nextHeight
+      return
+    }
+    height = nextHeight
+    const now = performance.now()
+    if (active()) lastActive = now
+    if (now - lastActive > 1500 || now - input < 1000 || still()) return
+    const atEnd = viewport.scrollHeight - nextTop - viewport.clientHeight <= 2
+    const follows = (moved > 0 && grew > 0) || (moved < 0 && grew < 0)
+    if (follows && atEnd && Math.abs(moved) <= 600) slide(moved)
+  }
+  // Every programmatic move (the list following its end, the transcript pinning it) settles as it happens.
+  const native = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!
+  Object.defineProperty(viewport, "scrollTop", {
+    configurable: true,
+    get: () => native.get!.call(viewport),
+    set: (value: number) => {
+      native.set!.call(viewport, value)
+      settle()
+    },
+  })
+  for (const method of ["scrollTo", "scrollBy"] as const) {
+    const original = Element.prototype[method]
+    Object.defineProperty(viewport, method, {
+      configurable: true,
+      value: function (this: Element, ...args: unknown[]) {
+        Reflect.apply(original, this, args)
+        settle()
+      },
+    })
+  }
+  // A clamp when the end shrinks happens at layout, with no call to catch: the resize, observed before paint, settles it.
+  const resize = new ResizeObserver(settle)
+  const content = contentOf()
+  if (content) resize.observe(content)
   const options = { passive: true, capture: true } as const
-  viewport.addEventListener("scroll", onScroll, { passive: true })
-  for (const type of ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const) viewport.addEventListener(type, touched, options)
+  const inputs = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const
+  viewport.addEventListener("scroll", settle, { passive: true })
+  for (const type of inputs) window.addEventListener(type, touched, options)
   return () => {
-    viewport.removeEventListener("scroll", onScroll)
-    for (const type of ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const) viewport.removeEventListener(type, touched, options)
+    resize.disconnect()
+    viewport.removeEventListener("scroll", settle)
+    for (const type of inputs) window.removeEventListener(type, touched, options)
+    delete (viewport as { scrollTop?: number }).scrollTop
+    delete (viewport as Partial<Element>).scrollTo
+    delete (viewport as Partial<Element>).scrollBy
   }
 }

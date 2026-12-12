@@ -354,7 +354,10 @@ export const CommittedList = memo(function CommittedList({
 
   // A reply that grows while the reader is at the end glides up instead of jumping (stream-motion.ts).
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- turns the list's follow-the-end jumps into compositor slides on its scroll node
-  useEffect(() => (viewportElement ? installColumnSlide(viewportElement) : undefined), [viewportElement])
+  useEffect(
+    () => (viewportElement && sessionId ? installColumnSlide(viewportElement, () => isThreadWorking(sessionId)) : undefined),
+    [viewportElement, sessionId],
+  )
   // Rows that move up when something above them leaves during a turn glide into the space (stream-motion.ts).
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- animates the list's row repositioning on the compositor while a turn runs
   useEffect(

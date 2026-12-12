@@ -17,6 +17,8 @@
  *   stream      a pinned chat stays on the end in every frame of a turn, and a streaming bubble never shows more than
  *               two lines of laid-out but still invisible text below what it shows.
  *   composer    a growing composer keeps a pinned chat on the end and a scrolled-up reader on their line.
+ *   rows        through a whole working turn (thinking, tool calls, the reply, its follow-ups and the fold at the end)
+ *               no row on screen moves more than a glide's step in one frame: rows glide, they never jump.
  */
 import { chromium } from "playwright"
 
@@ -67,7 +69,7 @@ function probe() {
   }
   let run = null
   window.__probe = {
-    start(target, readLine, bubbles) {
+    start(target, readLine, bubbles, rowTops) {
       const v = viewport()
       let line = null
       if (readLine && v) {
@@ -95,6 +97,14 @@ function probe() {
           gap: last ? Math.round(box.bottom - last.getBoundingClientRect().bottom) : null,
           dist: Math.round(s.scrollHeight - s.scrollTop - s.clientHeight),
           bubble: bubbles && messages.length ? hiddenTail(messages[messages.length - 1]) : null,
+          rows: rowTops
+            ? Object.fromEntries(
+                rows
+                  .map((n) => [n.dataset.timelineRowId, n.getBoundingClientRect()])
+                  .filter(([, b]) => b.bottom > box.top && b.top < box.bottom)
+                  .map(([id, b]) => [id, Math.round(b.top)]),
+              )
+            : null,
         })
       }
       const tick = () => {
@@ -150,8 +160,8 @@ const idle = async () => {
   await page.waitForFunction(() => !document.querySelector("[data-row][data-status=working]"), null, { timeout: 120000 })
   await sleep(800)
 }
-const measure = async (act, { target = null, line = false, bubbles = false, ms = 1200 } = {}) => {
-  await page.evaluate(([t, l, b]) => window.__probe.start(t, l, b), [target, line, bubbles])
+const measure = async (act, { target = null, line = false, bubbles = false, rows = false, ms = 1200 } = {}) => {
+  await page.evaluate(([t, l, b, r]) => window.__probe.start(t, l, b, r), [target, line, bubbles, rows])
   await sleep(60)
   await act()
   await sleep(ms)
@@ -289,6 +299,33 @@ await toEnd()
   const blank = f.map((x) => x.bubble).filter((x) => x !== null)
   record("stream pinned: frames off the end", f.length > 0 && off.length === 0, { frames: f.length, off: off.length, worst: Math.max(0, ...f.map((x) => x.dist)) })
   record("stream: hidden text below what shows", Math.max(0, ...blank) <= BUBBLE_BLANK_LIMIT, { worst: Math.max(0, ...blank), framesOver: blank.filter((x) => x > BUBBLE_BLANK_LIMIT).length, series: blank.filter((x, i) => i === 0 || x !== blank[i - 1]).slice(0, 60).join(",") })
+}
+}
+
+// A glide's biggest step in one frame is well under this; a jump is a whole row's height or more.
+const ROW_STEP_LIMIT = 24
+if (runs("rows")) {
+await toEnd()
+{
+  const f = await measure(async () => {
+    await send("Look into why the login loop happens on mobile")
+    await idle()
+  }, { rows: true, ms: 600 })
+  let worst = 0
+  const jumps = []
+  for (let i = 1; i < f.length; i++) {
+    const before = f[i - 1].rows ?? {}
+    const after = f[i].rows ?? {}
+    for (const id of Object.keys(after)) {
+      if (!(id in before)) continue
+      const step = Math.abs(after[id] - before[id])
+      worst = Math.max(worst, step)
+      if (step > ROW_STEP_LIMIT) jumps.push(i + ":" + id.slice(0, 12) + ":" + before[id] + "->" + after[id])
+    }
+  }
+  const off = f.filter((x) => x.dist > TOLERANCE)
+  record("turn: rows glide, never jump", f.length > 0 && jumps.length === 0, { frames: f.length, worstStep: worst, jumps: jumps.length, first: jumps.slice(0, 6).join(" ") })
+  record("turn pinned: frames off the end", f.length > 0 && off.length === 0, { frames: f.length, off: off.length, worst: Math.max(0, ...f.map((x) => x.dist)) })
 }
 }
 

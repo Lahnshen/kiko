@@ -118,9 +118,10 @@ export function Transcript({
     if (!scrollElement) return
     const touched = () => (lastInputRef.current = performance.now())
     const types = ["wheel", "touchmove", "keydown", "pointerdown"] as const
-    for (const type of types) scrollElement.addEventListener(type, touched, { passive: true })
+    const options = { passive: true, capture: true } as const
+    for (const type of types) window.addEventListener(type, touched, options)
     return () => {
-      for (const type of types) scrollElement.removeEventListener(type, touched)
+      for (const type of types) window.removeEventListener(type, touched, options)
     }
   }, [scrollElement])
   // The list keeps the end in view only when it is exactly at the end as a row grows, and a row can grow after it

@@ -680,12 +680,14 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
 
 /* A unit of a streaming reply (useWholeUnits: a sentence, an item, a line) fades in once as it lands, a beat after
    the bubble starts opening (chat/transcript/stream-motion.ts). tokens.css stills it under reduced motion. */
+/* A unit is never invisible once laid out (it would read as a bubble growing ahead of its text): it lands at a third
+   and settles to full over 160 ms while the bubble uncovers it. */
 .tk-unit {
-  animation: tk-unit-in 140ms ease-out 60ms backwards;
+  animation: tk-unit-in 160ms ease-out backwards;
 }
 @keyframes tk-unit-in {
   from {
-    opacity: 0;
+    opacity: 0.35;
   }
 }
 
