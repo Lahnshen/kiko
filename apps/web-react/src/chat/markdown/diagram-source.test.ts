@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { diagramKind, themedDiagramSource } from "./diagram-source"
+import { themedDiagramSource } from "./diagram-source"
 
 describe("a diagram takes the app's theme", () => {
   it("drops the diagram's own styling and keeps the four tones", () => {
@@ -19,9 +19,4 @@ describe("a diagram takes the app's theme", () => {
     )
   })
 
-  it("names the kind of diagram for its card", () => {
-    expect(diagramKind("flowchart LR\n A-->B")).toBe("Flowchart")
-    expect(diagramKind("sequenceDiagram\n A->>B: hi")).toBe("Sequence")
-    expect(diagramKind("stateDiagram-v2\n [*] --> A")).toBe("State")
-  })
 })

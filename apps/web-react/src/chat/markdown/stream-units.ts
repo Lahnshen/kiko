@@ -1,3 +1,5 @@
+import { escapeCurrency } from "./math"
+
 /**
  * Where a streaming Markdown block can be cut so that what shows is whole: a reply reveals in units, never letter by
  * letter. A unit ends at the end of a sentence, a list item, a line of code, a table row, a heading or a quote line;
@@ -34,7 +36,7 @@ function inlineOpen(text: string): boolean {
   const closes = (plain.match(/\]/g) ?? []).length
   if (opens > closes) return true
   if (/\]\([^)]*$/.test(plain)) return true
-  if ((plain.replace(/\\\$/g, "").match(/\$/g) ?? []).length % 2 === 1) return true
+  if ((escapeCurrency(plain).replace(/\\\$/g, "").match(/\$/g) ?? []).length % 2 === 1) return true
   return false
 }
 

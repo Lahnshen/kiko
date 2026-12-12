@@ -19,19 +19,3 @@ export function themedDiagramSource(source: string): string {
   })
   return lines.join("\n").replace(/:::([\w-]+)/g, (match, name: string) => (TONES.has(name) ? match : ""))
 }
-
-/** A diagram's kind, for its card's label. */
-export function diagramKind(source: string): string {
-  const first = source.trimStart().split(/\s/, 1)[0]?.toLowerCase() ?? ""
-  if (first.startsWith("flowchart") || first === "graph") return "Flowchart"
-  if (first.startsWith("sequence")) return "Sequence"
-  if (first.startsWith("state")) return "State"
-  if (first.startsWith("class")) return "Class"
-  if (first.startsWith("er")) return "Entity relationship"
-  if (first.startsWith("gantt")) return "Timeline"
-  if (first.startsWith("timeline")) return "Timeline"
-  if (first.startsWith("journey")) return "Journey"
-  if (first.startsWith("mindmap")) return "Mind map"
-  if (first.startsWith("pie")) return "Pie"
-  return "Diagram"
-}

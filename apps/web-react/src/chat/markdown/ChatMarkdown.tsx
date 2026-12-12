@@ -5,14 +5,13 @@ import { parseMarkdownFileLink, safeDecodeURIComponent } from "@kiko/client/shar
 import { fileParts, type MentionKind } from "@kiko/protocol"
 import remarkMath from "remark-math"
 
-import { useKatexPlugin, type Pluggable } from "./math"
+import { escapeCurrency, useKatexPlugin, type Pluggable } from "./math"
 import { BackendQueriesContext } from "~/state/query-atoms"
 import { Children, Suspense, createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react"
 import Markdown, { type Components, type ExtraProps, type Options } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { skillList, type SkillInfo } from "~/state/skills"
 import { ContextChip } from "~/components/chat/ContextChip"
-import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { threadPath } from "~/lib/thread-path"
 import { safeHref } from "~/lib/safe-href"
@@ -20,11 +19,13 @@ import { cn } from "~/lib/utils"
 import { titleOf, useSessions } from "~/state/app-store"
 import { useSkillsQuery, useStoredFilesQuery } from "~/state/queries"
 import type { WorkspaceFile } from "~/state/workspace-source"
-import { MarkdownCodeBlock } from "./MarkdownCodeBlock"
+import { MarkdownCodeBlock, MarkdownCodeBody } from "./MarkdownCodeBlock"
+import { isClosedCodeFence } from "./code-fence"
+import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
 import { createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
 import { NO_ITEMS } from "~/lib/no-items"
 
-const LazyDiagramBlock = lazyChunk(() => import("./DiagramBlock"))
+const LazyMarkdownMermaidCodeBlock = lazyChunk(() => import("./MarkdownMermaidCodeBlock"))
 
 export interface ChatMarkdownProps {
   readonly text: string
@@ -1217,23 +1218,15 @@ function MarkdownBlockquote({ children }: ComponentPropsWithoutRef<"blockquote">
   )
 }
 
-/** The diagram card's shape while its code loads, so the card that replaces it does not move anything. */
-function DiagramPlaceholder({ code }: { readonly code: string }) {
-  return (
-    <div className="tk-diagram my-[0.65rem]">
-      <div className="tk-diagram-head" />
-      <div className="tk-diagram-body">
-        <pre className="tk-diagram-pending" aria-hidden="true">
-          {code}
-        </pre>
-      </div>
-    </div>
-  )
+/** Opens a diagram's image in the shared viewer (T3 Code's onExpand). */
+function expandDiagram(src: string) {
+  if (isLightboxOpen()) return
+  openLightbox([{ id: `mermaid-${src}`, name: "Mermaid diagram.svg", src, mime: "image/svg+xml" }], 0)
 }
 
 /** Whether the block a component renders in is still being written: read through context, so the same component
  * functions serve both states and nothing remounts when a block closes. */
-const StreamingBlock = createContext(false)
+const StreamingBlock = createContext<{ readonly streaming: boolean; readonly text: string }>({ streaming: false, text: "" })
 
 function makeMarkdownComponents(): Components {
   return {
@@ -1255,21 +1248,19 @@ function makeMarkdownComponents(): Components {
     table: MarkdownTable,
     img: MarkdownImage,
     pre: function MarkdownPre({ node, children }) {
-      const isStreaming = useContext(StreamingBlock)
+      const block = useContext(StreamingBlock)
+      const isStreaming = block.streaming
       const extracted = extractCodeElement(node)
       if (!extracted) return <pre>{children}</pre>
       if (extracted.language?.toLowerCase() === "mermaid") {
-        // One diagram card from the first streamed line to the end of the reply (DiagramBlock).
+        const highlightedCode = <MarkdownCodeBody code={extracted.code} language="mermaid" isStreaming={isStreaming} />
+        const fenceStreaming = isStreaming && !isClosedCodeFence(node, block.text, extracted.code)
         return (
-          <ErrorBoundary
-            variant="inline"
-            label="diagram"
-            fallback={<MarkdownCodeBlock code={extracted.code} language="mermaid" title={extracted.title} isStreaming={isStreaming} />}
-          >
-            <Suspense fallback={<DiagramPlaceholder code={extracted.code} />}>
-              <LazyDiagramBlock code={extracted.code} streaming={isStreaming} {...(extracted.title ? { title: extracted.title } : {})} />
-            </Suspense>
-          </ErrorBoundary>
+          <Suspense fallback={<MarkdownCodeBlock code={extracted.code} language="mermaid" title={extracted.title} isStreaming={fenceStreaming} />}>
+            <LazyMarkdownMermaidCodeBlock code={extracted.code} fenceTitle={extracted.title} isStreaming={fenceStreaming} onExpand={expandDiagram}>
+              {highlightedCode}
+            </LazyMarkdownMermaidCodeBlock>
+          </Suspense>
         )
       }
       return (
@@ -1321,18 +1312,21 @@ const MarkdownBlock = memo(function MarkdownBlock({
   readonly streaming: boolean
   readonly lineBreaks?: boolean
 }) {
-  const katex = useKatexPlugin(content)
-  const [units, setUnits] = useState<{ readonly source: string; readonly ends: readonly number[] }>({ source: content, ends: [content.length] })
+  const source = useMemo(() => escapeCurrency(content), [content])
+  const katex = useKatexPlugin(source)
+  // Unit ends are offsets in what Markdown parses (`source`), so they are kept in that text.
+  const [units, setUnits] = useState<{ readonly source: string; readonly ends: readonly number[] }>({ source, ends: [source.length] })
   let ends = units.ends
-  if (units.source !== content) {
-    ends = content.startsWith(units.source) ? [...units.ends, content.length] : [content.length]
-    setUnits({ source: content, ends })
+  if (units.source !== source) {
+    ends = source.startsWith(units.source) ? [...units.ends, source.length] : [source.length]
+    setUnits({ source, ends })
   }
   const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, streaming ? ends : null), [katex, lineBreaks, streaming, ends])
+  const block = useMemo(() => ({ streaming, text: content }), [streaming, content])
   return (
-    <StreamingBlock value={streaming}>
+    <StreamingBlock value={block}>
       <Markdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={plugins} components={COMPONENTS} urlTransform={kikoUrlTransform}>
-        {content}
+        {source}
       </Markdown>
     </StreamingBlock>
   )
@@ -1433,6 +1427,7 @@ export function ChatMarkdown({
             className,
           )}
           data-side={side}
+          data-streaming={isStreaming ? "" : undefined}
         >
           {segments.map((segment, index) => {
             if (segment.kind === "visual") {

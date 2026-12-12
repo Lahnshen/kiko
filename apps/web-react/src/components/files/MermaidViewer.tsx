@@ -13,7 +13,7 @@ type PeleLoad = { readonly status: "loaded"; readonly pele: Pele } | { readonly 
 let coreLoad: Promise<PeleLoad> | null = null
 const diagramLoads = new Map<DiagramType, Promise<PeleLoad>>()
 
-export function loadCore(): Promise<PeleLoad> {
+function loadCore(): Promise<PeleLoad> {
   coreLoad ??= import("pele/lazy").then(
     (pele): PeleLoad => ({ status: "loaded", pele }),
     (): PeleLoad => {
@@ -24,7 +24,7 @@ export function loadCore(): Promise<PeleLoad> {
   return coreLoad
 }
 
-export function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
+function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
   let load = diagramLoads.get(type)
   if (!load) {
     load = pele.load(type).then(
@@ -45,7 +45,7 @@ export function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad
   return load
 }
 
-export function detectDiagramType(pele: Pele, source: string): DiagramType | null {
+function detectDiagramType(pele: Pele, source: string): DiagramType | null {
   try {
     return pele.detectType(source)
   } catch {
@@ -55,7 +55,7 @@ export function detectDiagramType(pele: Pele, source: string): DiagramType | nul
 
 let purifier: ReturnType<typeof DOMPurify> | null = null
 
-export function sanitizeDiagramSvg(svg: string): Node {
+function sanitizeDiagramSvg(svg: string): Node {
   try {
     purifier ??= DOMPurify(window)
     return (
@@ -95,10 +95,10 @@ const PELE_VARS = [
   "--pele-series-8",
 ] as const
 
-export const UNSAFE_MERMAID_SYNTAX =
+const UNSAFE_MERMAID_SYNTAX =
   /%%\s*\{|^\s*---|<\/?(?!(?:br|b|strong|i|em|code|sub|sup)\b\s*\/?>)[A-Za-z]|<[!?]|@\s*\{|\b(?:img|image)\s*:|url\s*\(|@import|(?:https?|data|blob|file):/im
 
-export function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
+function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
   const clone = svg.cloneNode(true) as SVGSVGElement
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
   const computed = getComputedStyle(host)

@@ -35,3 +35,34 @@ export function useKatexPlugin(content: string): Pluggable | null {
   if (plugin === null && MATH.test(content)) loadKatex()
   return plugin
 }
+
+/**
+ * Escapes the dollar signs of money so "$19.1M, with the US at $8.1M" is not read as inline math. A `$` before a digit
+ * is money unless the span up to the next `$` has no space in it (`$2x$`, `$3^2$` stay math). Code spans and fenced
+ * code are left alone.
+ */
+export function escapeCurrency(text: string): string {
+  if (!text.includes("$")) return text
+  let fenced = false
+  return text
+    .split("\n")
+    .map((line) => {
+      if (/^\s*(?:`{3,}|~{3,})/.test(line)) {
+        fenced = !fenced
+        return line
+      }
+      if (fenced || !line.includes("$")) return line
+      return line
+        .split(/(`+[^`]*`+)/)
+        .map((part, index) => {
+          if (index % 2 === 1) return part
+          return part.replace(/(?<![\\$])\$(?=\d)/g, (match, offset: number, whole: string) => {
+            const close = whole.indexOf("$", offset + 1)
+            const span = close === -1 ? whole.slice(offset + 1) : whole.slice(offset + 1, close)
+            return close !== -1 && !/\s/.test(span) ? match : "\\$"
+          })
+        })
+        .join("")
+    })
+    .join("\n")
+}
