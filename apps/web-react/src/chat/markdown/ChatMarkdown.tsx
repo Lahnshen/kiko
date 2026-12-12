@@ -25,7 +25,7 @@ import { MarkdownCodeBlock } from "./MarkdownCodeBlock"
 import { type AssistantSegment, createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
 import { NO_ITEMS } from "~/lib/no-items"
 
-const LazyMermaidViewer = lazyChunk(() => import("~/components/files/MermaidViewer"))
+const LazyMermaidBlock = lazyChunk(() => import("./MarkdownMermaidCodeBlock"))
 
 export interface ChatMarkdownProps {
   readonly segment?: AssistantSegment
@@ -1211,8 +1211,8 @@ const isDiagram = (lang: string) => /^(mermaid|mmd|pele|flowchart)$/i.test(lang)
 function Diagram({ text, streaming, title }: { readonly text: string; readonly streaming: boolean; readonly title?: string }) {
   return (
     <ErrorBoundary variant="inline" label="diagram" fallback={<MarkdownCodeBlock code={text} language="mermaid" />}>
-      <Suspense fallback={<div className="my-3 h-[min(22rem,50dvh)] animate-skeleton rounded-xl bg-surface-panel" />}>
-        <LazyMermaidViewer variant="inline" text={text} streaming={streaming} title={title} />
+      <Suspense fallback={<pre className="invisible" aria-hidden>{text}</pre>}>
+        <LazyMermaidBlock code={text} isStreaming={streaming} fenceTitle={title} />
       </Suspense>
     </ErrorBoundary>
   )

@@ -1599,6 +1599,9 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   fill: var(--node-tone);
 }
 
+.chat-markdown-mermaid[data-previewing] .pele-error { display: none; }
+.chat-markdown-mermaid[data-previewing] svg { opacity: 1 !important; }
+
 .tk-pele[data-rough-active="true"] svg text {
   paint-order: stroke;
   stroke: var(--pele-bg);
