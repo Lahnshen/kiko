@@ -5,30 +5,29 @@ import { parseMarkdownFileLink, safeDecodeURIComponent } from "@kiko/client/shar
 import { fileParts, type MentionKind } from "@kiko/protocol"
 import remarkMath from "remark-math"
 
-import { useKatexPlugin, type Pluggable } from "./math"
+import { escapeCurrency, useKatexPlugin, type Pluggable } from "./math"
 import { BackendQueriesContext } from "~/state/query-atoms"
 import { Children, Suspense, createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react"
 import Markdown, { type Components, type ExtraProps, type Options } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { skillList, type SkillInfo } from "~/state/skills"
 import { ContextChip } from "~/components/chat/ContextChip"
-import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { threadPath } from "~/lib/thread-path"
 import { safeHref } from "~/lib/safe-href"
-import { behavior } from "~/lib/behavior"
 import { cn } from "~/lib/utils"
 import { titleOf, useSessions } from "~/state/app-store"
 import { useSkillsQuery, useStoredFilesQuery } from "~/state/queries"
 import type { WorkspaceFile } from "~/state/workspace-source"
-import { MarkdownCodeBlock } from "./MarkdownCodeBlock"
-import { type AssistantSegment, createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
+import { MarkdownCodeBlock, MarkdownCodeBody } from "./MarkdownCodeBlock"
+import { isClosedCodeFence } from "./code-fence"
+import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
+import { createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
 import { NO_ITEMS } from "~/lib/no-items"
 
-const LazyMermaidBlock = lazyChunk(() => import("./MarkdownMermaidCodeBlock"))
+const LazyMarkdownMermaidCodeBlock = lazyChunk(() => import("./MarkdownMermaidCodeBlock"))
 
 export interface ChatMarkdownProps {
-  readonly segment?: AssistantSegment
   readonly text: string
   readonly isStreaming?: boolean
   readonly side?: "me" | "agent"
@@ -116,7 +115,7 @@ interface HastRootNode {
 type HastChildNode = HastTextNode | HastElementNode | { readonly type: string; readonly children?: HastChildNode[] }
 
 const MAX_HAST_DEPTH = 64
-const SKIP_ARRIVAL_SUBTREE_TAGS = new Set(["pre", "style", "script", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"])
+const SKIP_FOG_SUBTREE_TAGS = new Set(["pre", "code", "style", "script", "math", "svg"])
 const SKIP_MENTION_SUBTREE_TAGS = new Set(["pre", "code", "a", "style", "script"])
 const STRUCTURAL_CONTAINER_TAGS = new Set(["table", "thead", "tbody", "tfoot", "tr", "ul", "ol"])
 
@@ -268,40 +267,49 @@ function rehypeMentions() {
   }
 }
 
-// Keep only a bounded window of arrival boundaries. No playback clock, timers,
-// or text hidden behind a reveal cursor. A rewrite retires the old boundaries.
-function ArrivalText({ value }: { readonly value: string }) {
-  const [previous, setPrevious] = useState({ value, starts: [0] })
-  let starts = previous.starts
-  if (previous.value !== value) {
-    starts = value.startsWith(previous.value)
-      ? [...starts.slice(1 - behavior.arrivalWindows), previous.value.length]
-      : [0]
-    setPrevious({ value, starts })
-  }
-  return <>
-    {value.slice(0, starts[0])}
-    {starts.map((start, i) => (
-      <span key={start} className="tk-arrival">{value.slice(start, starts[i + 1])}</span>
-    ))}
-  </>
-}
-
-function rehypeArrivals() {
-  return (tree: HastRootNode) => {
-    function walk(parent: { children: HastChildNode[] }, depth: number) {
-      if (depth >= MAX_HAST_DEPTH) return
-      parent.children = parent.children.map((child) => {
-        if (child.type === "text" && "value" in child && child.value.trim()) {
-          return { type: "element", tagName: "span", properties: { "data-tk-arrival": child.value }, children: [] }
-        }
-        if (child.type === "element" && "tagName" in child && !SKIP_ARRIVAL_SUBTREE_TAGS.has(child.tagName)) {
-          walk(child, depth + 1)
-        }
-        return child
-      })
+/**
+ * Marks each unit of a streaming block (useWholeUnits: a sentence, an item, a line) with its own span, so a unit's
+ * words fade in once, when it lands. `ends` are where each unit ended in the block's source; text is split on them by
+ * its source position. Units only ever append, so earlier spans keep their place and never animate again.
+ */
+function rehypeUnits(ends: readonly number[]) {
+  return () => (tree: HastRootNode) => {
+    const unitAt = (offset: number) => {
+      let unit = 0
+      while (unit < ends.length - 1 && offset >= ends[unit]!) unit++
+      return unit
     }
-    walk(tree, 0)
+    const walk = (parent: { children: HastChildNode[] }, parentTag: string | null, depth = 0) => {
+      if (depth >= MAX_HAST_DEPTH) return
+      const next: HastChildNode[] = []
+      for (const child of parent.children) {
+        if (child.type === "text" && "value" in child && typeof child.value === "string") {
+          const position = (child as { position?: { start?: { offset?: number }; end?: { offset?: number } } }).position
+          const start = position?.start?.offset
+          const end = position?.end?.offset
+          // Whitespace between blocks stays a bare text node, so a block element keeps its index (and its instance).
+          if (child.value.trim() === "" || start === undefined || end === undefined) {
+            next.push(child)
+            continue
+          }
+          // Escapes and entities make the source longer than the text: such a node is one piece.
+          const cuts = end - start === child.value.length ? ends.filter((cut) => cut > start && cut < end) : []
+          let from = 0
+          for (const cut of [...cuts.map((at) => at - start), child.value.length]) {
+            const piece = child.value.slice(from, cut)
+            if (piece) next.push({ type: "element", tagName: "span", properties: { className: ["tk-unit"], "data-unit": String(unitAt(start + from)) }, children: [{ type: "text", value: piece }] })
+            from = cut
+          }
+          continue
+        }
+        if (child.type === "element" && "tagName" in child && Array.isArray(child.children) && !SKIP_FOG_SUBTREE_TAGS.has(child.tagName)) {
+          walk(child, child.tagName, depth + 1)
+        }
+        next.push(child)
+      }
+      parent.children = next
+    }
+    walk(tree, null)
   }
 }
 
@@ -346,12 +354,12 @@ function rehypeLineBreaks() {
 
 const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkMath]
 /** rehype plugins per mode; KaTeX joins once it has loaded (chat/markdown/math.ts). */
-function rehypePlugins(katex: Pluggable | null, lineBreaks: boolean | undefined, streaming: boolean): NonNullable<Options["rehypePlugins"]> {
+function rehypePlugins(katex: Pluggable | null, lineBreaks: boolean | undefined, units: readonly number[] | null): NonNullable<Options["rehypePlugins"]> {
   return [
     ...(katex ? [katex] : []),
     rehypeMentions as never,
     ...(lineBreaks ? [rehypeLineBreaks as never] : []),
-    ...(streaming ? [rehypeArrivals as never] : []),
+    ...(units ? [rehypeUnits(units) as never] : []),
   ]
 }
 
@@ -428,8 +436,8 @@ function hastPlainText(node: unknown, depth = 0): string {
   if (candidate.type === "text" && typeof candidate.value === "string") return candidate.value
   if (candidate.type === "element") {
     const props = (node as { properties?: Record<string, unknown> }).properties
-    const arrivalText = props?.["data-tk-arrival"] ?? props?.dataTkArrival
-    if (typeof arrivalText === "string") return arrivalText
+    const fogText = props?.["data-tk-fog-text"] ?? props?.dataTkFogText
+    if (typeof fogText === "string") return fogText
   }
   if (!Array.isArray(candidate.children)) return ""
   let out = ""
@@ -806,6 +814,10 @@ function isIgnorableFileParagraphChild(child: HastChildNode): boolean {
   }
   if (isHastElementNode(child)) {
     if (child.tagName === "br") return true
+    if (child.tagName === "span") {
+      const fogText = child.properties?.["data-tk-fog-text"] ?? child.properties?.dataTkFogText
+      if (typeof fogText === "string" && fogText.trim() === "") return true
+    }
   }
   return false
 }
@@ -1206,19 +1218,15 @@ function MarkdownBlockquote({ children }: ComponentPropsWithoutRef<"blockquote">
   )
 }
 
-const isDiagram = (lang: string) => /^(mermaid|mmd|pele|flowchart)$/i.test(lang)
-
-function Diagram({ text, streaming, title }: { readonly text: string; readonly streaming: boolean; readonly title?: string }) {
-  return (
-    <ErrorBoundary variant="inline" label="diagram" fallback={<MarkdownCodeBlock code={text} language="mermaid" />}>
-      <Suspense fallback={<pre className="invisible" aria-hidden>{text}</pre>}>
-        <LazyMermaidBlock code={text} isStreaming={streaming} fenceTitle={title} />
-      </Suspense>
-    </ErrorBoundary>
-  )
+/** Opens a diagram's image in the shared viewer (T3 Code's onExpand). */
+function expandDiagram(src: string) {
+  if (isLightboxOpen()) return
+  openLightbox([{ id: `mermaid-${src}`, name: "Mermaid diagram.svg", src, mime: "image/svg+xml" }], 0)
 }
 
-const StreamingBlock = createContext(false)
+/** Whether the block a component renders in is still being written: read through context, so the same component
+ * functions serve both states and nothing remounts when a block closes. */
+const StreamingBlock = createContext<{ readonly streaming: boolean; readonly text: string }>({ streaming: false, text: "" })
 
 function makeMarkdownComponents(): Components {
   return {
@@ -1240,11 +1248,20 @@ function makeMarkdownComponents(): Components {
     table: MarkdownTable,
     img: MarkdownImage,
     pre: function MarkdownPre({ node, children }) {
-      const isStreaming = useContext(StreamingBlock)
+      const block = useContext(StreamingBlock)
+      const isStreaming = block.streaming
       const extracted = extractCodeElement(node)
       if (!extracted) return <pre>{children}</pre>
-      if (isDiagram(extracted.language)) {
-        return <Diagram text={extracted.code.replace(/\n$/, "")} streaming={isStreaming} title={extracted.title ?? undefined} />
+      if (extracted.language?.toLowerCase() === "mermaid") {
+        const highlightedCode = <MarkdownCodeBody code={extracted.code} language="mermaid" isStreaming={isStreaming} />
+        const fenceStreaming = isStreaming && !isClosedCodeFence(node, block.text, extracted.code)
+        return (
+          <Suspense fallback={<MarkdownCodeBlock code={extracted.code} language="mermaid" title={extracted.title} isStreaming={fenceStreaming} />}>
+            <LazyMarkdownMermaidCodeBlock code={extracted.code} fenceTitle={extracted.title} isStreaming={fenceStreaming} onExpand={expandDiagram}>
+              {highlightedCode}
+            </LazyMarkdownMermaidCodeBlock>
+          </Suspense>
+        )
       }
       return (
         <MarkdownCodeBlock
@@ -1272,8 +1289,6 @@ function makeMarkdownComponents(): Components {
           />
         )
       }
-      const arrival = data["data-tk-arrival"]
-      if (typeof arrival === "string") return <ArrivalText value={arrival} />
       const { node: _node, ...rest } = props
       return <span {...rest} />
     },
@@ -1282,26 +1297,36 @@ function makeMarkdownComponents(): Components {
 
 const COMPONENTS = makeMarkdownComponents()
 
+/**
+ * One block of a reply. While it is the block still being written (`streaming`) it only ever receives whole units
+ * (useWholeUnits), so it parses once per unit, and each unit is its own span that fades in once (index.css .tk-unit).
+ * The same component renders it settled, so a block that closes, or a reply that ends, changes props and never
+ * remounts: a diagram or a code block inside keeps its place and state.
+ */
 const MarkdownBlock = memo(function MarkdownBlock({
   content,
-  lineBreaks,
   streaming,
+  lineBreaks,
 }: {
   readonly content: string
-  readonly lineBreaks?: boolean
   readonly streaming: boolean
+  readonly lineBreaks?: boolean
 }) {
-  const katex = useKatexPlugin(content)
-  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, streaming), [katex, lineBreaks, streaming])
+  const source = useMemo(() => escapeCurrency(content), [content])
+  const katex = useKatexPlugin(source)
+  // Unit ends are offsets in what Markdown parses (`source`), so they are kept in that text.
+  const [units, setUnits] = useState<{ readonly source: string; readonly ends: readonly number[] }>({ source, ends: [source.length] })
+  let ends = units.ends
+  if (units.source !== source) {
+    ends = source.startsWith(units.source) ? [...units.ends, source.length] : [source.length]
+    setUnits({ source, ends })
+  }
+  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, streaming ? ends : null), [katex, lineBreaks, streaming, ends])
+  const block = useMemo(() => ({ streaming, text: content }), [streaming, content])
   return (
-    <StreamingBlock value={streaming}>
-      <Markdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={plugins}
-        components={COMPONENTS}
-        urlTransform={kikoUrlTransform}
-      >
-        {content}
+    <StreamingBlock value={block}>
+      <Markdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={plugins} components={COMPONENTS} urlTransform={kikoUrlTransform}>
+        {source}
       </Markdown>
     </StreamingBlock>
   )
@@ -1345,20 +1370,13 @@ function ProseSegment({
   readonly isStreaming: boolean
   readonly lineBreaks?: boolean
 }) {
-  const [splitter] = useState(createIncrementalBlockSplitter)
-  const blocks = useMemo(() => splitter.push(text), [splitter, text])
-  return blocks.map((content, index) => (
-    <MarkdownBlock
-      key={index}
-      content={content}
-      streaming={isStreaming && index === blocks.length - 1}
-      lineBreaks={lineBreaks}
-    />
+  const blocks = useMemo(() => createIncrementalBlockSplitter().push(text), [text])
+  return blocks.map((block, index) => (
+    <MarkdownBlock key={index} content={block} streaming={isStreaming && index === blocks.length - 1} lineBreaks={lineBreaks} />
   ))
 }
 
 export function ChatMarkdown({
-  segment: supplied,
   text,
   isStreaming = false,
   side = "agent",
@@ -1392,7 +1410,7 @@ export function ChatMarkdown({
     [hasOpenFile, hasOpenThread, hasOpenImage],
   )
 
-  const segments = useMemo(() => supplied ? [supplied] : splitOpenUISegments(text, isStreaming), [text, isStreaming, supplied])
+  const segments = useMemo(() => splitOpenUISegments(text, isStreaming), [text, isStreaming])
 
   if (segments.length === 0) return null
 
@@ -1409,12 +1427,10 @@ export function ChatMarkdown({
             className,
           )}
           data-side={side}
+          data-streaming={isStreaming ? "" : undefined}
         >
           {segments.map((segment, index) => {
             if (segment.kind === "visual") {
-              if (isDiagram(segment.lang)) {
-                return <Diagram key={index} text={segment.code} streaming={segment.open} />
-              }
               const visualIndex = visualCount++
               return (
                 <div key={`visual-${visualIndex}`} className="tk-viz-in my-2">

@@ -1,62 +1,57 @@
-// Adapted from T3 Code apps/web/src/components/chat/ at 1809b8df. MIT, T3 Tools Inc. See T3-LICENSE.txt.
+// Ported from T3 Code apps/web/src/components/chat/MarkdownMermaidCodeBlock.tsx at a7d41cbd. MIT, T3 Tools Inc. See T3-LICENSE.txt.
 import { CodeIcon, WorkflowIcon } from "@hugeicons/core-free-icons"
-import { Suspense, useEffect, useRef, useState } from "react"
+import { Suspense, useEffect, useState, type ReactNode } from "react"
+
+import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { IconButton } from "~/components/ui/button"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { ErrorBoundary } from "~/components/ui/error-boundary"
-import { behavior } from "~/lib/behavior"
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock"
-import { MermaidDiagram, UNSAFE_MERMAID_SYNTAX } from "./MermaidDiagram"
+import { MermaidDiagram, preloadDiagram } from "./MermaidDiagram"
 
-// T3 switches from source to preview at fence close. For a live response
-// also allow complete lines through, without assigning a partial edge an ID.
-function useDiagramSource(code: string, streaming: boolean) {
-  const lines = streaming ? code.slice(0, code.lastIndexOf("\n") + 1) : code
-  const [preview, setPreview] = useState("")
-  const last = useRef(0)
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- coalesce diagram layouts against a fixed deadline, never debounce the final program
-  useEffect(() => {
-    if (!streaming || !lines.trim().includes("\n")) return
-    const timer = window.setTimeout(
-      () => {
-        last.current = performance.now()
-        setPreview(lines)
-      },
-      Math.max(0, last.current + behavior.diagramPreviewMs - performance.now()),
-    )
-    return () => window.clearTimeout(timer)
-  }, [lines, streaming])
-  return streaming ? (lines.startsWith(preview) ? preview : "") : code
-}
-
+/**
+ * A ```mermaid block: its code while the fence streams, the diagram once it closes, and a switch between the two. The
+ * diagram draws on Kiko's Yuki theme (MermaidDiagram).
+ */
 export default function MarkdownMermaidCodeBlock({
   code,
   fenceTitle,
   isStreaming,
+  onExpand,
+  children,
 }: {
-  code: string
-  fenceTitle?: string
-  isStreaming: boolean
+  readonly code: string
+  readonly fenceTitle: string | null
+  readonly isStreaming: boolean
+  readonly onExpand: (imageUrl: string) => void
+  readonly children: ReactNode
 }) {
   const [showCode, setShowCode] = useState(false)
-  const source = useDiagramSource(code, isStreaming)
-  const canShowDiagram = Boolean(source.trim()) && !UNSAFE_MERMAID_SYNTAX.test(code)
+  const canShowDiagram = !isStreaming && code.trim().length > 0
   const showDiagram = canShowDiagram && !showCode
   const toggleLabel = showCode ? "Show diagram" : "Show code"
+  // The first line names the kind of diagram: load its renderer while the rest streams.
+  const kindKnown = isStreaming && code.includes("\n")
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- starts loading the diagram renderer while the fence still streams
+  useEffect(() => {
+    if (kindKnown) preloadDiagram(code)
+    // Only the first line matters, and only once it is known.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kindKnown])
   return (
     <MarkdownCodeBlock
       code={code}
       language="mermaid"
       title={fenceTitle}
       isStreaming={isStreaming}
+      canWrap={!showDiagram}
       diagram={showDiagram}
       viewToggle={
         canShowDiagram ? (
           <IconButton
             variant="ghost-muted"
             size="icon-xs"
-            onClick={() => setShowCode((value) => !value)}
             label={toggleLabel}
+            onClick={() => setShowCode((value) => !value)}
           >
             <AppIcon icon={showCode ? WorkflowIcon : CodeIcon} className="size-3" aria-hidden="true" />
           </IconButton>
@@ -64,18 +59,20 @@ export default function MarkdownMermaidCodeBlock({
       }
     >
       {showDiagram ? (
-        <ErrorBoundary variant="inline" label="diagram" fallback={<pre>{code}</pre>}>
+        <ErrorBoundary variant="silent" label="diagram" resetKey={code} fallback={children}>
           <Suspense
             fallback={
-              <pre className="invisible" aria-hidden data-thread-find-ignore>
-                {source}
+              <pre className="invisible" aria-hidden>
+                {code}
               </pre>
             }
           >
-            <MermaidDiagram source={source} streaming={isStreaming} />
+            <MermaidDiagram source={code} onExpand={onExpand} />
           </Suspense>
         </ErrorBoundary>
-      ) : null}
+      ) : (
+        children
+      )}
     </MarkdownCodeBlock>
   )
 }

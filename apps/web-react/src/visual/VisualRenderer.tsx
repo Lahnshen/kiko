@@ -16,6 +16,7 @@ import {
 import { createPortal } from "react-dom"
 import { toast } from "~/components/ui/toast"
 import { cn } from "~/lib/utils"
+import { enterParts } from "~/chat/transcript/stream-motion"
 import { kikoOpenUILibrary } from "./registry"
 import { createKikoToolProvider } from "./tool-provider"
 import { useVisualById } from "./visual-store"
@@ -164,6 +165,9 @@ export function VisualRenderer({
   className,
 }: VisualRendererProps) {
   const callbacksRef = useRef({ onSend, onOpenFile })
+  const rootRef = useRef<HTMLDivElement>(null)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- animates each component a streaming program adds as it mounts
+  useEffect(() => (isStreaming && rootRef.current ? enterParts(rootRef.current) : undefined), [isStreaming])
   callbacksRef.current = { onSend, onOpenFile }
 
   const toolProvider = useMemo(() => createKikoToolProvider(), [])
@@ -190,7 +194,6 @@ export function VisualRenderer({
   const prevInitialStateRef = useRef(initialState)
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- restores persisted visual state from storage when the spec version or its data changes
   useEffect(() => {
-    if (isStreaming) return
     const versionChanged = prevSpecRef.current !== specVersion
     const dataChanged = prevInitialStateRef.current !== initialState
     prevSpecRef.current = specVersion
@@ -200,7 +203,7 @@ export function VisualRenderer({
     if (saved && initialState) setLiveState({ ...initialState, ...saved })
     else if (saved) setLiveState(saved)
     else setLiveState(initialState ? { ...initialState } : undefined)
-  }, [specVersion, initialState, persistKey, isStreaming])
+  }, [specVersion, initialState, persistKey])
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- window Escape listener closes the expanded visual
   useEffect(() => {
@@ -222,7 +225,7 @@ export function VisualRenderer({
 
   const handleErrors = useCallback((errors: OpenUIError[]) => {
     const fatal = errors.filter((e) => e.severity !== "warning")
-    setFatalErrors((prev) => prev.length === 0 && fatal.length === 0 ? prev : fatal)
+    setFatalErrors(fatal)
   }, [])
 
   const handleAction = useCallback(
@@ -324,8 +327,8 @@ export function VisualRenderer({
   return (
     <VisualErrorBoundary resetKey={resetKey}>
       <div
+        ref={rootRef}
         data-visual-root={visualId ?? "inline"}
-        data-building={isStreaming ? "" : undefined}
         className={cn("group/viz relative my-2 max-w-[min(100%,44rem)] tk-viz-in", className)}
       >
         {!isStreaming ? (
@@ -452,7 +455,7 @@ export function LiveVisualCard({
   className,
 }: LiveVisualCardProps) {
   const liveDoc = useVisualById(surface.id)
-  const effective = !surface.streaming && liveDoc && liveDoc.version >= surface.version ? liveDoc : surface
+  const effective = liveDoc && liveDoc.version >= surface.version ? liveDoc : surface
 
   // Hoisted above the early return below: hooks must run unconditionally on
   // every render, including when a streaming surface settles into OpenUI.
@@ -525,7 +528,7 @@ export function InlineVisualBlock({
     return (
       <VisualRenderer
         code={code}
-        specVersion={isStreaming ? 0 : 1}
+        specVersion={code.length}
         isStreaming={isStreaming}
         onSend={onSend}
         onOpenFile={onOpenFile}

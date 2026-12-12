@@ -111,6 +111,37 @@ export function Transcript({
     setScrollElement(node)
   }, [])
 
+  const lastScrollTopRef = useRef(0)
+  const lastInputRef = useRef(Number.NEGATIVE_INFINITY)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- notes when the reader moves the transcript, so only their scroll ends the follow
+  useEffect(() => {
+    if (!scrollElement) return
+    const touched = () => (lastInputRef.current = performance.now())
+    const types = ["wheel", "touchmove", "keydown", "pointerdown"] as const
+    const options = { passive: true, capture: true } as const
+    for (const type of types) window.addEventListener(type, touched, options)
+    return () => {
+      for (const type of types) window.removeEventListener(type, touched, options)
+    }
+  }, [scrollElement])
+  // The list keeps the end in view only when it is exactly at the end as a row grows, and a row can grow after it
+  // rendered (a diagram laid out, a chart measured) while the column is still sliding up from the last unit. While
+  // following, any growth of the column pins it to the end; the column slide then glides it there.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- pins the transcript to its end when its content grows while following
+  useEffect(() => {
+    if (!scrollElement || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => {
+      if (!followingRef.current || jumpingToBottomRef.current) return
+      if (performance.now() - lastInputRef.current < 600) return
+      if (distanceFromBottom(scrollElement.scrollTop, scrollElement.scrollHeight, scrollElement.clientHeight) < 1) return
+      scrollElement.scrollTop = scrollElement.scrollHeight
+    })
+    const content = scrollElement.firstElementChild
+    if (content) observer.observe(content)
+    const lane = scrollElement.querySelector("[data-timeline-root]")
+    if (lane) observer.observe(lane)
+    return () => observer.disconnect()
+  }, [scrollElement])
   const handleScrollViewport = useCallback((node?: HTMLElement | null) => {
     const el = node ?? scrollRef.current ?? listRef.current?.getScrollableNode() ?? null
     if (!el) return
@@ -119,7 +150,12 @@ export function Transcript({
       setScrollElement(el)
     }
     const dist = distanceFromBottom(el.scrollTop, el.scrollHeight, el.clientHeight)
-    const atBottom = dist <= BOTTOM_THRESHOLD_PX
+    // A reply now lands a whole unit at a time (a paragraph, a diagram), so the end can move further than the
+    // threshold before the list catches up. Only the reader scrolling up stops the follow, never the content growing.
+    // Content that shrinks also lowers scrollTop; only a scroll the reader made (wheel, touch, keys, scrollbar) counts.
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1 && performance.now() - lastInputRef.current < 600
+    lastScrollTopRef.current = el.scrollTop
+    const atBottom = dist <= BOTTOM_THRESHOLD_PX || (followingRef.current && !scrolledUp)
     if (jumpingToBottomRef.current) {
       if (atBottom) {
         jumpingToBottomRef.current = false
@@ -133,7 +169,7 @@ export function Transcript({
     }
     followingRef.current = atBottom
     setFollowing((prev) => (prev === atBottom ? prev : atBottom))
-    const up = dist > BOTTOM_THRESHOLD_PX && el.scrollHeight > el.clientHeight + 8
+    const up = !atBottom && el.scrollHeight > el.clientHeight + 8
     if (!up) {
       if (showPillTimerRef.current !== undefined) {
         window.clearTimeout(showPillTimerRef.current)
@@ -150,7 +186,7 @@ export function Transcript({
           currentEl.scrollHeight,
           currentEl.clientHeight,
         )
-        if (currentDist > BOTTOM_THRESHOLD_PX && currentEl.scrollHeight > currentEl.clientHeight + 8) {
+        if (!followingRef.current && currentDist > BOTTOM_THRESHOLD_PX && currentEl.scrollHeight > currentEl.clientHeight + 8) {
           setScrolledUp(true)
         }
       }, 150)

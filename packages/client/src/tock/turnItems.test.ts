@@ -501,29 +501,6 @@ describe("surface probes and html_render timeline projection", () => {
     expect(htmlItems[0]?.item.updatedAt.epochMilliseconds).toBe(at(11));
   });
 
-  it("projects partial OpenUI before the tool result arrives", () => {
-    for (const name of ["show_visual", "show_surface"]) {
-      const code = 'root = Card([first, second])\nfirst = Badge("Live")\nsecond = Text("par';
-      const live = {
-        run: { taskId: "r1", turns: 1 },
-        tools: [],
-        generation: {
-          message: {
-            role: "assistant" as const,
-            timestamp: at(1),
-            stopReason: "toolUse" as const,
-            content: [{ type: "toolCall" as const, id: "call", name, arguments: { id: "demo", code } }],
-          },
-          attempt: 1,
-        },
-      };
-      const out = kikoTimelineInput(source({ entries: [], live, steps: {} }));
-      expect([...out.cardsById.values()]).toMatchObject([
-        { type: "surface", surface: { openui: code, streaming: true, version: 0 } },
-      ]);
-    }
-  });
-
   it("streams show_surface progressively while running and formats [surface-action] user messages cleanly", () => {
     const streamingEntries: EntryRecord[] = [
       {

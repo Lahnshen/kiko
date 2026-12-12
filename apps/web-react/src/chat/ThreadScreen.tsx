@@ -122,7 +122,6 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
     (props: MarkdownRenderProps) => (
       <ChatMarkdown
         text={props.content}
-        segment={props.segment}
         isStreaming={props.isStreaming}
         side={props.side ?? "agent"}
         className={props.className}

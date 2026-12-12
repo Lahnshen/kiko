@@ -5,11 +5,8 @@ export type OpenUISegment =
 
 export type AssistantSegment = OpenUISegment
 
-const FENCE_LANGUAGES = ["openui-lang", "visual", "json-render", "mermaid", "mmd", "flowchart", "pele"]
-function pendingLanguage(line: string): boolean {
-  const lang = /^`{3,}[ \t]*([a-z-]*)$/i.exec(line)?.[1]?.toLowerCase()
-  return lang !== undefined && FENCE_LANGUAGES.some((name) => name.startsWith(lang))
-}
+const OPENUI_LANG_PREFIX =
+  /^`{3,}[ \t]*(?:o(?:p(?:e(?:n(?:u(?:i(?:-(?:l(?:a(?:n(?:g)?)?)?)?)?)?)?)?)?)?|v(?:i(?:s(?:u(?:a(?:l)?)?)?)?)?|j(?:s(?:o(?:n(?:-(?:r(?:e(?:n(?:d(?:e(?:r)?)?)?)?)?)?)?)?)?)?)?$/i
 
 export function splitPendingMarker(text: string): { readonly visible: string; readonly held: string } {
   const lastNl = text.lastIndexOf("\n")
@@ -18,7 +15,7 @@ export function splitPendingMarker(text: string): { readonly visible: string; re
   const trimmed = tailLine.trim()
   if (!trimmed) return { visible: text, held: "" }
 
-  if (pendingLanguage(trimmed)) {
+  if (OPENUI_LANG_PREFIX.test(trimmed)) {
     return { visible: text.slice(0, lineStart), held: tailLine }
   }
 
@@ -62,19 +59,11 @@ export function splitPendingMarker(text: string): { readonly visible: string; re
   return { visible: text, held: "" }
 }
 
-const OPENUI_FENCE_OPEN = /^[ \t]*(`{3,})[ \t]*(openui(?:-lang)?|visual|json-render|mermaid|mmd|flowchart|pele)[ \t]*$/i
+const OPENUI_FENCE_OPEN = /^[ \t]*(`{3,})[ \t]*(openui(?:-lang)?|visual|json-render)[ \t]*$/i
 const ANY_FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})[^`~]*$/
 
 export function splitOpenUISegments(raw: string, streaming: boolean): readonly OpenUISegment[] {
   if (!raw) return []
-
-  // Most prose has no fences. Avoid allocating an array of every previous
-  // line and joining it back together for each new chunk.
-  if (!raw.includes("```") && !raw.includes("~~~")) {
-    const visible = streaming ? splitPendingMarker(raw).visible : raw
-    const text = visible.trim().replace(/\r\n/g, "\n")
-    return text ? [{ kind: "prose", text }] : []
-  }
 
   const lines = raw.split(/\r?\n/)
   const segments: OpenUISegment[] = []
@@ -107,8 +96,8 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
     const isLast = i === lines.length - 1
 
     if (inBlock) {
-      const marker = line.trim()
-      if (marker.length >= inBlock.len && /^`+$/.test(marker)) {
+      const closeRe = new RegExp(`^[ \\t]*\`{${inBlock.len},}[ \\t]*$`)
+      if (closeRe.test(line)) {
         pushBlock(inBlock, false)
         inBlock = null
       } else if (streaming && isLast && /^[ \t]*`+[ \t]*$/.test(line)) {
@@ -121,14 +110,12 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
 
     if (inOtherFence) {
       proseLines.push(line)
-      const marker = line.trim()
-      if (marker.length >= inOtherFence.len && marker[0] === inOtherFence.char && /^(`+|~+)$/.test(marker)) {
-        inOtherFence = null
-      }
+      const closeRe = new RegExp(`^[ \\t]*${inOtherFence.char}{${inOtherFence.len},}[ \\t]*$`)
+      if (closeRe.test(line)) inOtherFence = null
       continue
     }
 
-    if (streaming && isLast && pendingLanguage(line.trim())) {
+    if (streaming && isLast && OPENUI_LANG_PREFIX.test(line.trim())) {
       continue
     }
 

@@ -234,7 +234,8 @@ export function WorkLogDetails({
       }}
       data-scrollable=""
       className={cn(
-        "cursor-auto max-h-[min(16rem,42dvh)] overflow-auto scrollbar-gutter-stable",
+        // Output never grows the log past this: it scrolls inside, following its live edge while the tool runs.
+        "cursor-auto max-h-[min(16rem,42dvh)] overflow-auto overscroll-contain scrollbar-gutter-stable",
         kind === "text"
           ? "ms-7 flex flex-col gap-3 px-0.5 py-1 select-text"
           : kind === "panel"

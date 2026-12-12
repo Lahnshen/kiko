@@ -10,8 +10,6 @@ export const behavior = {
   taskAskMs: 4500,
   typingMs: 1100,
   replyMs: 2600,
-  diagramPreviewMs: 100,
-  arrivalWindows: 6,
   codeCache: 200,
   ackSettleMs: 650,
   readMinMs: 900,

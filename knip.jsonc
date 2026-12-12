@@ -8,7 +8,7 @@
   "ignoreDependencies": ["@typescript/native-preview", "@effect/language-service", "cloudflare"],
   "workspaces": {
     ".": {
-      "entry": ["alchemy.run.ts", "scripts/verify-chat-stream.mjs", "scripts/verify-composer-parity.mjs", "scripts/verify-fix-lightbox-reply.mjs", "scripts/verify-v3-ui.ts", "scripts/verify-protocol-upgrade.ts"],
+      "entry": ["alchemy.run.ts", "scripts/verify-composer-parity.mjs", "scripts/verify-fix-lightbox-reply.mjs", "scripts/verify-v3-ui.ts", "scripts/verify-protocol-upgrade.ts"],
       // verify-v3-ui.ts is run by .claude/skills/verify; agent-browser is a CLI the scroll-drift check runs.
       "ignoreBinaries": ["agent-browser"]
     },

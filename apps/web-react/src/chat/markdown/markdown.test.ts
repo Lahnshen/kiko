@@ -2,11 +2,7 @@ import { describe, expect, it } from "vitest"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { ChatMarkdown } from "./ChatMarkdown"
-import {
-  createIncrementalBlockSplitter,
-  splitOpenUISegments,
-  splitPendingMarker,
-} from "./splitOpenUISegments"
+import { createIncrementalBlockSplitter, splitOpenUISegments, splitPendingMarker } from "./splitOpenUISegments"
 
 describe("splitPendingMarker", () => {
   it("holds bare markdown openers and partial openui fence headers while streaming", () => {
@@ -52,20 +48,6 @@ describe("splitOpenUISegments", () => {
       { kind: "openui", code: 'root = Card([h], "Hubs")\nh = HeroMetric("Tax", "€24,000")', open: false },
       { kind: "prose", text: "Hand check: €120,000 × 20% = €24,000." },
     ])
-  })
-
-  it("keeps diagram source intact through split fence markers", () => {
-    for (const lang of ["mermaid", "mmd", "flowchart", "pele"]) {
-      const code = "flowchart TD\n  A --> B"
-      const start = "```" + lang
-      for (let end = 1; end <= start.length; end++) {
-        expect(splitOpenUISegments(start.slice(0, end), true)).toEqual([])
-      }
-      for (const close of ["", "`", "``", "```"]) {
-        const raw = start + "\n" + code + (close ? "\n" + close : "")
-        expect(splitOpenUISegments(raw, true)).toEqual([{ kind: "visual", lang, code, open: close.length < 3 }])
-      }
-    }
   })
 
   it("supports multiple openui blocks and openui-lang tag", () => {
@@ -195,16 +177,7 @@ describe("createIncrementalBlockSplitter", () => {
   })
 })
 
-describe("ChatMarkdown streaming", () => {
-  it("exposes the whole burst immediately and retires animation on completion", () => {
-    const text = "A long burst of text. ".repeat(500).trim()
-    for (const isStreaming of [true, false]) {
-      const html = renderToStaticMarkup(createElement(ChatMarkdown, { text, isStreaming }))
-      expect(html).toContain(text)
-      expect(html.includes("tk-arrival")).toBe(isStreaming)
-    }
-  })
-
+describe("ChatMarkdown rendering", () => {
   it("renders GFM tables, code blocks, safe links, Kiko chips, citations, and OpenUI slots", () => {
     const citationHref =
       "t3-citation://v1/env-1/thr-42/msg-7?text=quoted+fact&start=0&end=11&prefix=&suffix="
@@ -265,15 +238,11 @@ describe("ChatMarkdown streaming", () => {
     expect(closedHtml).toContain("Interactive visual")
   })
 
-  it("preserves emphasis while streaming", () => {
-    const html = renderToStaticMarkup(
-      createElement(ChatMarkdown, {
-        text: "Hello **world**",
-        isStreaming: true,
-      }),
-    )
-    expect(html).toContain("<strong>")
-    expect(html).toContain("world")
-    expect(html).toContain("Hello")
+  it("marks a streaming block's units for their fade and leaves a settled block plain", () => {
+    const streaming = renderToStaticMarkup(createElement(ChatMarkdown, { text: "Hello **world**. Next one.", isStreaming: true }))
+    expect(streaming).toContain("<strong>")
+    expect(streaming).toContain('class="tk-unit"')
+    const settled = renderToStaticMarkup(createElement(ChatMarkdown, { text: "Hello **world**. Next one.", isStreaming: false }))
+    expect(settled).not.toContain("tk-unit")
   })
 })

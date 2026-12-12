@@ -364,13 +364,36 @@ class FixtureRpcTransport {
     )
   }
 
+  /**
+   * Streams a reply the way a network delivers it: `feed` is [delay ms, text length after it] pairs, so a bench can
+   * replay a smooth, bursty or stalling arrival exactly.
+   */
+  async emitStreamingFeed(sessionId: string, fullText: string, feed: ReadonlyArray<readonly [number, number]>): Promise<{ readonly deltas: number }> {
+    const startSeq = (this.seq.get(sessionId) ?? 1) + 1
+    this.seq.set(sessionId, startSeq)
+    this.emitChatEvent(sessionId, { type: "update", seq: startSeq, entries: [], live: { run: { taskId: `fx-feed-${Date.now()}`, turns: 1 } } })
+    const msgTimestamp = Date.now()
+    let rev = 0
+    for (const [delay, end] of feed) {
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      rev += 1
+      this.emitChatEvent(sessionId, {
+        type: "streaming",
+        seq: startSeq,
+        message: { role: "assistant", stopReason: "stop", timestamp: msgTimestamp, content: [{ type: "text", text: fullText.slice(0, end) }] },
+        rev,
+      })
+    }
+    this.push(sessionId, [nextEntry("assistant", fullText, msgTimestamp)], null)
+    return { deltas: rev }
+  }
+
   /** Streams a mock assistant reply at ~60Hz for automated fog & isolation verification. */
   async emitStreamingTurn(
     sessionId: string,
     fullText: string,
     chunks = 60,
     intervalMs = 16,
-    initialDelayMs = 0,
   ): Promise<{ readonly deltas: number }> {
     const startSeq = (this.seq.get(sessionId) ?? 1) + 1
     this.seq.set(sessionId, startSeq)
@@ -382,7 +405,6 @@ class FixtureRpcTransport {
       live: runLive,
     })
 
-    if (initialDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, initialDelayMs))
     const stepSize = Math.max(1, Math.ceil(fullText.length / chunks))
     const msgTimestamp = Date.now()
     let rev = 0
@@ -404,7 +426,7 @@ class FixtureRpcTransport {
       await new Promise((r) => setTimeout(r, intervalMs))
     }
 
-    this.push(sessionId, [nextEntry("assistant", fullText, msgTimestamp)], null)
+    this.push(sessionId, [nextEntry("assistant", fullText)], null)
     return { deltas: rev }
   }
 }
@@ -418,15 +440,15 @@ export interface LiveVisualPatchPayload {
 }
 
 export interface KikoVerifyHandle {
+  emitStreamingFeed: (sessionId: string, fullText: string, feed: ReadonlyArray<readonly [number, number]>) => Promise<{ readonly deltas: number }>
   emitStreamingTurn: (
     sessionId: string,
     fullText: string,
     chunks?: number,
     intervalMs?: number,
-    initialDelayMs?: number,
   ) => Promise<{ readonly deltas: number }>
   injectMentionMessage: (sessionId: string) => void
-  injectWorkLogTurn: (sessionId: string, output?: string) => void
+  injectWorkLogTurn: (sessionId: string) => void
   injectFastReasoningTurn: (sessionId: string, reasoning: string, reply: string) => void
   startMidTurnWork: (sessionId: string) => void
   finishMidTurnWork: (sessionId: string, reply?: string) => void
@@ -492,8 +514,9 @@ export function installFixtures(): void {
     let verifySeq = 0
 
     const verifyHandle: KikoVerifyHandle = {
-      emitStreamingTurn: (sessionId, fullText, chunks = 60, intervalMs = 16, initialDelayMs = 0) =>
-        transport.emitStreamingTurn(resolveSessionId(sessionId), fullText, chunks, intervalMs, initialDelayMs),
+      emitStreamingFeed: (sessionId, fullText, feed) => transport.emitStreamingFeed(resolveSessionId(sessionId), fullText, feed),
+      emitStreamingTurn: (sessionId, fullText, chunks = 60, intervalMs = 16) =>
+        transport.emitStreamingTurn(resolveSessionId(sessionId), fullText, chunks, intervalMs),
       injectMentionMessage: (sessionId) => {
         transport.push(
           resolveSessionId(sessionId),
@@ -742,7 +765,7 @@ export function installFixtures(): void {
           null,
         )
       },
-      injectWorkLogTurn: (sessionId, output) => {
+      injectWorkLogTurn: (sessionId) => {
         const seq = ++verifySeq
         const now = Date.now() + seq * 5000
         transport.push(
@@ -781,7 +804,7 @@ export function installFixtures(): void {
                   toolName: "bash",
                   isError: false,
                   timestamp: now - 800,
-                  content: [{ type: "text", text: output ?? "16 pass, 0 fail" }],
+                  content: [{ type: "text", text: "16 pass, 0 fail" }],
                 },
                 {
                   role: "assistant",
