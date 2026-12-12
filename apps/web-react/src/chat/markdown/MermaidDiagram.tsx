@@ -54,6 +54,18 @@ function detectDiagramType(pele: Pele, source: string): DiagramType | null {
   }
 }
 
+/**
+ * Loads the renderer and the parser for `source`'s kind of diagram ahead of time: a block calls it while its code still
+ * streams, so the diagram can draw the moment the fence closes instead of leaving the block blank while it loads.
+ */
+export function preloadDiagram(source: string): void {
+  void loadCore().then((core) => {
+    if (core.status !== "loaded") return
+    const type = detectDiagramType(core.pele, themedDiagramSource(source).trim())
+    if (type) void loadDiagramType(core.pele, type)
+  })
+}
+
 let mathLoad: Promise<MathResolver | null> | null = null
 
 // Pele has no typesetter, so $$...$$ labels go through the KaTeX the chat
