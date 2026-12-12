@@ -43,12 +43,13 @@ import { registerQuotedMessageScroller } from "~/chat/quote"
 import { Skeleton } from "~/components/ui/skeleton"
 import { L0_HOLD_ATTRIBUTE, retireL0Paint } from "~/lib/l0"
 import { prefersReducedMotion } from "~/lib/motion"
-import { installColumnSlide } from "./stream-motion"
+import { installColumnSlide, installRowGlide } from "./stream-motion"
 import { cn } from "~/lib/utils"
 import {
   useConnection,
   historyPageMs,
   prefetchHistory,
+  isThreadWorking,
   useThreadCommitted,
   useThreadLiveStructure,
   useThreadSubagents,
@@ -354,6 +355,12 @@ export const CommittedList = memo(function CommittedList({
   // A reply that grows while the reader is at the end glides up instead of jumping (stream-motion.ts).
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- turns the list's follow-the-end jumps into compositor slides on its scroll node
   useEffect(() => (viewportElement ? installColumnSlide(viewportElement) : undefined), [viewportElement])
+  // Rows that move up when something above them leaves during a turn glide into the space (stream-motion.ts).
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- animates the list's row repositioning on the compositor while a turn runs
+  useEffect(
+    () => (viewportElement && sessionId ? installRowGlide(viewportElement, () => isThreadWorking(sessionId)) : undefined),
+    [viewportElement, sessionId],
+  )
 
   const handleLegendScroll = useCallback(() => {
     const scrollable = internalListRef.current?.getScrollableNode() ?? null

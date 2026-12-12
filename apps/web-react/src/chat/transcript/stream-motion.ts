@@ -102,6 +102,46 @@ export function enterParts(root: HTMLElement): () => void {
   return () => observer.disconnect()
 }
 
+const topOf = (style: string | null) => {
+  const match = /(?:^|;)\s*top:\s*(-?[\d.]+)px/.exec(style ?? "")
+  return match ? Number(match[1]) : null
+}
+
+/**
+ * Rows that move up because something above them left or shrank (the live "Working" row when a reply settles, a step
+ * folding away) glide up into the space on ADD instead of jumping. The list positions each row with `top`; a row that
+ * keeps its content and moves up starts where it was and slides to its place. Only while a turn runs or has just
+ * ended: a row measured while the reader browses history is not animated, and neither is one that moves down (it would
+ * slide over what opened above it).
+ */
+export function installRowGlide(viewport: HTMLElement, active: () => boolean): () => void {
+  const rowOf = (container: Element) => container.querySelector("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id") ?? null
+  const shown = new WeakMap<Element, string | null>()
+  let lastActive = Number.NEGATIVE_INFINITY
+  const observer = new MutationObserver((records) => {
+    if (active()) lastActive = performance.now()
+    const live = performance.now() - lastActive < 1500 && !still()
+    for (const record of records) {
+      const container = record.target
+      if (!(container instanceof HTMLElement) || container.style.position !== "absolute") continue
+      const row = rowOf(container)
+      const before = shown.get(container)
+      shown.set(container, row)
+      if (!live || row === null || before !== row) continue
+      const from = topOf(record.oldValue)
+      const to = topOf(container.getAttribute("style"))
+      if (from === null || to === null || to >= from || from - to > 600) continue
+      container.animate([{ transform: `translateY(${from - to}px)` }, { transform: "translateY(0px)" }], {
+        duration: ADD.duration,
+        easing: ADD.easing,
+        composite: "add",
+      })
+    }
+  })
+  observer.observe(viewport, { attributes: true, attributeFilter: ["style"], attributeOldValue: true, subtree: true })
+  return () => observer.disconnect()
+}
+
 /**
  * Turns the list's jumps to its end into slides: when the reply grows while the reader is at the end, the list scrolls
  * by the growth at once; the content is moved back down by that much and glides up on ADD. Slides that overlap add up
