@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
+import { TypingBubble } from "~/components/chat/TypingBubble"
 import { useFlash } from "~/hooks/useFlash"
 import {
   formatChatTimestampTooltip,
@@ -804,6 +805,14 @@ export function MessageBubble(props: MessageBubbleProps) {
     return { parsedQuote, displayBody: parsedQuote ? parsedQuote.body : safeText }
   }, [safeText])
 
+  const live = props.role === "assistant" && Boolean(props.isStreaming)
+  const segments = useMemo(
+    () => props.role === "assistant" && props.renderMarkdown
+      ? splitOpenUISegments(displayBody, live)
+      : null,
+    [displayBody, props.role, props.renderMarkdown, live],
+  )
+
   if (props.role === "user") {
     const {
       messageRef,
@@ -977,19 +986,13 @@ export function MessageBubble(props: MessageBubbleProps) {
     replyToMessage(sessionId, { ref: messageRef, text: cleanReplyText })
   }
 
-  const segments = useMemo(
-    () => (renderMarkdown ? splitOpenUISegments(displayBody, isStreaming) : null),
-    [displayBody, isStreaming, renderMarkdown],
-  )
-  const hasVisualSegment = Boolean(
-    segments && segments.some((seg) => seg.kind === "openui" || seg.kind === "visual"),
-  )
-
-  const actionBarEl = !isStreaming ? (
+  const actionBarEl = (
     <div
       skullet-ignore=""
+      inert={isStreaming}
       className={cn(
         "flex shrink-0 items-center",
+        isStreaming && "invisible",
         reaction && "max-md:mt-3 pointer-coarse:mt-3",
         actionsOpen
           ? "opacity-100"
@@ -1007,7 +1010,7 @@ export function MessageBubble(props: MessageBubbleProps) {
         onOpenChange={setActionsOpen}
       />
     </div>
-  ) : null
+  )
 
   const reactionEl =
     sessionId && messageRef ? (
@@ -1020,10 +1023,12 @@ export function MessageBubble(props: MessageBubbleProps) {
       />
     ) : null
 
-  if (hasVisualSegment && segments && renderMarkdown) {
-    const visibleSegments = segments.filter(
-      (seg) => seg.kind !== "prose" || seg.text.trim().length > 0,
-    )
+  // A split Markdown fence can be the first payload. Keep the reply slot
+  // occupied while its language marker is held by the segmenter.
+  if (isStreaming && segments?.length === 0 && !parsedQuote) return <TypingBubble />
+
+  if (segments && renderMarkdown && segments.length > 0) {
+    const visibleSegments = segments
     const firstProseIdx = visibleSegments.findIndex((seg) => seg.kind === "prose")
     const lastIdx = visibleSegments.length - 1
 
@@ -1054,6 +1059,7 @@ export function MessageBubble(props: MessageBubbleProps) {
                 <div className={cn(BUBBLE_COLUMN_CLASS, "items-start")}>
                   <div
                     data-agent-message-bubble=""
+                    data-arriving={isStreaming && idx === 0 ? "" : undefined}
                     data-tail={(isLast ? effectiveTail : false) ? "true" : undefined}
                     data-group-prev={groupedWithPrev || idx > 0 ? "true" : undefined}
                     data-group-next={groupedWithNext || !isLast ? "true" : undefined}
@@ -1065,7 +1071,8 @@ export function MessageBubble(props: MessageBubbleProps) {
                       <ReplyQuoteBlock quote={parsedQuote} side="agent" sessionId={sessionId} />
                     )}
                     {renderMarkdown({
-                      content: seg.text.trim(),
+                      content: seg.text,
+                      segment: seg,
                       isStreaming: isStreaming && isLast,
                       sessionId,
                       onOpenFile,
@@ -1080,15 +1087,12 @@ export function MessageBubble(props: MessageBubbleProps) {
             )
           }
 
-          const lang = seg.kind === "visual" ? seg.lang : "openui"
-          const fenced = seg.open
-            ? `\`\`\`${lang}\n${seg.code}`
-            : `\`\`\`${lang}\n${seg.code}\n\`\`\``
           return (
             <div key={`viz-${idx}`} className="relative flex w-full flex-col items-start gap-1">
               <div className="relative w-full max-w-[min(100%,44rem)]">
                 {renderMarkdown({
-                  content: fenced,
+                  content: seg.code,
+                  segment: seg,
                   isStreaming: seg.open,
                   sessionId,
                   onOpenFile,

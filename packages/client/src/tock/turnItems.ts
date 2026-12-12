@@ -822,15 +822,17 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
         return;
       }
 
-      if (status === "running" && block.name === "show_surface") {
+      if (status === "running" && (block.name === "show_surface" || block.name === "show_visual")) {
+        const openui = isOpenUICode(args.code) ? args.code : undefined;
         const partial = parseStreamingSurface(args);
-        if (partial.layout.length > 0 || partial.title || partial.pendingTail) {
+        if (openui || (block.name === "show_surface" && (partial.layout.length > 0 || partial.title || partial.pendingTail))) {
           const surfaceId = partial.id || block.id;
           const surface: SurfaceDocument = {
             id: surfaceId,
             version: 0,
             ...(partial.title ? { title: partial.title } : {}),
             ...(partial.palette !== undefined ? { palette: partial.palette } : {}),
+            ...(openui ? { openui } : {}),
             layout: partial.layout,
             data: partial.data,
             status: "open",

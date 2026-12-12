@@ -232,11 +232,11 @@ export function WorkLogDetails({
         const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
         atLiveEdgeRef.current = scrollHeight - scrollTop - clientHeight <= LIVE_EDGE_PX
       }}
-      data-scrollable={kind === "text" ? "" : undefined}
+      data-scrollable=""
       className={cn(
-        "cursor-auto",
+        "cursor-auto max-h-[min(16rem,42dvh)] overflow-auto scrollbar-gutter-stable",
         kind === "text"
-          ? "ms-7 flex max-h-96 flex-col gap-3 overflow-auto px-0.5 py-1 select-text"
+          ? "ms-7 flex flex-col gap-3 px-0.5 py-1 select-text"
           : kind === "panel"
             ? "ms-1 mt-0.5 mb-1.5 pb-2"
             : kind === "compact-panel"

@@ -1,4 +1,5 @@
 import { ArrowRight01Icon, ArrowShrink02Icon, SquareIcon } from "@hugeicons/core-free-icons"
+import { TypingBubble } from "./TypingBubble"
 import { AppIcon } from "~/components/ui/huge-icon"
 import {
   createContext,
@@ -157,6 +158,16 @@ export const TimelineRowContent = memo(function TimelineRowContent({
   readonly row: TimelineRow
 }) {
   const ctx = useRowCtx()
+
+  // Only the generic wait has no step to inspect. Named waits, failed
+  // groups, reasoning, approvals and compaction keep their own controls.
+  if (row.kind === "thinking" && !row.groupId && !row.label && !ctx.liveAnswerPreview && ctx.pendingApprovals.size === 0) {
+    return (
+      <div data-timeline-row-id={row.id} data-timeline-row-kind={row.kind} className="pb-4">
+        <TypingBubble />
+      </div>
+    )
+  }
 
   const isWorkLogRow =
     row.kind === "work" ||
@@ -478,9 +489,9 @@ function WorkGroupSection({
   )
 }
 
-/** t3code's compactWorkEntryHeight & workGroupOverflowAllowance: one collapsed row + 2-row grace allowance. */
+/** Estimated height of one collapsed work entry. */
 const COMPACT_WORK_ENTRY_HEIGHT = 24
-const WORK_GROUP_OVERFLOW_ALLOWANCE = 2 * COMPACT_WORK_ENTRY_HEIGHT
+
 const workEntryKey = (entry: WorkLogEntry) => entry.id
 
 function ExpandedWorkGroupEntries({
@@ -497,8 +508,7 @@ function ExpandedWorkGroupEntries({
   )
   const [restoringPosition, setRestoringPosition] = useState(initialScrollIndex !== undefined)
   const listRef = useRef<LegendListRef>(null)
-  const [expandedContentHeight, setExpandedContentHeight] = useState(0)
-  const [fitsWithAllowance, setFitsWithAllowance] = useState(true)
+
   const [fades, setFades] = useState({ top: false, bottom: false, viewportHeight: 0 })
   const [appendState, setAppendState] = useState({ entries, follow: false })
 
@@ -564,39 +574,14 @@ function ExpandedWorkGroupEntries({
   useLayoutEffect(() => {
     const element = listRef.current?.getScrollableNode()
     if (!element) return
-    const updateLayout = () => {
-      const overflow = element.scrollHeight - element.clientHeight
-      // Fractional zoom can round scrollHeight 1px above clientHeight on content that fits;
-      // without this slack the allowance toggles on every layout pass.
-      setFitsWithAllowance(
-        (previous) => overflow <= (previous ? 1 : WORK_GROUP_OVERFLOW_ALLOWANCE - 1),
-      )
-      updateScrollFades()
-    }
-    updateLayout()
+    updateScrollFades()
     if (typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(updateLayout)
+    const observer = new ResizeObserver(updateScrollFades)
     observer.observe(element)
     const content = element.firstElementChild
     if (content) observer.observe(content)
     return () => observer.disconnect()
   }, [updateScrollFades])
-
-  const updateExpandedContentHeight = useCallback(() => {
-    const state = listRef.current?.getState()
-    let height = 0
-    for (const entryId of viewState.expandedEntries) {
-      if (state?.indexByKey(entryId) === undefined) continue
-      height += Math.max(
-        0,
-        (state.sizes.get(entryId) ?? COMPACT_WORK_ENTRY_HEIGHT) - COMPACT_WORK_ENTRY_HEIGHT,
-      )
-    }
-    setExpandedContentHeight(height)
-  }, [viewState.expandedEntries])
-
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- measures the expanded content height in the DOM after layout
-  useLayoutEffect(updateExpandedContentHeight, [entries, updateExpandedContentHeight])
 
   const renderEntry = useCallback(
     ({ item }: { readonly item: WorkLogEntry }) => <WorkEntryLogRow key={item.id} workEntry={item} />,
@@ -625,17 +610,12 @@ function ExpandedWorkGroupEntries({
         onLoad={handleLoad}
         onScroll={handleScroll}
         onLayout={updateScrollFades}
-        onItemSizeChanged={updateExpandedContentHeight}
         tabIndex={0}
         role="region"
         aria-label={m(msg("Tool calls"))}
         data-tool-group-scroll=""
         data-scrollable=""
-        style={{
-          maxHeight: `calc(min(18rem, 50dvh) + ${
-            expandedContentHeight + (fitsWithAllowance ? WORK_GROUP_OVERFLOW_ALLOWANCE : 0)
-          }px)`,
-        }}
+        style={{ maxHeight: "min(18rem, 50dvh)", overflowY: "auto" }}
         className={cn(
           "scrollbar-gutter-stable scroll-py-6 overflow-x-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fill-accent",
           getVirtualizedScrollFadeClassName(fades),
@@ -1003,7 +983,7 @@ function WorkGroupToggleTimelineRow({ row }: { readonly row: Row<"work-toggle"> 
 // ---- TimelineWorkEntryRow.tsx ----
 
 const toolCallExpandedBodyClassName =
-  "max-h-64 cursor-text overflow-auto whitespace-pre-wrap break-words font-mono text-secondary text-(length:--font-size-code,var(--text-2xs)) select-text"
+  "cursor-text whitespace-pre-wrap break-words font-mono text-secondary text-(length:--font-size-code,var(--text-2xs)) select-text"
 
 function ReasoningEntryMarkdown({
   entry,
@@ -1294,13 +1274,14 @@ export function WorkEntryDetailRow({
         canExpandProjectedItem &&
         Boolean(expandedBody || (workEntry.projectedItem && plainOutput === undefined)) && (
           <WorkLogDetails
+            followLive={workEntry.toolLifecycleStatus === "inProgress"}
             kind={workEntry.projectedItem?.item.type === "file_change" ? "compact-panel" : "panel"}
           >
             {workEntry.projectedItem && <OmittedToolBody item={workEntry.projectedItem.item} />}
             {workEntry.projectedItem && plainOutput === undefined ? (
               <V2ItemInspector item={workEntry.projectedItem.item} />
             ) : (
-              <pre data-scrollable="" className={toolCallExpandedBodyClassName}>
+              <pre className={toolCallExpandedBodyClassName}>
                 {expandedBody}
               </pre>
             )}
@@ -1340,7 +1321,7 @@ function StructuredValue({
   if (!text) return null
   const resolvedLanguage = language ?? (highlightJson && isJsonToolText(text) ? "json" : undefined)
   return (
-    <pre className={cn("max-h-80 overflow-auto text-secondary", monoClassName)}>
+    <pre className={cn("text-secondary", monoClassName)}>
       {resolvedLanguage ? <SyntaxTokens text={text} language={resolvedLanguage} /> : text}
     </pre>
   )

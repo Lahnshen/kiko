@@ -36,6 +36,16 @@ import { receiveVisualUpdate, useVisualStore } from "./visual-store"
 const KIKO_COMPONENT_NAMES = Object.keys(KIKO_COMPONENT_SCHEMAS)
 
 describe("Kiko OpenUI Generative UI System", () => {
+  it("renders resolved children before later statements or the closing fence arrive", () => {
+    const code = 'root = Card([a,b], "Weekly sales")\na = Badge("Ready", "good")\nb = Text("par'
+    const html = renderToString(createElement(Renderer, {
+      response: code, isStreaming: true, library: kikoOpenUILibrary,
+    }))
+    expect(html).toContain("Weekly sales")
+    expect(html).toContain("Ready")
+    expect(describeVisualCatalog()).toContain("```mermaid")
+  })
+
   it("registers every protocol component in kikoOpenUILibrary", () => {
     for (const name of KIKO_COMPONENT_NAMES) {
       expect(kikoOpenUILibrary.components[name]).toBeDefined()
