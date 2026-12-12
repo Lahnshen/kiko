@@ -44,6 +44,31 @@ function inlineOpen(text: string): boolean {
 const lastLineEnd = (block: string) => block.lastIndexOf("\n") + 1
 
 /**
+ * The end of the last whole statement of a streaming OpenUI fence: a line end outside any string and with every bracket
+ * closed, so the renderer never sees half a value (a data row cut mid-number draws a chart that dives to zero).
+ */
+function lastStatementEnd(block: string): number {
+  const start = block.indexOf("\n") + 1
+  if (start === 0) return 0
+  let end = start
+  let depth = 0
+  let quote: string | null = null
+  for (let index = start; index < block.length; index++) {
+    const char = block[index]!
+    if (quote !== null) {
+      if (char === "\\") index++
+      else if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'" || char === "`") quote = char
+    else if (char === "(" || char === "[" || char === "{") depth++
+    else if (char === ")" || char === "]" || char === "}") depth = Math.max(0, depth - 1)
+    else if (char === "\n" && depth === 0) end = index + 1
+  }
+  return end
+}
+
+/**
  * The length of `block` that is whole now. `final` shows everything. `stalled` (the stream has paused with text still
  * held) also allows a cut at the last word boundary, so a run-on sentence never waits forever.
  */
@@ -51,9 +76,9 @@ export function wholeLength(block: string, final: boolean, stalled = false): num
   if (final) return block.length
   const kind = kindOf(block)
   if (kind === "fence") {
-    // The opening line holds the language; a line of code shows once it ends.
-    const end = lastLineEnd(block)
-    return end
+    // An OpenUI program shows a statement at a time; other code a line at a time (the opening line names the language).
+    if (/^\s*(?:```|~~~)\s*openui/.test(block)) return lastStatementEnd(block)
+    return lastLineEnd(block)
   }
   if (kind === "math") return 0
   if (kind === "table") {

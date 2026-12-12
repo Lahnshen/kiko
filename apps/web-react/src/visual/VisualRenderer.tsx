@@ -16,6 +16,7 @@ import {
 import { createPortal } from "react-dom"
 import { toast } from "~/components/ui/toast"
 import { cn } from "~/lib/utils"
+import { enterParts } from "~/chat/transcript/stream-motion"
 import { kikoOpenUILibrary } from "./registry"
 import { createKikoToolProvider } from "./tool-provider"
 import { useVisualById } from "./visual-store"
@@ -164,6 +165,9 @@ export function VisualRenderer({
   className,
 }: VisualRendererProps) {
   const callbacksRef = useRef({ onSend, onOpenFile })
+  const rootRef = useRef<HTMLDivElement>(null)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- animates each component a streaming program adds as it mounts
+  useEffect(() => (isStreaming && rootRef.current ? enterParts(rootRef.current) : undefined), [isStreaming])
   callbacksRef.current = { onSend, onOpenFile }
 
   const toolProvider = useMemo(() => createKikoToolProvider(), [])
@@ -323,6 +327,7 @@ export function VisualRenderer({
   return (
     <VisualErrorBoundary resetKey={resetKey}>
       <div
+        ref={rootRef}
         data-visual-root={visualId ?? "inline"}
         className={cn("group/viz relative my-2 max-w-[min(100%,44rem)] tk-viz-in", className)}
       >

@@ -81,6 +81,28 @@ export function fadeIn(elements: Iterable<Element>, delay: number): void {
 }
 
 /**
+ * Fades in and lifts each part a streaming visual adds (an OpenUI statement's component) the moment it mounts, so a
+ * new KPI or chart never pops in. A part inside an SVG is the chart's own drawing and is left to it.
+ */
+export function enterParts(root: HTMLElement): () => void {
+  const observer = new MutationObserver((records) => {
+    if (still()) return
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLElement) || node.closest("svg")) continue
+        node.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "translateY(0px)" }], {
+          duration: ADD.duration,
+          easing: ADD.easing,
+          composite: "add",
+        })
+      }
+    }
+  })
+  observer.observe(root, { childList: true, subtree: true })
+  return () => observer.disconnect()
+}
+
+/**
  * Turns the list's jumps to its end into slides: when the reply grows while the reader is at the end, the list scrolls
  * by the growth at once; the content is moved back down by that much and glides up on ADD. Slides that overlap add up
  * (composite "add"), so a burst of units is one continuous glide. A reader's own scroll never slides.

@@ -40,4 +40,15 @@ describe("a streaming block shows whole units only", () => {
   it("shows everything once the stream ends", () => {
     expect(shown("unfinished **bold", true)).toBe("unfinished **bold")
   })
+
+  it("shows an OpenUI program a whole statement at a time", () => {
+    const head = "```openui\nroot = Card([a, b])\na = Text(\"x\")\n"
+    expect(wholeLength(head + 'b = Table([{m: "Jan", v: 4', false)).toBe(head.length)
+    const multi = head + 'b = Table([\n  {m: "Jan", v: 4},\n'
+    expect(wholeLength(multi, false)).toBe(head.length)
+    const done = multi + "])\n"
+    expect(wholeLength(done, false)).toBe(done.length)
+    const quoted = head + 'c = Text("a ) ] \\" still open\n'
+    expect(wholeLength(quoted, false)).toBe(head.length)
+  })
 })
