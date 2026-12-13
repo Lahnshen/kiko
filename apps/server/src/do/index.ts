@@ -55,7 +55,7 @@ import type {
   ThinkingLevelOption,
 } from "../types.js";
 import { createArtifactsExtension } from "../runtime/tools/artifacts.js";
-import { createKikoExtension } from "../runtime/tools/index.js";
+import { createBackendAccessExtension, createKikoExtension } from "../runtime/tools/index.js";
 import { createWebFetchExtension } from "../runtime/tools/webfetch.js";
 import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
 import { kikoToolsDeps, type KikoContext } from "./context.js";
@@ -80,6 +80,15 @@ class UnknownChannel extends Schema.TaggedError<UnknownChannel>()("UnknownChanne
 
 /** Every entry point opens a fresh guard slice before it does work. */
 const resetSlice = Guards.use((guards) => guards.resetSlice());
+
+const originOfUrl = (raw: string): string => {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.origin : "";
+  } catch {
+    return "";
+  }
+};
 
 export const DEFAULT_OWNER = DEFAULT_LOCAL_OWNER;
 
@@ -126,6 +135,7 @@ export class TockDO extends DurableObject<Env> {
   private readonly syncedModels = new Map<string, string>();
   private readonly lastOperationId = new Map<string, string>();
   private owner: string;
+  private appOrigin: string = "";
   private readonly runningSessions = new Set<string>();
   private readonly queuedSessions = new Set<string>();
   private readonly wakingSessions = new Set<string>();
@@ -155,6 +165,7 @@ export class TockDO extends DurableObject<Env> {
       const registry = createRegistry();
       const deps = kikoToolsDeps(this.kikoCtx);
       registry.install(createKikoExtension(deps));
+      registry.install(createBackendAccessExtension(deps));
       registry.install(createArtifactsExtension(deps));
       registry.install(createFitImagesExtension(photonImages));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
@@ -273,6 +284,8 @@ export class TockDO extends DurableObject<Env> {
       stream: this.stream, runState: this.runState, runningSessions: this.runningSessions,
       backgroundSessions: this.backgroundSessions, syncedModels: this.syncedModels, naming: this.naming,
       getOwner: () => this.owner,
+      getAppOrigin: () => this.appOrigin,
+      rpc: this.rpc,
       conversations: this.conversations,
       startLifecycle: () => this.lifecycle.start(),
       ops: this.ops,
@@ -343,9 +356,38 @@ export class TockDO extends DurableObject<Env> {
   private answer(request: Request) {
     return Effect.gen({ self: this }, function* () {
         yield* resetSlice;
+        const origin = originOfUrl(request.url);
+        if (origin) this.appOrigin = origin;
         if (yield* this.mcp.isOAuthCallback(request)) {
+          const callbackState = new URL(request.url).searchParams.get("state") ?? "";
+          const stateParts = callbackState.split(".");
+          const callbackServerId = stateParts.length === 2 ? stateParts[1]! : "";
           const response = yield* this.mcp.handleOAuthCallback(request);
           yield* this.stream.announce("domain.changed", { domain: "mcp", action: "refresh" });
+          if (callbackServerId) {
+            const location = response.headers.get("location") ?? "";
+            const contentType = response.headers.get("content-type") ?? "";
+            let succeeded = response.status === 302 && location.includes("mcp=connected");
+            if (contentType.includes("application/json")) {
+              const parsed = yield* Effect.promise(() =>
+                response
+                  .clone()
+                  .json()
+                  .catch(() => null),
+              );
+              if (parsed && typeof parsed === "object" && "ok" in parsed) {
+                succeeded = (parsed as Record<string, unknown>).ok === true;
+              }
+            }
+            // Only wake waiting chats on a verified successful callback so an unauthenticated caller
+            // with a guessed connector ID cannot cancel or disrupt an in-flight OAuth sign-in.
+            if (succeeded) {
+              const matched = (yield* this.mcp.listServers()).find(
+                (s) => (s.managerServerId ?? s.id) === callbackServerId || s.id === callbackServerId,
+              );
+              yield* this.runState.resumeOAuthWaiters(callbackServerId, "connected", matched?.name);
+            }
+          }
           return response;
         }
         if (new URL(request.url).pathname === "/mcp/oauth/callback") {

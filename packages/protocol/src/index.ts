@@ -1,4 +1,5 @@
 export * from "./backend"
+export * from "./backend-policy"
 export * from "./connect"
 export * from "./window"
 export * from "./rum"

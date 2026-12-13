@@ -14,6 +14,7 @@ const sameSource = (a: ThreadTimelineSource, b: ThreadTimelineSource): boolean =
   a.placed === b.placed &&
   a.parting === b.parting &&
   a.subagentsByCallId === b.subagentsByCallId &&
+  a.pendingOAuth === b.pendingOAuth &&
   a.now === b.now
 
 /** One thread's timeline input, derived once per thread state and shared by its readers: the transcript and the composer dock. */
@@ -43,6 +44,7 @@ const NO_SUBAGENTS: readonly SubagentRecord[] = []
 const threadTimelineOf = (s: AppStoreState, id: string): KikoTimelineInput => {
   const committed = s.committed[id] ?? EMPTY_COMMITTED
   const live = s.liveStructure[id]
+  const session = s.sessions.find((item) => item.id === id)
   return threadTimelineInput({
     threadId: id,
     entries: committed.entries,
@@ -51,6 +53,7 @@ const threadTimelineOf = (s: AppStoreState, id: string): KikoTimelineInput => {
     placed: committed.placed,
     parting: live?.parting ?? null,
     subagentsByCallId: subagentsByCallIdOf(s.subagentsByParent[id] ?? NO_SUBAGENTS),
+    pendingOAuth: session?.needsData ?? null,
   })
 }
 

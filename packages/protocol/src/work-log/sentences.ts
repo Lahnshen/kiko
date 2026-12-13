@@ -78,6 +78,9 @@ export const TOOL_SENTENCES: Readonly<Record<string, ToolSentence>> = {
   react: { kind: "msg", action: "other", status: say("Reacting", "Reacted[ {object}]", "reacting"), object: (args) => text(args.emoji) },
   mcp_call: { kind: "app", action: "other", status: say("Using[ {object}]", "Used[ {object}]", "using an app"), object: (args) => text(args.server) ?? text(args.tool), counted: (n) => `Used apps ${n} times` },
   mcp_discover: { kind: "connect", action: "other", status: say("Looking at[ {object}]", "Looked at[ {object}]", "looking at apps"), object: (args) => text(args.server) ?? "apps" },
+  connect_mcp: { kind: "connect", action: "other", status: { inProgress: "Connecting[ {object}]", completed: "Connected[ {object}]", failed: "Couldn't connect[ {object}]", declined: "You cancelled connecting[ {object}]", stopped: "Stopped connecting[ {object}]" }, object: (args) => text(args.name) ?? text(args.composioToolkit) ?? text(args.server) ?? host(args.url) },
+  backend_discover: { kind: "read", action: "read", status: say("Checking backend capabilities[ ({object})]", "Checked backend capabilities[ ({object})]", "checking backend capabilities"), object: (args) => text(args.domain) ?? text(args.query) },
+  backend_call: { kind: "run", action: "other", status: { inProgress: "Running[ {object}]", completed: "Ran[ {object}]", failed: "Couldn't run[ {object}]", declined: "You declined[ {object}]", stopped: "Stopped[ {object}]" }, object: (args) => text(args.method), counted: (n) => `Ran ${n} backend actions` },
   webhook: { kind: "connect", action: "other", status: say("Managing webhooks[ ({object})]", "Managed webhooks[ ({object})]", "managing webhooks"), object: (args) => text(args.id) ?? text(args.name) ?? text(args.action) },
 }
 

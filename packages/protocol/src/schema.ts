@@ -161,8 +161,24 @@ export type ChannelTone = typeof ChannelTone.Type
 /** Who set a chat's title: the namer from the first message, or the owner (whose rename always wins). */
 const TitleSource = Schema.Literals(["auto", "user"])
 export type TitleSource = typeof TitleSource.Type
-export const NeedsKind = Schema.Literals(["approval", "question", "secret", "feedback"])
+export const NeedsKind = Schema.Literals(["approval", "question", "secret", "oauth", "feedback"])
 export type NeedsKind = typeof NeedsKind.Type
+
+/** Live metadata carried with a pending OAuth / MCP connect ask so the inline card renders across reloads. */
+export const OAuthNeedsData = Open({
+  kind: Schema.Literal("oauth"),
+  serverId: Schema.optional(Schema.String),
+  serverName: Schema.String,
+  serverUrl: Schema.String,
+  authMode: Schema.Literals(["oauth", "key", "composio"]),
+  authUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  headerName: Schema.optional(Schema.String),
+  headerPrefix: Schema.optional(Schema.String),
+  vaultName: Schema.optional(Schema.String),
+  toolkitSlug: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+})
+export type OAuthNeedsData = typeof OAuthNeedsData.Type
 
 /** A chat's metadata. Every field falls back to its default, so a row stored by an older build still lists. */
 export const ThreadMeta = Schema.Struct({
@@ -235,8 +251,10 @@ export const ThreadRow = Schema.Struct({
   mine: Schema.optional(Schema.Boolean),
   /** The question toast is waiting on you for, while an ask is pending. */
   needs: Fallback(Schema.NullOr(Schema.String), null),
-  /** What kind of ask it is: an approval, or a question, secret or feedback you answer. */
+  /** What kind of ask it is: an approval, or a question, secret, oauth or feedback you answer. */
   needsKind: Fallback(Schema.NullOr(NeedsKind), null),
+  /** Optional structured payload for interactive asks (e.g. live OAuth URL & connector details). */
+  needsData: LenientOptional(Schema.NullOr(OAuthNeedsData)),
   meta: Fallback(ThreadMeta, emptyMeta),
   subagents: LenientOptional(LenientArray(ThreadSubagentBadge)),
 })

@@ -1162,14 +1162,14 @@ export function handleAppEvent(ev: AppEvent): void {
       return
     }
     case "session.needs": {
-      const { sessionId, needs, needsKind } = ev.payload
+      const { sessionId, needs, needsKind, needsData } = ev.payload
       if (!useAppStore.getState().sessions.some((s) => s.id === sessionId)) void refreshSessions()
       useAppStore.setState((prev) => {
         const idx = prev.sessions.findIndex((s) => s.id === sessionId)
         if (idx < 0) return prev
         const next = [...prev.sessions]
         const cur = next[idx]!
-        const updated = { ...cur, needs, needsKind }
+        const updated = { ...cur, needs, needsKind, needsData: needsData ?? null }
         next[idx] = { ...updated, status: statusOfChat(updated, chats.get(sessionId)) }
         return { sessions: next }
       })

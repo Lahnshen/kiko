@@ -1,3 +1,4 @@
+import { classifyAgentRpc, decodeAgentRpcPayload, isAgentBlockedRpc, type UnaryTag } from "@kiko/protocol";
 import { auditHtmlRender } from "@kiko/protocol/html-render";
 import { sha256Hex } from "../lib/crypto.js";
 import * as Context from "effect/Context";
@@ -33,6 +34,7 @@ import * as Schema from "effect/Schema";
 const KIKO_CODEMODE_METHODS = `
   function fetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; ok: boolean; body: string }>;
   function callMcp(server: string, tool: string, args?: Record<string, unknown>): Promise<unknown>;
+  function rpc(method: string, payload?: Record<string, unknown>): Promise<unknown>;
   function memorySearch(query: string, limit?: number): Promise<Array<{ id: string; kind: string; content: string }>>;
   function memorySave(kind: "fact" | "decision" | "summary" | "preference", content: string): Promise<{ addedIds: string[] }>;
   function readFile(id: string): Promise<{ name: string; mime: string; text: string } | null>;
@@ -126,6 +128,7 @@ export interface DjsRunOptions {
   readonly readOnly?: boolean;
   readonly allowedMcp?: readonly string[] | null;
   readonly channelId?: string | null;
+  readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
 }
 
 export type HtmlPreview = {
@@ -472,6 +475,45 @@ const make = Effect.gen(function* () {
             (args && typeof args === "object" ? args : {}) as Record<string, unknown>,
           ),
         );
+      },
+      "kiko.rpc": async (method: unknown, payload?: unknown) => {
+        const tag = String(method ?? "").trim();
+        if (isAgentBlockedRpc(tag)) {
+          throw new Error(`backend_rpc_not_allowed:${tag}`);
+        }
+        const rawPayload =
+          payload && typeof payload === "object" && !Array.isArray(payload)
+            ? (payload as Record<string, unknown>)
+            : {};
+        let validatedPayload: Record<string, unknown>;
+        try {
+          validatedPayload = await run(decodeAgentRpcPayload(tag as UnaryTag, rawPayload));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`invalid_rpc_payload:${tag}:${msg}`);
+        }
+        const access = classifyAgentRpc(tag, validatedPayload);
+        if (access === "destructive") {
+          throw new Error(
+            `approval_required:${tag} is destructive; call the backend_call tool directly so the owner can approve it`,
+          );
+        }
+        if (opts?.readOnly && access !== "read") {
+          throw new Error(
+            `background_read_only: kiko.rpc("${tag}") is blocked during background turns`,
+          );
+        }
+        if (!opts?.callBackendRpc) {
+          throw new Error("backend_rpc_unavailable");
+        }
+        const res = await run(opts.callBackendRpc(tag as UnaryTag, validatedPayload));
+        const serialized = typeof res === "string" ? res : (JSON.stringify(res) ?? "null");
+        const safe = await run(vault.redact(serialized));
+        try {
+          return JSON.parse(safe);
+        } catch {
+          return safe;
+        }
       },
     };
     const sb = await createDjsSandbox({

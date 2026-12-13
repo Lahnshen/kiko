@@ -27,12 +27,13 @@ import {
 import { DraftCard } from "~/chat/cards/DraftCard"
 import { ProposedPlanCard } from "~/chat/cards/ProposedPlanCard"
 import { RoutineCard } from "~/chat/cards/RoutineCard"
+import { OAuthConnectCard } from "~/chat/cards/OAuthConnectCard"
 import { SecretRequestCard } from "~/chat/cards/SecretRequestCard"
 import { SkillInstallCard } from "~/chat/cards/SkillInstallCard"
 import { revokeExpandedImagePreview } from "~/chat/composer/ExpandedImagePreview"
 import { MessageBubble } from "./MessageBubble"
 import { renderTimelineAssistantMeta, resolveMessageAttachments } from "./renderers"
-import { createTimelineProjector, toggleSetItem } from "./projection"
+import { createTimelineProjector, toggleSetItem, useTimelineProjection } from "./projection"
 
 function makeRowCtx(overrides: Partial<TimelineRowContextValue> = {}): TimelineRowContextValue {
   return {
@@ -689,6 +690,118 @@ describe("zero-leak plainText & T3 Code interactive cards", () => {
     expect(secretHtml).toContain("data-1p-ignore")
     expect(secretHtml).toContain("Save securely")
     expect(secretHtml).toContain("Decline")
+
+    const oauthPendingHtml = renderToStaticMarkup(
+      createElement(OAuthConnectCard, {
+        sessionId: "s1",
+        item: {
+          id: "oauth-1",
+          runId: null,
+          status: "waiting",
+          type: "oauth_request",
+          title: "Connect Linear",
+          oauthStatus: "pending",
+          serverName: "Linear",
+          serverUrl: "https://mcp.linear.app/mcp",
+          authMode: "oauth",
+          authUrl: "https://linear.app/oauth/authorize?client_id=test",
+          reason: "Authorize Linear to manage issues.",
+        } as unknown as Parameters<typeof OAuthConnectCard>[0]["item"],
+      }),
+    )
+    expect(oauthPendingHtml).toContain("Connect Linear")
+    expect(oauthPendingHtml).toContain("Authorize &amp; Connect")
+    expect(oauthPendingHtml).toContain("Use API key instead")
+    expect(oauthPendingHtml).toContain("mcp.linear.app")
+
+    const oauthKeyHtml = renderToStaticMarkup(
+      createElement(OAuthConnectCard, {
+        sessionId: "s1",
+        item: {
+          id: "oauth-2",
+          runId: null,
+          status: "waiting",
+          type: "oauth_request",
+          title: "Connect Custom MCP",
+          oauthStatus: "pending",
+          serverName: "Custom MCP",
+          serverUrl: "https://mcp.custom.example/mcp",
+          authMode: "key",
+          reason: "Paste your API key.",
+        } as unknown as Parameters<typeof OAuthConnectCard>[0]["item"],
+      }),
+    )
+    expect(oauthKeyHtml).toContain("Save &amp; Connect")
+    expect(oauthKeyHtml).toContain("data-1p-ignore")
+    expect(oauthKeyHtml).toContain("Use OAuth")
+
+    const oauthSettledHtml = renderToStaticMarkup(
+      createElement(OAuthConnectCard, {
+        sessionId: "s1",
+        item: {
+          id: "oauth-3",
+          runId: null,
+          status: "completed",
+          type: "oauth_request",
+          title: "Linear · connected",
+          oauthStatus: "connected",
+          serverName: "Linear",
+          serverUrl: "https://mcp.linear.app/mcp",
+          authMode: "oauth",
+          toolCount: 12,
+        } as unknown as Parameters<typeof OAuthConnectCard>[0]["item"],
+      }),
+    )
+    expect(oauthSettledHtml).toContain("Linear")
+    expect(oauthSettledHtml).toContain("Connected · 12 tools")
+
+    // Verify useTimelineProjection forwards pendingOAuth into the projected oauth_request row
+    let projectedTypes: string[] = []
+    function ProjectionProbe() {
+      const result = useTimelineProjection({
+        sessionId: "s-oauth",
+        entries: [
+          {
+            id: "u1",
+            kind: "message",
+            model: [{ role: "user", content: "connect notion", timestamp: 1000 }],
+          },
+          {
+            id: "a1",
+            kind: "message",
+            model: [
+              {
+                role: "assistant",
+                content: [{ type: "toolCall", id: "call-1", name: "connect_mcp", arguments: { name: "Notion", url: "https://mcp.notion.example/mcp" } }],
+                stopReason: "toolUse",
+                timestamp: 1001,
+              },
+            ],
+          },
+        ] as unknown as Parameters<typeof useTimelineProjection>[0]["entries"],
+        live: { run: { id: "r1", startedAt: 1000 }, tools: [{ callId: "call-1", name: "connect_mcp", status: "running" }], message: null } as unknown as Parameters<typeof useTimelineProjection>[0]["live"],
+        steps: {},
+        placed: {},
+        parting: null,
+        pendingOAuth: {
+          kind: "oauth",
+          serverId: "conn_notion",
+          serverName: "Notion",
+          serverUrl: "https://mcp.notion.example/mcp",
+          authMode: "oauth",
+          authUrl: "https://auth.notion.example/authorize",
+        },
+        pending: [],
+        online: true,
+        expandedWorkGroupIds: new Set(),
+        expandedRunIds: new Set(),
+        expandedAttemptIds: new Set(),
+      })
+      projectedTypes = result.input.visibleTurnItems.map((entry) => entry.item.type)
+      return null
+    }
+    renderToStaticMarkup(createElement(ProjectionProbe))
+    expect(projectedTypes).toContain("oauth_request")
 
     const planHtml = renderToStaticMarkup(
       createElement(ProposedPlanCard, {

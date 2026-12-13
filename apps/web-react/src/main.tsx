@@ -58,7 +58,7 @@ function showBootError(err: unknown): void {
 const isChannelIcon = Schema.is(ChannelIcon)
 const isChannelTone = Schema.is(ChannelTone)
 const isNeedsKind = (value: string): value is NeedsKind =>
-  value === "approval" || value === "question" || value === "secret" || value === "feedback"
+  value === "approval" || value === "question" || value === "secret" || value === "oauth" || value === "feedback"
 
 function hydrateFromHotSnapshot(): void {
   const hot = readHotSnapshot()

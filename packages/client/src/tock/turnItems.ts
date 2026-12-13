@@ -1,10 +1,13 @@
 import { fillSentence, TOOL_SENTENCES } from "@kiko/protocol/work-log/sentences";
 import {
+  describeDestructiveRpc,
   FOLLOWUPS_TOOL,
+  isDestructiveRpc,
   type AssistantMessage,
   type EntryRecord,
   type LiveState,
   type Message,
+  type OAuthNeedsData,
   type StepsById,
   type SubagentRecord,
   type ToolResultMessage,
@@ -59,6 +62,8 @@ export interface KikoTimelineSource {
   /** The run's last message, kept for the frame between live clearing and its saved copy landing. */
   readonly parting?: AssistantMessage | null;
   readonly subagentsByCallId?: ReadonlyMap<string, SubagentRecord>;
+  /** Live OAuth / MCP connect card metadata when this session is paused on an inline `connect_mcp` ask. */
+  readonly pendingOAuth?: OAuthNeedsData | null;
   readonly now: number;
 }
 
@@ -765,6 +770,135 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
         if (askStatus === "waiting")
           pushPendingQuestion({ requestId: block.id, questions, dismissible: true });
         return;
+      }
+      if (block.name === "backend_call") {
+        const rpcMethod = typeof block.arguments.method === "string" ? block.arguments.method.trim() : "";
+        const rpcPayload =
+          block.arguments.payload && typeof block.arguments.payload === "object" && !Array.isArray(block.arguments.payload)
+            ? (block.arguments.payload as Record<string, unknown>)
+            : undefined;
+        if (rpcMethod && isDestructiveRpc(rpcMethod, rpcPayload) && result === undefined) {
+          if (streaming && !slots.has(block.id)) return;
+          const activeAsk =
+            inCurrentTurn &&
+            message.stopReason !== "aborted" &&
+            message.stopReason !== "error" &&
+            (running
+              ? slot !== undefined
+                ? slot.status !== "done"
+                : isActiveRunAssistant
+              : isActiveRunAssistant && message.stopReason === "toolUse" && source.live?.runFailure === undefined);
+          if (activeAsk) {
+            const record = stepFor(block.id, at);
+            const startedAt = record?.startedAt ?? at;
+            const requestId = RuntimeRequestId.make(block.id);
+            const { question, summary } = describeDestructiveRpc(rpcMethod, rpcPayload);
+            push(block.id, startedAt, null, "waiting", {
+              type: "approval_request",
+              title: question,
+              requestId,
+              requestKind: "permission",
+              prompt: question,
+              reason: summary,
+              options: ASK_APPROVAL_OPTIONS,
+            });
+            pushPendingApproval({
+              requestId,
+              requestKind: "permission",
+              createdAt: new Date(startedAt ?? lastAt).toISOString(),
+              detail: question,
+              reason: summary,
+              options: ASK_APPROVAL_OPTIONS,
+              responseCapability: "live",
+            });
+            return;
+          }
+        }
+      }
+      if (block.name === "connect_mcp") {
+        const answered = result !== undefined;
+        const activeAsk =
+          !answered &&
+          inCurrentTurn &&
+          message.stopReason !== "aborted" &&
+          message.stopReason !== "error" &&
+          (running
+            ? slot !== undefined
+              ? slot.status !== "done"
+              : isActiveRunAssistant
+            : isActiveRunAssistant && message.stopReason === "toolUse" && source.live?.runFailure === undefined);
+        const parsedReply = (() => {
+          if (!result) return null;
+          const raw = resultText(result.message).trim();
+          if (!raw.startsWith("{")) return null;
+          try {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            return parsed && typeof parsed === "object" ? parsed : null;
+          } catch {
+            return null;
+          }
+        })();
+        const isPendingOAuth = activeAsk && source.pendingOAuth?.kind === "oauth";
+        const isSettledInteractive = answered && parsedReply?.interactive === true;
+        if (isPendingOAuth || isSettledInteractive) {
+          const answeredAt = answered ? result.message.timestamp : undefined;
+          if (answeredAt !== undefined && answeredAt > (attemptStartedAt ?? 0)) attemptStartedAt = answeredAt;
+          const record = stepFor(block.id, at);
+          const startedAt = record?.startedAt ?? at;
+          const endedAt = isPendingOAuth ? null : (record?.endedAt ?? result?.message.timestamp ?? at ?? null);
+          const oauth = isPendingOAuth ? source.pendingOAuth! : null;
+          const serverName =
+            oauth?.serverName ||
+            (typeof parsedReply?.server === "string" && parsedReply.server) ||
+            (typeof block.arguments.name === "string" && block.arguments.name.trim()) ||
+            (typeof block.arguments.composioToolkit === "string" && block.arguments.composioToolkit.trim()) ||
+            (typeof block.arguments.url === "string" && block.arguments.url.trim()) ||
+            "MCP Server";
+          const serverUrl =
+            oauth?.serverUrl ||
+            (typeof parsedReply?.url === "string" && parsedReply.url) ||
+            (typeof block.arguments.url === "string" ? block.arguments.url.trim() : "");
+          const authMode: "oauth" | "key" | "composio" =
+            oauth?.authMode ??
+            (parsedReply?.authFlow === "composio" || typeof block.arguments.composioToolkit === "string"
+              ? "composio"
+              : block.arguments.authMode === "headers"
+                ? "key"
+                : "oauth");
+          const oauthStatus = isPendingOAuth
+            ? ("pending" as const)
+            : result?.aborted
+              ? ("cancelled" as const)
+              : parsedReply?.connected === true
+                ? ("connected" as const)
+                : parsedReply?.reason === "declined" || parsedReply?.reason === "cancelled" || parsedReply?.reason === "Deny"
+                  ? ("declined" as const)
+                  : ("cancelled" as const);
+          const itemStatus: OrchestrationV2TurnItemStatus = isPendingOAuth
+            ? "waiting"
+            : oauthStatus === "cancelled"
+              ? "interrupted"
+              : "completed";
+          const toolCount = typeof parsedReply?.toolCount === "number" ? parsedReply.toolCount : undefined;
+          push(block.id, startedAt, endedAt, itemStatus, {
+            type: "oauth_request",
+            title: isPendingOAuth ? `Connect ${serverName}` : `${serverName} · ${oauthStatus}`,
+            oauthStatus,
+            serverName,
+            serverUrl,
+            authMode,
+            ...(oauth?.serverId ? { serverId: oauth.serverId } : {}),
+            ...(oauth?.authUrl ? { authUrl: oauth.authUrl } : {}),
+            ...(oauth?.headerName ? { headerName: oauth.headerName } : {}),
+            ...(oauth?.headerPrefix !== undefined ? { headerPrefix: oauth.headerPrefix } : {}),
+            ...(oauth?.vaultName ? { vaultName: oauth.vaultName } : {}),
+            ...(oauth?.toolkitSlug ? { toolkitSlug: oauth.toolkitSlug } : {}),
+            ...(oauth?.reason ? { reason: oauth.reason } : {}),
+            ...(toolCount !== undefined ? { toolCount } : {}),
+          });
+          if (isPendingOAuth) secretWaiting = true;
+          return;
+        }
       }
       const activeSlot = slot !== undefined && slot.status !== "done";
       const unfinished =

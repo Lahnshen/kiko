@@ -17,6 +17,7 @@ import {
   FileRows,
   McpServerViews,
   NeedsKind,
+  OAuthNeedsData,
   PluginRecord,
   PluginRecords,
   QueuedSend,
@@ -256,6 +257,7 @@ export const AppEvent = Schema.Union([
       sessionId: Schema.String,
       needs: Fallback(Schema.NullOr(Schema.String), null),
       needsKind: Fallback(Schema.NullOr(NeedsKind), null),
+      needsData: LenientOptional(Schema.NullOr(OAuthNeedsData)),
     }),
   }),
   Schema.Struct({

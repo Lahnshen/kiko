@@ -36,6 +36,7 @@ import type { TaskRecord, Tasks } from "../storage/Tasks.js";
 import type { Visuals } from "../storage/Visuals.js";
 import type { ThinkingLevelOption } from "../types.js";
 import type { RunState } from "./RunState.js";
+import type { DoRpc } from "./rpc-server.js";
 import { inputText } from "./stream-diff.js";
 import type { DoRuntime } from "./runtime.js";
 import { cancelSubagentTask, pi } from "./DoInstance.js";
@@ -84,6 +85,8 @@ export interface KikoContext {
   readonly syncedModels: Map<string, string>;
   readonly naming: Set<string>;
   readonly getOwner: () => string;
+  readonly getAppOrigin?: () => string;
+  readonly rpc?: DoRpc["Service"];
   readonly conversations: Conversations["Service"];
   readonly startLifecycle: () => Promise<void>;
   readonly ops: SessionOps["Service"];
@@ -338,9 +341,13 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     onArtifactEvent: (ev) => ctx.stream.announce("artifact.event", ev),
     getOwner: ctx.getOwner,
     getAppOrigin: () => {
+      const live = ctx.getAppOrigin?.().trim();
+      if (live) return live.replace(/\/$/, "");
       const configured = (ctx.env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).find(Boolean);
       return configured ? configured.replace(/\/$/, "") : "";
     },
+    ...(ctx.rpc ? { callBackendRpc: (tag, payload) => ctx.rpc!.call(tag, payload) } : {}),
+    onDomainChanged: (payload) => ctx.stream.announce("domain.changed", payload),
     onTaskUpdated: (t: TaskRecord) => ctx.stream.announce("task.updated", t),
     onWorkspaceUpdated: (ev) => ctx.stream.announce("workspace.updated", ev),
     notifyOwner: (t, b, u, sid) => ctx.ops.notifyOwner(t, b, u, sid),

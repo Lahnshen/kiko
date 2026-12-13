@@ -307,6 +307,82 @@ describe("kikoTimelineInput", () => {
       const answered = kikoTimelineInput(source({ entries: [askTurn("ask_owner", approval, '{"answer":"Approve"}')], live: waiting }));
       expect(answered.pendingQuestions).toEqual([]);
     });
+
+    it("docks destructive backend_call for ApprovalDock while non-destructive backend_call stays a normal tool row", () => {
+      const destructive = kikoTimelineInput(source({
+        entries: [askTurn("backend_call", { method: "mcp.delete", payload: { idOrName: "linear" } })],
+        live: waiting,
+      }));
+      expect(destructive.pendingApprovals).toHaveLength(1);
+      expect(destructive.pendingApprovals[0]?.detail).toBe("Allow mcp.delete (linear)?");
+      expect(destructive.visibleTurnItems.at(-1)?.item).toMatchObject({
+        type: "approval_request",
+        status: "waiting",
+        prompt: "Allow mcp.delete (linear)?",
+      });
+
+      const nonDestructive = kikoTimelineInput(source({
+        entries: [askTurn("backend_call", { method: "settings.update", payload: { patch: { timezone: "UTC" } } })],
+        live: waiting,
+      }));
+      expect(nonDestructive.pendingApprovals).toEqual([]);
+      expect(nonDestructive.visibleTurnItems.at(-1)?.item.type).toBe("command_execution");
+    });
+
+    it("renders pending connect_mcp OAuth card from pendingOAuth and settles into compact oauth_request receipt", () => {
+      const pendingOAuth = {
+        kind: "oauth" as const,
+        serverId: "conn_1",
+        serverName: "Notion",
+        serverUrl: "https://mcp.notion.example/mcp",
+        authMode: "oauth" as const,
+        authUrl: "https://auth.notion.example/authorize?state=1.conn_1",
+        reason: "Authorize Notion to read pages",
+      };
+      const pending = kikoTimelineInput(source({
+        entries: [askTurn("connect_mcp", { name: "Notion", url: "https://mcp.notion.example/mcp" })],
+        live: waiting,
+        pendingOAuth,
+      }));
+      expect(pending.isWorking).toBe(false);
+      expect(pending.visibleTurnItems.at(-1)?.item).toMatchObject({
+        type: "oauth_request",
+        oauthStatus: "pending",
+        serverName: "Notion",
+        authMode: "oauth",
+        authUrl: "https://auth.notion.example/authorize?state=1.conn_1",
+      });
+
+      const connected = kikoTimelineInput(source({
+        entries: [
+          askTurn(
+            "connect_mcp",
+            { name: "Notion", url: "https://mcp.notion.example/mcp" },
+            '{"ok":true,"connected":true,"interactive":true,"server":"Notion","toolCount":8}',
+          ),
+        ],
+        live: waiting,
+      }));
+      expect(connected.isWorking).toBe(true);
+      expect(connected.visibleTurnItems.at(-1)?.item).toMatchObject({
+        type: "oauth_request",
+        oauthStatus: "connected",
+        serverName: "Notion",
+        toolCount: 8,
+      });
+
+      const directApiKey = kikoTimelineInput(source({
+        entries: [
+          askTurn(
+            "connect_mcp",
+            { name: "Linear", url: "https://mcp.linear.example/mcp", apiKey: "redacted" },
+            '{"ok":true,"connected":true,"authFlow":"headers","server":"Linear","toolCount":4}',
+          ),
+        ],
+        live: waiting,
+      }));
+      expect(directApiKey.visibleTurnItems.at(-1)?.item.type).toBe("dynamic_tool");
+    });
   });
 
   it("keeps a tool result's images for t3code's inspector (turnItemOutputImages) beside its text", () => {

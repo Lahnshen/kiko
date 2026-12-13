@@ -23,6 +23,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "file_read",
   "skill_read",
   "mcp_discover",
+  "backend_discover",
   "read_history",
   "html_preview",
   "web_fetch",

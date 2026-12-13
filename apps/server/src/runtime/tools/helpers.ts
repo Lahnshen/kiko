@@ -1,6 +1,12 @@
 import { defineSignal, type TaskId } from "@earendil-works/pi-durable";
 import { lit, obj, str, union } from "@earendil-works/pi-schema";
-import { MEMORY_TOPICS, type Mention } from "@kiko/protocol";
+import {
+  MEMORY_TOPICS,
+  type DomainChangedPayload,
+  type Mention,
+  type OAuthNeedsData,
+  type UnaryTag,
+} from "@kiko/protocol";
 import type { ChannelConfig } from "../../channels/channel-config.js";
 import type { ThreadRow } from "../../channels/thread-row.js";
 import type { Djs } from "../Djs.js";
@@ -56,11 +62,12 @@ export interface HistoryExcerpt {
 }
 
 export interface OwnerAsk {
-  kind: "approval" | "question" | "secret" | "feedback";
+  kind: "approval" | "question" | "secret" | "oauth" | "feedback";
   question: string;
   summary?: string;
   options: string[];
   questions?: { question: string; options: string[]; multiple?: boolean }[];
+  oauth?: OAuthNeedsData;
 }
 
 export const OwnerAnswer = defineSignal({
@@ -153,6 +160,8 @@ export interface KikoToolsDeps {
   onArtifactEvent: (event: ArtifactStreamEvent) => Effect.Effect<void>;
   getOwner?: () => string;
   getAppOrigin?: () => string;
+  callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
+  onDomainChanged?: (payload: DomainChangedPayload) => Effect.Effect<void>;
   onTaskUpdated: (task: TaskRecord) => Effect.Effect<void>;
   onWorkspaceUpdated: (event: WorkspaceUpdatedEvent) => Effect.Effect<void>;
   notifyOwner: (

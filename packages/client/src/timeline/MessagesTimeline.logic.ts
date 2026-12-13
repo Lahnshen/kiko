@@ -1111,6 +1111,7 @@ function timelineEntryToTurnFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyE
     const itemType = entry.projectedItem.item.type;
     if (
       itemType === "secret_request" ||
+      itemType === "oauth_request" ||
       itemType === "link_request" ||
       itemType === "feedback_request"
     ) {
