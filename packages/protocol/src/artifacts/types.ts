@@ -28,9 +28,73 @@ export const PINNED_RUNTIME_IMPORTS = [
 
 export type PinnedRuntimeImport = (typeof PINNED_RUNTIME_IMPORTS)[number]
 
+export const UI_SDK_WEB_SUBPATHS = [
+  "accordion",
+  "alert-dialog",
+  "autocomplete",
+  "avatar",
+  "button",
+  "calendar",
+  "carousel",
+  "checkbox",
+  "collapsible",
+  "color-picker",
+  "combobox",
+  "command",
+  "date-input",
+  "date-picker",
+  "dialog",
+  "drawer",
+  "field",
+  "file-input",
+  "hover-card",
+  "image-cropper",
+  "input",
+  "label",
+  "listbox",
+  "menu",
+  "menubar",
+  "meter",
+  "navigation-menu",
+  "number-input",
+  "otp-input",
+  "overlays",
+  "pagination",
+  "password-input",
+  "popover",
+  "preferences",
+  "progress",
+  "radio",
+  "rating",
+  "resizable",
+  "scroll-area",
+  "segmented-control",
+  "select",
+  "separator",
+  "slider",
+  "switch",
+  "tabs",
+  "textarea",
+  "time-input",
+  "timeline",
+  "toast",
+  "toggle",
+  "token-input",
+  "toolbar",
+  "tooltip",
+  "tree",
+  "trigger-menu",
+  "waterfall",
+] as const
+
+export const UI_SDK_SUBPATH_SET: ReadonlySet<string> = new Set(UI_SDK_WEB_SUBPATHS)
+
 export function isPinnedRuntimeImport(specifier: string): boolean {
   if ((PINNED_RUNTIME_IMPORTS as readonly string[]).includes(specifier)) return true
-  if (specifier.startsWith("@ui-sdk/web/")) return true
+  if (specifier.startsWith("@ui-sdk/web/")) {
+    const sub = specifier.slice("@ui-sdk/web/".length)
+    return UI_SDK_SUBPATH_SET.has(sub)
+  }
   return false
 }
 
@@ -90,8 +154,11 @@ export type ArtifactPatchOp =
 
 export type ArtifactValidationCode =
   | "syntax_error"
+  | "unsupported_syntax"
   | "disallowed_import"
+  | "unknown_export"
   | "unresolved_relative_import"
+  | "circular_import"
   | "missing_entry"
   | "missing_default_export"
   | "invalid_path"
@@ -176,7 +243,17 @@ export interface ArtifactStateEntry {
 }
 
 export type ArtifactStatePatchResult =
-  | { readonly ok: true; readonly version: number; readonly value: unknown; readonly updatedAt: number }
+  | {
+      readonly ok: true
+      readonly version: number
+      readonly value: unknown
+      readonly updatedAt: number
+      readonly eventSeq?: number
+    }
+  | {
+      readonly ok: false
+      readonly error: "state_value_too_large"
+    }
   | {
       readonly ok: false
       readonly conflict: true
@@ -318,6 +395,7 @@ export function normalizeArtifactPath(raw: string): string | null {
 export function projectDatasetValue(value: unknown, allowedFields: readonly string[]): unknown {
   if (allowedFields.length === 0) return null
   const allow = new Set(allowedFields)
+  if (allow.has("*")) return value
   const pickRecord = (item: unknown): unknown => {
     if (item === null || typeof item !== "object" || Array.isArray(item)) return item
     const out: Record<string, unknown> = {}
@@ -333,7 +411,17 @@ export function projectDatasetValue(value: unknown, allowedFields: readonly stri
     const rec = value as Record<string, unknown>
     if (Array.isArray(rec.items)) {
       const projected = pickRecord(rec) as Record<string, unknown>
-      projected.items = rec.items.map(pickRecord)
+      if (allow.has("items")) {
+        projected.items = rec.items.map(pickRecord)
+      } else {
+        const mappedItems = rec.items.map(pickRecord)
+        const hasProjectedItemFields = mappedItems.some(
+          (entry) => entry !== null && typeof entry === "object" && Object.keys(entry as Record<string, unknown>).length > 0,
+        )
+        if (hasProjectedItemFields) {
+          projected.items = mappedItems
+        }
+      }
       return projected
     }
     return pickRecord(rec)

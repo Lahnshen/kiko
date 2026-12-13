@@ -41,6 +41,7 @@ const MIME: Record<string, string> = {
 
 const TEST_FILES: Record<string, string> = {
   "styles.css": `.smoke-card { padding: 20px; max-width: 720px; margin: 24px auto; }`,
+  "sample.json": JSON.stringify({ region: "US Revenue", version: 3 }),
   "widget.js": `
 import { html, signal } from "@tock/runtime"
 import { Button, Badge } from "@tock/ui"
@@ -62,10 +63,29 @@ export function CounterWidget() {
 `,
   "app.js": `
 import "./styles.css"
-import { html, signal } from "@tock/runtime"
-import { useEffect } from "preact/hooks"
-import { Card, CardHeader, CardTitle, CardContent, Tabs, TabsList, TabsTrigger, TabsContent, Metric, Toaster, toast } from "@tock/ui"
-import { AreaChart, BarChart, PieChart } from "@tock/charts"
+import meta from "./sample.json"
+import { html, signal, useEffect, useState } from "@tock/runtime"
+import {
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+  CardContent,
+  DataTable,
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
+  Metric,
+  Toaster,
+  toast,
+} from "@tock/ui"
+import { AreaChart, BarChart, PieChart, RadarChart } from "@tock/charts"
 import { context, data, state, actions } from "@tock/artifacts"
 import { animate } from "motion/mini"
 import { CounterWidget } from "./widget.js"
@@ -75,7 +95,15 @@ const SUBPATHS = ${JSON.stringify(UI_SDK_WEB_SUBPATHS)}
 const loadedSubpaths = signal(0)
 const rpcStatus = signal("pending")
 
+function FragmentProbe() {
+  return html\`<>Fragment OK (v\${meta.version})</>\`
+}
+
 export default function App() {
+  const [rows, setRows] = useState([
+    { id: "r1", name: "Alpha", amount: 120 },
+    { id: "r2", name: "Beta", amount: 240 },
+  ])
 
   useEffect(() => {
     let alive = true
@@ -99,9 +127,16 @@ export default function App() {
   }, [])
 
   const chartData = [
-    { month: "Jan", revenue: 120 },
-    { month: "Feb", revenue: 185 },
-    { month: "Mar", revenue: 240 },
+    { month: "Jan", "US Revenue": 120, revenue: 120 },
+    { month: "Feb", "US Revenue": 185, revenue: 185 },
+    { month: "Mar", "US Revenue": 240, revenue: 240 },
+  ]
+
+  const radarData = [
+    { metric: "Speed", score: 88 },
+    { metric: "Reliability", score: 94 },
+    { metric: "Design", score: 91 },
+    { metric: "Clarity", score: 86 },
   ]
 
   return html\`
@@ -112,10 +147,27 @@ export default function App() {
           <\${CardTitle}>Sandbox Verification<//>
         <//>
         <\${CardContent} style="display:grid;gap:16px;">
+          <div data-testid="frag-probe"><\${FragmentProbe} /></div>
           <div data-testid="subpaths-count">\${loadedSubpaths.value}/\${SUBPATHS.length}</div>
           <div data-testid="rpc-status">\${rpcStatus.value}</div>
           <\${Metric} label="MRR" value="$24,000" delta="+18%" />
           <\${CounterWidget} initial=\${1} />
+          <div data-testid="dialog-wrap">
+            <\${Dialog}>
+              <\${DialogTrigger}><\${Button} variant="outline">Open Details<//><//>
+              <\${DialogContent}>
+                <\${DialogHeader}><\${DialogTitle}>Details<//><//>
+              <//>
+            <//>
+          </div>
+          <div>
+            <\${Button} data-testid="add-row-btn" onClick=\${() => setRows((prev) => [...prev, { id: "r3", name: "Gamma", amount: 360 }])}>Add Row<//>
+            <\${DataTable}
+              data-testid="live-table"
+              columns=\${[{ id: "name", header: "Name" }, { id: "amount", header: "Amount", numeric: true }]}
+              data=\${rows}
+            />
+          </div>
           <ui-button data-testid="raw-ui-btn"><button type="button">Raw UI SDK Button</button></ui-button>
           <\${Tabs} defaultValue="chart">
             <\${TabsList}>
@@ -123,8 +175,8 @@ export default function App() {
               <\${TabsTrigger} value="info">Info<//>
             <//>
             <\${TabsContent} value="chart">
-              <div data-testid="chart-box" style="height:220px;width:100%;">
-                <\${BarChart} data=\${chartData} />
+              <div data-testid="chart-box">
+                <\${BarChart} data=\${chartData} height=\${150} series=\${[{ key: meta.region, label: meta.region }]} />
               </div>
               <div data-testid="chart-shorthand" style="height:220px;width:100%;margin-top:16px;">
                 <\${AreaChart} data=\${chartData} xKey="month" series=\${[{ key: "revenue", label: "Revenue" }]} />
@@ -132,11 +184,15 @@ export default function App() {
               <div data-testid="chart-pie-auto" style="height:220px;width:100%;margin-top:16px;">
                 <\${PieChart} data=\${[{ name: "Direct", value: 65 }, { name: "Organic", value: 35 }]} />
               </div>
+              <div data-testid="chart-radar-auto" style="height:220px;width:100%;margin-top:16px;">
+                <\${RadarChart} data=\${radarData} />
+              </div>
             <//>
             <\${TabsContent} value="info">
               <p>Info panel</p>
             <//>
           <//>
+          <div style="height:1200px;" data-testid="scroll-spacer">Bottom of tall page</div>
         <//>
       <//>
     </div>
@@ -245,12 +301,12 @@ const server = createServer((req, res) => {
           runtimeVersion: "v1",
           title: "Published Verify",
           layout: "auto",
-          permissions: { stateScopes: [], datasets: [], actions: [], filesPick: false, export: false, navigate: false },
+          permissions: { stateScopes: [], datasets: ["summary"], actions: [], filesPick: false, export: false, navigate: false },
         },
         files: {
-          "app.js": `import { html } from "@tock/runtime"; import { Button } from "@tock/ui"; export default function App() { return html\`<div data-testid="pub-ok"><\${Button}>Published OK<//></div>\`; }`,
+          "app.js": `import { html, useEffect, useState } from "@tock/runtime"; import { Button } from "@tock/ui"; import { data } from "@tock/artifacts"; export default function App() { const [val, setVal] = useState("loading"); useEffect(() => { data.read("summary").then((d) => setVal("pub-rpc:" + d.snapshot.total)).catch((e) => setVal("err:" + e.message)); }, []); return html\`<div data-testid="pub-ok"><\${Button}>Published OK<//><span data-testid="pub-rpc">\${val}</span></div>\`; }`,
         },
-        datasets: {},
+        datasets: { summary: { sequence: 1, snapshot: { total: 99 }, updatedAt: Date.now() } },
       }),
     )
     return
@@ -317,19 +373,52 @@ try {
   await frame.getByTestId("inc-btn").click()
   await frame.getByTestId("count-badge").filter({ hasText: "Count: 2" }).waitFor({ timeout: 5_000 })
 
+  // Shorthand fragment + .json import check
+  const fragText = await frame.getByTestId("frag-probe").textContent()
+  if (fragText?.trim() !== "Fragment OK (v3)") {
+    errors.push(`[fragment/json] expected "Fragment OK (v3)", got ${JSON.stringify(fragText)}`)
+  }
+
+  // Zero nested <button><button> in DialogTrigger > Button
+  const nestedButtons = await frame.locator('[data-testid="dialog-wrap"] button button').count()
+  if (nestedButtons > 0) {
+    errors.push(`[a11y] found ${nestedButtons} nested <button><button> inside DialogTrigger`)
+  }
+
+  // DataTable dynamic row updates check
+  await frame.getByTestId("add-row-btn").click()
+  await frame.locator('[data-testid="live-table"]').filter({ hasText: "Gamma" }).waitFor({ timeout: 5_000 })
+
+  // Standalone native scrollability check (iframe scrolls tall content cleanly inside 800px viewport)
+  const scrollMetrics = await frame.locator("html").evaluate(() => {
+    window.scrollTo(0, 500)
+    return {
+      scrollHeight: document.documentElement.scrollHeight,
+      clientHeight: document.documentElement.clientHeight,
+      scrollY: window.scrollY,
+    }
+  })
+  if (scrollMetrics.scrollHeight <= scrollMetrics.clientHeight || scrollMetrics.scrollY < 400) {
+    errors.push(`[scroll] standalone iframe failed native scroll: ${JSON.stringify(scrollMetrics)}`)
+  }
+
   // Check standalone artifact opens full-width like a normal website (never clamped to 740px on the left)
   const bodyWidth = await frame.locator("body").evaluate((el) => el.getBoundingClientRect().width)
   if (bodyWidth < 1200) {
     errors.push(`[layout] standalone body width was ${bodyWidth}px (expected >= 1200px full-width website)`)
   }
 
-  // Check ECharts actually rendered canvases for zero-config BarChart, shorthand AreaChart, and zero-config PieChart
-  for (const testId of ["chart-box", "chart-shorthand", "chart-pie-auto"]) {
+  // Check ECharts actually rendered canvases for compact BarChart (space in series key!), AreaChart, PieChart, and zero-child RadarChart
+  for (const testId of ["chart-box", "chart-shorthand", "chart-pie-auto", "chart-radar-auto"]) {
     await frame.locator(`[data-testid="${testId}"] canvas, [data-testid="${testId}"] svg`).first().waitFor({ timeout: 5_000 })
   }
-  const chartRendered = await frame.locator('[data-testid="chart-box"] canvas, [data-testid="chart-shorthand"] canvas, [data-testid="chart-pie-auto"] canvas').count()
-  if (chartRendered < 3) {
-    errors.push(`[chart] Expected 3 rendered ECharts canvases, got ${chartRendered}`)
+  const compactBarHeight = await frame.locator('[data-testid="chart-box"] [data-chart]').evaluate((el) => el.getBoundingClientRect().height)
+  if (compactBarHeight < 130 || compactBarHeight > 180) {
+    errors.push(`[chart] compact BarChart height={150} rendered at ${compactBarHeight}px (expected ~150px)`)
+  }
+  const chartRendered = await frame.locator('[data-testid="chart-box"] canvas, [data-testid="chart-shorthand"] canvas, [data-testid="chart-pie-auto"] canvas, [data-testid="chart-radar-auto"] canvas').count()
+  if (chartRendered < 4) {
+    errors.push(`[chart] Expected 4 rendered ECharts canvases, got ${chartRendered}`)
   }
 
   // Check bridge events reported ready and zero report_error
@@ -356,10 +445,11 @@ try {
   await pubPage.goto(`${baseUrl}/pub/verifyhandle123#secret=topsecret`, { waitUntil: "networkidle" })
   const pubFrame = pubPage.frameLocator("#sandbox")
   await pubFrame.getByTestId("pub-ok").waitFor({ timeout: 10_000 })
+  await pubFrame.getByTestId("pub-rpc").filter({ hasText: "pub-rpc:99" }).waitFor({ timeout: 5_000 })
   if (pubPage.url().includes("topsecret")) {
     errors.push("[pub] #secret was not stripped from URL bar")
   }
-  console.log("✓ Public viewer shell (/pub/<handle>#secret=...) mounted and stripped secret from URL")
+  console.log("✓ Public viewer shell (/pub/<handle>#secret=...) mounted, handled data.read RPC, and stripped secret from URL")
   await pubPage.close()
 } catch (err) {
   errors.push(`[exception] ${err instanceof Error ? err.message : String(err)}`)

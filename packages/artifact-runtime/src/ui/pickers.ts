@@ -64,7 +64,7 @@ export function Select(props: SelectProps): UIElement {
     {
       ref,
       name,
-      value: Array.isArray(value) ? value.join(",") : value,
+      value: Array.isArray(value) ? undefined : value,
       "default-value": Array.isArray(defaultValue) ? defaultValue.join(",") : defaultValue,
       open: boolAttr(open),
       "default-open": boolAttr(defaultOpen),
@@ -221,10 +221,11 @@ export function Combobox(props: ComboboxProps): UIElement {
           else if (Array.isArray(raw)) onValueChange(raw.map(String))
         }
       : undefined,
-    inputvaluechange: onInputValueChange
+    querychange: onInputValueChange
       ? (e) => {
           const detail = readEventDetail(e)
-          if (typeof detail["value"] === "string") onInputValueChange(detail["value"])
+          const raw = detail["query"] ?? detail["value"]
+          if (typeof raw === "string") onInputValueChange(raw)
         }
       : undefined,
     openchange: onOpenChange ? (e) => onOpenChange(readEventBool(e, "open")) : undefined,
@@ -236,7 +237,7 @@ export function Combobox(props: ComboboxProps): UIElement {
     {
       ref,
       name,
-      value: Array.isArray(value) ? value.join(",") : value,
+      value: Array.isArray(value) ? undefined : value,
       "default-value": Array.isArray(defaultValue) ? defaultValue.join(",") : defaultValue,
       open: boolAttr(open),
       "default-open": boolAttr(defaultOpen),
@@ -406,12 +407,13 @@ export interface CommandDialogProps extends BaseProps {
   readonly defaultOpen?: boolean
   readonly title?: string
   readonly onOpenChange?: (open: boolean) => void
+  readonly onSelect?: (value: string) => void
 }
 
-const OMIT_CMD_DIALOG = new Set(["open", "defaultOpen", "title", "onOpenChange"])
+const OMIT_CMD_DIALOG = new Set(["open", "defaultOpen", "title", "onOpenChange", "onSelect"])
 
 export function CommandDialog(props: CommandDialogProps): UIElement {
-  const { open, defaultOpen, title = "Command Palette", onOpenChange } = props
+  const { open, defaultOpen, title = "Command Palette", onOpenChange, onSelect } = props
   const ref = useRef<HTMLElement | null>(null)
   useSyncElementProp(ref, "open", open)
   useElementEvents(ref, {
@@ -437,7 +439,7 @@ export function CommandDialog(props: CommandDialogProps): UIElement {
         ...domProps,
         class: mergeClass(props),
       },
-      Command({ children: props.children }),
+      h(Command, { onSelect }, props.children),
     ),
   )
 }

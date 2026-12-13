@@ -55,8 +55,7 @@ export function Button(props: ButtonProps): UIElement {
   return ce(
     "ui-button",
     {
-      disabled: boolAttr(disabled),
-      pending: boolAttr(pending),
+      disabled: boolAttr(isDisabled),
     },
     h(
       "button",
@@ -80,6 +79,7 @@ export function Button(props: ButtonProps): UIElement {
     ),
   )
 }
+;(Button as { displayName?: string }).displayName = "Button"
 
 export interface ButtonGroupProps extends BaseProps {
   readonly orientation?: "horizontal" | "vertical"
@@ -188,7 +188,7 @@ export function Toggle(props: ToggleProps): UIElement {
         "data-slot": "toggle",
         "data-size": size,
         "data-variant": variant,
-        "data-pressed": dataAttr(pressed),
+        ...(pressed !== undefined ? { "data-pressed": dataAttr(pressed) } : {}),
         "data-disabled": dataAttr(disabled),
         onClick,
         ...domProps,

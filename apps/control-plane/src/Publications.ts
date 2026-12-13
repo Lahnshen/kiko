@@ -1,4 +1,4 @@
-import { ARTIFACT_RUNTIME_REV, buildRuntimeImportMap, buildSandboxCsp } from "@kiko/artifact-runtime/sandbox-html";
+import { buildSandboxCsp, buildSandboxDocumentHtml } from "@kiko/artifact-runtime/sandbox-html";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -29,8 +29,11 @@ export interface RegisteredPublication {
   readonly createdAt: number
 }
 
-const ensureTable = (db: D1Database) =>
-  Effect.promise(() =>
+const ensuredDbs = new WeakSet<D1Database>();
+
+const ensureTable = (db: D1Database) => {
+  if (ensuredDbs.has(db)) return Effect.void;
+  return Effect.promise(() =>
     db
       .prepare(
         `CREATE TABLE IF NOT EXISTS artifact_publications_registry (
@@ -43,7 +46,14 @@ const ensureTable = (db: D1Database) =>
         )`,
       )
       .run(),
+  ).pipe(
+    Effect.tap(() =>
+      Effect.sync(() => {
+        ensuredDbs.add(db);
+      }),
+    ),
   );
+};
 
 function randomHandle(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12));
@@ -107,9 +117,11 @@ export const resolve = Effect.fn("Publications.resolve")(function* (
   handle: string,
 ) {
   if (!SAFE_HANDLE.test(handle)) return unavailable();
+  // Prefer dedicated header over Authorization Bearer to match apps/server/src/http/artifacts.ts.
+  const headerSecret = (request.headers.get("x-artifact-secret") ?? "").trim();
   const auth = request.headers.get("authorization") ?? "";
   const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
-  const secret = bearer || (request.headers.get("x-artifact-secret") ?? "").trim();
+  const secret = headerSecret || bearer;
   if (!secret) return unavailable();
 
   yield* ensureTable(db);
@@ -139,7 +151,7 @@ export const resolve = Effect.fn("Publications.resolve")(function* (
     return unavailable();
   }
   const body = yield* Effect.promise(() => fetched.success.text());
-  return new Response(body, {
+  return new Response(request.method === "HEAD" ? null : body, {
     status: 200,
     headers: { "content-type": "application/json; charset=utf-8", ...PUBLIC_HEADERS },
   });
@@ -149,67 +161,197 @@ function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Minimal zero-cookie viewer shell for direct branded publication links: extracts #secret, strips fragment, loads sandbox. */
-export function renderViewerShell(handle: string, origin: string): Response {
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+/**
+ * Minimal zero-cookie full-viewport viewer shell for direct branded publication links:
+ * extracts #secret (caching in sessionStorage for reload), strips fragment, loads sandbox via
+ * buildSandboxDocumentHtml, and services publication-safe RPCs (`context`, `data.read`, `export`).
+ */
+export function renderViewerShell(handle: string, origin: string, method = "GET"): Response {
   if (!SAFE_HANDLE.test(handle)) {
-    return new Response("Unavailable", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", ...PUBLIC_HEADERS } });
+    return new Response(method === "HEAD" ? null : "Unavailable", {
+      status: 404,
+      headers: { "content-type": "text/plain; charset=utf-8", ...PUBLIC_HEADERS },
+    });
   }
   const runtimeOrigin = origin.replace(/\/$/, "");
   const runtimeBase = `${runtimeOrigin}/artifact-runtime/v1`;
-  const importMapJson = JSON.stringify(buildRuntimeImportMap(runtimeBase));
-  const sandboxCsp = buildSandboxCsp(runtimeOrigin);
+  // Build a template sandbox HTML with placeholders replaced per-load with fresh nonce/frameId/reducedMotion.
+  const templateHtml = buildSandboxDocumentHtml({
+    runtimeBaseUrl: runtimeBase,
+    nonce: "__TOCK_NONCE__",
+    frameInstanceId: "__TOCK_FRAME_ID__",
+    theme: "lighter",
+    surface: "standalone",
+    reducedMotion: false,
+  });
+  const safeOrigin = runtimeOrigin.replace(/[\r\n;]/g, "");
+  // Keep buildSandboxCsp referenced so the inner sandbox CSP contract stays aligned with parent CSP.
+  void buildSandboxCsp(runtimeOrigin);
+
   const html = `<!doctype html>
 <html lang="en" data-theme="lighter" data-accent="dusk">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#141414" />
   <meta name="referrer" content="no-referrer" />
   <meta name="robots" content="noindex, nofollow" />
+  <link rel="icon" href="${escapeHtmlAttr(safeOrigin)}/brand/yuki-fuji.svg" type="image/svg+xml" />
   <title>Tock Artifact</title>
   <style>
-    html, body { margin: 0; padding: 0; height: 100%; background: #141414; color: #f3f3f3; font-family: ui-sans-serif, system-ui, sans-serif; }
-    #status { padding: 24px; font-size: 14px; color: #9a9a9a; }
-    iframe { width: 100%; height: 100%; border: 0; display: none; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidden; background: #141414; color: #f3f3f3; font-family: ui-sans-serif, system-ui, sans-serif; }
+    #status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; font-size: 14px; color: #9a9a9a; text-align: center; background: #141414; z-index: 10; }
+    #status button { height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: rgba(255,255,255,0.08); color: #f3f3f3; font: inherit; cursor: pointer; }
+    #sandbox { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; visibility: hidden; }
   </style>
 </head>
 <body>
   <div id="status">Loading artifact…</div>
   <iframe id="sandbox" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
   <script type="module">
-    const handle = ${JSON.stringify(handle)};
-    const runtimeBase = ${JSON.stringify(runtimeBase)};
-    const runtimeQuery = ${JSON.stringify(`?r=${ARTIFACT_RUNTIME_REV}`)};
-    const importMap = ${JSON.stringify(importMapJson)};
-    const sandboxCsp = ${JSON.stringify(sandboxCsp)};
+    const handle = ${safeInlineJson(handle)};
+    const templateHtml = ${safeInlineJson(templateHtml)};
+    const storageKey = "tock:pub-secret:" + handle;
     const rawHash = location.hash ? location.hash.slice(1) : "";
     if (location.hash) history.replaceState(null, "", location.pathname + location.search);
-    const secret = rawHash.includes("=") ? (new URLSearchParams(rawHash).get("secret") || "").trim() : rawHash.trim();
+    let secret = rawHash ? (rawHash.includes("=") ? (new URLSearchParams(rawHash).get("secret") || "").trim() : rawHash.trim()) : "";
+    if (secret) {
+      try { sessionStorage.setItem(storageKey, secret); } catch {}
+    } else {
+      try { secret = (sessionStorage.getItem(storageKey) || "").trim(); } catch {}
+    }
     const status = document.getElementById("status");
     const frame = document.getElementById("sandbox");
+    const showStatus = (text, canRetry = false) => {
+      status.textContent = "";
+      const p = document.createElement("div");
+      p.textContent = text;
+      status.appendChild(p);
+      if (canRetry) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "Retry";
+        btn.onclick = () => location.reload();
+        status.appendChild(btn);
+      }
+      status.style.display = "flex";
+    };
     if (!secret) {
-      status.textContent = "This artifact link is unavailable.";
+      showStatus("This artifact link is unavailable.");
     } else {
       fetch("/api/pub/" + encodeURIComponent(handle), {
         headers: { "x-artifact-secret": secret },
         credentials: "omit",
         referrerPolicy: "no-referrer",
       }).then(async (res) => {
-        if (!res.ok) { status.textContent = "This artifact link is unavailable."; return; }
+        if (!res.ok) { showStatus("This artifact link is unavailable."); return; }
         const pub = await res.json();
-        document.title = pub.title || "Tock Artifact";
+        document.title = pub.title || pub.manifest?.title || "Tock Artifact";
         const nonce = crypto.randomUUID();
         const frameId = crypto.randomUUID();
         const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const perms = pub.manifest?.permissions || { stateScopes: [], datasets: [], actions: [], filesPick: false, export: false, navigate: false };
+        const normPerms = {
+          stateScopes: Array.isArray(perms.stateScopes) ? perms.stateScopes : [],
+          datasets: Array.isArray(perms.datasets) ? perms.datasets : [],
+          actions: Array.isArray(perms.actions) ? perms.actions : [],
+          filesPick: Boolean(perms.filesPick),
+          export: Boolean(perms.export || pub.allowDownload),
+          navigate: Boolean(perms.navigate),
+        };
+        const contextPayload = {
+          artifactId: pub.artifactId,
+          revisionId: pub.revisionId,
+          mode: "publication",
+          theme: "lighter",
+          accent: "dusk",
+          surface: "standalone",
+          reducedMotion,
+          locale: navigator.language || "en-US",
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          permissions: normPerms,
+        };
         const channel = new MessageChannel();
+        let readyTimer = setTimeout(() => {
+          showStatus("Artifact runtime did not respond.", true);
+        }, 12000);
+        const replyRpc = (response) => {
+          channel.port1.postMessage({ protocol: "tock.artifact.bridge.v1", kind: "rpc_response", response });
+        };
         channel.port1.onmessage = (event) => {
           const msg = event.data;
           if (!msg || msg.protocol !== "tock.artifact.bridge.v1") return;
-          if (msg.kind === "report_error") {
-            status.textContent = "Artifact error: " + (msg.message || "Unable to render artifact.");
-            status.style.display = "block";
-          } else if (msg.kind === "ready") {
+          if (msg.kind === "ready") {
+            clearTimeout(readyTimer);
             status.style.display = "none";
-            frame.style.display = "block";
+            frame.style.visibility = "visible";
+          } else if (msg.kind === "report_error") {
+            clearTimeout(readyTimer);
+            status.style.display = "none";
+            frame.style.visibility = "visible";
+          } else if (msg.kind === "rpc_request" && msg.request) {
+            const req = msg.request;
+            switch (req.method) {
+              case "context":
+                replyRpc({ id: req.id, ok: true, result: contextPayload });
+                break;
+              case "data.read": {
+                const slot = req.params?.slot;
+                if (!normPerms.datasets.includes(slot)) {
+                  replyRpc({ id: req.id, ok: false, code: "permission_denied", message: "Dataset not permitted." });
+                } else {
+                  const entry = pub.datasets?.[slot];
+                  replyRpc({
+                    id: req.id,
+                    ok: true,
+                    result: entry
+                      ? { slot, sequence: entry.sequence, snapshot: entry.snapshot, updatedAt: entry.updatedAt }
+                      : { slot, sequence: 0, snapshot: null, updatedAt: 0 },
+                  });
+                }
+                break;
+              }
+              case "data.subscribe":
+              case "data.unsubscribe": {
+                const slot = req.params?.slot;
+                if (!normPerms.datasets.includes(slot)) {
+                  replyRpc({ id: req.id, ok: false, code: "permission_denied", message: "Dataset not permitted." });
+                } else {
+                  replyRpc({ id: req.id, ok: true, result: { subscribed: req.method === "data.subscribe" } });
+                }
+                break;
+              }
+              case "export": {
+                if (!normPerms.export) {
+                  replyRpc({ id: req.id, ok: false, code: "permission_denied", message: "Export permission not granted." });
+                } else {
+                  const blob = new Blob([String(req.params?.content ?? "")], { type: String(req.params?.mime || "text/plain") });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = String(req.params?.filename || "export.txt").replace(/[/\\\\]/g, "_").replace(/^\\.+/, "") || "export.txt";
+                  a.style.display = "none";
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  setTimeout(() => URL.revokeObjectURL(url), 60000);
+                  replyRpc({ id: req.id, ok: true, result: { exported: true } });
+                }
+                break;
+              }
+              case "state.get":
+              case "state.patch":
+              case "actions.invoke":
+                replyRpc({ id: req.id, ok: false, code: "permission_denied", message: "Read-only publication mode." });
+                break;
+              default:
+                replyRpc({ id: req.id, ok: false, code: "unsupported", message: "Unsupported in publication mode." });
+            }
           }
         };
         channel.port1.start();
@@ -221,39 +363,27 @@ export function renderViewerShell(handle: string, origin: string): Response {
             entry: pub.manifest.entry,
             files: pub.files,
             initialDatasets: pub.datasets,
-            context: {
-              artifactId: pub.artifactId,
-              revisionId: pub.revisionId,
-              mode: "publication",
-              theme: "lighter",
-              accent: "dusk",
-              surface: "standalone",
-              reducedMotion,
-              locale: navigator.language || "en-US",
-              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-              permissions: pub.manifest.permissions,
-            },
+            context: contextPayload,
           });
-          status.style.display = "none";
-          frame.style.display = "block";
         }, { once: true });
-        const safeCsp = sandboxCsp.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-        frame.srcdoc = '<!doctype html><html lang="en" data-theme="lighter" data-accent="dusk" data-surface="standalone" data-reduced-motion="' + (reducedMotion ? "true" : "false") + '" data-nonce="' + nonce + '" data-frame-id="' + frameId + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="' + safeCsp + '"><link rel="stylesheet" href="' + runtimeBase + '/ui-sdk-layer.css' + runtimeQuery + '"><link rel="stylesheet" href="' + runtimeBase + '/ui-sdk-web.css' + runtimeQuery + '"><link rel="stylesheet" href="' + runtimeBase + '/yuki-ui-sdk.css' + runtimeQuery + '"><script type="importmap">' + importMap + '<\\/script></head><body><div id="root"></div><script type="module" src="' + runtimeBase + '/bootstrap.js' + runtimeQuery + '"><\\/script></body></html>';
+        frame.srcdoc = templateHtml
+          .replace("__TOCK_NONCE__", nonce)
+          .replace("__TOCK_FRAME_ID__", frameId)
+          .replace('data-reduced-motion="false"', 'data-reduced-motion="' + (reducedMotion ? "true" : "false") + '"');
       }).catch(() => {
-        status.textContent = "This artifact link is unavailable.";
+        showStatus("This artifact link is unavailable.", true);
       });
     }
   </script>
 </body>
 </html>`;
-  const safeOrigin = runtimeOrigin.replace(/[\r\n;]/g, "");
-  return new Response(html, {
+  return new Response(method === "HEAD" ? null : html, {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
       // An <iframe srcdoc> inherits its parent document's HTTP CSP (intersected with its own <meta> CSP).
       // Allow the pinned runtime origin + blob: modules/styles/fonts/images here while the inner sandbox <meta> CSP locks connect-src to 'none'.
-      "content-security-policy": `default-src 'none'; script-src 'unsafe-inline' blob: ${safeOrigin}; style-src 'unsafe-inline' ${safeOrigin}; font-src ${safeOrigin} data:; img-src data: blob:; connect-src 'self'; frame-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      "content-security-policy": `default-src 'none'; script-src 'unsafe-inline' blob: ${safeOrigin}; style-src 'unsafe-inline' ${safeOrigin}; font-src ${safeOrigin} data:; img-src 'self' ${safeOrigin} data: blob:; connect-src 'self'; frame-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       ...PUBLIC_HEADERS,
       "x-artifact-handle": escapeHtmlAttr(handle),
     },

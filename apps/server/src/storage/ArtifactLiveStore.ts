@@ -58,6 +58,7 @@ export class ArtifactLiveStore extends Context.Service<
       triggerKind: "routine" | "webhook",
       triggerRef: string,
     ) => Effect.Effect<readonly ArtifactBindingRecord[]>;
+    readonly getBinding: (bindingId: string) => Effect.Effect<ArtifactBindingRecord | undefined>;
     readonly setBindingEnabled: (
       bindingId: string,
       enabled: boolean,
@@ -67,6 +68,7 @@ export class ArtifactLiveStore extends Context.Service<
       bindingId: string,
       outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },
     ) => Effect.Effect<void>;
+    readonly getPublication: (publicationId: string) => Effect.Effect<ArtifactPublicationRecord | undefined>;
     readonly createPublication: (input: {
       readonly artifactId: string
       readonly revisionId?: string
@@ -189,9 +191,11 @@ const make = Effect.gen(function* () {
   }) {
     ensure();
     const encoded = yield* encodeJson(input.snapshot ?? null);
-    if (toBytes(encoded).byteLength > ARTIFACT_LIMITS.maxDatasetSnapshotBytes) {
+    const encodedBytes = toBytes(encoded).byteLength;
+    if (encodedBytes > ARTIFACT_LIMITS.maxDatasetSnapshotBytes) {
       return { ok: false as const, error: "dataset_snapshot_too_large" };
     }
+    const inlineEventSnapshot = encodedBytes <= 64 * 1024 ? (input.snapshot ?? null) : undefined;
     const now = yield* Clock.currentTimeMillis;
     const existingRow = sql
       .exec(`SELECT * FROM tock_artifact_datasets WHERE artifact_id = ? AND slot = ?`, input.artifactId, input.slot)
@@ -212,7 +216,13 @@ const make = Effect.gen(function* () {
       }
       if (String(existingRow.snapshot_json) === encoded) {
         sql.exec(
-          `UPDATE tock_artifact_datasets SET last_checked_at = ?, last_success_at = ?, last_error = NULL WHERE id = ?`,
+          `UPDATE tock_artifact_datasets
+           SET cursor = COALESCE(?, cursor), last_source_event_id = COALESCE(?, last_source_event_id),
+               last_source_ts = COALESCE(?, last_source_ts), last_checked_at = ?, last_success_at = ?, last_error = NULL
+           WHERE id = ?`,
+          input.cursor ?? null,
+          input.sourceEventId ?? null,
+          input.sourceTimestamp ?? null,
           now,
           now,
           String(existingRow.id),
@@ -220,7 +230,13 @@ const make = Effect.gen(function* () {
         return {
           ok: true as const,
           applied: false,
-          dataset: { ...mapDatasetRow(existingRow), lastCheckedAt: now, lastSuccessAt: now, lastError: null },
+          dataset: {
+            ...mapDatasetRow(existingRow),
+            cursor: input.cursor ?? (existingRow.cursor ? String(existingRow.cursor) : null),
+            lastCheckedAt: now,
+            lastSuccessAt: now,
+            lastError: null,
+          },
         };
       }
 
@@ -248,7 +264,7 @@ const make = Effect.gen(function* () {
           kind: "dataset",
           slot: input.slot,
           datasetSequence: nextSeq,
-          snapshot: input.snapshot ?? null,
+          snapshot: inlineEventSnapshot,
           updatedAt: now,
         },
         input.causeId ?? null,
@@ -283,7 +299,7 @@ const make = Effect.gen(function* () {
         kind: "dataset",
         slot: input.slot,
         datasetSequence: 1,
-        snapshot: input.snapshot ?? null,
+        snapshot: inlineEventSnapshot,
         updatedAt: now,
       },
       input.causeId ?? null,
@@ -310,6 +326,20 @@ const make = Effect.gen(function* () {
         error.slice(0, 500),
         String(existing.id),
       );
+    } else {
+      const id = yield* nextId("ds");
+      sql.exec(
+        `INSERT INTO tock_artifact_datasets (
+          id, artifact_id, slot, schema_version, sequence, snapshot_json, cursor,
+          last_source_event_id, last_source_ts, last_checked_at, last_success_at, last_error, freshness_ms, updated_at
+        ) VALUES (?, ?, ?, 1, 0, 'null', NULL, NULL, NULL, ?, NULL, ?, NULL, ?)`,
+        id,
+        artifactId,
+        slot,
+        now,
+        error.slice(0, 500),
+        now,
+      );
     }
   });
 
@@ -332,6 +362,10 @@ const make = Effect.gen(function* () {
           ? input.trigger.webhookId
           : null;
     const selectedFieldsJson = yield* encodeJson(input.selectedFields ?? []);
+    const existingBinding = sql
+      .exec<{ artifact_id: string }>(`SELECT artifact_id FROM tock_artifact_bindings WHERE id = ?`, id)
+      .toArray()[0];
+    const resolvedId = existingBinding && String(existingBinding.artifact_id) !== input.artifactId ? yield* nextId("bnd") : id;
     sql.exec(
       `INSERT INTO tock_artifact_bindings (
         id, artifact_id, dataset_slot, trigger_kind, trigger_ref, selected_fields_json,
@@ -344,8 +378,10 @@ const make = Effect.gen(function* () {
         selected_fields_json = excluded.selected_fields_json,
         transform_script = excluded.transform_script,
         enabled = excluded.enabled,
+        paused_reason = CASE WHEN excluded.enabled = 1 THEN NULL ELSE paused_reason END,
+        failure_count = CASE WHEN excluded.enabled = 1 THEN 0 ELSE failure_count END,
         updated_at = excluded.updated_at`,
-      id,
+      resolvedId,
       input.artifactId,
       input.datasetSlot,
       input.trigger.kind,
@@ -356,7 +392,7 @@ const make = Effect.gen(function* () {
       now,
       now,
     );
-    return mapBindingRow(sql.exec(`SELECT * FROM tock_artifact_bindings WHERE id = ?`, id).toArray()[0]!);
+    return mapBindingRow(sql.exec(`SELECT * FROM tock_artifact_bindings WHERE id = ?`, resolvedId).toArray()[0]!);
   });
 
   const listBindings = Effect.fn("ArtifactLiveStore.listBindings")((artifactId: string) =>
@@ -384,11 +420,20 @@ const make = Effect.gen(function* () {
       }),
   );
 
+  const getBinding = Effect.fn("ArtifactLiveStore.getBinding")((bindingId: string) =>
+    Effect.sync((): ArtifactBindingRecord | undefined => {
+      ensure();
+      const row = sql.exec(`SELECT * FROM tock_artifact_bindings WHERE id = ?`, bindingId).toArray()[0];
+      return row ? mapBindingRow(row) : undefined;
+    }),
+  );
+
   const setBindingEnabled = Effect.fn("ArtifactLiveStore.setBindingEnabled")(function* (
     bindingId: string,
     enabled: boolean,
     pausedReason?: string | null,
   ) {
+    ensure();
     const now = yield* Clock.currentTimeMillis;
     sql.exec(
       `UPDATE tock_artifact_bindings SET enabled = ?, paused_reason = ?, failure_count = CASE WHEN ? = 1 THEN 0 ELSE failure_count END, updated_at = ? WHERE id = ?`,
@@ -406,6 +451,7 @@ const make = Effect.gen(function* () {
     bindingId: string,
     outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },
   ) {
+    ensure();
     const now = yield* Clock.currentTimeMillis;
     if (outcome.ok) {
       sql.exec(
@@ -546,6 +592,7 @@ const make = Effect.gen(function* () {
     recordDatasetFailure,
     upsertBinding,
     listBindings,
+    getBinding,
     listBindingsForTrigger,
     setBindingEnabled,
     recordBindingResult,

@@ -1,5 +1,5 @@
 import { CanvasRenderer, SVGRenderer } from "echarts/renderers"
-import type { ComponentType, ReactNode } from "preact/compat"
+import type { ComponentType, CSSProperties, ReactNode } from "preact/compat"
 import * as echarts from "echarts/core"
 
 export const ECHARTS_RENDERERS = {
@@ -163,17 +163,43 @@ export function distributeColors(colors: string[], maxCount: number): string[] {
 }
 
 /**
+ * Sanitizes an arbitrary series/node key into a safe CSS custom property suffix
+ * so keys with spaces or punctuation (e.g. "US Revenue") never break `--color-*` declarations.
+ */
+export function cssKey(key: string): string {
+  const cleaned = String(key ?? "").trim().replace(/[^A-Za-z0-9_-]/g, "-")
+  return cleaned || "series"
+}
+
+export function mergeChartClassName(className?: string, cls?: string): string {
+  return ["yk-chart", className, cls].filter((v): v is string => typeof v === "string" && v.trim().length > 0).join(" ")
+}
+
+export function mergeChartRootStyle(
+  height?: number | string,
+  style?: CSSProperties | string,
+): CSSProperties | string | undefined {
+  if (height === undefined) return style
+  const hStr = typeof height === "number" ? `${height}px` : height
+  if (typeof style === "string") {
+    return `height:${hStr};min-height:${hStr};${style}`
+  }
+  return { height: hStr, minHeight: hStr, ...style }
+}
+
+/**
  * Emits `--color-{key}-{n}` scoped to `[data-chart="{id}"]`.
  * Prefers `item.colors.dark`, falls back to `item.colors.light`, and if `colors` is omitted,
  * automatically assigns Yuki's `--yk-viz-1..8` categorical palette in order.
  */
-export function buildChartCss(id: string, config?: ChartConfig | null): string {
-  if (!config || typeof config !== "object") return ""
-  const entries = Object.entries(config)
-  if (!entries.length) return ""
+export function buildChartCss(id: string, config?: ChartConfig | null, extraKeys?: readonly string[]): string {
+  const safeConfig: ChartConfig = config && typeof config === "object" ? config : {}
+  const keys = Array.from(new Set([...Object.keys(safeConfig), ...(extraKeys ?? [])]))
+  if (!keys.length) return ""
 
   const decls: string[] = []
-  entries.forEach(([key, rawItem], seriesIdx) => {
+  keys.forEach((key, seriesIdx) => {
+    const rawItem = safeConfig[key]
     const item = rawItem && typeof rawItem === "object" ? rawItem : {}
     const authored = item.colors?.dark?.length
       ? item.colors.dark
@@ -182,8 +208,9 @@ export function buildChartCss(id: string, config?: ChartConfig | null): string {
         : [YUKI_VIZ_TOKENS[seriesIdx % YUKI_VIZ_TOKENS.length]!]
     const count = getColorsCount(item)
     const distributed = distributeColors(authored, count)
+    const safeKey = cssKey(key)
     distributed.forEach((color, index) => {
-      decls.push(`  --color-${key}-${index}: ${color};`)
+      decls.push(`  --color-${safeKey}-${index}: ${color};`)
     })
   })
 
@@ -209,8 +236,12 @@ export function normalizeColor(value: string): string {
 
   try {
     normalizerCtx.clearRect(0, 0, 1, 1)
-    normalizerCtx.fillStyle = "#000"
+    // Sentinel color detects invalid CSS color strings instead of silently turning them black.
+    normalizerCtx.fillStyle = "#010203"
     normalizerCtx.fillStyle = raw
+    if (normalizerCtx.fillStyle === "#010203" && raw.toLowerCase() !== "#010203" && raw !== "rgb(1, 2, 3)") {
+      return raw
+    }
     normalizerCtx.fillRect(0, 0, 1, 1)
     const data = normalizerCtx.getImageData(0, 0, 1, 1).data
     const r = data[0] ?? 0
@@ -274,8 +305,9 @@ export function resolveColors(
     const count = getColorsCount(item)
     const fallback = YUKI_VIZ_FALLBACKS[idx % YUKI_VIZ_FALLBACKS.length]!
     const slots: string[] = []
+    const safeKey = cssKey(key)
     for (let n = 0; n < count; n++) {
-      const raw = computed.getPropertyValue(`--color-${key}-${n}`).trim()
+      const raw = computed.getPropertyValue(`--color-${safeKey}-${n}`).trim()
       if (raw) {
         slots.push(normalizeColor(raw))
       } else {
@@ -303,10 +335,11 @@ export function seriesPaint(slots: string[]): string | echarts.graphic.LinearGra
 }
 
 export function indicatorBackground(key: string, colorsCount: number): string {
-  if (colorsCount <= 1) return `var(--color-${key}-0)`
+  const safeKey = cssKey(key)
+  if (colorsCount <= 1) return `var(--color-${safeKey}-0)`
   const stops = Array.from({ length: colorsCount }, (_, i) => {
     const offset = (i / (colorsCount - 1)) * 100
-    return `var(--color-${key}-${i}) ${offset}%`
+    return `var(--color-${safeKey}-${i}) ${offset}%`
   }).join(", ")
   return `linear-gradient(to right, ${stops})`
 }

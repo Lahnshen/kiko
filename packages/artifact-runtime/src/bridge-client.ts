@@ -67,7 +67,11 @@ export interface ArtifactBridgeClient {
     readonly resize: (height: number) => void
     readonly reportError: (message: string, phase?: "load" | "render" | "runtime", stack?: string) => void
   }
-  readonly _attachPort: (port: MessagePort, onMessage?: (message: HostToSandboxMessage) => void) => void
+  readonly _attachPort: (
+    port: MessagePort,
+    onMessage?: (message: HostToSandboxMessage) => void,
+    onBeforeDispose?: () => void,
+  ) => void
   readonly _handleHostMessage: (message: HostToSandboxMessage) => void
   readonly _dispose: () => void
 }
@@ -165,6 +169,8 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
         for (const fn of visibilityListeners) fn(message.visible)
         break
       case "dataset_event": {
+        const existing = datasetCache.get(message.slot)
+        if (existing && message.sequence < existing.sequence) break
         const payload: DatasetSnapshotPayload = {
           slot: message.slot,
           sequence: message.sequence,
@@ -249,11 +255,19 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
         }
         set.add(listener)
         const cached = datasetCache.get(slot)
-        if (cached) listener(cached)
+        let active = true
+        if (cached) {
+          queueMicrotask(() => {
+            if (active && datasetListeners.get(slot)?.has(listener)) {
+              listener(cached)
+            }
+          })
+        }
         if (isFirst && port) {
           void rpc({ method: "data.subscribe", params: { slot, cursor: null } }).catch(() => undefined)
         }
         return () => {
+          active = false
           const current = datasetListeners.get(slot)
           if (!current) return
           current.delete(listener)
@@ -325,9 +339,18 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
       reportError: (message, phase = "runtime", stack) =>
         post({ protocol: ARTIFACT_BRIDGE_PROTOCOL, kind: "report_error", message, phase, stack }),
     },
-    _attachPort: (nextPort, onMessage) => {
+    _attachPort: (nextPort, onMessage, onBeforeDispose) => {
+      if (port && port !== nextPort) {
+        port.onmessage = null
+        port.close()
+      }
       port = nextPort
       port.onmessage = (event: MessageEvent<HostToSandboxMessage>) => {
+        if (event.data?.protocol === ARTIFACT_BRIDGE_PROTOCOL && event.data.kind === "dispose") {
+          onBeforeDispose?.()
+          handleHostMessage(event.data)
+          return
+        }
         handleHostMessage(event.data)
         onMessage?.(event.data)
       }

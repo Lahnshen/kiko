@@ -48,7 +48,7 @@ export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(fu
   getStub: (owner: string) => TockStub,
 ) {
   const match = url.pathname.match(/^\/a\/pub\/([^/]+)\/([^/]+)$/);
-  if (!match || request.method !== "GET") return null;
+  if (!match || (request.method !== "GET" && request.method !== "HEAD")) return null;
 
   const ownerOpt = decodeSegment(match[1]!);
   const pubOpt = decodeSegment(match[2]!);
@@ -103,7 +103,12 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
 
   if (url.pathname === "/api/artifacts" && request.method === "POST") {
     const body = yield* Effect.promise(() => readJsonBody(request));
-    if (!body || typeof body.title !== "string" || !isRecord(body.files)) {
+    if (
+      !body ||
+      typeof body.title !== "string" ||
+      !isRecord(body.files) ||
+      !Object.values(body.files).every((v) => typeof v === "string")
+    ) {
       return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
     }
     const res = yield* run({
@@ -150,7 +155,14 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
         author: typeof body.author === "string" ? body.author : "owner",
         reason: typeof body.reason === "string" ? body.reason : "patch",
       });
-      const status = isRecord(res) && res.ok === true ? 200 : isRecord(res) && res.error === "conflict" ? 409 : 422;
+      const status =
+        isRecord(res) && res.ok === true
+          ? 200
+          : isRecord(res) && res.error === "not_found"
+            ? 404
+            : isRecord(res) && res.error === "conflict"
+              ? 409
+              : 422;
       return Response.json(res, { status, headers: { "cache-control": "no-store" } });
     }
     if (request.method === "DELETE") {
@@ -177,7 +189,8 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
     }
     if (parts.length === 4 && parts[2] && parts[3] === "restore" && request.method === "POST") {
       const res = yield* run({ op: "restoreRevision", artifactId, targetRevisionId: parts[2] });
-      return Response.json(res);
+      const status = isRecord(res) && res.ok === false && res.error === "dataset_snapshot_too_large" ? 413 : 200;
+      return Response.json(res, { status });
     }
   }
 
@@ -198,7 +211,12 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
         value: body.value,
         expectedVersion: typeof body.expectedVersion === "number" ? body.expectedVersion : undefined,
       });
-      const status = isRecord(res) && res.ok === false && res.conflict === true ? 409 : 200;
+      const status =
+        isRecord(res) && res.ok === false && res.error === "state_value_too_large"
+          ? 413
+          : isRecord(res) && res.ok === false && res.conflict === true
+            ? 409
+            : 200;
       return Response.json(res, { status });
     }
   }
@@ -221,7 +239,8 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
         sourceTimestamp: typeof body.sourceTimestamp === "number" ? body.sourceTimestamp : null,
         freshnessMs: typeof body.freshnessMs === "number" ? body.freshnessMs : null,
       });
-      return Response.json(res);
+      const status = isRecord(res) && res.ok === false && res.error === "dataset_snapshot_too_large" ? 413 : 200;
+      return Response.json(res, { status });
     }
   }
 
@@ -252,14 +271,15 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
       if (!body || typeof body.enabled !== "boolean") {
         return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
       }
-      return Response.json(
-        yield* run({
-          op: "setBindingEnabled",
-          bindingId: parts[2],
-          enabled: body.enabled,
-          pausedReason: typeof body.pausedReason === "string" ? body.pausedReason : null,
-        }),
-      );
+      const res = yield* run({
+        op: "setBindingEnabled",
+        artifactId,
+        bindingId: parts[2],
+        enabled: body.enabled,
+        pausedReason: typeof body.pausedReason === "string" ? body.pausedReason : null,
+      });
+      const status = isRecord(res) && res.error === "not_found" ? 404 : 200;
+      return Response.json(res, { status });
     }
   }
 
@@ -285,10 +305,14 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
       return Response.json(res, { status: isRecord(res) && res.ok === true ? 201 : 400 });
     }
     if (parts.length === 4 && parts[2] && parts[3] === "rotate" && request.method === "POST") {
-      return Response.json(yield* run({ op: "rotatePublication", publicationId: parts[2] }));
+      const res = yield* run({ op: "rotatePublication", artifactId, publicationId: parts[2] });
+      const status = isRecord(res) && res.error === "not_found" ? 404 : 200;
+      return Response.json(res, { status });
     }
     if (parts.length === 3 && parts[2] && request.method === "DELETE") {
-      return Response.json(yield* run({ op: "revokePublication", publicationId: parts[2] }));
+      const res = yield* run({ op: "revokePublication", artifactId, publicationId: parts[2] });
+      const status = isRecord(res) && res.error === "not_found" ? 404 : 200;
+      return Response.json(res, { status });
     }
   }
 
@@ -305,7 +329,15 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
       requestId: body.requestId,
       args: isRecord(body.args) ? body.args : undefined,
     });
-    return Response.json(res, { status: isRecord(res) && res.ok === true ? 200 : 403 });
+    const status =
+      isRecord(res) && res.ok === true
+        ? 200
+        : isRecord(res) && res.error === "artifact_not_found"
+          ? 404
+          : isRecord(res) && res.error === "approval_required"
+            ? 202
+            : 403;
+    return Response.json(res, { status });
   }
 
   // Library pin & opened
@@ -333,7 +365,8 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
 
   // Event replay
   if (parts.length === 2 && parts[1] === "events" && request.method === "GET") {
-    const afterSeq = Math.max(0, Math.floor(Number(url.searchParams.get("afterSeq") ?? 0)));
+    const rawAfter = Number(url.searchParams.get("afterSeq") ?? 0);
+    const afterSeq = Number.isFinite(rawAfter) ? Math.max(0, Math.floor(rawAfter)) : 0;
     return Response.json(yield* run({ op: "listEventsAfter", artifactId, afterSeq }));
   }
 

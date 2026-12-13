@@ -73,7 +73,7 @@ export function Icon(props: IconProps): UIElement | null {
       class: mergeClass(props),
     },
     icon.map(([tag, attrs], index) => {
-      const { key: rawKey, ...rest } = attrs
+      const { key: rawKey, ...rest } = attrs ?? {}
       const normalized = normalizeSvgAttrs(rest, strokeWidth, color)
       return h(tag, { key: rawKey ?? index, ...normalized })
     }),

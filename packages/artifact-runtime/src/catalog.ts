@@ -1,65 +1,16 @@
-import { ARTIFACT_RUNTIME_VERSION, PINNED_RUNTIME_IMPORTS, type ArtifactRuntimeCatalog } from "@kiko/protocol/artifacts"
+import {
+  ARTIFACT_RUNTIME_VERSION,
+  PINNED_RUNTIME_IMPORTS,
+  UI_SDK_SUBPATH_SET,
+  UI_SDK_WEB_SUBPATHS,
+  type ArtifactRuntimeCatalog,
+} from "@kiko/protocol/artifacts"
+import { RUNTIME_EXPORT_MANIFEST, TOCK_ICON_NAMES, TOCK_UI_EXPORTS } from "./runtime-manifest.js"
+
+export { RUNTIME_EXPORT_MANIFEST, TOCK_ICON_NAMES, TOCK_UI_EXPORTS, UI_SDK_SUBPATH_SET, UI_SDK_WEB_SUBPATHS }
+export type { RuntimeModuleExportSpec } from "./runtime-manifest.js"
 
 export const UI_SDK_WEB_VERSION = "0.1.0-beta.25"
-
-export const UI_SDK_WEB_SUBPATHS = [
-  "accordion",
-  "alert-dialog",
-  "autocomplete",
-  "avatar",
-  "button",
-  "calendar",
-  "carousel",
-  "checkbox",
-  "collapsible",
-  "color-picker",
-  "combobox",
-  "command",
-  "date-input",
-  "date-picker",
-  "dialog",
-  "drawer",
-  "field",
-  "file-input",
-  "hover-card",
-  "image-cropper",
-  "input",
-  "label",
-  "listbox",
-  "menu",
-  "menubar",
-  "meter",
-  "navigation-menu",
-  "number-input",
-  "otp-input",
-  "overlays",
-  "pagination",
-  "password-input",
-  "popover",
-  "preferences",
-  "progress",
-  "radio",
-  "rating",
-  "resizable",
-  "scroll-area",
-  "segmented-control",
-  "select",
-  "separator",
-  "slider",
-  "switch",
-  "tabs",
-  "textarea",
-  "time-input",
-  "timeline",
-  "toast",
-  "toggle",
-  "token-input",
-  "toolbar",
-  "tooltip",
-  "tree",
-  "trigger-menu",
-  "waterfall",
-] as const
 
 export const UI_SDK_WEB_ELEMENTS = [
   "ui-accordion",
@@ -122,8 +73,6 @@ export const UI_SDK_WEB_ELEMENTS = [
   "ui-waterfall",
 ] as const
 
-export const UI_SDK_SUBPATH_SET: ReadonlySet<string> = new Set(UI_SDK_WEB_SUBPATHS)
-
 const TAG_TO_SUBPATH_OVERRIDES: Readonly<Record<string, string>> = {
   "ui-checkbox-group": "checkbox",
   "ui-radio-group": "radio",
@@ -184,8 +133,10 @@ const TOCK_UI_TO_SUBPATH: Readonly<Record<string, string>> = {
   Progress: "progress",
   RadioGroup: "radio",
   Rating: "rating",
+  Resizable: "resizable",
   ResizablePanelGroup: "resizable",
   ScrollArea: "scroll-area",
+  ScrollBar: "scroll-area",
   SegmentedControl: "segmented-control",
   Select: "select",
   Separator: "separator",
@@ -208,11 +159,28 @@ const TOCK_UI_TO_SUBPATH: Readonly<Record<string, string>> = {
 }
 
 const SORTED_SUBPATHS = [...UI_SDK_WEB_SUBPATHS].sort((a, b) => b.length - a.length)
+const SORTED_TOCK_UI_KEYS = Object.keys(TOCK_UI_TO_SUBPATH).sort((a, b) => b.length - a.length)
+
+function addSubpathsForTockUiSymbol(name: string, found: Set<string>): void {
+  const direct = TOCK_UI_TO_SUBPATH[name]
+  const resolvedKey = direct ? name : SORTED_TOCK_UI_KEYS.find((prefix) => name.startsWith(prefix))
+  const mapped = resolvedKey ? TOCK_UI_TO_SUBPATH[resolvedKey] : undefined
+  if (!mapped) return
+  found.add(mapped)
+  if (name === "CommandDialog") found.add("dialog")
+  if (resolvedKey === "Menubar") found.add("menu")
+  if (name === "DataTable") {
+    found.add("input")
+    found.add("pagination")
+    found.add("button")
+  }
+}
 
 export function detectUiSdkSubpaths(files: Readonly<Record<string, string>>): readonly string[] {
   const found = new Set<string>()
   const tagRe = /\bui-([a-z][a-z0-9-]*)\b/g
   const tockUiImportRe = /import\s*\{([^}]+)\}\s*from\s*["']@tock\/ui["']/g
+  const tockUiNsRe = /import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*["']@tock\/ui["']/g
   for (const content of Object.values(files)) {
     for (const match of content.matchAll(tagRe)) {
       const fullTag = match[0]
@@ -238,17 +206,15 @@ export function detectUiSdkSubpaths(files: Readonly<Record<string, string>>): re
       const rawList = match[1] ?? ""
       for (const part of rawList.split(",")) {
         const name = part.trim().split(/\s+as\s+/)[0]?.trim()
-        if (!name) continue
-        const mapped = TOCK_UI_TO_SUBPATH[name]
-        if (mapped) {
-          found.add(mapped)
-          if (name === "CommandDialog") found.add("dialog")
-          if (name === "DataTable") {
-            found.add("input")
-            found.add("pagination")
-            found.add("button")
-          }
-        }
+        if (name) addSubpathsForTockUiSymbol(name, found)
+      }
+    }
+    for (const match of content.matchAll(tockUiNsRe)) {
+      const ns = match[1]
+      if (!ns) continue
+      const memberRe = new RegExp(`\\b${ns}\\.([A-Z][A-Za-z0-9]*)\\b`, "g")
+      for (const member of content.matchAll(memberRe)) {
+        if (member[1]) addSubpathsForTockUiSymbol(member[1], found)
       }
     }
   }
@@ -289,6 +255,7 @@ export const TOCK_UI_COMPONENT_FAMILIES = [
   "Field",
   "FileInput",
   "Form",
+  "Heading",
   "HoverCard",
   "Icon",
   "ImageCropper",
@@ -326,6 +293,7 @@ export const TOCK_UI_COMPONENT_FAMILIES = [
   "Switch",
   "Table",
   "Tabs",
+  "Text",
   "Textarea",
   "TimeInput",
   "Timeline",
@@ -337,7 +305,6 @@ export const TOCK_UI_COMPONENT_FAMILIES = [
   "Tooltip",
   "Tree",
   "TriggerMenu",
-  "Typography",
   "Waterfall",
 ] as const
 
@@ -395,7 +362,7 @@ export const ARTIFACT_RUNTIME_CATALOG: ArtifactRuntimeCatalog = {
     headings: 'Faculty Glyphic (--yk-font-title) for all headings and titles (h1-h6, CardTitle, DialogTitle, etc.)',
     mono: 'Paper Mono (--yk-font-mono) ONLY for code blocks, inline code, and diffs (never general UI)',
   },
-  motionExports: ["animate", "stagger"],
+  motionExports: ["animate", "animateSequence"],
   yukiTokenHints: [
     "--yk-bg-canvas",
     "--yk-bg-subtle",
@@ -489,7 +456,7 @@ export default function App() {
   }
   return html\`
     <div ref=\${cardRef}>
-      <ui-tabs value=\${filter.value} onvalue-change=\${(e) => { filter.value = e.detail.value; pulse() }}>
+      <ui-tabs value=\${filter.value} onvaluechange=\${(e) => { filter.value = e.detail.value; pulse() }}>
         <button slot="tab" data-value="all">All</button>
         <button slot="tab" data-value="open">Open</button>
       </ui-tabs>

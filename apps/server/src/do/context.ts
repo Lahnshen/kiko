@@ -343,8 +343,11 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     getAppOrigin: () => {
       const live = ctx.getAppOrigin?.().trim();
       if (live) return live.replace(/\/$/, "");
-      const configured = (ctx.env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).find(Boolean);
-      return configured ? configured.replace(/\/$/, "") : "";
+      const configured = (ctx.env.ALLOWED_ORIGINS ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .find((s) => s.length > 0 && s !== "*");
+      return (configured ?? (ctx.env.ASSETS ? "" : "https://app.kiko.works")).replace(/\/$/, "");
     },
     ...(ctx.rpc ? { callBackendRpc: (tag, payload) => ctx.rpc!.call(tag, payload) } : {}),
     onDomainChanged: (payload) => ctx.stream.announce("domain.changed", payload),

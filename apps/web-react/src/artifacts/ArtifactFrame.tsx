@@ -6,6 +6,7 @@ import {
   type ArtifactDatasetRecord,
   type ArtifactHandshakeEnvelope,
   type ArtifactRevisionDetail,
+  type ArtifactStateScope,
   type ArtifactSurfaceMode,
   type ArtifactThemeMode,
   type BridgeRpcRequest,
@@ -15,10 +16,18 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { artifactApi } from "./artifact-api"
 
+export interface ArtifactLiveStatePush {
+  readonly scope: ArtifactStateScope
+  readonly version: number
+  readonly value: unknown
+  readonly seq: number
+}
+
 export interface ArtifactFrameProps {
   readonly artifactId: string
   readonly revision: ArtifactRevisionDetail
   readonly datasets?: readonly ArtifactDatasetRecord[]
+  readonly liveStatePush?: ArtifactLiveStatePush | null
   readonly surface?: ArtifactSurfaceMode
   readonly mode?: "private" | "publication"
   readonly minHeight?: number
@@ -35,10 +44,18 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
 }
 
+function sanitizeFilename(raw: string): string {
+  const cleaned = raw.replace(/[/\\]/g, "_").replace(/[\u0000-\u001f\u007f]/g, "").replace(/^\.+/, "")
+  return cleaned || "export.txt"
+}
+
+const READY_TIMEOUT_MS = 12_000
+
 export function ArtifactFrame({
   artifactId,
   revision,
   datasets = [],
+  liveStatePush = null,
   surface = "transparent",
   mode = "private",
   minHeight = 280,
@@ -46,21 +63,34 @@ export function ArtifactFrame({
   onAskAgent,
   onNavigateView,
 }: ArtifactFrameProps) {
+  const isStandalone = surface === "standalone"
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const portRef = useRef<MessagePort | null>(null)
+  const lastPushedSeqRef = useRef<Map<string, number>>(new Map())
+  const readyTimerRef = useRef<number | undefined>(undefined)
+
   const [height, setHeight] = useState<number>(minHeight)
   const [stopped, setStopped] = useState(false)
   const [runtimeError, setRuntimeError] = useState<{ readonly message: string; readonly phase: string } | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
+
+  // Reset error/stopped/height whenever the artifact revision changes (e.g. live agent fix pushed over WS).
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- resets sandbox lifecycle state cleanly when a new artifact revision mounts
+  useEffect(() => {
+    setRuntimeError(null)
+    setStopped(false)
+    setHeight(minHeight)
+    lastPushedSeqRef.current.clear()
+  }, [revision.id, minHeight])
 
   const frameMeta = useMemo(() => {
     const nonce = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `n_${Date.now()}`
     const frameInstanceId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `f_${Date.now()}`
     const runtimeBaseUrl = `${window.location.origin}/artifact-runtime/v1`
     return { nonce, frameInstanceId, runtimeBaseUrl }
-    // Re-generate fresh single-use handshake nonce per revision or explicit reload.
+    // Re-generate fresh single-use handshake nonce per revision, surface change, or explicit reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision.id, reloadNonce])
+  }, [revision.id, surface, reloadNonce])
 
   const srcDoc = useMemo(
     () =>
@@ -75,13 +105,19 @@ export function ArtifactFrame({
     [frameMeta, surface],
   )
 
+  // Strictly filter datasets exposed to the sandbox by declared manifest permissions.
+  const permittedDatasets = useMemo(() => {
+    const allowed = new Set(revision.manifest.permissions.datasets)
+    return datasets.filter((ds) => allowed.has(ds.slot))
+  }, [datasets, revision.manifest.permissions.datasets])
+
   const datasetMap = useMemo(() => {
     const map: Record<string, { readonly sequence: number; readonly snapshot: unknown; readonly updatedAt: number }> = {}
-    for (const ds of datasets) {
+    for (const ds of permittedDatasets) {
       map[ds.slot] = { sequence: ds.sequence, snapshot: ds.snapshot, updatedAt: ds.updatedAt }
     }
     return map
-  }, [datasets])
+  }, [permittedDatasets])
 
   const handleRpc = useCallback(
     async (req: BridgeRpcRequest): Promise<BridgeRpcResponse> => {
@@ -118,6 +154,9 @@ export function ArtifactFrame({
             }
             const cached = datasetMap[req.params.slot]
             if (cached) return { id: req.id, ok: true, result: { slot: req.params.slot, ...cached } }
+            if (mode !== "private") {
+              return { id: req.id, ok: true, result: { slot: req.params.slot, sequence: 0, snapshot: null, updatedAt: 0 } }
+            }
             const { datasets: fresh } = await artifactApi.listDatasets(artifactId)
             const found = fresh.find((d) => d.slot === req.params.slot)
             return {
@@ -130,6 +169,9 @@ export function ArtifactFrame({
           }
           case "data.subscribe":
           case "data.unsubscribe":
+            if (!perms.datasets.includes(req.params.slot)) {
+              return { id: req.id, ok: false, code: "permission_denied", message: `Dataset "${req.params.slot}" not permitted.` }
+            }
             return { id: req.id, ok: true, result: { subscribed: req.method === "data.subscribe" } }
           case "state.get": {
             if (mode !== "private" || !perms.stateScopes.includes(req.params.scope)) {
@@ -163,17 +205,29 @@ export function ArtifactFrame({
             const url = URL.createObjectURL(blob)
             const a = document.createElement("a")
             a.href = url
-            a.download = req.params.filename.replace(/[/\\]/g, "_")
+            a.download = sanitizeFilename(req.params.filename)
+            a.style.display = "none"
+            document.body.appendChild(a)
             a.click()
-            URL.revokeObjectURL(url)
+            a.remove()
+            window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
             return { id: req.id, ok: true, result: { exported: true } }
           }
           case "navigate": {
-            onNavigateView?.(req.params.view)
+            if (!perms.navigate) {
+              return { id: req.id, ok: false, code: "permission_denied", message: "Navigation permission not granted." }
+            }
+            if (!onNavigateView) {
+              return { id: req.id, ok: false, code: "unsupported", message: "Host navigation is unavailable in this view." }
+            }
+            onNavigateView(req.params.view)
             return { id: req.id, ok: true, result: { ok: true } }
           }
           case "ask_agent": {
-            onAskAgent?.(req.params.prompt, req.params.selection)
+            if (!onAskAgent) {
+              return { id: req.id, ok: false, code: "unsupported", message: "Ask-agent bridge is unavailable in standalone view." }
+            }
+            onAskAgent(req.params.prompt, req.params.selection)
             return { id: req.id, ok: true, result: { queued: true } }
           }
           case "files.pick":
@@ -191,31 +245,72 @@ export function ArtifactFrame({
     [artifactId, datasetMap, mode, onAskAgent, onNavigateView, revision, surface],
   )
 
+  // Keep latest RPC handler & minHeight in refs so MessagePort never closes over stale datasets/callbacks.
+  const handleRpcRef = useRef(handleRpc)
+  handleRpcRef.current = handleRpc
+  const minHeightRef = useRef(minHeight)
+  minHeightRef.current = minHeight
+
+  const closeActivePort = useCallback(() => {
+    window.clearTimeout(readyTimerRef.current)
+    readyTimerRef.current = undefined
+    const port = portRef.current
+    if (port) {
+      try {
+        port.postMessage({ protocol: ARTIFACT_BRIDGE_PROTOCOL, kind: "dispose" } satisfies HostToSandboxMessage)
+      } catch {
+        // Port may already be closed.
+      }
+      port.onmessage = null
+      port.close()
+      portRef.current = null
+    }
+  }, [])
+
   const handleLoad = useCallback(() => {
     const iframe = iframeRef.current
     const win = iframe?.contentWindow
     if (!win || stopped) return
 
-    portRef.current?.close()
+    closeActivePort()
     const channel = new MessageChannel()
     portRef.current = channel.port1
+    lastPushedSeqRef.current.clear()
+    for (const ds of permittedDatasets) {
+      lastPushedSeqRef.current.set(ds.slot, ds.sequence)
+    }
+
+    readyTimerRef.current = window.setTimeout(() => {
+      if (portRef.current === channel.port1) {
+        setRuntimeError({ message: "Artifact runtime did not respond. Retry to reload.", phase: "load" })
+      }
+    }, READY_TIMEOUT_MS)
 
     channel.port1.onmessage = (event: MessageEvent<unknown>) => {
       const parsed = parseSandboxMessage(event.data)
       if (!parsed) return
       switch (parsed.kind) {
         case "ready":
-          if (parsed.height && parsed.height > 0) setHeight(Math.max(minHeight, parsed.height))
+          window.clearTimeout(readyTimerRef.current)
+          readyTimerRef.current = undefined
+          if (!isStandalone && parsed.height && parsed.height > 0) {
+            setHeight(Math.max(minHeightRef.current, parsed.height))
+          }
           setRuntimeError(null)
           break
         case "resize":
-          setHeight(Math.max(minHeight, parsed.height))
+          if (!isStandalone) {
+            setHeight(Math.max(minHeightRef.current, parsed.height))
+          }
           break
         case "report_error":
+          window.clearTimeout(readyTimerRef.current)
+          readyTimerRef.current = undefined
           setRuntimeError({ message: parsed.message, phase: parsed.phase })
           break
         case "rpc_request":
-          void handleRpc(parsed.request).then((response) => {
+          void handleRpcRef.current(parsed.request).then((response) => {
+            if (portRef.current !== channel.port1) return
             const reply: HostToSandboxMessage = {
               protocol: ARTIFACT_BRIDGE_PROTOCOL,
               kind: "rpc_response",
@@ -264,13 +359,17 @@ export function ArtifactFrame({
       },
     }
     channel.port1.postMessage(initMsg)
-  }, [artifactId, datasetMap, frameMeta, handleRpc, minHeight, mode, revision, stopped, surface])
+  }, [artifactId, closeActivePort, datasetMap, frameMeta, isStandalone, mode, permittedDatasets, revision, stopped, surface])
 
+  // Push only monotonically newer permitted dataset snapshots to the live sandbox without reloading.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- pushes live dataset snapshots to the sandbox MessageChannel port without reloading the iframe
   useEffect(() => {
     const port = portRef.current
     if (!port || stopped) return
-    for (const ds of datasets) {
+    for (const ds of permittedDatasets) {
+      const prevSeq = lastPushedSeqRef.current.get(ds.slot) ?? -1
+      if (ds.sequence <= prevSeq) continue
+      lastPushedSeqRef.current.set(ds.slot, ds.sequence)
       const msg: HostToSandboxMessage = {
         protocol: ARTIFACT_BRIDGE_PROTOCOL,
         kind: "dataset_event",
@@ -281,27 +380,61 @@ export function ArtifactFrame({
       }
       port.postMessage(msg)
     }
-  }, [datasets, stopped])
+  }, [permittedDatasets, stopped])
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- closes the sandbox MessageChannel port and notifies the iframe on unmount or revision change
+  // Push remote/agent state updates to the live sandbox so `state.subscribe()` stays live.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- forwards live state updates over the sandbox MessageChannel port
+  useEffect(() => {
+    const port = portRef.current
+    if (!port || stopped || !liveStatePush || mode !== "private") return
+    if (!revision.manifest.permissions.stateScopes.includes(liveStatePush.scope)) return
+    const msg: HostToSandboxMessage = {
+      protocol: ARTIFACT_BRIDGE_PROTOCOL,
+      kind: "state_event",
+      scope: liveStatePush.scope,
+      version: liveStatePush.version,
+      value: liveStatePush.value,
+    }
+    port.postMessage(msg)
+  }, [liveStatePush, mode, revision.manifest.permissions.stateScopes, stopped])
+
+  // Forward tab visibility & reduced-motion changes to the sandbox bridge.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to document visibilitychange and reduced-motion media query for the sandbox
+  useEffect(() => {
+    const onVis = () => {
+      portRef.current?.postMessage({
+        protocol: ARTIFACT_BRIDGE_PROTOCOL,
+        kind: "visibility_update",
+        visible: document.visibilityState === "visible",
+      } satisfies HostToSandboxMessage)
+    }
+    const mq = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : undefined
+    const onMotion = () => {
+      portRef.current?.postMessage({
+        protocol: ARTIFACT_BRIDGE_PROTOCOL,
+        kind: "theme_update",
+        theme: currentDocumentTheme(),
+        surface,
+        reducedMotion: Boolean(mq?.matches),
+      } satisfies HostToSandboxMessage)
+    }
+    document.addEventListener("visibilitychange", onVis)
+    mq?.addEventListener?.("change", onMotion)
+    return () => {
+      document.removeEventListener("visibilitychange", onVis)
+      mq?.removeEventListener?.("change", onMotion)
+    }
+  }, [surface])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- closes the sandbox MessageChannel port and notifies the iframe on unmount or reload
   useEffect(() => {
     return () => {
-      const port = portRef.current
-      if (port) {
-        port.postMessage({ protocol: ARTIFACT_BRIDGE_PROTOCOL, kind: "dispose" } satisfies HostToSandboxMessage)
-        port.close()
-        portRef.current = null
-      }
+      closeActivePort()
     }
-  }, [revision.id, reloadNonce])
+  }, [closeActivePort, revision.id, surface, reloadNonce])
 
   const handleStop = () => {
-    const port = portRef.current
-    if (port) {
-      port.postMessage({ protocol: ARTIFACT_BRIDGE_PROTOCOL, kind: "dispose" } satisfies HostToSandboxMessage)
-      port.close()
-      portRef.current = null
-    }
+    closeActivePort()
     setStopped(true)
   }
 
@@ -313,8 +446,8 @@ export function ArtifactFrame({
 
   if (stopped) {
     return (
-      <div className="rounded-md border border-line bg-surface-subtle p-4 text-body text-secondary">
-        <div className="flex items-center justify-between gap-3">
+      <div className="flex min-h-40 w-full items-center justify-center p-6 text-body text-secondary">
+        <div className="flex items-center gap-3 rounded-lg bg-surface-subtle px-4 py-3">
           <span>Artifact execution stopped.</span>
           <button
             type="button"
@@ -329,8 +462,8 @@ export function ArtifactFrame({
   }
 
   return (
-    <div className="relative w-full">
-      {runtimeError && surface !== "standalone" && (
+    <div className={isStandalone ? "relative h-full w-full" : "relative w-full"}>
+      {runtimeError && !isStandalone && (
         <div role="alert" className="mb-2 flex items-center justify-between gap-3 rounded-md border border-line-strong bg-surface-subtle px-3 py-2 text-caption">
           <div className="min-w-0">
             <strong className="text-primary">Artifact {runtimeError.phase} error:</strong>{" "}
@@ -363,8 +496,28 @@ export function ArtifactFrame({
           </div>
         </div>
       )}
+      {runtimeError && isStandalone && (
+        <div className="fixed end-4 bottom-4 z-50 flex items-center gap-2 rounded-lg bg-surface-overlay px-3 py-2 text-caption shadow-lg">
+          {onRestorePrevious && (
+            <button
+              type="button"
+              onClick={onRestorePrevious}
+              className="rounded px-2.5 py-1 text-caption font-medium text-primary bg-fill-control hover:bg-fill-control-hover"
+            >
+              Restore previous
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleRestart}
+            className="rounded px-2.5 py-1 text-caption font-medium text-primary bg-fill-control hover:bg-fill-control-hover"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       <iframe
-        key={`${revision.id}:${reloadNonce}`}
+        key={`${revision.id}:${surface}:${reloadNonce}`}
         ref={iframeRef}
         title={revision.manifest.title}
         sandbox="allow-scripts"
@@ -373,8 +526,7 @@ export function ArtifactFrame({
         onLoad={handleLoad}
         style={{
           width: "100%",
-          minHeight: surface === "standalone" ? "100dvh" : undefined,
-          height: `${height}px`,
+          height: isStandalone ? "100%" : `${height}px`,
           border: 0,
           display: "block",
           background: "transparent",

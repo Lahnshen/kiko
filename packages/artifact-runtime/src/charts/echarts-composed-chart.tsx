@@ -3,6 +3,8 @@ import {
   buildChartCss,
   flattenColor,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
   normalizeChartConfig,
   resolveColors,
   seriesPaint,
@@ -217,6 +219,9 @@ export interface EChartsComposedChartProps<TData extends Record<string, unknown>
   xKey?: keyof TData & string;
   series?: readonly ChartSeriesShorthand[];
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   curveType?: CurveType; // default curve interpolation each <Line> inherits
   animation?: boolean; // master switch for the intro draw-in — false renders instantly
   animationType?: ComposedAnimationType; // default intro reveal (first series overrides)
@@ -1418,6 +1423,9 @@ export function EChartsComposedChart<TData extends Record<string, unknown>>({
   xKey,
   series,
   className,
+  class: cls,
+  height,
+  style,
   curveType = "linear",
   animation = true,
   animationType = "left-to-right",
@@ -1715,7 +1723,7 @@ export function EChartsComposedChart<TData extends Record<string, unknown>>({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     chart.on("click", (params) => {
@@ -2003,7 +2011,8 @@ export function EChartsComposedChart<TData extends Record<string, unknown>>({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 

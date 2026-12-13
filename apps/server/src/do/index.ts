@@ -19,6 +19,7 @@ import type { FollowupWhenInput } from "../automation/schedule.js";
 import type { WebhookDeliveryPayload } from "../platform/DoTasks.js";
 import * as Webhooks from "../automation/Webhooks.js";
 import { Email } from "../channels/Email.js";
+import { allowedOrigin, defaultAppOrigin } from "../security/cors.js";
 import { Threads } from "../channels/Threads.js";
 import type { Env } from "../env.js";
 import { Backup } from "../files/Backup.js";
@@ -356,8 +357,15 @@ export class TockDO extends DurableObject<Env> {
   private answer(request: Request) {
     return Effect.gen({ self: this }, function* () {
         yield* resetSlice;
-        const origin = originOfUrl(request.url);
-        if (origin) this.appOrigin = origin;
+        const browserOrigin = allowedOrigin(request, this.env);
+        if (browserOrigin) {
+          this.appOrigin = browserOrigin;
+        } else if (this.env.ASSETS) {
+          const reqOrigin = originOfUrl(request.url);
+          if (reqOrigin) this.appOrigin = reqOrigin;
+        } else if (!this.appOrigin) {
+          this.appOrigin = defaultAppOrigin(this.env);
+        }
         if (yield* this.mcp.isOAuthCallback(request)) {
           const callbackState = new URL(request.url).searchParams.get("state") ?? "";
           const stateParts = callbackState.split(".");

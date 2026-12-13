@@ -1,9 +1,8 @@
 import {
   resolveTooltipPosition,
-  roundnessClass,
   tooltipIndicatorHtml,
   tooltipRow,
-  tooltipVariantClass,
+  tooltipShell,
   type TooltipPosition,
   type TooltipRoundness,
   type TooltipVariant,
@@ -12,6 +11,8 @@ import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
   normalizeChartConfig,
   resolveColors,
   withAlpha,
@@ -28,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FC,
   type ReactNode,
 } from "preact/compat";
@@ -160,8 +162,8 @@ export type SankeyNode = {
 // A single directed flow. `source`/`target` are indices into `nodes`, matching
 // the Recharts Sankey data contract.
 export type SankeyLink = {
-  source: number;
-  target: number;
+  source: number | string;
+  target: number | string;
   value: number;
 };
 
@@ -175,6 +177,9 @@ export interface EChartsSankeyChartProps {
   config?: ChartConfig; // node colors + labels keyed by node name (auto-inferred if omitted)
   children?: ReactNode; // composed parts — <Node>, <NodeLabel>, <Link>, <Tooltip>
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   nodeWidth?: number; // width of each node in pixels
   nodePadding?: number; // vertical gap between nodes (echarts nodeGap)
@@ -406,8 +411,13 @@ type IntroState = {
 // node in a later column than every node feeding it. Edges are relaxed until the
 // pass stops changing anything; the node-count cap keeps a malformed (cyclic)
 // graph from spinning forever.
+function resolveNodeName(data: SankeyData, ref: number | string): string {
+  if (typeof ref === "number") return data.nodes[ref]?.name ?? String(ref);
+  return ref;
+}
+
 function computeNodeDepths(data: SankeyData): Record<string, number> {
-  const nameOf = (ref: number) => data.nodes[ref]?.name ?? String(ref);
+  const nameOf = (ref: number | string) => resolveNodeName(data, ref);
   const depths: Record<string, number> = {};
   for (const node of data.nodes) depths[node.name] = 0;
 
@@ -553,16 +563,13 @@ function drawPaint(paint: Paint, phase: number): Paint | null {
 // The selected node plus every node one link away from it.
 function connectedNodeSet(data: SankeyData, selected: string): Set<string> {
   const set = new Set<string>([selected]);
-  const selectedIdx = data.nodes.findIndex((node) => node.name === selected);
-  if (selectedIdx === -1) return set;
-
   for (const link of data.links) {
-    if (link.source === selectedIdx) {
-      const name = data.nodes[link.target]?.name;
-      if (name) set.add(name);
-    } else if (link.target === selectedIdx) {
-      const name = data.nodes[link.source]?.name;
-      if (name) set.add(name);
+    const src = resolveNodeName(data, link.source);
+    const tgt = resolveNodeName(data, link.target);
+    if (src === selected) {
+      set.add(tgt);
+    } else if (tgt === selected) {
+      set.add(src);
     }
   }
   return set;
@@ -572,12 +579,14 @@ function connectedNodeSet(data: SankeyData, selected: string): Set<string> {
 // the same value the twin surfaces in labels, the tooltip, and `onSelectionChange`.
 function computeNodeValues(data: SankeyData): Record<string, number> {
   const values: Record<string, number> = {};
-  data.nodes.forEach((node, index) => {
+  data.nodes.forEach((node) => {
     let outgoing = 0;
     let incoming = 0;
     for (const link of data.links) {
-      if (link.source === index) outgoing += link.value;
-      if (link.target === index) incoming += link.value;
+      const src = resolveNodeName(data, link.source);
+      const tgt = resolveNodeName(data, link.target);
+      if (src === node.name) outgoing += link.value;
+      if (tgt === node.name) incoming += link.value;
     }
     values[node.name] = outgoing > 0 ? outgoing : incoming;
   });
@@ -698,7 +707,7 @@ function buildNodeLabel(ctx: OptionBuildContext): SankeySeriesOption["label"] {
       },
       value: {
         color: withAlpha(tokens.foreground, inside ? 0.6 : 0.5),
-        fontFamily: "monospace",
+        fontFamily: 'var(--yk-font-sans, "Allo", system-ui, sans-serif)',
         fontSize: inside ? 11 : 12,
         lineHeight: 15,
       },
@@ -739,9 +748,7 @@ function buildSankeySeries(ctx: OptionBuildContext): SankeySeriesOption {
   // their LEFT; anything downstream keeps its label on the right. Without the split
   // every label sits to the right of its node, which drops the first column's text
   // straight onto its own outgoing bands.
-  const targetNames = new Set(
-    data.links.map((link) => data.nodes[link.target]?.name ?? String(link.target)),
-  );
+  const targetNames = new Set(data.links.map((link) => resolveNodeName(data, link.target)));
 
   const nodes: SankeyNodeItem[] = data.nodes.map((node) => {
     const slots = slotsByName[node.name] ?? [GRAY];
@@ -784,8 +791,8 @@ function buildSankeySeries(ctx: OptionBuildContext): SankeySeriesOption {
   });
 
   const links: SankeyEdgeItem[] = data.links.map((link) => {
-    const source = data.nodes[link.source]?.name ?? String(link.source);
-    const target = data.nodes[link.target]?.name ?? String(link.target);
+    const source = resolveNodeName(data, link.source);
+    const target = resolveNodeName(data, link.target);
     const sourceSlots = slotsByName[source] ?? [GRAY];
     const targetSlots = slotsByName[target] ?? [GRAY];
     // Connected = nothing selected, or this link touches the selected node.
@@ -883,8 +890,8 @@ function buildInsidePlateSeries(ctx: OptionBuildContext): SankeySeriesOption | n
   // Links exist only so the layout matches the main series pixel-exact; they are
   // fully transparent here — the real bands are drawn by the __sankey series.
   const links: SankeyEdgeItem[] = data.links.map((link) => ({
-    source: data.nodes[link.source]?.name ?? String(link.source),
-    target: data.nodes[link.target]?.name ?? String(link.target),
+    source: resolveNodeName(data, link.source),
+    target: resolveNodeName(data, link.target),
     value: link.value,
     lineStyle: { opacity: 0 },
   }));
@@ -928,7 +935,11 @@ function createTooltipFormatter(ctx: OptionBuildContext) {
   // (reusing the shared roundness/variant classes); the row itself is the shared
   // tooltipRow with the shared indicator swatch and no per-row dim.
   const wrap = (body: string) =>
-    `<div class="grid min-w-32 items-start gap-1.5 border border-border/50 px-2.5 py-1.5 text-xs shadow-xl ${roundnessClass[tooltipSlot.roundness]} ${tooltipVariantClass[tooltipSlot.variant]}"><div class="grid gap-1.5">${body}</div></div>`;
+    tooltipShell({
+      body,
+      roundness: tooltipSlot.roundness,
+      variant: tooltipSlot.variant,
+    });
 
   return (params: unknown): string => {
     const p = params as {
@@ -1059,6 +1070,9 @@ export function EChartsSankeyChart({
   config: rawConfig,
   children,
   className,
+  class: cls,
+  height,
+  style,
   renderer = DEFAULT_ECHARTS_RENDERER,
   nodeWidth = DEFAULT_NODE_WIDTH,
   nodePadding = DEFAULT_NODE_PADDING,
@@ -1227,7 +1241,7 @@ export function EChartsSankeyChart({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     // Clicking a node toggles its selection. Sankey click params carry
@@ -1401,7 +1415,8 @@ export function EChartsSankeyChart({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 

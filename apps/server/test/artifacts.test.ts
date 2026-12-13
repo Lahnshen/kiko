@@ -592,4 +592,45 @@ export const notDefault = 1`,
       expect(restoredPubs).toHaveLength(0);
     });
   });
+
+  it("catches multiline unknown exports, raw JSX, TypeScript syntax, circular imports, invalid @ui-sdk subpaths, and undeclared state scopes pre-save", () => {
+    const res = validateArtifactDraft(
+      {
+        entry: "app.js",
+        runtimeVersion: "1",
+        title: "Validator Hardening",
+        permissions: { stateScopes: ["personal"], datasets: [], actions: [] },
+      },
+      {
+        "app.js": `import {
+  Button,
+  Typography,
+} from "@tock/ui"
+import { TrendingUpIcon } from "@tock/icons"
+import { XAxis } from "@tock/charts"
+import "@ui-sdk/web/nonexistent-widget"
+import { state } from "@tock/artifacts"
+import { b } from "./b.js"
+interface Foo { x: number }
+state.patch("shared", { count: 1 })
+export default function App() {
+  return <div className="x">{b}</div>
+}`,
+        "b.js": `import { a } from "./app.js"\nexport const b = a`,
+      },
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      const codes = new Set(res.issues.map((i) => i.code));
+      expect(codes.has("unknown_export")).toBe(true);
+      expect(codes.has("disallowed_import")).toBe(true);
+      expect(codes.has("unsupported_syntax")).toBe(true);
+      expect(codes.has("circular_import")).toBe(true);
+      expect(codes.has("invalid_permission")).toBe(true);
+      expect(res.issues.find((i) => i.specifier === "@tock/ui#Typography")?.suggestion).toContain("Heading");
+      expect(res.issues.find((i) => i.specifier === "@tock/icons#TrendingUpIcon")?.suggestion).toContain("ChartUpIcon");
+      expect(res.issues.find((i) => i.specifier === "@tock/charts#XAxis")?.suggestion).toContain("AreaChart.XAxis");
+      expect(res.issues.find((i) => i.specifier === "@ui-sdk/web/nonexistent-widget")).toBeDefined();
+    }
+  });
 });

@@ -285,7 +285,7 @@ export function Pagination(props: PaginationProps): UIElement {
       ref,
       page: page !== undefined ? String(page) : undefined,
       "default-page": defaultPage !== undefined ? String(defaultPage) : undefined,
-      count: total !== undefined ? String(total) : undefined,
+      "page-count": total !== undefined ? String(total) : undefined,
       "aria-label": props["aria-label"] ?? "Pagination",
       "data-slot": "pagination",
       ...domProps,

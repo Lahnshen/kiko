@@ -100,6 +100,14 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
     return { ok: true as const, publication: mapPublicationRow(row), secret };
   });
 
+  const getPublication = Effect.fn("ArtifactLiveStore.getPublication")((publicationId: string) =>
+    Effect.sync((): ArtifactPublicationRecord | undefined => {
+      ensureArtifactTablesOnce(sql);
+      const row = sql.exec(`SELECT * FROM tock_artifact_publications WHERE id = ?`, publicationId).toArray()[0];
+      return row ? mapPublicationRow(row) : undefined;
+    }),
+  );
+
   const listPublications = Effect.fn("ArtifactLiveStore.listPublications")((artifactId: string) =>
     Effect.sync((): readonly ArtifactPublicationRecord[] => {
       ensureArtifactTablesOnce(sql);
@@ -212,6 +220,7 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
 
   return {
     createPublication,
+    getPublication,
     listPublications,
     revokePublication,
     rotatePublicationSecret,

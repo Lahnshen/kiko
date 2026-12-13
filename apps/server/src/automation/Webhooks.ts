@@ -356,14 +356,14 @@ const make = Effect.gen(function* () {
 
   const process = Effect.fnUntraced(function* (delivery: WebhookDeliveryPayload) {
     // Feed any bound living artifact datasets with pure DJS transforms (zero model calls).
-    const artifactOutcomes = yield* applyTriggerToArtifactBindings(
+    yield* applyTriggerToArtifactBindings(
       { live: artifactLive, djs, events: domainEvents },
       "webhook",
       delivery.hookId,
       delivery.payload,
       { sourceEventId: delivery.deliveryId },
     );
-    if (delivery.filterPlugin === "artifact-only" && artifactOutcomes.length > 0) {
+    if (delivery.filterPlugin === "artifact-only") {
       return;
     }
 

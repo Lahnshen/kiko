@@ -1,10 +1,8 @@
 import {
-  escapeTooltipHtml,
   resolveTooltipPosition,
-  roundnessClass,
   tooltipIndicatorHtml,
   tooltipRow,
-  tooltipVariantClass,
+  tooltipShell,
   type TooltipPosition,
   type TooltipRoundness,
   type TooltipVariant,
@@ -14,6 +12,8 @@ import {
   buildChartCss,
   normalizeChartConfig,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
   resolveColors,
   withAlpha,
   type ChartConfig,
@@ -133,6 +133,9 @@ export interface EChartsRadarChartProps<TData extends Record<string, unknown>> {
   data?: TData[]; // rows rendered by the chart — each row is one angle-axis category
   config?: ChartConfig; // series colors + labels (auto-inferred if omitted)
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   animation?: boolean; // master switch for the intro draw-in — false renders instantly
   defaultSelectedDataKey?: string | null; // series selected on first render
@@ -592,10 +595,13 @@ function createTooltipFormatter(ctx: OptionBuildContext) {
     // Custom shell (not the shared tooltipShell): a radar tooltip dims the WHOLE
     // surface for a non-selected series and keeps a foreground-colored header (no
     // text-primary) — both byte-identical to the pre-refactor markup.
-    return `<div class="grid min-w-32 items-start gap-1.5 border border-border/50 px-2.5 py-1.5 text-xs shadow-xl${dimmed} ${roundnessClass[tooltipSlot.roundness]} ${tooltipVariantClass[tooltipSlot.variant]}">
-      <div class="font-medium">${escapeTooltipHtml(labelText)}</div>
-      <div class="grid gap-1.5">${body}</div>
-    </div>`;
+    return tooltipShell({
+      label: labelText,
+      body,
+      roundness: tooltipSlot.roundness,
+      variant: tooltipSlot.variant,
+      dimmed: Boolean(dimmed),
+    });
   };
 }
 
@@ -786,6 +792,9 @@ export function EChartsRadarChart<TData extends Record<string, unknown>>({
   data: rawData,
   config: rawConfig,
   className,
+  class: cls,
+  height,
+  style,
   renderer = DEFAULT_ECHARTS_RENDERER,
   animation = true,
   defaultSelectedDataKey = null,
@@ -832,18 +841,35 @@ export function EChartsRadarChart<TData extends Record<string, unknown>>({
 
   const [selectedDataKey, setSelectedDataKey] = useState<string | null>(defaultSelectedDataKey);
 
-  const data = useMemo(() => (Array.isArray(rawData) ? rawData : ([] as TData[])), [rawData]);
+  const data = useMemo(
+    () => (Array.isArray(rawData) ? rawData.filter((row): row is TData => row !== null && typeof row === "object") : ([] as TData[])),
+    [rawData],
+  );
   const config = useMemo(() => normalizeChartConfig(rawConfig, data), [rawConfig, data]);
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const {
-    radars,
-    grid: gridSlot,
-    angleAxis: angleAxisSlot,
+    radars: rawRadars,
+    grid: rawGridSlot,
+    angleAxis: rawAngleAxisSlot,
     radiusAxis: radiusAxisSlot,
-    tooltip: tooltipSlot,
+    tooltip: rawTooltipSlot,
     legend: legendSlot,
   } = collected;
+  const radars = useMemo<RadarSeriesConfig[]>(() => {
+    if (rawRadars.length > 0) return rawRadars;
+    return Object.keys(config).map((dataKey) => ({
+      dataKey,
+      variant: "filled" as const,
+      fillOpacity: DEFAULT_FILL_OPACITY,
+      isClickable: false,
+      dotVariant: "none" as const,
+      activeDotVariant: "none" as const,
+    }));
+  }, [rawRadars, config]);
+  const gridSlot = rawRadars.length > 0 ? rawGridSlot : { ...rawGridSlot, present: true };
+  const angleAxisSlot = rawRadars.length > 0 ? rawAngleAxisSlot : { ...rawAngleAxisSlot, present: true };
+  const tooltipSlot = rawRadars.length > 0 ? rawTooltipSlot : { ...rawTooltipSlot, present: true };
 
   const seriesKeys = useMemo(() => radars.map((radar) => radar.dataKey), [radars]);
 
@@ -981,7 +1007,7 @@ export function EChartsRadarChart<TData extends Record<string, unknown>>({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     chart.on("click", (params) => {
@@ -1207,7 +1233,8 @@ export function EChartsRadarChart<TData extends Record<string, unknown>>({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 

@@ -61,14 +61,18 @@ export function tooltipShell({
   body,
   roundness,
   variant,
+  dimmed,
 }: {
-  label: string
+  label?: string
   body: string
   roundness: TooltipRoundness
   variant: TooltipVariant
+  dimmed?: boolean
 }): string {
-  return `<div class="yk-chart-tooltip ${roundnessClass[roundness]} ${tooltipVariantClass[variant]}">
-      <div class="yk-chart-tooltip-heading">${escapeTooltipHtml(label)}</div>
+  const dimClass = dimmed ? " yk-chart-dim" : ""
+  const heading = label !== undefined && label !== "" ? `<div class="yk-chart-tooltip-heading">${escapeTooltipHtml(label)}</div>` : ""
+  return `<div class="yk-chart-tooltip ${roundnessClass[roundness]} ${tooltipVariantClass[variant]}${dimClass}">
+      ${heading}
       <div class="yk-chart-tooltip-rows">${body}</div>
     </div>`
 }

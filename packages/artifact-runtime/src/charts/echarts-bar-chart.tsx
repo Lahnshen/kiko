@@ -3,6 +3,8 @@ import {
   buildChartCss,
   flattenColor,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
   normalizeChartConfig,
   resolveColors,
   withAlpha,
@@ -202,6 +204,9 @@ export interface EChartsBarChartProps<TData extends Record<string, unknown>> {
   xKey?: keyof TData & string; // shorthand alias for xDataKey
   series?: readonly ChartSeriesShorthand[]; // shorthand series list when not using <BarChart.Bar> children
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   stackType?: StackType; // how multiple bars combine
   layout?: BarLayout; // orientation of the bars
   barRadius?: number; // default corner radius every <Bar> inherits
@@ -1296,7 +1301,7 @@ function buildBarSeries(ctx: OptionBuildContext): BarSeriesOption[] {
             show: false,
             position: "top",
             color: resolved.tokens.foreground,
-            fontFamily: "var(--font-mono, monospace)",
+            fontFamily: 'var(--yk-font-sans, "Allo", system-ui, sans-serif)',
             fontSize: 11,
           }
         : undefined,
@@ -1439,6 +1444,9 @@ export function EChartsBarChart<TData extends Record<string, unknown>>({
   xKey,
   series,
   className,
+  class: cls,
+  height,
+  style,
   stackType = "default",
   layout = "vertical",
   barRadius = DEFAULT_BAR_RADIUS,
@@ -1786,7 +1794,7 @@ export function EChartsBarChart<TData extends Record<string, unknown>>({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     // Expandable hover, driven by the pointer's COLUMN rather than the bar element.
@@ -2191,7 +2199,8 @@ export function EChartsBarChart<TData extends Record<string, unknown>>({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 

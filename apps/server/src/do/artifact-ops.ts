@@ -10,6 +10,7 @@ import type {
   ArtifactStateScope,
   ArtifactStreamEvent,
 } from "@kiko/protocol/artifacts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { DomainEvents } from "../platform/DomainEvents.js";
@@ -75,7 +76,7 @@ export type ArtifactDoCommand =
       readonly transformScript?: string | null
       readonly enabled?: boolean
     }
-  | { readonly op: "setBindingEnabled"; readonly bindingId: string; readonly enabled: boolean; readonly pausedReason?: string | null }
+  | { readonly op: "setBindingEnabled"; readonly artifactId?: string; readonly bindingId: string; readonly enabled: boolean; readonly pausedReason?: string | null }
   | { readonly op: "listPublications"; readonly artifactId: string }
   | {
       readonly op: "createPublication"
@@ -88,8 +89,8 @@ export type ArtifactDoCommand =
       readonly allowDownload?: boolean
       readonly expiresAt?: number | null
     }
-  | { readonly op: "rotatePublication"; readonly publicationId: string }
-  | { readonly op: "revokePublication"; readonly publicationId: string }
+  | { readonly op: "rotatePublication"; readonly artifactId?: string; readonly publicationId: string }
+  | { readonly op: "revokePublication"; readonly artifactId?: string; readonly publicationId: string }
   | { readonly op: "resolvePublication"; readonly publicationId: string; readonly secret: string }
   | {
       readonly op: "invokeAction"
@@ -117,6 +118,14 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
   const events = yield* DomainEvents;
 
   const emit = (event: ArtifactStreamEvent) => events.announce("artifact.event", event);
+  const inlineWsSnapshot = (snapshot: unknown): unknown => {
+    try {
+      const encoded = JSON.stringify(snapshot ?? null);
+      return new TextEncoder().encode(encoded).byteLength <= 64 * 1024 ? snapshot : undefined;
+    } catch {
+      return undefined;
+    }
+  };
 
   switch (cmd.op) {
     case "list": {
@@ -210,6 +219,16 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
     }
     case "setLifecycle": {
       const updated = yield* artifacts.setLifecycle(cmd.artifactId, cmd.lifecycle);
+      if (updated) {
+        const tail = yield* live.listEventsAfter(cmd.artifactId, 0);
+        yield* emit({
+          artifactId: cmd.artifactId,
+          seq: tail.latestSeq,
+          causeId: null,
+          createdAt: updated.updatedAt,
+          payload: { kind: "lifecycle", lifecycle: cmd.lifecycle },
+        });
+      }
       return { artifact: updated ?? null };
     }
     case "getState":
@@ -224,10 +243,9 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           version: res.version,
           value: res.value,
         };
-        const seq = yield* live.appendEvent(cmd.artifactId, "state", statePayload, null, res.updatedAt);
         yield* emit({
           artifactId: cmd.artifactId,
-          seq,
+          seq: res.eventSeq ?? 0,
           causeId: null,
           createdAt: res.updatedAt,
           payload: statePayload,
@@ -249,7 +267,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
             kind: "dataset",
             slot: cmd.slot,
             datasetSequence: res.dataset.sequence,
-            snapshot: res.dataset.snapshot,
+            snapshot: inlineWsSnapshot(res.dataset.snapshot),
             updatedAt: res.dataset.updatedAt,
           },
         });
@@ -260,21 +278,94 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
       return { bindings: yield* live.listBindings(cmd.artifactId) };
     case "upsertBinding":
       return { binding: yield* live.upsertBinding(cmd) };
-    case "setBindingEnabled":
+    case "setBindingEnabled": {
+      if (cmd.artifactId) {
+        const existing = yield* live.getBinding(cmd.bindingId);
+        if (!existing || existing.artifactId !== cmd.artifactId) {
+          return { binding: null, error: "not_found" as const };
+        }
+      }
       return { binding: (yield* live.setBindingEnabled(cmd.bindingId, cmd.enabled, cmd.pausedReason)) ?? null };
+    }
     case "listPublications":
       return { publications: yield* live.listPublications(cmd.artifactId) };
-    case "createPublication":
-      return yield* live.createPublication(cmd);
-    case "rotatePublication":
-      return yield* live.rotatePublicationSecret(cmd.publicationId);
-    case "revokePublication":
-      return { revoked: yield* live.revokePublication(cmd.publicationId) };
+    case "createPublication": {
+      const res = yield* live.createPublication(cmd);
+      if (res.ok) {
+        const tail = yield* live.listEventsAfter(cmd.artifactId, 0);
+        yield* emit({
+          artifactId: cmd.artifactId,
+          seq: tail.latestSeq,
+          causeId: null,
+          createdAt: res.publication.createdAt,
+          payload: { kind: "publication", publicationId: res.publication.id, action: "created" },
+        });
+      }
+      return res;
+    }
+    case "rotatePublication": {
+      const existing = yield* live.getPublication(cmd.publicationId);
+      if (cmd.artifactId && (!existing || existing.artifactId !== cmd.artifactId)) {
+        return { ok: false as const, error: "not_found" };
+      }
+      const res = yield* live.rotatePublicationSecret(cmd.publicationId);
+      if (res.ok && existing) {
+        const tail = yield* live.listEventsAfter(existing.artifactId, 0);
+        const now = yield* Clock.currentTimeMillis;
+        yield* emit({
+          artifactId: existing.artifactId,
+          seq: tail.latestSeq,
+          causeId: null,
+          createdAt: now,
+          payload: { kind: "publication", publicationId: cmd.publicationId, action: "rotated" },
+        });
+      }
+      return res;
+    }
+    case "revokePublication": {
+      const existing = yield* live.getPublication(cmd.publicationId);
+      if (cmd.artifactId && (!existing || existing.artifactId !== cmd.artifactId)) {
+        return { revoked: false, error: "not_found" as const };
+      }
+      const revoked = yield* live.revokePublication(cmd.publicationId);
+      if (revoked && existing) {
+        const tail = yield* live.listEventsAfter(existing.artifactId, 0);
+        const now = yield* Clock.currentTimeMillis;
+        yield* emit({
+          artifactId: existing.artifactId,
+          seq: tail.latestSeq,
+          causeId: null,
+          createdAt: now,
+          payload: { kind: "publication", publicationId: cmd.publicationId, action: "revoked" },
+        });
+      }
+      return { revoked };
+    }
     case "resolvePublication":
       return yield* live.resolvePublication(cmd.publicationId, cmd.secret);
     case "invokeAction": {
       const rev = yield* artifacts.getRevision(cmd.artifactId);
       if (!rev) return { ok: false, error: "artifact_not_found" };
+      const existingReceipt = yield* live.getActionReceipt(cmd.artifactId, cmd.requestId);
+      if (existingReceipt) {
+        return {
+          ok: existingReceipt.status === "completed",
+          ...(existingReceipt.error ? { error: existingReceipt.error } : {}),
+          receipt: existingReceipt,
+        };
+      }
+      const emitReceipt = Effect.fnUntraced(function* (
+        receipt: import("@kiko/protocol/artifacts").ArtifactActionReceipt,
+      ) {
+        const tail = yield* live.listEventsAfter(cmd.artifactId, 0);
+        yield* emit({
+          artifactId: cmd.artifactId,
+          seq: tail.latestSeq,
+          causeId: null,
+          createdAt: receipt.createdAt,
+          payload: { kind: "action_receipt", receipt },
+        });
+      });
       if (!rev.manifest.permissions.actions.includes(cmd.actionName)) {
         const receipt = yield* live.recordActionReceipt({
           artifactId: cmd.artifactId,
@@ -283,7 +374,21 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           status: "rejected",
           error: "action_not_permitted",
         });
+        yield* emitReceipt(receipt);
         return { ok: false, error: "action_not_permitted", receipt };
+      }
+      const actionSpec = rev.manifest.actions?.find((a) => a.name === cmd.actionName);
+      if (actionSpec?.requiresApproval) {
+        const receipt = yield* live.recordActionReceipt({
+          artifactId: cmd.artifactId,
+          actionName: cmd.actionName,
+          requestId: cmd.requestId,
+          status: "pending_approval",
+          result: { args: cmd.args ?? {} },
+          error: "approval_required",
+        });
+        yield* emitReceipt(receipt);
+        return { ok: false, error: "approval_required", receipt };
       }
       const receipt = yield* live.recordActionReceipt({
         artifactId: cmd.artifactId,
@@ -292,6 +397,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
         status: "completed",
         result: { accepted: true, args: cmd.args ?? {} },
       });
+      yield* emitReceipt(receipt);
       return { ok: true, receipt };
     }
     case "setPin":

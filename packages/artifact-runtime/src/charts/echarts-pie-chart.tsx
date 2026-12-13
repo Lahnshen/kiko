@@ -1,9 +1,8 @@
 import {
   resolveTooltipPosition,
-  roundnessClass,
   tooltipIndicatorHtml,
   tooltipRow,
-  tooltipVariantClass,
+  tooltipShell,
   type TooltipPosition,
   type TooltipRoundness,
   type TooltipVariant,
@@ -12,6 +11,8 @@ import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
   normalizeChartConfig,
   resolveColors,
   withAlpha,
@@ -173,6 +174,9 @@ export interface EChartsPieChartProps<TData extends Record<string, unknown>> {
   dataKey?: keyof TData & string; // key holding each sector's numeric value
   nameKey?: keyof TData & string; // key holding each sector's name
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   // Master switch for the intro draw-in. Not present on the Recharts twin (which
   // hardcodes its animation); added here as the ECharts off-switch, mirroring the
@@ -656,9 +660,11 @@ function createTooltipFormatter(ctx: OptionBuildContext) {
       dimmed,
     });
 
-    return `<div class="grid min-w-32 items-start gap-1.5 border border-border/50 px-2.5 py-1.5 text-xs shadow-xl ${roundnessClass[tooltipSlot.roundness]} ${tooltipVariantClass[tooltipSlot.variant]}">
-      <div class="grid gap-1.5">${row}</div>
-    </div>`;
+    return tooltipShell({
+      body: row,
+      roundness: tooltipSlot.roundness,
+      variant: tooltipSlot.variant,
+    });
   };
 }
 
@@ -881,6 +887,9 @@ export function EChartsPieChart<TData extends Record<string, unknown>>({
   dataKey: rawDataKey,
   nameKey: rawNameKey,
   className,
+  class: cls,
+  height,
+  style,
   renderer = DEFAULT_ECHARTS_RENDERER,
   animation = true,
   defaultSelectedSector = null,
@@ -922,7 +931,10 @@ export function EChartsPieChart<TData extends Record<string, unknown>>({
   const selectedSector =
     selectedSectorProp !== undefined ? selectedSectorProp : internalSelectedSector;
 
-  const data = useMemo(() => (Array.isArray(rawData) ? rawData : ([] as TData[])), [rawData]);
+  const data = useMemo(
+    () => (Array.isArray(rawData) ? rawData.filter((row): row is TData => row !== null && typeof row === "object") : ([] as TData[])),
+    [rawData],
+  );
   const sampleRow = data[0] && typeof data[0] === "object" ? data[0] : null;
   const nameKey = (rawNameKey ?? (sampleRow ? Object.keys(sampleRow).find((k) => typeof sampleRow[k] === "string") : undefined) ?? "name") as keyof TData & string;
   const dataKey = (rawDataKey ?? (sampleRow ? Object.keys(sampleRow).find((k) => k !== nameKey && typeof sampleRow[k] === "number") : undefined) ?? "value") as keyof TData & string;
@@ -1050,7 +1062,7 @@ export function EChartsPieChart<TData extends Record<string, unknown>>({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     chart.on("click", (params) => {
@@ -1205,7 +1217,8 @@ export function EChartsPieChart<TData extends Record<string, unknown>>({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 

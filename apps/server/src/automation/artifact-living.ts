@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { DomainEvents } from "../platform/DomainEvents.js";
+import { encodeJson } from "../platform/Json.js";
+import { toBytes } from "../lib/crypto.js";
 import { Djs } from "../runtime/Djs.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 
@@ -145,6 +147,8 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
     yield* live.recordBindingResult(binding.id, { ok: true });
 
     if (saved.applied && saved.eventSeq !== undefined) {
+      const encoded = yield* encodeJson(saved.dataset.snapshot ?? null);
+      const wsSnapshot: unknown = toBytes(encoded).byteLength <= 64 * 1024 ? saved.dataset.snapshot : undefined;
       const ev: ArtifactStreamEvent = {
         artifactId: binding.artifactId,
         seq: saved.eventSeq,
@@ -154,7 +158,7 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
           kind: "dataset",
           slot: binding.datasetSlot,
           datasetSequence: saved.dataset.sequence,
-          snapshot: saved.dataset.snapshot,
+          snapshot: wsSnapshot,
           updatedAt: saved.dataset.updatedAt,
         },
       };

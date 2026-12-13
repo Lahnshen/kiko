@@ -1,3 +1,4 @@
+import { RUNTIME_EXPORT_MANIFEST } from "@kiko/artifact-runtime/catalog";
 import {
   ARTIFACT_LIMITS,
   ARTIFACT_RUNTIME_VERSION,
@@ -9,28 +10,62 @@ import {
   type ArtifactValidationIssue,
   type ArtifactValidationResult,
 } from "@kiko/protocol/artifacts";
+import { findClosestMatches, scanArtifactJs } from "./artifact-esm-scan.js";
 
 const IMPORT_SUGGESTIONS: Readonly<Record<string, string>> = {
-  react: 'Use "preact" and "preact/hooks" (or "preact/compat") directly.',
+  react: 'Use "preact" and "preact/hooks" (or "@tock/runtime" / "preact/compat") directly.',
   "react-dom": 'Use "preact" (Tock mounts your default export automatically).',
   "react-dom/client": 'Use "preact" (Tock mounts your default export automatically).',
   "@ui-sdk/react": 'Use "@ui-sdk/web" custom elements or "@tock/ui" components directly.',
-  "framer-motion": 'Use "motion/mini" (animate, stagger) or CSS transitions.',
+  "framer-motion": 'Use "motion/mini" (animate, animateSequence) or CSS transitions.',
   motion: 'Import from "motion/mini" instead of "motion".',
-  recharts: 'Use "@tock/charts" (EvilCharts on ECharts: AreaChart, LineChart, BarChart, ComposedChart, PieChart, RadialChart, RadarChart, SankeyChart, HeatmapChart).',
+  recharts:
+    'Use "@tock/charts" (EvilCharts on ECharts: AreaChart, LineChart, BarChart, ComposedChart, PieChart, RadialChart, RadarChart, SankeyChart, HeatmapChart).',
   "chart.js": 'Use "@tock/charts" (EvilCharts on ECharts).',
+  echarts: 'Use "@tock/charts" (pre-themed EvilCharts on ECharts).',
+  d3: 'Use "@tock/charts" for charts or plain SVG/Canvas in Preact.',
   "lucide-react": 'Use "@tock/icons" (Hugeicons) with <Icon icon={...} /> from "@tock/ui".',
+  "@hugeicons/react": 'Use "@tock/icons" with <Icon icon={...} /> from "@tock/ui".',
+  "@hugeicons/core-free-icons": 'Import icons from "@tock/icons" instead of "@hugeicons/core-free-icons".',
+  sonner: 'Use { Toaster, toast } from "@tock/ui".',
+  clsx: 'Use { cx } from "@tock/ui".',
+  classnames: 'Use { cx } from "@tock/ui".',
+  "tailwind-merge": 'Use { cx } from "@tock/ui".',
+  "date-fns": "Use native Intl.DateTimeFormat / Date helpers (no external date library needed).",
+  lodash: "Use native ES2022 array/object helpers (no external utility library needed).",
+};
+
+const SPECIAL_EXPORT_SUGGESTIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "@tock/ui": {
+    Typography: 'Use { Heading, Text, Lead, Muted, InlineCode } from "@tock/ui".',
+    Sonner: 'Use { Toaster, toast } from "@tock/ui".',
+    Modal: 'Use { Dialog, DialogContent, DialogHeader, DialogTitle } from "@tock/ui".',
+  },
+  "@tock/charts": {
+    XAxis: "Compound sub-components live on the chart, e.g. AreaChart.XAxis, BarChart.XAxis, LineChart.XAxis.",
+    YAxis: "Compound sub-components live on the chart, e.g. AreaChart.YAxis, BarChart.YAxis, LineChart.YAxis.",
+    Tooltip: "Compound sub-components live on the chart, e.g. AreaChart.Tooltip, BarChart.Tooltip.",
+    Legend: "Compound sub-components live on the chart, e.g. AreaChart.Legend, BarChart.Legend, or LegendOverlay.",
+    CartesianGrid: "Use AreaChart.Grid / BarChart.Grid / LineChart.Grid.",
+    ResponsiveContainer: "Charts auto-size to their container; pass height={260} or style={{ height: 260 }} directly on the chart.",
+  },
+  "@tock/icons": {
+    TrendingUpIcon: "Try ChartUpIcon or ArrowUpRight01Icon from @tock/icons.",
+    TrashIcon: "Try Delete02Icon from @tock/icons.",
+    XIcon: "Try Cancel01Icon from @tock/icons.",
+    CheckIcon: "Try Tick01Icon or Tick02Icon from @tock/icons.",
+    PlusIcon: "Try Add01Icon or PlusSignIcon from @tock/icons.",
+  },
 };
 
 const JS_EXTENSIONS = new Set([".js", ".mjs"]);
 const ALLOWED_EXTENSIONS = new Set([".js", ".mjs", ".css", ".json", ".svg", ".md", ".txt"]);
 
-const STATIC_IMPORT_RE =
-  /(?:^|[;\n\r])\s*(?:import|export)\s+(?:type\s+)?(?:[^"'`\n;]*?\s+from\s+)?(["'])([^"']+)\1/g;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(([^)]+)\)/g;
 const DEFAULT_EXPORT_RE = /(?:^|[;\n\r])\s*export\s+(?:default\b|\{[^}]*\bas\s+default\b)/m;
 const DATA_SLOT_CALL_RE = /\bdata\.(?:read|subscribe|peek)\s*\(\s*(["'])([^"']+)\1/g;
 const ACTION_CALL_RE = /\bactions\.invoke\s*\(\s*(["'])([^"']+)\1/g;
+const STATE_SCOPE_CALL_RE = /\bstate\.(?:get|patch|subscribe)\s*\(\s*(["'])(personal|shared|draft)\1/g;
+const EXPORT_FILE_CALL_RE = /\bexportFile\s*\(/g;
 
 function extOf(path: string): string {
   const idx = path.lastIndexOf(".");
@@ -47,12 +82,6 @@ function lineAndColumn(source: string, offset: number): { readonly line: number;
     }
   }
   return { line, column: offset - lastNl };
-}
-
-function stripCommentsPreserveLines(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "))
-    .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
 }
 
 function checkBalancedSyntax(path: string, source: string): ArtifactValidationIssue | null {
@@ -179,6 +208,49 @@ function resolveRelative(fromPath: string, specifier: string, files: ReadonlySet
   return null;
 }
 
+function suggestionForDisallowedImport(spec: string): string | undefined {
+  if (IMPORT_SUGGESTIONS[spec]) return IMPORT_SUGGESTIONS[spec];
+  if (spec.startsWith("@radix-ui/")) return 'Use "@tock/ui" components (built on @ui-sdk/web) instead of @radix-ui/*.';
+  if (spec.startsWith("@ui-sdk/web/")) return 'Use a valid @ui-sdk/web subpath or import components from "@tock/ui" (call discover to list valid subpaths).';
+  if (spec.startsWith("@shadcn/") || spec.startsWith("@/components/ui/")) return 'Import UI components directly from "@tock/ui".';
+  return undefined;
+}
+
+function detectImportCycles(graph: ReadonlyMap<string, ReadonlySet<string>>): string[] | null {
+  const state = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+  const stack: string[] = [];
+
+  const dfs = (node: string): string[] | null => {
+    state.set(node, 1);
+    stack.push(node);
+    const neighbors = graph.get(node);
+    if (neighbors) {
+      for (const next of neighbors) {
+        const st = state.get(next);
+        if (st === 1) {
+          const idx = stack.indexOf(next);
+          return [...stack.slice(idx), next];
+        }
+        if (!st) {
+          const cycle = dfs(next);
+          if (cycle) return cycle;
+        }
+      }
+    }
+    stack.pop();
+    state.set(node, 2);
+    return null;
+  };
+
+  for (const node of graph.keys()) {
+    if (!state.get(node)) {
+      const cycle = dfs(node);
+      if (cycle) return cycle;
+    }
+  }
+  return null;
+}
+
 export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: ArtifactFileMap): ArtifactValidationResult {
   const issues: ArtifactValidationIssue[] = [];
   const imports = new Set<string>();
@@ -210,6 +282,14 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
   let totalBytes = 0;
 
   for (const [rawPath, content] of Object.entries(rawFiles)) {
+    if (typeof content !== "string") {
+      issues.push({
+        code: "invalid_path",
+        path: rawPath,
+        message: `File "${rawPath}" content must be a string.`,
+      });
+      continue;
+    }
     const normalized = normalizeArtifactPath(rawPath);
     if (!normalized) {
       issues.push({
@@ -225,6 +305,9 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
         code: "invalid_path",
         path: normalized,
         message: `Unsupported artifact file extension "${ext}". Allowed: ${[...ALLOWED_EXTENSIONS].join(", ")}.`,
+        suggestion: ext === ".jsx" || ext === ".ts" || ext === ".tsx"
+          ? 'Artifacts execute plain ES2022 .js/.mjs in the browser without a build step — use .js with html`...` from "@tock/runtime".'
+          : undefined,
       });
       continue;
     }
@@ -265,14 +348,17 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
     });
   }
 
+  const perms = manifest.permissions ?? { stateScopes: ["personal"], datasets: [], actions: [] };
   const allowedDatasets = new Set([
-    ...manifest.permissions.datasets,
+    ...(perms.datasets ?? []),
     ...(manifest.datasets?.map((d) => d.slot) ?? []),
   ]);
   const allowedActions = new Set([
-    ...manifest.permissions.actions,
+    ...(perms.actions ?? []),
     ...(manifest.actions?.map((a) => a.name) ?? []),
   ]);
+  const allowedScopes = new Set(perms.stateScopes ?? []);
+  const relativeGraph = new Map<string, Set<string>>();
 
   for (const [path, content] of normalizedFiles) {
     const ext = extOf(path);
@@ -297,9 +383,33 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
       continue;
     }
 
-    const cleaned = stripCommentsPreserveLines(content);
+    const scan = scanArtifactJs(content);
+    const deps = new Set<string>();
+    relativeGraph.set(path, deps);
 
-    if (path === normalizedEntry && !DEFAULT_EXPORT_RE.test(cleaned)) {
+    if (scan.tsSyntaxOffset !== null) {
+      const pos = lineAndColumn(content, scan.tsSyntaxOffset);
+      issues.push({
+        code: "unsupported_syntax",
+        path,
+        ...pos,
+        message: "TypeScript-only syntax (interface / type / enum / import type) cannot run directly in the browser.",
+        suggestion: "Write plain ES2022 JavaScript without TypeScript type declarations or type-only imports.",
+      });
+    }
+
+    if (scan.jsxSyntaxOffset !== null) {
+      const pos = lineAndColumn(content, scan.jsxSyntaxOffset);
+      issues.push({
+        code: "unsupported_syntax",
+        path,
+        ...pos,
+        message: "Raw JSX syntax cannot run in the sandboxed ES module runtime.",
+        suggestion: 'Import { html } from "@tock/runtime" and write html`<${Card}>...<//>` tagged templates instead of JSX.',
+      });
+    }
+
+    if (path === normalizedEntry && !DEFAULT_EXPORT_RE.test(scan.codeOnly)) {
       issues.push({
         code: "missing_default_export",
         path,
@@ -307,100 +417,154 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
       });
     }
 
-    for (const match of cleaned.matchAll(STATIC_IMPORT_RE)) {
-      const spec = match[2];
-      if (!spec) continue;
-      const pos = lineAndColumn(cleaned, match.index ?? 0);
-      if (spec.startsWith(".")) {
-        if (!resolveRelative(path, spec, fileSet)) {
+    for (const imp of scan.imports) {
+      const pos = lineAndColumn(content, imp.offset);
+      if (imp.isTypeOnly) continue;
+      if (imp.specifier.startsWith(".")) {
+        const resolved = resolveRelative(path, imp.specifier, fileSet);
+        if (!resolved) {
           issues.push({
             code: "unresolved_relative_import",
             path,
             ...pos,
-            specifier: spec,
-            message: `Relative import "${spec}" does not match any file in this artifact.`,
+            specifier: imp.specifier,
+            message: `Relative ${imp.kind === "dynamic" ? "dynamic " : ""}import "${imp.specifier}" does not match any file in this artifact.`,
           });
+        } else if (imp.kind === "static" && JS_EXTENSIONS.has(extOf(resolved))) {
+          deps.add(resolved);
         }
-      } else if (isPinnedRuntimeImport(spec)) {
-        imports.add(spec);
+      } else if (isPinnedRuntimeImport(imp.specifier)) {
+        imports.add(imp.specifier);
+        const manifestSpec = RUNTIME_EXPORT_MANIFEST[imp.specifier];
+        if (manifestSpec && imp.kind === "static") {
+          if (imp.hasDefault && !manifestSpec.hasDefault) {
+            issues.push({
+              code: "unknown_export",
+              path,
+              ...pos,
+              specifier: imp.specifier,
+              message: `"${imp.specifier}" does not have a default export.`,
+              suggestion: `Use named imports: import { ${manifestSpec.named.slice(0, 4).join(", ")} } from "${imp.specifier}".`,
+            });
+          }
+          if (imp.named.length > 0) {
+            const exportSet = new Set(manifestSpec.named);
+            for (const sym of imp.named) {
+              if (!exportSet.has(sym)) {
+                const special = SPECIAL_EXPORT_SUGGESTIONS[imp.specifier]?.[sym];
+                const closest = findClosestMatches(sym, manifestSpec.named, 4);
+                issues.push({
+                  code: "unknown_export",
+                  path,
+                  ...pos,
+                  specifier: `${imp.specifier}#${sym}`,
+                  message: `"${sym}" is not exported by "${imp.specifier}".`,
+                  suggestion:
+                    special ??
+                    (closest.length > 0
+                      ? `Did you mean: ${closest.join(", ")}?`
+                      : `Call artifact(action: "discover") to inspect available exports for "${imp.specifier}".`),
+                });
+              }
+            }
+          }
+        }
       } else {
         issues.push({
           code: "disallowed_import",
           path,
           ...pos,
-          specifier: spec,
-          message: `Import "${spec}" is not available in the pinned artifact runtime.`,
-          suggestion: IMPORT_SUGGESTIONS[spec],
+          specifier: imp.specifier,
+          message: `${imp.kind === "dynamic" ? "Dynamic import" : "Import"} "${imp.specifier}" is not available in the pinned artifact runtime.`,
+          suggestion: suggestionForDisallowedImport(imp.specifier),
         });
       }
     }
 
-    for (const match of cleaned.matchAll(DYNAMIC_IMPORT_RE)) {
-      const rawArg = (match[1] ?? "").trim();
-      const pos = lineAndColumn(cleaned, match.index ?? 0);
-      const literalMatch = /^(['"])([^'"]+)\1$/.exec(rawArg);
-      if (!literalMatch) {
-        issues.push({
-          code: "disallowed_import",
-          path,
-          ...pos,
-          specifier: rawArg,
-          message: "Dynamic import() must use a static string literal specifier.",
-        });
-        continue;
-      }
-      const spec = literalMatch[2]!;
-      if (spec.startsWith(".")) {
-        if (!resolveRelative(path, spec, fileSet)) {
-          issues.push({
-            code: "unresolved_relative_import",
-            path,
-            ...pos,
-            specifier: spec,
-            message: `Relative dynamic import "${spec}" does not match any file in this artifact.`,
-          });
-        }
-      } else if (isPinnedRuntimeImport(spec)) {
-        imports.add(spec);
-      } else {
-        issues.push({
-          code: "disallowed_import",
-          path,
-          ...pos,
-          specifier: spec,
-          message: `Dynamic import "${spec}" is not available in the pinned artifact runtime.`,
-          suggestion: IMPORT_SUGGESTIONS[spec],
-        });
-      }
+    for (const dyn of scan.dynamicInvalid) {
+      const pos = lineAndColumn(content, dyn.offset);
+      issues.push({
+        code: "disallowed_import",
+        path,
+        ...pos,
+        specifier: dyn.raw,
+        message: "Dynamic import() must use a static string literal specifier.",
+      });
     }
 
-    for (const match of cleaned.matchAll(DATA_SLOT_CALL_RE)) {
+    // Check data/action/state/exportFile references against manifest permissions (using original source for string args, masked for comments)
+    for (const match of content.matchAll(DATA_SLOT_CALL_RE)) {
+      const idx = match.index ?? 0;
+      if (scan.codeOnly[idx] !== "d") continue; // inside comment or string
       const slot = match[2]!;
       if (!allowedDatasets.has(slot)) {
-        const pos = lineAndColumn(cleaned, match.index ?? 0);
+        const pos = lineAndColumn(content, idx);
         issues.push({
           code: "undeclared_dataset",
           path,
           ...pos,
           specifier: slot,
-          message: `Dataset slot "${slot}" is referenced but not declared in manifest.permissions.datasets.`,
+          message: `Dataset slot "${slot}" is referenced but not declared in datasets (pass datasets: ["${slot}"] in tool args or manifest.permissions.datasets).`,
         });
       }
     }
 
-    for (const match of cleaned.matchAll(ACTION_CALL_RE)) {
+    for (const match of content.matchAll(ACTION_CALL_RE)) {
+      const idx = match.index ?? 0;
+      if (scan.codeOnly[idx] !== "a") continue;
       const action = match[2]!;
       if (!allowedActions.has(action)) {
-        const pos = lineAndColumn(cleaned, match.index ?? 0);
+        const pos = lineAndColumn(content, idx);
         issues.push({
           code: "undeclared_action",
           path,
           ...pos,
           specifier: action,
-          message: `Action "${action}" is invoked but not declared in manifest.permissions.actions.`,
+          message: `Action "${action}" is invoked but not declared in actions (pass actions: ["${action}"] in tool args or manifest.permissions.actions).`,
         });
       }
     }
+
+    for (const match of content.matchAll(STATE_SCOPE_CALL_RE)) {
+      const idx = match.index ?? 0;
+      if (scan.codeOnly[idx] !== "s") continue;
+      const scope = match[2] as "personal" | "shared" | "draft";
+      if (!allowedScopes.has(scope)) {
+        const pos = lineAndColumn(content, idx);
+        issues.push({
+          code: "invalid_permission",
+          path,
+          ...pos,
+          specifier: scope,
+          message: `State scope "${scope}" is used but not declared in stateScopes (pass stateScopes: ["${scope}"]).`,
+        });
+      }
+    }
+
+    if (perms.export === false) {
+      for (const match of content.matchAll(EXPORT_FILE_CALL_RE)) {
+        const idx = match.index ?? 0;
+        if (scan.codeOnly[idx] !== "e") continue;
+        const pos = lineAndColumn(content, idx);
+        issues.push({
+          code: "invalid_permission",
+          path,
+          ...pos,
+          specifier: "export",
+          message: 'exportFile() is called but manifest.permissions.export is disabled.',
+        });
+      }
+    }
+  }
+
+  const cycle = detectImportCycles(relativeGraph);
+  if (cycle) {
+    issues.push({
+      code: "circular_import",
+      path: cycle[0],
+      message: `Circular relative import detected: ${cycle.join(" -> ")}.`,
+      suggestion: "Extract shared helpers/state into a leaf module that both files import.",
+    });
   }
 
   if (issues.length > 0) {

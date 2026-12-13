@@ -229,13 +229,14 @@ const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: 
   const url = new URL(request.url);
 
   // Public artifact publication resolver & minimal zero-cookie viewer shell
-  if (url.pathname.startsWith("/api/pub/") && request.method === "GET") {
+  const isReadMethod = request.method === "GET" || request.method === "HEAD";
+  if (url.pathname.startsWith("/api/pub/") && isReadMethod) {
     const handle = url.pathname.slice("/api/pub/".length);
     return yield* Publications.resolve(request, env.AUTH_DB, handle);
   }
-  if (url.pathname.startsWith("/pub/") && request.method === "GET") {
+  if (url.pathname.startsWith("/pub/") && isReadMethod) {
     const handle = url.pathname.slice("/pub/".length).split("/")[0] ?? "";
-    return Publications.renderViewerShell(handle, url.origin);
+    return Publications.renderViewerShell(handle, url.origin, request.method);
   }
 
   // The dedicated artifacts domain never serves app.kiko.works' UI, control-plane APIs, gateway forwarding, or WebSockets.

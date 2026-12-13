@@ -52,9 +52,7 @@ export function makeArtifactStateAndLibraryOps(sql: SqlStorage, nextEventSeq: (a
     if (toBytes(encoded).byteLength > ARTIFACT_LIMITS.maxStateValueBytes) {
       return {
         ok: false,
-        conflict: true,
-        currentVersion: -1,
-        currentValue: { error: "state_value_too_large" },
+        error: "state_value_too_large",
       };
     }
     const current = yield* getState(input.artifactId, input.scope, principal);
@@ -98,7 +96,14 @@ export function makeArtifactStateAndLibraryOps(sql: SqlStorage, nextEventSeq: (a
       stateEventJson,
       now,
     );
-    return { ok: true, version: nextVersion, value: input.value ?? null, updatedAt: now };
+    if (seq > ARTIFACT_LIMITS.maxEventWindow) {
+      sql.exec(
+        `DELETE FROM tock_artifact_events WHERE artifact_id = ? AND seq <= ?`,
+        input.artifactId,
+        seq - ARTIFACT_LIMITS.maxEventWindow,
+      );
+    }
+    return { ok: true, version: nextVersion, value: input.value ?? null, updatedAt: now, eventSeq: seq };
   });
 
   const setPin = Effect.fn("Artifacts.setPin")(function* (

@@ -8,6 +8,7 @@ import {
   pickDomProps,
   readEventBool,
   readEventDetail,
+  renderTriggerChild,
   toStringList,
   useElementEvents,
   useSyncElementProp,
@@ -168,20 +169,20 @@ export function Collapsible(props: CollapsibleProps): UIElement {
   )
 }
 
-export function CollapsibleTrigger(props: BaseProps): UIElement {
-  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set())
+export function CollapsibleTrigger(props: BaseProps & { readonly asChild?: boolean }): UIElement {
+  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set(["asChild"]))
   return ce(
     "ui-collapsible-trigger",
     null,
-    h(
-      "button",
+    renderTriggerChild(
+      props.children,
       {
         type: "button",
         "data-slot": "collapsible-trigger",
         ...domProps,
         class: mergeClass(props),
       },
-      props.children,
+      props.asChild,
     ),
   )
 }
@@ -330,7 +331,7 @@ export function Carousel(props: CarouselProps): UIElement {
     {
       orientation,
       loop: boolAttr(props.loop),
-      autoplay: boolAttr(props.autoplay),
+      "default-playing": boolAttr(props.autoplay),
       "data-slot": "carousel",
       ...domProps,
       class: mergeClass(props),
@@ -418,11 +419,15 @@ export function CarouselIndicators(props: CarouselIndicatorsProps): UIElement {
   const items =
     props.count !== undefined
       ? Array.from({ length: props.count }, (_, idx) =>
-          ce("ui-carousel-indicator", {
-            key: idx,
-            index: String(idx),
-            "data-slot": "carousel-indicator",
-          }),
+          ce(
+            "ui-carousel-indicator",
+            {
+              key: idx,
+              page: String(idx),
+              "data-slot": "carousel-indicator",
+            },
+            h("button", { type: "button", "aria-label": `Go to slide ${idx + 1}` }),
+          ),
         )
       : props.children
 

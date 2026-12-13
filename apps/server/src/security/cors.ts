@@ -5,11 +5,20 @@ const DEFAULT_ALLOWED_ORIGINS = ["https://app.kiko.works"];
 const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
 const ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
-const ALLOW_HEADERS = `authorization, content-type, x-kiko-owner, x-kiko-hook-token, ${KIKO_PROTOCOL_HEADER}`;
+const ALLOW_HEADERS = `authorization, content-type, x-kiko-owner, x-kiko-hook-token, x-artifact-secret, ${KIKO_PROTOCOL_HEADER}`;
 const EXPOSE_HEADERS = "server-timing, retry-after";
 
+/** Default browser app origin when running as a headless API worker without local ASSETS. */
+export function defaultAppOrigin(env: Env): string {
+  const configured = (env.ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0 && value !== "*");
+  return (configured[0] ?? DEFAULT_ALLOWED_ORIGINS[0]!).replace(/\/$/, "");
+}
+
 /** The request's origin when it may read responses: configured origins (default app.kiko.works) or any loopback port. */
-function allowedOrigin(request: Request, env: Env): string | null {
+export function allowedOrigin(request: Request, env: Env): string | null {
   const origin = request.headers.get("origin")?.trim();
   if (!origin) return null;
   const configured = (env.ALLOWED_ORIGINS ?? "").split(",").map((value) => value.trim()).filter(Boolean);

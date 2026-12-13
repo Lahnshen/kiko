@@ -271,11 +271,33 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
         }
       });
 
+      // Feed living artifact datasets bound to this routine on first run or whenever data changes (or manual runs),
+      // before quietIfUnchanged / surfaceId early returns so dashboards always populate cleanly with zero model calls.
+      const artifactInput: unknown = checkPayload
+        ? Option.getOrElse(decodeJsonUnknown(checkPayload), () => ({ text: checkPayload }))
+        : { routineId: routine.id, name: routine.name };
+      const shouldFeedArtifacts = manual || isFirstRun || changedSinceLast || !routine.quietIfUnchanged;
+      const artifactOutcomes = shouldFeedArtifacts
+        ? yield* applyTriggerToArtifactBindings(
+            { live: artifactLive, djs, events },
+            "routine",
+            routine.id,
+            artifactInput,
+            { sourceEventId: runId, sourceTimestamp: yield* Clock.currentTimeMillis, causeId: runId },
+          )
+        : [];
+
       if (!manual && routine.quietIfUnchanged && (!changedSinceLast || (isWatch && isFirstRun))) {
         yield* store.markRun(routine.id, hash);
+        const appliedCount = artifactOutcomes.filter((o) => o.applied).length;
         return yield* finish(
-          { status: "skipped", changed: false, wokeModel: false },
-          { skippedUnchanged: true, wokeModel: false },
+          {
+            status: appliedCount > 0 ? "done" : "skipped",
+            changed: appliedCount > 0,
+            wokeModel: false,
+            ...(appliedCount > 0 ? { summary: `artifact_datasets_updated:${appliedCount}/${artifactOutcomes.length}` } : {}),
+          },
+          { skippedUnchanged: appliedCount === 0, wokeModel: false },
         );
       }
 
@@ -302,32 +324,22 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
         }
       }
 
-      // Feed any living artifact datasets bound to this routine via pure DJS transforms (zero model calls by default).
-      const artifactInput: unknown = checkPayload
-        ? Option.getOrElse(decodeJsonUnknown(checkPayload), () => ({ text: checkPayload }))
-        : { routineId: routine.id, name: routine.name };
-      const nowMs = yield* Clock.currentTimeMillis;
-      const artifactOutcomes = yield* applyTriggerToArtifactBindings(
-        { live: artifactLive, djs, events },
-        "routine",
-        routine.id,
-        artifactInput,
-        { sourceEventId: runId, sourceTimestamp: nowMs, causeId: runId },
-      );
       if (artifactOutcomes.length > 0) {
+        const failedCount = artifactOutcomes.filter((o) => !o.ok).length;
+        const appliedCount = artifactOutcomes.filter((o) => o.applied).length;
+        if (failedCount === artifactOutcomes.length) {
+          const firstErr = artifactOutcomes.find((o) => o.error)?.error ?? "artifact_binding_failed";
+          return yield* finish(
+            { status: "failed", changed: false, wokeModel: false, error: firstErr },
+            { skippedUnchanged: false, wokeModel: false },
+          );
+        }
         const explicitWake =
           typeof artifactInput === "object" &&
           artifactInput !== null &&
           !Array.isArray(artifactInput) &&
           (artifactInput as Record<string, unknown>).wake === true;
-        const explicitNoWake =
-          typeof artifactInput === "object" &&
-          artifactInput !== null &&
-          !Array.isArray(artifactInput) &&
-          (artifactInput as Record<string, unknown>).wake === false;
-        const shouldSkipWake = explicitNoWake || (!explicitWake && !routine.prompt.trim());
-        if (shouldSkipWake) {
-          const appliedCount = artifactOutcomes.filter((o) => o.applied).length;
+        if (!explicitWake) {
           yield* commitSuccess;
           return yield* finish(
             {
