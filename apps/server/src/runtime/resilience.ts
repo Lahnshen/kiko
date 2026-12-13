@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
+import { isReadOnlyRpc } from "@kiko/protocol";
 import { GenerationTask, hook, type HookRegistration } from "@earendil-works/pi-durable";
 import { READ_ONLY_TOOLS } from "./Guards.js";
 
@@ -179,6 +180,20 @@ export const isBackgroundReadOnlyViolation = Effect.fnUntraced(function* <E>(
     const action = String((args as { action?: unknown }).action ?? "");
     if (action === "reset" || action === "delete_topic") {
       return `background_read_only: memory_manage ${action} is blocked during background turns`;
+    }
+  }
+  if (toolName === "connect_mcp") {
+    return "background_read_only: connect_mcp is blocked during background turns";
+  }
+  if (toolName === "backend_call" && args && typeof args === "object") {
+    const method = String((args as { method?: unknown }).method ?? "").trim();
+    const payload =
+      (args as { payload?: unknown }).payload &&
+      typeof (args as { payload?: unknown }).payload === "object"
+        ? ((args as { payload?: Record<string, unknown> }).payload ?? undefined)
+        : undefined;
+    if (!isReadOnlyRpc(method, payload)) {
+      return `background_read_only: backend_call "${method || "unknown"}" is blocked during background turns`;
     }
   }
   if (toolName === "webhook" && args && typeof args === "object") {

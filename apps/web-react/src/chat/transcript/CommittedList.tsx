@@ -38,6 +38,7 @@ import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { TimelineMinimap } from "~/components/chat/TimelineMinimap"
 import { deriveTimelineMinimapItems, type TimelineMinimapItem } from "~/components/chat/timelineMinimapItems"
 import { forwardWheelToTimeline } from "~/components/chat/timelineMinimapWheel"
+import { OAuthConnectCard } from "~/chat/cards/OAuthConnectCard"
 import { SecretRequestCard } from "~/chat/cards/SecretRequestCard"
 import { registerQuotedMessageScroller } from "~/chat/quote"
 import { Skeleton } from "~/components/ui/skeleton"
@@ -46,6 +47,7 @@ import { prefersReducedMotion } from "~/lib/motion"
 import { installColumnSlide, installRowGlide } from "./stream-motion"
 import { cn } from "~/lib/utils"
 import {
+  useAppStore,
   useConnection,
   historyPageMs,
   prefetchHistory,
@@ -306,6 +308,9 @@ export const CommittedList = memo(function CommittedList({
   const committed = useThreadCommitted(sessionId)
   const liveStructure = useThreadLiveStructure(sessionId)
   const subagents = useThreadSubagents(sessionId)
+  const pendingOAuth = useAppStore(
+    (s) => s.sessions.find((session) => session.id === sessionId)?.needsData ?? null,
+  )
   const connection = useConnection()
   const online = isConnected(connection)
 
@@ -390,6 +395,7 @@ export const CommittedList = memo(function CommittedList({
     placed: committed.placed,
     parting: liveStructure.parting,
     subagentsByCallId,
+    pendingOAuth,
     pending: committed.pending,
     online,
     expandedWorkGroupIds,
@@ -453,6 +459,7 @@ export const CommittedList = memo(function CommittedList({
         }),
       renderHtmlRender: (row) => renderTimelineHtmlRender(row),
       renderSecretRequest: (item) => <SecretRequestCard sessionId={sessionId} item={item} />,
+      renderOAuthRequest: (item) => <OAuthConnectCard sessionId={sessionId} item={item} />,
       renderSentMessage: (row) =>
         renderTimelineSentMessage(row, {
           sessionId,

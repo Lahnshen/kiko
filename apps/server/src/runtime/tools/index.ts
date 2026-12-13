@@ -1,6 +1,8 @@
 import { defineExtension, type Extension } from "@earendil-works/pi-durable";
 import { transientRetries } from "../resilience.js";
 import { createAutomationTools } from "./automation.js";
+import { createBackendTools } from "./backend.js";
+import { createConnectTools } from "./connect.js";
 import { createCoreTools } from "./core.js";
 import { createFileTools } from "./files.js";
 import { OwnerAnswer, type HistoryExcerpt, type OwnerAsk, type KikoToolsDeps } from "./helpers.js";
@@ -20,5 +22,15 @@ export function createKikoExtension(deps: KikoToolsDeps): Extension {
     ],
     sections: createPromptSections(deps),
     hooks: [...createRuntimeHooks(deps), transientRetries],
+  });
+}
+
+export function createBackendAccessExtension(deps: KikoToolsDeps): Extension {
+  return defineExtension({
+    name: "kiko.backend",
+    tools: [
+      ...createBackendTools(deps),
+      ...createConnectTools(deps),
+    ],
   });
 }

@@ -130,6 +130,9 @@ export interface TimelineRowContextValue {
   readonly renderSecretRequest?: (
     item: Extract<OrchestrationV2TurnItem, { type: "secret_request" }>,
   ) => ReactNode
+  readonly renderOAuthRequest?: (
+    item: Extract<OrchestrationV2TurnItem, { type: "oauth_request" }>,
+  ) => ReactNode
 }
 
 export interface WorkGroupViewState {
@@ -149,7 +152,7 @@ function useRowCtx(): TimelineRowContextValue {
 
 // ---- MessagesTimeline.tsx ----
 
-const EVENT_CARDS = new Set(["secret_request", "run_interrupt_result", "subagent"])
+const EVENT_CARDS = new Set(["secret_request", "oauth_request", "run_interrupt_result", "subagent"])
 
 export const TimelineRowContent = memo(function TimelineRowContent({
   row,
@@ -360,6 +363,9 @@ function V2EventTimelineRow({ row }: { readonly row: Row<"event"> }) {
   if (!item) return null
   if (item.type === "secret_request") {
     return <>{ctx.renderSecretRequest?.(item) ?? null}</>
+  }
+  if (item.type === "oauth_request") {
+    return <>{ctx.renderOAuthRequest?.(item) ?? null}</>
   }
   if (item.type === "subagent") {
     if ((row.subagents?.length ?? 1) > 1) {

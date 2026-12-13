@@ -1,4 +1,4 @@
-import type { ThreadSubagentBadge } from "@kiko/protocol";
+import type { OAuthNeedsData, ThreadSubagentBadge } from "@kiko/protocol";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -26,6 +26,7 @@ export type ListedThread = Omit<ThreadRow, "session"> & {
   readonly busy: boolean;
   readonly needs: string | null;
   readonly needsKind: string | null;
+  readonly needsData?: OAuthNeedsData | null;
   readonly subagents: readonly ThreadSubagentBadge[];
 };
 
@@ -98,13 +99,17 @@ export const layer = Layer.effect(
     ) {
       const pending = asks ?? (yield* runs.listPendingAsks);
       const badgesByParent = yield* subagents.listBadgesByParent();
-      return rows.map(({ session, ...row }) => ({
-        ...row,
-        busy: busy.has(session),
-        needs: pending.get(session)?.ask.question ?? null,
-        needsKind: pending.get(session)?.ask.kind ?? null,
-        subagents: badgesByParent.get(row.id) ?? [],
-      }));
+      return rows.map(({ session, ...row }) => {
+        const ask = pending.get(session)?.ask;
+        return {
+          ...row,
+          busy: busy.has(session),
+          needs: ask?.question ?? null,
+          needsKind: ask?.kind ?? null,
+          ...(ask?.oauth ? { needsData: ask.oauth } : {}),
+          subagents: badgesByParent.get(row.id) ?? [],
+        };
+      });
     });
 
     const backfillSummary = (threadId: string, session: string) =>

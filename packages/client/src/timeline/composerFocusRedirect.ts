@@ -53,7 +53,7 @@ export function eventPathContainsSelector(event: Event, selector: string): boole
   return path.some((target) => target instanceof Element && target.closest(selector));
 }
 
-const SECRET_REQUEST_SELECTOR = '[data-v2-item-type="secret_request"]';
+const SECRET_REQUEST_SELECTOR = '[data-v2-item-type="secret_request"], [data-v2-item-type="oauth_request"]';
 const SURFACE_LAUNCHER_KEYS_ATTRIBUTE = "data-surface-launcher-keys";
 
 /** t3code's lib/surfaceShortcutKey: the letter a launcher listens for, on layouts whose letters are not Latin. */

@@ -551,7 +551,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
     defineTool({
       name: "codemode",
       description:
-        'Execute TypeScript in the @earendil-works/djs WASM sandbox with kiko.* APIs (fetch, callMcp, memory, files, scheduleFollowup, notify). Pass description: a few words on what this run does (for example "Fetch a month of stories"); the owner sees it in the work log.',
+        'Execute TypeScript in the @earendil-works/djs WASM sandbox with kiko.* APIs (fetch, callMcp, rpc, memory, files, scheduleFollowup, notify). Pass description: a few words on what this run does (for example "Fetch a month of stories"); the owner sees it in the work log.',
       parameters: obj({ code: str(), params: opt(map(unknown())), description: opt(str()) }),
       execute: (args, api) =>
         runEffect(
@@ -563,6 +563,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
               readOnly: deps.isBackgroundSession(convId),
               allowedMcp: channelInfo?.config.allowedMcp ?? null,
               channelId: channelInfo?.threadId ?? null,
+              callBackendRpc: deps.callBackendRpc,
             });
             return { output: [{ type: "text", text: codeRunText(res) }], isError: !res.ok };
           }),

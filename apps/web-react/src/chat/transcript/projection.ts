@@ -1,5 +1,5 @@
 import { useMemo, useRef } from "react"
-import type { AssistantMessage, EntryRecord, LiveState, StepsById, SubagentRecord } from "@kiko/protocol"
+import type { AssistantMessage, EntryRecord, LiveState, OAuthNeedsData, StepsById, SubagentRecord } from "@kiko/protocol"
 import { MessageId, type RunAttemptId, type RunId } from "@kiko/client/contracts/index"
 import type { ThreadPendingApproval } from "@kiko/client/state/threadRequests"
 import {
@@ -76,6 +76,7 @@ export interface TimelineProjectionInput {
   readonly placed: Readonly<Record<string, string>>
   readonly parting: AssistantMessage | null
   readonly subagentsByCallId?: ReadonlyMap<string, SubagentRecord>
+  readonly pendingOAuth?: OAuthNeedsData | null
   readonly pending: readonly Pending[]
   readonly online: boolean
   readonly expandedWorkGroupIds: ReadonlySet<string>
@@ -147,6 +148,7 @@ export function createTimelineProjector(): TimelineProjector {
         placed: source.placed,
         parting: source.parting,
         subagentsByCallId: source.subagentsByCallId,
+        pendingOAuth: source.pendingOAuth ?? null,
         ...(source.now === undefined ? {} : { now: source.now }),
       })
       const input: KikoTimelineInput = {
