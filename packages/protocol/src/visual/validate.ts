@@ -1,7 +1,7 @@
 import { createParser, type ParseResult } from "@openuidev/lang-core"
 import { getKikoProtocolLibrary } from "./catalog"
 import { isVisualSpec, type VisualSpec } from "./patch"
-import { repairOpenUI } from "./repair"
+import { repairOpenUIWithReport } from "./repair"
 
 export interface VisualProblem {
   readonly path: string
@@ -41,7 +41,8 @@ export function validateOpenUI(raw: unknown): OpenUIValidationResult {
     }
   }
 
-  const code = repairOpenUI(raw)
+  const report = repairOpenUIWithReport(raw)
+  const code = report.code
   if (!code) {
     return {
       ok: false,
@@ -52,6 +53,23 @@ export function validateOpenUI(raw: unknown): OpenUIValidationResult {
   const errors = parsed.meta.errors ?? []
   const fatal = errors.filter((e) => e.severity !== "warning")
   const warnings = errors.filter((e) => e.severity === "warning").map((e) => e.message)
+
+  // Reject when dangling-reference pruning removed the only children of a titleless root layout.
+  if (report.emptiedArrays > 0 && parsed.root && typeof parsed.root === "object") {
+    const rootNode = parsed.root as { readonly props?: Record<string, unknown> }
+    const rootChildren = rootNode.props?.children
+    const rootTitle = rootNode.props?.title
+    if (Array.isArray(rootChildren) && rootChildren.length === 0 && !rootTitle) {
+      const uniqueRefs = [...new Set(report.prunedRefs)]
+      return {
+        ok: false,
+        problems: uniqueRefs.map((name) => ({
+          path: "/code",
+          message: `Unresolved reference "${name}" in OpenUI program; define it before use.`,
+        })),
+      }
+    }
+  }
 
   const incompleteProblems: VisualProblem[] = []
   if (parsed.meta.incomplete) {

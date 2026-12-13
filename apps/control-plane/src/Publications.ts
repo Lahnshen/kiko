@@ -1,4 +1,4 @@
-import { buildRuntimeImportMap, buildSandboxCsp } from "@kiko/artifact-runtime/sandbox-html";
+import { ARTIFACT_RUNTIME_REV, buildRuntimeImportMap, buildSandboxCsp } from "@kiko/artifact-runtime/sandbox-html";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -178,6 +178,7 @@ export function renderViewerShell(handle: string, origin: string): Response {
   <script type="module">
     const handle = ${JSON.stringify(handle)};
     const runtimeBase = ${JSON.stringify(runtimeBase)};
+    const runtimeQuery = ${JSON.stringify(`?r=${ARTIFACT_RUNTIME_REV}`)};
     const importMap = ${JSON.stringify(importMapJson)};
     const sandboxCsp = ${JSON.stringify(sandboxCsp)};
     const rawHash = location.hash ? location.hash.slice(1) : "";
@@ -237,7 +238,7 @@ export function renderViewerShell(handle: string, origin: string): Response {
           frame.style.display = "block";
         }, { once: true });
         const safeCsp = sandboxCsp.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-        frame.srcdoc = '<!doctype html><html lang="en" data-theme="lighter" data-accent="dusk" data-surface="standalone" data-reduced-motion="' + (reducedMotion ? "true" : "false") + '" data-nonce="' + nonce + '" data-frame-id="' + frameId + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="' + safeCsp + '"><link rel="stylesheet" href="' + runtimeBase + '/ui-sdk-layer.css"><link rel="stylesheet" href="' + runtimeBase + '/ui-sdk-web.css"><link rel="stylesheet" href="' + runtimeBase + '/yuki-ui-sdk.css"><script type="importmap">' + importMap + '<\\/script></head><body><div id="root"></div><script type="module" src="' + runtimeBase + '/bootstrap.js"><\\/script></body></html>';
+        frame.srcdoc = '<!doctype html><html lang="en" data-theme="lighter" data-accent="dusk" data-surface="standalone" data-reduced-motion="' + (reducedMotion ? "true" : "false") + '" data-nonce="' + nonce + '" data-frame-id="' + frameId + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="' + safeCsp + '"><link rel="stylesheet" href="' + runtimeBase + '/ui-sdk-layer.css' + runtimeQuery + '"><link rel="stylesheet" href="' + runtimeBase + '/ui-sdk-web.css' + runtimeQuery + '"><link rel="stylesheet" href="' + runtimeBase + '/yuki-ui-sdk.css' + runtimeQuery + '"><script type="importmap">' + importMap + '<\\/script></head><body><div id="root"></div><script type="module" src="' + runtimeBase + '/bootstrap.js' + runtimeQuery + '"><\\/script></body></html>';
       }).catch(() => {
         status.textContent = "This artifact link is unavailable.";
       });

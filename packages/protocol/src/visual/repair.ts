@@ -188,7 +188,62 @@ function splitTopLevel(source: string): string[] {
   return parts.filter((part, idx, arr) => !(idx === arr.length - 1 && part === ""))
 }
 
-/** Split OpenUI source into logical top-level statements (respecting multiline brackets/strings). */
+/** Strip `// ...` line comments outside single/double-quoted strings while preserving line breaks. */
+function stripLineComments(source: string): string {
+  let out = ""
+  let quote: string | null = null
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!
+    if (quote) {
+      out += ch
+      if (ch === "\\" && i + 1 < source.length) {
+        out += source[++i]!
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      continue
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      while (i < source.length && source[i] !== "\n" && source[i] !== "\r") i++
+      if (i < source.length) out += source[i]!
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+/** Strip quoted string literals and object property keys so identifier scans only see value references. */
+function stripLiteralsAndKeys(expr: string): string {
+  let out = ""
+  let quote: string | null = null
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i]!
+    if (quote) {
+      if (ch === "\\" && i + 1 < expr.length) {
+        i++
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += " "
+      continue
+    }
+    out += ch
+  }
+  // Remove object literal property keys (`{ key: value }` or `, key: value`), leaving ternary `:` intact.
+  return out.replace(/([{,]\s*)[A-Za-z_][A-Za-z0-9_]*(\s*:)/g, "$1 $2")
+}
+
+/** Split OpenUI source into logical top-level statements (respecting multiline brackets/strings/conditionals). */
 function splitStatements(source: string): string[] {
   const lines = source.split(/\r?\n/)
   const out: string[] = []
@@ -222,7 +277,16 @@ function splitStatements(source: string): string[] {
     }
   }
 
-  for (const rawLine of lines) {
+  const nextNonEmptyTrimmed = (fromIndex: number): string => {
+    for (let j = fromIndex + 1; j < lines.length; j++) {
+      const t = lines[j]!.trim()
+      if (t) return t
+    }
+    return ""
+  }
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const rawLine = lines[idx]!
     const trimmed = rawLine.trim()
     if (current.length === 0) {
       if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#")) continue
@@ -230,6 +294,9 @@ function splitStatements(source: string): string[] {
     current.push(rawLine)
     scan(rawLine)
     if (quote === null && depthParen <= 0 && depthBracket <= 0 && depthBrace <= 0) {
+      const next = nextNonEmptyTrimmed(idx)
+      // Preserve multiline ternary conditionals (`cond\n  ? a\n  : b`) inside the same statement.
+      if (next.startsWith("?") || next.startsWith(":")) continue
       out.push(current.join("\n").trim().replace(/;+$/, ""))
       current = []
       depthParen = 0
@@ -265,11 +332,17 @@ function unwrapSingleElementArray(expr: string): string {
   return items.length === 1 ? items[0]! : expr
 }
 
+interface RewriteTracker {
+  readonly prunedRefs: string[]
+  emptiedArrays: number
+}
+
 function rewriteExpression(
   expr: string,
   declaredIds: ReadonlySet<string>,
   componentIds: ReadonlySet<string>,
   pruneDanglingRefs: boolean,
+  tracker: RewriteTracker,
 ): string {
   const trimmed = expr.trim()
   if (!trimmed) return trimmed
@@ -277,16 +350,23 @@ function rewriteExpression(
   if (isArrayLiteral(trimmed)) {
     const inner = trimmed.slice(1, -1).trim()
     if (!inner) return "[]"
-    const items = splitTopLevel(inner)
-      .map((item) => rewriteExpression(item, declaredIds, componentIds, pruneDanglingRefs))
-      .filter((item) => {
-        if (!pruneDanglingRefs) return true
-        // Drop dangling plain identifiers (e.g. an undefined child ref) so valid siblings still render.
-        if (IDENT_RE.test(item) && item !== "true" && item !== "false" && item !== "null" && !declaredIds.has(item)) {
-          return false
-        }
-        return true
-      })
+    const rawItems = splitTopLevel(inner).map((item) =>
+      rewriteExpression(item, declaredIds, componentIds, pruneDanglingRefs, tracker),
+    )
+    let prunedHere = 0
+    const items = rawItems.filter((item) => {
+      if (!pruneDanglingRefs) return true
+      // Drop dangling plain identifiers (e.g. an undefined child ref) so valid siblings still render.
+      if (IDENT_RE.test(item) && item !== "true" && item !== "false" && item !== "null" && !declaredIds.has(item)) {
+        tracker.prunedRefs.push(item)
+        prunedHere++
+        return false
+      }
+      return true
+    })
+    if (prunedHere > 0 && items.length === 0) {
+      tracker.emptiedArrays++
+    }
     return `[${items.join(", ")}]`
   }
 
@@ -301,7 +381,7 @@ function rewriteExpression(
 
   let name = rawName
   let args = splitTopLevel(rawBody).map((arg) =>
-    rewriteExpression(arg, declaredIds, componentIds, pruneDanglingRefs),
+    rewriteExpression(arg, declaredIds, componentIds, pruneDanglingRefs, tracker),
   )
 
   const alias = COMPONENT_ALIASES[rawName]
@@ -386,17 +466,27 @@ function rewriteExpression(
  * - Synthesizes `root = ...` when omitted (non-streaming)
  * - Drops trailing incomplete statements while streaming
  */
-export function repairOpenUI(raw: string, options: RepairOpenUIOptions = {}): string {
-  if (typeof raw !== "string") return ""
+export interface RepairOpenUIReport {
+  readonly code: string
+  readonly prunedRefs: readonly string[]
+  readonly emptiedArrays: number
+}
+
+export function repairOpenUIWithReport(raw: string, options: RepairOpenUIOptions = {}): RepairOpenUIReport {
+  const empty: RepairOpenUIReport = { code: "", prunedRefs: [], emptiedArrays: 0 }
+  if (typeof raw !== "string") return empty
   let source = raw.trim()
-  if (!source) return ""
+  if (!source) return empty
 
   // Unwrap accidental ```openui ... ``` wrapper if passed into a tool call.
   const fenced = FENCE_WRAPPER_RE.exec(source)
   if (fenced) source = fenced[1]!.trim()
 
+  // Strip line comments outside quoted strings before statement splitting or call rebuilding.
+  source = stripLineComments(source)
+
   const rawStatements = splitStatements(source)
-  if (rawStatements.length === 0) return ""
+  if (rawStatements.length === 0) return empty
 
   const streaming = Boolean(options.streaming)
   const completeStatements = streaming
@@ -406,7 +496,7 @@ export function repairOpenUI(raw: string, options: RepairOpenUIOptions = {}): st
       })
     : rawStatements
 
-  if (completeStatements.length === 0) return ""
+  if (completeStatements.length === 0) return empty
 
   const parsed = completeStatements.map(parseStatement)
   const declaredIds = new Set<string>()
@@ -422,13 +512,14 @@ export function repairOpenUI(raw: string, options: RepairOpenUIOptions = {}): st
   }
 
   const pruneDangling = !streaming
+  const tracker: RewriteTracker = { prunedRefs: [], emptiedArrays: 0 }
   const rewrittenLines: string[] = []
   let hasRoot = false
 
   for (const stmt of parsed) {
     if (!stmt.id) {
       // Bare top-level component expression with no assignment (e.g. `Card([...], "Title")`).
-      const fixed = rewriteExpression(stmt.rhs, declaredIds, componentIds, pruneDangling)
+      const fixed = rewriteExpression(stmt.rhs, declaredIds, componentIds, pruneDangling, tracker)
       if (!hasRoot && COMPONENT_CALL_RE.test(fixed)) {
         rewrittenLines.push(`root = ${fixed}`)
         hasRoot = true
@@ -436,17 +527,20 @@ export function repairOpenUI(raw: string, options: RepairOpenUIOptions = {}): st
       continue
     }
     if (stmt.id === "root") hasRoot = true
-    const fixedRhs = rewriteExpression(stmt.rhs, declaredIds, componentIds, pruneDangling)
+    const fixedRhs = rewriteExpression(stmt.rhs, declaredIds, componentIds, pruneDangling, tracker)
     rewrittenLines.push(`${stmt.id} = ${fixedRhs}`)
   }
 
   if (!hasRoot && !streaming && componentIds.size > 0) {
     // Collect component statements not referenced by any other statement as the synthesized root.
+    // Ignore quoted strings, object keys, and self-references so e.g. `"Sales chart"` never hides `chart`.
     const referenced = new Set<string>()
     for (const line of rewrittenLines) {
-      const rhs = parseStatement(line).rhs
+      const stmt = parseStatement(line)
+      const cleanedRhs = stripLiteralsAndKeys(stmt.rhs)
       for (const id of componentIds) {
-        if (new RegExp(`\\b${id}\\b`).test(rhs)) referenced.add(id)
+        if (stmt.id === id) continue
+        if (new RegExp(`\\b${id}\\b`).test(cleanedRhs)) referenced.add(id)
       }
     }
     const roots = [...componentIds].filter((id) => !referenced.has(id))
@@ -458,5 +552,13 @@ export function repairOpenUI(raw: string, options: RepairOpenUIOptions = {}): st
     }
   }
 
-  return rewrittenLines.join("\n")
+  return {
+    code: rewrittenLines.join("\n"),
+    prunedRefs: tracker.prunedRefs,
+    emptiedArrays: tracker.emptiedArrays,
+  }
+}
+
+export function repairOpenUI(raw: string, options: RepairOpenUIOptions = {}): string {
+  return repairOpenUIWithReport(raw, options).code
 }

@@ -731,4 +731,55 @@ describe("Deterministic OpenUI repair & resilience", () => {
     expect(html).toContain("viz-pending-beam")
     expect(html).toContain("Drawing chart…")
   })
+
+  it("strips line comments with apostrophes and trailing comments without breaking calls", () => {
+    const withComments = [
+      `root = Stack([`,
+      `  title // user's title`,
+      `])`,
+      `title = Text(`,
+      `  "Daily revenue" // trailing comment`,
+      `)`,
+    ].join("\n")
+    const validated = validateOpenUI(withComments)
+    expect(validated.ok).toBe(true)
+    if (validated.ok) {
+      expect(validated.code).toContain('Text("Daily revenue")')
+      expect(validated.code).toContain("Stack([title])")
+    }
+  })
+
+  it("preserves multiline ternary conditionals feeding reactive components", () => {
+    const conditional = [
+      `rows = [{status: "open", name: "Task A"}]`,
+      `$status = "all"`,
+      `filtered = $status == "all"`,
+      `  ? rows`,
+      `  : @Filter(rows, "status", "==", $status)`,
+      `table = DataTable([{key: "name", label: "Name"}], filtered)`,
+      `root = Stack([table])`,
+    ].join("\n")
+    const repaired = repairOpenUI(conditional)
+    expect(repaired).toContain("? rows")
+    expect(repaired).toContain(': @Filter(rows, "status", "==", $status)')
+    expect(validateOpenUI(conditional).ok).toBe(true)
+  })
+
+  it("includes standalone charts in synthesized root even when the title mentions the chart identifier", () => {
+    const missingRoot = [
+      `data = [{day: "Mon", value: 10}]`,
+      `series = [{key: "value", label: "Sales"}]`,
+      `heading = Heading("Revenue")`,
+      `chart = BarChart(data, "day", series, "Sales chart")`,
+    ].join("\n")
+    const repaired = repairOpenUI(missingRoot)
+    expect(repaired).toMatch(/^root = Stack\(\[heading, chart\]\)/m)
+    expect(validateOpenUI(missingRoot).ok).toBe(true)
+  })
+
+  it("rejects untitled layouts whose only children are unresolved references", () => {
+    const blank = `root = Stack([missingSummary])`
+    const validated = validateOpenUI(blank)
+    expect(validated.ok).toBe(false)
+  })
 })

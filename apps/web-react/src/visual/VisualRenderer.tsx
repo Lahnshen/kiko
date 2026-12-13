@@ -192,8 +192,8 @@ export function VisualRenderer({
   const persistKey = useMemo(() => {
     if (visualId) return `live:${visualId}`
     if (isStreaming) return null
-    return hashCodeKey(repairedCode || code)
-  }, [visualId, isStreaming, repairedCode, code])
+    return hashCodeKey(code)
+  }, [visualId, isStreaming, code])
 
   const [liveState, setLiveState] = useState<Record<string, unknown> | undefined>(() => {
     const saved = readPersistedState(persistKey)

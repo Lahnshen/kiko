@@ -339,7 +339,7 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     getOwner: ctx.getOwner,
     getAppOrigin: () => {
       const configured = (ctx.env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).find(Boolean);
-      return (configured || "https://app.kiko.works").replace(/\/$/, "");
+      return configured ? configured.replace(/\/$/, "") : "";
     },
     onTaskUpdated: (t: TaskRecord) => ctx.stream.announce("task.updated", t),
     onWorkspaceUpdated: (ev) => ctx.stream.announce("workspace.updated", ev),

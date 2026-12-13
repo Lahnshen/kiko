@@ -134,7 +134,7 @@ export function VisualDataTable({
                   onChange={(e) => setQuery(e.target.value)}
                   aria-label="Filter rows"
                   placeholder="Filter rows…"
-                  className="viz-field h-7 w-44 pl-8 pr-2.5 text-caption"
+                  className="viz-field viz-field-search h-7 w-44 pr-2.5 text-caption"
                 />
               </label>
             ) : null}

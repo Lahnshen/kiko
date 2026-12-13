@@ -146,7 +146,9 @@ const serveAssets = Effect.fn("Worker.assets")(function* (request: Request, url:
     // `_headers` does not apply to run_worker_first Worker responses, so set the
     // immutable cache header for hashed assets explicitly.
     if (asset.status === 200) {
-      const response = withCacheControl(asset, "public, max-age=31536000, immutable");
+      const isImmutable =
+        url.pathname.startsWith("/assets/") || url.pathname.startsWith("/artifact-runtime/v1/chunks/");
+      const response = withCacheControl(asset, isImmutable ? "public, max-age=31536000, immutable" : "no-cache");
       if (url.pathname.startsWith("/artifact-runtime/")) {
         response.headers.set("access-control-allow-origin", "*");
       }

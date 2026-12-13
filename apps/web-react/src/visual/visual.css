@@ -114,6 +114,10 @@
   color: var(--yk-text-muted);
 }
 
+.viz-field-search {
+  padding-left: 2rem;
+}
+
 select.viz-field {
   appearance: none;
   padding-right: 30px;

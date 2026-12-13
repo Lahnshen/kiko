@@ -59,9 +59,10 @@ export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(fu
   const publicationId = pubOpt.value;
 
   // Never read bearer secrets from query strings so secrets stay out of URLs and logs.
+  // Prefer explicit x-artifact-secret over Authorization so an authenticated gateway header cannot shadow the share secret.
   const authHeader = request.headers.get("authorization") ?? "";
   const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
-  const secret = bearer || (request.headers.get("x-artifact-secret") ?? "").trim();
+  const secret = (request.headers.get("x-artifact-secret") ?? "").trim() || bearer;
   if (!secret) {
     return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
   }

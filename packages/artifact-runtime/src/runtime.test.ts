@@ -9,7 +9,7 @@ import { ARTIFACT_RUNTIME_CATALOG, detectUiSdkSubpaths } from "./catalog.js"
 import { linkArtifactModules } from "./module-linker.js"
 import "./register-ui-sdk.js"
 import { html } from "./runtime-entry.js"
-import { buildRuntimeImportMap, buildSandboxDocumentHtml } from "./sandbox-html.js"
+import { ARTIFACT_RUNTIME_REV, buildRuntimeImportMap, buildSandboxDocumentHtml } from "./sandbox-html.js"
 
 describe("packages/artifact-runtime Phase 0 spike", () => {
   it("registers @ui-sdk/web custom elements directly without custom Tock wrappers", () => {
@@ -212,13 +212,14 @@ describe("packages/artifact-runtime Phase 0 spike", () => {
   })
 
   it("builds strict CSP sandbox HTML with pinned importmap and transparent or standalone surface", () => {
+    const q = `?r=${ARTIFACT_RUNTIME_REV}`
     const map = buildRuntimeImportMap("https://runtime.kiko.works/artifact-runtime/v1")
-    expect(map.imports["preact"]).toBe("https://runtime.kiko.works/artifact-runtime/v1/preact.js")
-    expect(map.imports["@ui-sdk/web/popover"]).toBe("https://runtime.kiko.works/artifact-runtime/v1/ui-sdk-web/popover.js")
-    expect(map.imports["motion/mini"]).toBe("https://runtime.kiko.works/artifact-runtime/v1/motion-mini.js")
-    expect(map.imports["@tock/ui"]).toBe("https://runtime.kiko.works/artifact-runtime/v1/tock-ui.js")
-    expect(map.imports["@tock/charts"]).toBe("https://runtime.kiko.works/artifact-runtime/v1/tock-charts.js")
-    expect(map.imports["@tock/icons"]).toBe("https://runtime.kiko.works/artifact-runtime/v1/tock-icons.js")
+    expect(map.imports["preact"]).toBe(`https://runtime.kiko.works/artifact-runtime/v1/preact.js${q}`)
+    expect(map.imports["@ui-sdk/web/popover"]).toBe(`https://runtime.kiko.works/artifact-runtime/v1/ui-sdk-web/popover.js${q}`)
+    expect(map.imports["motion/mini"]).toBe(`https://runtime.kiko.works/artifact-runtime/v1/motion-mini.js${q}`)
+    expect(map.imports["@tock/ui"]).toBe(`https://runtime.kiko.works/artifact-runtime/v1/tock-ui.js${q}`)
+    expect(map.imports["@tock/charts"]).toBe(`https://runtime.kiko.works/artifact-runtime/v1/tock-charts.js${q}`)
+    expect(map.imports["@tock/icons"]).toBe(`https://runtime.kiko.works/artifact-runtime/v1/tock-icons.js${q}`)
 
     const doc = buildSandboxDocumentHtml({
       runtimeBaseUrl: "https://runtime.kiko.works/artifact-runtime/v1",

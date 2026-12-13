@@ -11,25 +11,29 @@ export interface SandboxDocumentOptions {
   readonly customThemeCss?: string
 }
 
+/** Cache-busting revision query for unhashed runtime entrypoints in /artifact-runtime/v1/. */
+export const ARTIFACT_RUNTIME_REV = "2"
+
 export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly imports: Record<string, string> } {
   const base = runtimeBaseUrl.replace(/\/$/, "")
+  const q = `?r=${ARTIFACT_RUNTIME_REV}`
   const imports: Record<string, string> = {
-    preact: `${base}/preact.js`,
-    "preact/hooks": `${base}/preact-hooks.js`,
-    "preact/compat": `${base}/preact-compat.js`,
-    "preact/jsx-runtime": `${base}/preact-jsx-runtime.js`,
-    "@preact/signals": `${base}/preact-signals.js`,
-    htm: `${base}/htm.js`,
-    "@ui-sdk/web": `${base}/ui-sdk-web.js`,
-    "motion/mini": `${base}/motion-mini.js`,
-    "@tock/runtime": `${base}/tock-runtime.js`,
-    "@tock/artifacts": `${base}/tock-artifacts.js`,
-    "@tock/ui": `${base}/tock-ui.js`,
-    "@tock/charts": `${base}/tock-charts.js`,
-    "@tock/icons": `${base}/tock-icons.js`,
+    preact: `${base}/preact.js${q}`,
+    "preact/hooks": `${base}/preact-hooks.js${q}`,
+    "preact/compat": `${base}/preact-compat.js${q}`,
+    "preact/jsx-runtime": `${base}/preact-jsx-runtime.js${q}`,
+    "@preact/signals": `${base}/preact-signals.js${q}`,
+    htm: `${base}/htm.js${q}`,
+    "@ui-sdk/web": `${base}/ui-sdk-web.js${q}`,
+    "motion/mini": `${base}/motion-mini.js${q}`,
+    "@tock/runtime": `${base}/tock-runtime.js${q}`,
+    "@tock/artifacts": `${base}/tock-artifacts.js${q}`,
+    "@tock/ui": `${base}/tock-ui.js${q}`,
+    "@tock/charts": `${base}/tock-charts.js${q}`,
+    "@tock/icons": `${base}/tock-icons.js${q}`,
   }
   for (const sub of UI_SDK_WEB_SUBPATHS) {
-    imports[`@ui-sdk/web/${sub}`] = `${base}/ui-sdk-web/${sub}.js`
+    imports[`@ui-sdk/web/${sub}`] = `${base}/ui-sdk-web/${sub}.js${q}`
   }
   return { imports }
 }
@@ -73,11 +77,12 @@ export function buildSandboxDocumentHtml(options: SandboxDocumentOptions): strin
     origin = "'self'"
   }
   const csp = buildSandboxCsp(origin)
+  const q = `?r=${ARTIFACT_RUNTIME_REV}`
   // Exact Yuki cascade order: @ui-sdk/core/layer.css -> @ui-sdk/core/web.css -> yuki-ui-sdk.css
   const cssLinks = [
-    `<link rel="stylesheet" href="${escapeAttr(`${base}/ui-sdk-layer.css`)}" />`,
-    `<link rel="stylesheet" href="${escapeAttr(`${base}/ui-sdk-web.css`)}" />`,
-    `<link rel="stylesheet" href="${escapeAttr(`${base}/yuki-ui-sdk.css`)}" />`,
+    `<link rel="stylesheet" href="${escapeAttr(`${base}/ui-sdk-layer.css${q}`)}" />`,
+    `<link rel="stylesheet" href="${escapeAttr(`${base}/ui-sdk-web.css${q}`)}" />`,
+    `<link rel="stylesheet" href="${escapeAttr(`${base}/yuki-ui-sdk.css${q}`)}" />`,
   ].join("\n  ")
   const customStyle = options.customThemeCss ? `<style data-yuki-override>${options.customThemeCss}</style>` : ""
 
@@ -95,7 +100,7 @@ export function buildSandboxDocumentHtml(options: SandboxDocumentOptions): strin
 </head>
 <body>
   <div id="root"></div>
-  <script type="module" src="${escapeAttr(`${base}/bootstrap.js`)}"></script>
+  <script type="module" src="${escapeAttr(`${base}/bootstrap.js${q}`)}"></script>
 </body>
 </html>`
 }
