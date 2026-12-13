@@ -200,6 +200,18 @@ export function renderViewerShell(handle: string, origin: string): Response {
         const frameId = crypto.randomUUID();
         const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
         const channel = new MessageChannel();
+        channel.port1.onmessage = (event) => {
+          const msg = event.data;
+          if (!msg || msg.protocol !== "tock.artifact.bridge.v1") return;
+          if (msg.kind === "report_error") {
+            status.textContent = "Artifact error: " + (msg.message || "Unable to render artifact.");
+            status.style.display = "block";
+          } else if (msg.kind === "ready") {
+            status.style.display = "none";
+            frame.style.display = "block";
+          }
+        };
+        channel.port1.start();
         frame.addEventListener("load", () => {
           frame.contentWindow.postMessage({ protocol: "tock.artifact.bridge.v1", kind: "handshake", nonce, frameInstanceId: frameId }, "*", [channel.port2]);
           channel.port1.postMessage({

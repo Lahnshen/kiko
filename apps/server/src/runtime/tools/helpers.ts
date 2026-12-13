@@ -152,6 +152,7 @@ export interface KikoToolsDeps {
   onSurfaceUpdated: (surface: SurfaceRecord) => Effect.Effect<void>;
   onArtifactEvent: (event: ArtifactStreamEvent) => Effect.Effect<void>;
   getOwner?: () => string;
+  getAppOrigin?: () => string;
   onTaskUpdated: (task: TaskRecord) => Effect.Effect<void>;
   onWorkspaceUpdated: (event: WorkspaceUpdatedEvent) => Effect.Effect<void>;
   notifyOwner: (

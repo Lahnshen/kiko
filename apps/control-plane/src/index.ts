@@ -238,15 +238,38 @@ const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: 
     return Publications.renderViewerShell(handle, url.origin);
   }
 
-  // The dedicated artifacts domain never exposes control-plane APIs, gateway forwarding, or WebSockets.
+  // The dedicated artifacts domain never serves app.kiko.works' UI, control-plane APIs, gateway forwarding, or WebSockets.
   if (isArtifactsHost(url, env)) {
-    return json({ ok: false, error: "not_found" }, 404);
+    if (url.pathname.startsWith("/api/")) {
+      return json({ ok: false, error: "not_found" }, 404);
+    }
+    return new Response("Not found", {
+      status: 404,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-robots-tag": "noindex, nofollow",
+      },
+    });
   }
 
   if (Gateway.isGatewayPath(url.pathname)) return yield* Gateway.forward(request, env);
   // Packaged backend bundles are read through the ASSETS binding by the deploy code and never served publicly.
-  if (url.pathname.startsWith("/_bundles/") || !url.pathname.startsWith("/api/control/")) {
+  if (url.pathname.startsWith("/_bundles/")) {
     return json({ ok: false, error: "not_found" }, 404);
+  }
+  if (!url.pathname.startsWith("/api/control/")) {
+    const asset = yield* Effect.promise(() => env.ASSETS.fetch(request));
+    const response = new Response(asset.body, asset);
+    if (!response.headers.has("cache-control")) {
+      response.headers.set("cache-control", "no-cache");
+    }
+    response.headers.set("x-content-type-options", "nosniff");
+    response.headers.set("referrer-policy", "strict-origin-when-cross-origin");
+    response.headers.set("permissions-policy", "camera=(), geolocation=()");
+    return response;
   }
 
   if (url.pathname === "/api/control/health" && request.method === "GET") {

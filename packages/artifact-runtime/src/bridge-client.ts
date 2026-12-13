@@ -67,7 +67,7 @@ export interface ArtifactBridgeClient {
     readonly resize: (height: number) => void
     readonly reportError: (message: string, phase?: "load" | "render" | "runtime", stack?: string) => void
   }
-  readonly _attachPort: (port: MessagePort) => void
+  readonly _attachPort: (port: MessagePort, onMessage?: (message: HostToSandboxMessage) => void) => void
   readonly _handleHostMessage: (message: HostToSandboxMessage) => void
   readonly _dispose: () => void
 }
@@ -325,10 +325,11 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
       reportError: (message, phase = "runtime", stack) =>
         post({ protocol: ARTIFACT_BRIDGE_PROTOCOL, kind: "report_error", message, phase, stack }),
     },
-    _attachPort: (nextPort) => {
+    _attachPort: (nextPort, onMessage) => {
       port = nextPort
       port.onmessage = (event: MessageEvent<HostToSandboxMessage>) => {
         handleHostMessage(event.data)
+        onMessage?.(event.data)
       }
       port.start()
     },

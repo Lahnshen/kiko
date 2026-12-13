@@ -75,5 +75,13 @@ describe("Control-plane artifact publications resolver", () => {
 
     const blockedGateway = await worker.fetch(new Request("https://artifacts.kiko.works/api/artifacts"), artifactsEnv);
     expect(blockedGateway.status).toBe(404);
+
+    // Root and app SPA routes on artifacts.kiko.works must NEVER serve app.kiko.works' UI.
+    const blockedRoot = await worker.fetch(new Request("https://artifacts.kiko.works/"), artifactsEnv);
+    expect(blockedRoot.status).toBe(404);
+    expect(blockedRoot.headers.get("content-type")).toContain("text/plain");
+
+    const blockedAppRoute = await worker.fetch(new Request("https://artifacts.kiko.works/a/art_123"), artifactsEnv);
+    expect(blockedAppRoute.status).toBe(404);
   });
 });

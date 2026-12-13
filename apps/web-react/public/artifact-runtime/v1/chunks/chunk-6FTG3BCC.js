@@ -1,1 +1,0 @@
-import{fc as e,gc as o,hc as r,ic as l,jc as a,kc as t}from"./chunk-34Z23YFN.js";var y={payload:t,behavior:"tooltip",role:"tooltip",side:"top",delay:600,closeDelay:0,focusDelay:0,placement:e,hover:o,focus:r,group:l,resetStyles:a},i={payload:t,behavior:"hoverCard",delay:600,closeDelay:300,placement:e,hover:o,focus:r,resetStyles:a};export{y as a,i as b};

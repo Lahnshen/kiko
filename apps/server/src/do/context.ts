@@ -337,6 +337,10 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     onSurfaceUpdated: (s: SurfaceRecord) => ctx.stream.announce("surface.updated", s),
     onArtifactEvent: (ev) => ctx.stream.announce("artifact.event", ev),
     getOwner: ctx.getOwner,
+    getAppOrigin: () => {
+      const configured = (ctx.env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).find(Boolean);
+      return (configured || "https://app.kiko.works").replace(/\/$/, "");
+    },
     onTaskUpdated: (t: TaskRecord) => ctx.stream.announce("task.updated", t),
     onWorkspaceUpdated: (ev) => ctx.stream.announce("workspace.updated", ev),
     notifyOwner: (t, b, u, sid) => ctx.ops.notifyOwner(t, b, u, sid),
