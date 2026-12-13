@@ -9,7 +9,7 @@
   "durable_objects": { "bindings": [{ "name": "CONNECT_JOBS", "class_name": "ConnectJob" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ConnectJob"] }],
   "analytics_engine_datasets": [{ "binding": "RUM", "dataset": "kiko_rum_test" }],
-  "assets": { "directory": "./test/fixtures/assets", "binding": "ASSETS", "run_worker_first": ["/api/*", "/ws", "/_bundles/*"] },
+  "assets": { "directory": "./test/fixtures/assets", "binding": "ASSETS", "run_worker_first": ["/*", "!/assets/*", "!/artifact-runtime/*"] },
   "vars": {
     "CF_OAUTH_CLIENT_ID": "test-client",
     "CF_OAUTH_REDIRECT_URI": "https://app.kiko.works/connect/callback",

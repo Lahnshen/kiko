@@ -18,12 +18,18 @@ const OUT_DIR = join(REPO_ROOT, "apps/web-react/public/artifact-runtime/v1")
 rmSync(OUT_DIR, { recursive: true, force: true })
 mkdirSync(OUT_DIR, { recursive: true })
 
-function exactExternalPlugin(specifiers: readonly string[], prefixes: readonly string[] = []): Plugin {
+function exactExternalPlugin(
+  specifiers: readonly string[],
+  prefixes: readonly string[] = [],
+  rewrites: Readonly<Record<string, string>> = {},
+): Plugin {
   const set = new Set(specifiers)
   return {
     name: "exact-external",
     setup(pluginBuild) {
       pluginBuild.onResolve({ filter: /.*/ }, (args) => {
+        const rewritten = rewrites[args.path]
+        if (rewritten) return { path: rewritten, external: true }
         if (set.has(args.path)) return { path: args.path, external: true }
         for (const prefix of prefixes) {
           if (args.path.startsWith(prefix)) return { path: args.path, external: true }
@@ -40,6 +46,7 @@ async function bundleSingle(entry: {
   readonly entryPoint?: string
   readonly exactExternal?: readonly string[]
   readonly externalPrefixes?: readonly string[]
+  readonly rewriteExternal?: Readonly<Record<string, string>>
 }) {
   const outFile = join(OUT_DIR, `${entry.name}.js`)
   await build({
@@ -55,8 +62,8 @@ async function bundleSingle(entry: {
     jsx: "automatic",
     jsxImportSource: "preact",
     plugins:
-      entry.exactExternal || entry.externalPrefixes
-        ? [exactExternalPlugin(entry.exactExternal ?? [], entry.externalPrefixes ?? [])]
+      entry.exactExternal || entry.externalPrefixes || entry.rewriteExternal
+        ? [exactExternalPlugin(entry.exactExternal ?? [], entry.externalPrefixes ?? [], entry.rewriteExternal ?? {})]
         : [],
     define: { "process.env.NODE_ENV": '"production"' },
   })
@@ -149,6 +156,8 @@ results.push(
     name: "bootstrap",
     entryPoint: join(PKG_DIR, "src/bootstrap.ts"),
     exactExternal: ["preact", "preact/hooks", "@preact/signals", "htm", "@tock/runtime", "@tock/artifacts"],
+    // Share the single @tock/artifacts bridge client between bootstrap and user artifact code.
+    rewriteExternal: { "./bridge-client.js": "@tock/artifacts" },
   }),
 )
 

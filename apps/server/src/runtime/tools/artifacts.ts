@@ -34,29 +34,10 @@ const ProjectionSchema = obj({
 
 const ArtifactToolParams = obj({
   action: strEnum([
-    "discover",
-    "create",
-    "read",
-    "patch",
-    "restore",
-    "list",
-    "list_revisions",
-    "set_lifecycle",
-    "pin",
-    "state_get",
-    "state_patch",
-    "dataset_read",
-    "dataset_update",
-    "bind_dataset",
-    "list_bindings",
-    "set_binding_enabled",
-    "publish",
-    "list_publications",
-    "rotate_publication",
-    "revoke_publication",
-    "invoke_action",
-    "fork",
-    "promote",
+    "discover", "create", "read", "patch", "restore", "list", "list_revisions",
+    "set_lifecycle", "pin", "state_get", "state_patch", "dataset_read", "dataset_update",
+    "bind_dataset", "list_bindings", "set_binding_enabled", "publish", "list_publications",
+    "rotate_publication", "revoke_publication", "invoke_action", "fork", "promote",
   ]),
   artifactId: opt(str({ minLength: 1 })),
   id: opt(str()),
@@ -110,11 +91,16 @@ const ArtifactToolParams = obj({
   workspacePaths: opt(arr(str())),
 });
 
+const formatArtifactUrl = (deps: KikoToolsDeps, path: string): string => {
+  const origin = deps.getAppOrigin?.().trim().replace(/\/$/, "");
+  return origin ? `${origin}${path}` : path;
+};
+
 export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
   return defineTool({
     name: "artifact",
     description:
-      "Full backend access to create, edit, inspect, update, bind, fork, promote, and publish living Tock Artifacts built with Preact, @preact/signals, htm, @tock/ui (full Yuki-themed UI library on @ui-sdk/web), raw @ui-sdk/web custom elements, @tock/charts (EvilCharts ECharts: AreaChart, LineChart, BarChart, ComposedChart, PieChart, RadialChart, RadarChart, SankeyChart, HeatmapChart), @tock/icons (Hugeicons), CSS transitions, and motion/mini. Fonts are Yuki defaults (Allo UI, Faculty Glyphic headings/titles, Paper Mono strictly for code/diffs). Actions: discover, create, read, patch, restore, list, list_revisions, set_lifecycle, pin, state_get, state_patch, dataset_read, dataset_update, bind_dataset, list_bindings, set_binding_enabled, publish, list_publications, rotate_publication, revoke_publication, invoke_action, fork, promote.",
+      "Full backend access to create, edit, inspect, update, bind, fork, promote, and publish living Tock Artifacts built with Preact, @preact/signals, htm, @tock/ui (full Yuki-themed UI library on @ui-sdk/web), raw @ui-sdk/web custom elements, @tock/charts (EvilCharts ECharts: AreaChart, LineChart, BarChart, ComposedChart, PieChart, RadialChart, RadarChart, SankeyChart, HeatmapChart), @tock/icons (Hugeicons), CSS transitions, and motion/mini. Fonts are Yuki defaults (Allo UI, Faculty Glyphic headings/titles, Paper Mono strictly for code/diffs). Always share the returned standalone `url` as a clickable Markdown link in your reply (opens full-page without the Tock sidebar — never inline artifact HTML/JS in chat). Actions: discover, create, read, patch, restore, list, list_revisions, set_lifecycle, pin, state_get, state_patch, dataset_read, dataset_update, bind_dataset, list_bindings, set_binding_enabled, publish, list_publications, rotate_publication, revoke_publication, invoke_action, fork, promote.",
     parameters: ArtifactToolParams,
     execute: (args, api) =>
       runEffect(
@@ -199,7 +185,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 title: result.artifact.title,
                 revisionId: result.revision.id,
                 revisionNumber: result.revision.revisionNumber,
-                url: `/a/${result.artifact.id}`,
+                url: formatArtifactUrl(deps, `/a/${result.artifact.id}`),
                 fileCount: result.revision.fileCount,
                 totalBytes: result.revision.totalBytes,
               });
@@ -233,7 +219,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               const datasets = yield* deps.artifactLive.listDatasets(artifact.id);
               return okJson({
                 artifact,
-                url: `/a/${artifact.id}`,
+                url: formatArtifactUrl(deps, `/a/${artifact.id}`),
                 revision: {
                   id: rev.id,
                   revisionNumber: rev.revisionNumber,
@@ -510,7 +496,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               });
               if (!res.ok) return okJson(res);
               const owner = deps.getOwner?.().trim() || "local";
-              const shareUrl = `/a/s/${encodeURIComponent(owner)}/${encodeURIComponent(res.publication.id)}#secret=${encodeURIComponent(res.secret)}`;
+              const shareUrl = formatArtifactUrl(deps, `/a/s/${encodeURIComponent(owner)}/${encodeURIComponent(res.publication.id)}#secret=${encodeURIComponent(res.secret)}`);
               return okJson({ ...res, shareUrl });
             }
 
@@ -525,7 +511,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               const res = yield* deps.artifactLive.rotatePublicationSecret(args.publicationId);
               if (!res.ok) return okJson(res);
               const owner = deps.getOwner?.().trim() || "local";
-              const shareUrl = `/a/s/${encodeURIComponent(owner)}/${encodeURIComponent(args.publicationId)}#secret=${encodeURIComponent(res.secret)}`;
+              const shareUrl = formatArtifactUrl(deps, `/a/s/${encodeURIComponent(owner)}/${encodeURIComponent(args.publicationId)}#secret=${encodeURIComponent(res.secret)}`);
               return okJson({ ...res, shareUrl });
             }
 
@@ -608,7 +594,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 artifactId: created.artifact.id,
                 revisionId: created.revision.id,
                 revisionNumber: created.revision.revisionNumber,
-                url: `/a/${created.artifact.id}`,
+                url: formatArtifactUrl(deps, `/a/${created.artifact.id}`),
                 forkedFrom: { artifactId: source.id, revisionId: rev.id },
               });
             }
@@ -677,7 +663,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 artifactId: created.artifact.id,
                 revisionId: created.revision.id,
                 revisionNumber: created.revision.revisionNumber,
-                url: `/a/${created.artifact.id}`,
+                url: formatArtifactUrl(deps, `/a/${created.artifact.id}`),
                 promotedFrom: paths,
               });
             }

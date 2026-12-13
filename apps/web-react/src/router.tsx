@@ -116,6 +116,7 @@ function AppRootLayout() {
     }, 620)
   }, [flagUser])
 
+  const isArtifactRoute = pathname === "/a" || pathname.startsWith("/a/")
   const isPublicArtifact = pathname.startsWith("/a/s/")
   if (isPublicArtifact) {
     return (
@@ -141,25 +142,33 @@ function AppRootLayout() {
       <ToastProvider position="top-right">
         <AnchoredToastProvider>
           {!needsOnboarding && (
-            <div
-              className={cn(
-                // Opacity only: a full-screen blur and scale repaint every pixel on every frame of the reveal.
-                "h-dvh w-full transition-opacity duration-[560ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
-                revealPhase === "revealing" ? "opacity-0" : "opacity-100",
-              )}
-            >
-              <Suspense fallback={<YukiBootSplash />}>
-                <LazyAppShell onNavigateThread={handleNavigateThread}>
-                  <Outlet />
-                </LazyAppShell>
-              </Suspense>
-              {/* Isolated boundary: a Lightbox chunk failure must never take down AppShell. */}
-              <ErrorBoundary variant="silent" label="lightbox">
-                <Suspense fallback={null}>
-                  <LazyLightboxHost />
+            isArtifactRoute ? (
+              <div className="min-h-dvh w-full">
+                <PageSuspense>
+                  <LazyArtifactPage pathname={pathname} />
+                </PageSuspense>
+              </div>
+            ) : (
+              <div
+                className={cn(
+                  // Opacity only: a full-screen blur and scale repaint every pixel on every frame of the reveal.
+                  "h-dvh w-full transition-opacity duration-[560ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  revealPhase === "revealing" ? "opacity-0" : "opacity-100",
+                )}
+              >
+                <Suspense fallback={<YukiBootSplash />}>
+                  <LazyAppShell onNavigateThread={handleNavigateThread}>
+                    <Outlet />
+                  </LazyAppShell>
                 </Suspense>
-              </ErrorBoundary>
-            </div>
+                {/* Isolated boundary: a Lightbox chunk failure must never take down AppShell. */}
+                <ErrorBoundary variant="silent" label="lightbox">
+                  <Suspense fallback={null}>
+                    <LazyLightboxHost />
+                  </Suspense>
+                </ErrorBoundary>
+              </div>
+            )
           )}
 
           {(needsOnboarding || revealPhase !== "idle") && (

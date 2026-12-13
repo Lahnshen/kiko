@@ -6,9 +6,11 @@ import * as Schema from "effect/Schema";
 import type { ControlPlaneEnv } from "./env.js";
 import * as GatewaySession from "./GatewaySession.js";
 
-/** Backend paths app.kiko.works passes through to the signed-in user's own backend: all of `/api` but its own. */
+/** Backend paths app.kiko.works passes through to the signed-in user's own backend: all of `/api` (except control), `/ws`, and `/a/pub/`. */
 export const isGatewayPath = (pathname: string): boolean =>
-  (pathname.startsWith("/api/") && !pathname.startsWith("/api/control/")) || pathname === "/ws";
+  (pathname.startsWith("/api/") && !pathname.startsWith("/api/control/")) ||
+  pathname === "/ws" ||
+  pathname.startsWith("/a/pub/");
 
 /** A backend origin the gateway forwards to: a Worker on workers.dev, as every deploy creates. */
 const FORWARDABLE_ORIGIN = /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/;

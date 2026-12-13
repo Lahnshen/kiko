@@ -133,6 +133,26 @@ export function startArtifactSandbox(): void {
       defaultBridge.host.ready(initialHeight)
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
+      render(
+        h(
+          "div",
+          {
+            role: "alert",
+            class: "tock-artifact-error",
+            style: "padding:24px;font-family:var(--yk-font-sans,system-ui,sans-serif);color:var(--yk-fg-primary,#f3f3f3);",
+          },
+          h("strong", null, "Artifact failed to load"),
+          h(
+            "pre",
+            {
+              style:
+                "margin-top:8px;white-space:pre-wrap;font-family:var(--yk-font-mono,monospace);font-size:12px;color:var(--yk-fg-secondary,#a0a0a0);",
+            },
+            err.message,
+          ),
+        ),
+        rootEl,
+      )
       defaultBridge.host.reportError(err.message, "load", err.stack)
     }
   }
@@ -161,10 +181,8 @@ export function startArtifactSandbox(): void {
     if (!port) return
     handshakeComplete = true
 
-    port.onmessage = (portEvent: MessageEvent<HostToSandboxMessage>) => {
-      const msg = portEvent.data
+    defaultBridge._attachPort(port, (msg) => {
       if (!msg || msg.protocol !== ARTIFACT_BRIDGE_PROTOCOL) return
-      defaultBridge._handleHostMessage(msg)
       if (msg.kind === "init") {
         void mountArtifact(msg)
       } else if (msg.kind === "theme_update") {
@@ -172,8 +190,7 @@ export function startArtifactSandbox(): void {
       } else if (msg.kind === "dispose") {
         cleanupMounted()
       }
-    }
-    defaultBridge._attachPort(port)
+    })
   })
 }
 

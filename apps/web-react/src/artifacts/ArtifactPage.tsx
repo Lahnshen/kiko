@@ -4,7 +4,8 @@ import type {
   ArtifactRevisionDetail,
   ArtifactStreamEvent,
 } from "@kiko/protocol/artifacts"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { retireL0Paint } from "~/lib/l0"
 import { liveSyncHub } from "~/lib/live-sync"
 import { ArtifactFrame } from "./ArtifactFrame"
 import { artifactApi, type ArtifactDetailResponse } from "./artifact-api"
@@ -143,6 +144,23 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
   const splat = pathname.replace(/^\/a\/?/, "").replace(/^\/+|\/+$/g, "")
   const [view, setView] = useState<LoadedView>({ status: "loading" })
   const lastSeqRef = useRef<number>(0)
+
+  // Standalone /a/ routes bypass AppShell, so retire any L0 boot paint immediately on mount.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- retires index.html's L0 skeleton overlay when mounting standalone /a/ outside AppShell
+  useLayoutEffect(() => {
+    retireL0Paint(true)
+  }, [])
+
+  const pageTitle = view.status === "ready" ? view.revision.manifest.title : null
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- syncs browser tab title to the loaded standalone artifact title
+  useEffect(() => {
+    if (!pageTitle) return
+    const previous = document.title
+    document.title = pageTitle
+    return () => {
+      document.title = previous
+    }
+  }, [pageTitle])
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fetches standalone artifact or public publication payload over HTTP when the /a/ route mounts
   useEffect(() => {
