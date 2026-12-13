@@ -4,6 +4,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Threads } from "../channels/Threads.js";
@@ -15,10 +16,12 @@ import { DoTasks } from "../platform/DoTasks.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { encodeJson } from "../platform/Json.js";
 import { Guards } from "../runtime/Guards.js";
+import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Settings } from "../storage/Settings.js";
 import { Surfaces } from "../storage/Surfaces.js";
 import { Tasks } from "../storage/Tasks.js";
 import type { RoutineRecord } from "../types.js";
+import { applyTriggerToArtifactBindings } from "./artifact-living.js";
 import { assembleMorningBriefSnapshot, type MorningBriefSnapshot } from "./morning-brief.js";
 import { Push } from "./Push.js";
 import {
@@ -62,6 +65,7 @@ class RoutineWatchFailed extends Schema.TaggedError<RoutineWatchFailed>()("Routi
 }
 
 const textDecoder = new TextDecoder();
+const decodeJsonUnknown = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const DAY_MS = 24 * 60 * 60_000;
 
 const failureMessage = (cause: Cause.Cause<unknown>): string => {
@@ -91,6 +95,7 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
   const webhooks = yield* Webhooks;
   const mcp = yield* Mcp;
   const surfaces = yield* Surfaces;
+  const artifactLive = yield* ArtifactLiveStore;
   const sessions = yield* DoSessions;
   const alarms = yield* DoTasks;
   const events = yield* DomainEvents;
@@ -294,6 +299,45 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
               { skippedUnchanged: false, wokeModel: false },
             );
           }
+        }
+      }
+
+      // Feed any living artifact datasets bound to this routine via pure DJS transforms (zero model calls by default).
+      const artifactInput: unknown = checkPayload
+        ? Option.getOrElse(decodeJsonUnknown(checkPayload), () => ({ text: checkPayload }))
+        : { routineId: routine.id, name: routine.name };
+      const nowMs = yield* Clock.currentTimeMillis;
+      const artifactOutcomes = yield* applyTriggerToArtifactBindings(
+        { live: artifactLive, djs, events },
+        "routine",
+        routine.id,
+        artifactInput,
+        { sourceEventId: runId, sourceTimestamp: nowMs, causeId: runId },
+      );
+      if (artifactOutcomes.length > 0) {
+        const explicitWake =
+          typeof artifactInput === "object" &&
+          artifactInput !== null &&
+          !Array.isArray(artifactInput) &&
+          (artifactInput as Record<string, unknown>).wake === true;
+        const explicitNoWake =
+          typeof artifactInput === "object" &&
+          artifactInput !== null &&
+          !Array.isArray(artifactInput) &&
+          (artifactInput as Record<string, unknown>).wake === false;
+        const shouldSkipWake = explicitNoWake || (!explicitWake && !routine.prompt.trim());
+        if (shouldSkipWake) {
+          const appliedCount = artifactOutcomes.filter((o) => o.applied).length;
+          yield* commitSuccess;
+          return yield* finish(
+            {
+              status: "done",
+              changed: appliedCount > 0,
+              wokeModel: false,
+              summary: `artifact_datasets_updated:${appliedCount}/${artifactOutcomes.length}`,
+            },
+            { skippedUnchanged: false, wokeModel: false },
+          );
         }
       }
 

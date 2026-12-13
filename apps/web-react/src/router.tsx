@@ -46,6 +46,7 @@ const LazyScheduledTasksPage = lazyChunk(loadRoutines, (m) => m.ScheduledTasksPa
 const LazyRoutineDetailPage = lazyChunk(() =>
   loadRoutineDetail().then((m) => ({ default: m.RoutineDetailPage })),
 )
+const LazyArtifactPage = lazyChunk(() => import("~/artifacts/ArtifactPage"), (m) => m.ArtifactPage)
 
 function PageSuspense({ children }: { readonly children: ReactNode }) {
   const { pathname } = useLocation()
@@ -114,6 +115,15 @@ function AppRootLayout() {
       setRevealPhase("idle")
     }, 620)
   }, [flagUser])
+
+  const isPublicArtifact = pathname.startsWith("/a/s/")
+  if (isPublicArtifact) {
+    return (
+      <PageSuspense>
+        <LazyArtifactPage pathname={pathname} />
+      </PageSuspense>
+    )
+  }
 
   const isCallbackRoute = pathname === "/connect/callback"
   // Stale-while-revalidate: a returning user's app renders from cache at once; only a confirmed sign-out or another
@@ -349,10 +359,19 @@ const routineRunRoute = createRoute({
   ),
 })
 
+function FallbackRoute() {
+  const { pathname } = useLocation()
+  return (
+    <PageSuspense>
+      {pathname.startsWith("/a/") ? <LazyArtifactPage pathname={pathname} /> : <LazyThreadScreen sessionId={MAIN_THREAD_ID} />}
+    </PageSuspense>
+  )
+}
+
 const fallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "$",
-  component: MainThreadRoute,
+  component: FallbackRoute,
 })
 
 const routeTree = rootRoute.addChildren([

@@ -28,6 +28,7 @@ import { collectServerTiming, formatServerTiming } from "./lib/server-timing.js"
 import { handleInboundMcpRequest } from "./http/mcp.js";
 import { isInvalidBackupError } from "./files/backup-shared.js";
 import { verifyShareToken } from "./storage/Visuals.js";
+import { handleAuthenticatedArtifactRequest, handlePublicArtifactRequest } from "./http/artifacts.js";
 import { handleFileDownload, handleFileUpload, handleWorkspaceFileDownload } from "./http/files.js";
 import {
   extractDeliveryId,
@@ -137,7 +138,7 @@ const upgradeWebSocket = Effect.fnUntraced(function* (request: Request, stub: To
 /** Static assets and the SPA shell, for the self-hosted Worker that serves the web build itself. */
 const serveAssets = Effect.fn("Worker.assets")(function* (request: Request, url: URL, env: Env) {
   const assets = env.ASSETS;
-  if (url.pathname.startsWith("/assets/") && assets) {
+  if ((url.pathname.startsWith("/assets/") || url.pathname.startsWith("/artifact-runtime/")) && assets) {
     const asset = yield* Effect.promise(() => assets.fetch(request));
     if (asset.headers.get("content-type")?.startsWith("text/html")) {
       return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
@@ -155,6 +156,7 @@ const serveAssets = Effect.fn("Worker.assets")(function* (request: Request, url:
       url.pathname.startsWith("/api/") ||
       url.pathname === "/ws" ||
       url.pathname.startsWith("/p/") ||
+      url.pathname.startsWith("/a/pub/") ||
       url.pathname === "/mcp" ||
       url.pathname.startsWith("/mcp/") ||
       url.pathname === "/oauth" ||
@@ -174,6 +176,11 @@ const serveAssets = Effect.fn("Worker.assets")(function* (request: Request, url:
 
 /** Routes that answer before authentication: shared pages, vitals and inbound webhooks. */
 const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url: URL, env: Env, nowMs: number) {
+  const publicArtifact = yield* handlePublicArtifactRequest(request, url, (owner) =>
+    env.TOCK_DO.get(env.TOCK_DO.idFromName(owner)),
+  );
+  if (publicArtifact) return publicArtifact;
+
   if (url.pathname.startsWith("/p/") && request.method === "GET") {
     const token = url.pathname.slice("/p/".length);
     const verified = yield* Effect.promise(() => verifyShareToken(token, env.VAULT_MASTER_KEY ?? "", nowMs));
@@ -332,6 +339,9 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (request: Request, url
   if (url.pathname === "/api/workspace/raw" && (request.method === "GET" || request.method === "HEAD")) {
     return yield* handleWorkspaceFileDownload(request, url, stub);
   }
+
+  const artifactApi = yield* handleAuthenticatedArtifactRequest(request, url, stub);
+  if (artifactApi) return artifactApi;
 
   if (url.pathname.startsWith("/api/visuals/") && request.method === "GET") {
     const decoded = decodePathId(url.pathname, "/api/visuals/");

@@ -9,6 +9,7 @@ import * as ClerkVerifier from "./ClerkVerifier.js";
 import * as Cloudflare from "./Cloudflare.js";
 import * as Gateway from "./Gateway.js";
 import * as GatewaySession from "./GatewaySession.js";
+import * as Publications from "./Publications.js";
 import type { JobAnswer } from "./ConnectJob.js";
 import { backendOriginFor, backendWorkerName, type ControlPlaneEnv } from "./env.js";
 import * as Reachability from "./Reachability.js";
@@ -47,6 +48,10 @@ const ConnectBody = Schema.Struct({
   timezone: Schema.optionalKey(Schema.String),
 });
 const AccountBody = Schema.Struct({ accountId: Schema.NonEmptyString });
+const RegisterPublicationBody = Schema.Struct({
+  publicationId: Schema.NonEmptyString,
+  ownerKey: Schema.optionalKey(Schema.String),
+});
 const ProbeTokenBody = Schema.Struct({ cfApiToken: Schema.NonEmptyString });
 const DeployBody = Schema.Struct({
   cfAccessToken: Schema.optionalKey(Schema.String),
@@ -211,6 +216,17 @@ const deploy = Effect.fn("Deploy.upgrade")(function* (request: Request, env: Con
 
 const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: ControlPlaneEnv) {
   const url = new URL(request.url);
+
+  // Public artifact publication resolver & minimal zero-cookie viewer shell
+  if (url.pathname.startsWith("/api/pub/") && request.method === "GET") {
+    const handle = url.pathname.slice("/api/pub/".length);
+    return yield* Publications.resolve(request, env.AUTH_DB, handle);
+  }
+  if (url.pathname.startsWith("/pub/") && request.method === "GET") {
+    const handle = url.pathname.slice("/pub/".length).split("/")[0] ?? "";
+    return Publications.renderViewerShell(handle, url.origin);
+  }
+
   if (Gateway.isGatewayPath(url.pathname)) return yield* Gateway.forward(request, env);
   // Packaged backend bundles are read through the ASSETS binding by the deploy code and never served publicly.
   if (url.pathname.startsWith("/_bundles/") || !url.pathname.startsWith("/api/control/")) {
@@ -327,6 +343,26 @@ const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: 
     return accounts._tag === "Success"
       ? json({ ok: true, accounts: accounts.success })
       : json({ ok: false, fault: accounts.failure.fault, error: accounts.failure.message }, 400);
+  }
+
+  if (url.pathname === "/api/control/publications" && request.method === "POST") {
+    const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
+    if (!record) return json({ ok: false, error: "no_backend" }, 404);
+    const body = yield* readBody(request, RegisterPublicationBody);
+    const registered = yield* Publications.register(env.AUTH_DB, {
+      clerkUserId: user.userId,
+      ownerKey: body.ownerKey?.trim() || user.email || "owner",
+      backendOrigin: record.backendOrigin,
+      publicationId: body.publicationId,
+    });
+    if (!registered) return json({ ok: false, error: "invalid_backend_origin" }, 400);
+    return json({ ok: true, ...registered, shareBaseUrl: `${url.origin}/pub/${registered.handle}` }, 201);
+  }
+
+  if (url.pathname.startsWith("/api/control/publications/") && request.method === "DELETE") {
+    const handle = url.pathname.slice("/api/control/publications/".length);
+    const deleted = yield* Publications.unregister(env.AUTH_DB, user.userId, handle);
+    return json({ ok: true, deleted });
   }
 
   if (url.pathname === "/api/control/cloudflare/deploy" && request.method === "POST") {

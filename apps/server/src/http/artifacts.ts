@@ -1,0 +1,369 @@
+import { ARTIFACT_RUNTIME_CATALOG } from "@kiko/artifact-runtime/catalog";
+import type {
+  ArtifactBindingTrigger,
+  ArtifactDatasetProjection,
+  ArtifactFileMap,
+  ArtifactLayoutHint,
+  ArtifactLifecycle,
+  ArtifactManifest,
+  ArtifactPatchOp,
+  ArtifactRefreshMode,
+  ArtifactStateScope,
+} from "@kiko/protocol/artifacts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import type { ArtifactDoCommand } from "../do/artifact-ops.js";
+
+const decodeSegment = Option.liftThrowable(decodeURIComponent);
+
+type TockStub = DurableObjectStub<import("../do/index.js").TockDO>;
+
+const PUBLIC_SECURITY_HEADERS: HeadersInit = {
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-robots-tag": "noindex, nofollow",
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed: unknown = await request.json();
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseScope(raw: string): ArtifactStateScope | null {
+  return raw === "personal" || raw === "shared" || raw === "draft" ? raw : null;
+}
+
+export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(function* (
+  request: Request,
+  url: URL,
+  getStub: (owner: string) => TockStub,
+) {
+  const match = url.pathname.match(/^\/a\/pub\/([^/]+)\/([^/]+)$/);
+  if (!match || request.method !== "GET") return null;
+
+  const ownerOpt = decodeSegment(match[1]!);
+  const pubOpt = decodeSegment(match[2]!);
+  if (Option.isNone(ownerOpt) || Option.isNone(pubOpt)) {
+    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
+  }
+  const owner = ownerOpt.value;
+  const publicationId = pubOpt.value;
+
+  // Never read bearer secrets from query strings so secrets stay out of URLs and logs.
+  const authHeader = request.headers.get("authorization") ?? "";
+  const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+  const secret = bearer || (request.headers.get("x-artifact-secret") ?? "").trim();
+  if (!secret) {
+    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
+  }
+
+  const stub = getStub(owner);
+  const resolved = yield* Effect.promise(() =>
+    stub.artifactCommand({ op: "resolvePublication", publicationId, secret }),
+  );
+  if (!resolved) {
+    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
+  }
+
+  return Response.json(resolved, { status: 200, headers: PUBLIC_SECURITY_HEADERS });
+});
+
+export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api")(function* (
+  request: Request,
+  url: URL,
+  stub: TockStub,
+) {
+  if (!url.pathname.startsWith("/api/artifacts")) return null;
+
+  const run = (cmd: ArtifactDoCommand) => Effect.promise(() => stub.artifactCommand(cmd));
+
+  if (url.pathname === "/api/artifacts/catalog" && request.method === "GET") {
+    return Response.json(ARTIFACT_RUNTIME_CATALOG, { headers: { "cache-control": "private, max-age=300" } });
+  }
+
+  if (url.pathname === "/api/artifacts" && request.method === "GET") {
+    const rawLife = url.searchParams.get("lifecycle");
+    const lifecycle: ArtifactLifecycle | "all" =
+      rawLife === "active" || rawLife === "archived" || rawLife === "deleted" || rawLife === "all" ? rawLife : "active";
+    const query = url.searchParams.get("q") ?? undefined;
+    const limitParam = Number(url.searchParams.get("limit") ?? 50);
+    const data = yield* run({ op: "list", lifecycle, query, limit: Number.isFinite(limitParam) ? limitParam : 50 });
+    return Response.json(data, { headers: { "cache-control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/artifacts" && request.method === "POST") {
+    const body = yield* Effect.promise(() => readJsonBody(request));
+    if (!body || typeof body.title !== "string" || !isRecord(body.files)) {
+      return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+    }
+    const res = yield* run({
+      op: "create",
+      id: typeof body.id === "string" ? body.id : undefined,
+      title: body.title,
+      description: typeof body.description === "string" ? body.description : undefined,
+      sourceThreadId: typeof body.sourceThreadId === "string" ? body.sourceThreadId : null,
+      entry: typeof body.entry === "string" ? body.entry : undefined,
+      layout: (body.layout as ArtifactLayoutHint | undefined) ?? "auto",
+      manifest: isRecord(body.manifest) ? (body.manifest as Partial<ArtifactManifest>) : undefined,
+      files: body.files as ArtifactFileMap,
+      author: typeof body.author === "string" ? body.author : "owner",
+      reason: typeof body.reason === "string" ? body.reason : "create",
+    });
+    const ok = isRecord(res) && res.ok === true;
+    return Response.json(res, { status: ok ? 201 : 422, headers: { "cache-control": "no-store" } });
+  }
+
+  const sub = url.pathname.slice("/api/artifacts/".length);
+  const parts = sub.split("/").map((p) => Option.getOrElse(decodeSegment(p), () => ""));
+  const artifactId = parts[0];
+  if (!artifactId) return Response.json({ ok: false, error: "invalid_artifact_id" }, { status: 400 });
+
+  // GET / PATCH / DELETE /api/artifacts/:id
+  if (parts.length === 1) {
+    if (request.method === "GET") {
+      const revisionId = url.searchParams.get("revisionId") ?? undefined;
+      const result = yield* run({ op: "get", artifactId, revisionId });
+      if (!result) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+      return Response.json(result, { headers: { "cache-control": "no-store" } });
+    }
+    if (request.method === "PATCH") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || !Array.isArray(body.ops)) {
+        return Response.json({ ok: false, error: "invalid_patch_body" }, { status: 400 });
+      }
+      const res = yield* run({
+        op: "patch",
+        artifactId,
+        expectedRevisionNumber: typeof body.expectedRevisionNumber === "number" ? body.expectedRevisionNumber : undefined,
+        ops: body.ops as readonly ArtifactPatchOp[],
+        manifestPatch: isRecord(body.manifestPatch) ? (body.manifestPatch as Partial<ArtifactManifest>) : undefined,
+        author: typeof body.author === "string" ? body.author : "owner",
+        reason: typeof body.reason === "string" ? body.reason : "patch",
+      });
+      const status = isRecord(res) && res.ok === true ? 200 : isRecord(res) && res.error === "conflict" ? 409 : 422;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    if (request.method === "DELETE") {
+      const res = yield* run({ op: "setLifecycle", artifactId, lifecycle: "deleted" });
+      return Response.json(res, { headers: { "cache-control": "no-store" } });
+    }
+  }
+
+  // Lifecycle actions
+  if (parts.length === 2 && parts[1] === "archive" && request.method === "POST") {
+    return Response.json(yield* run({ op: "setLifecycle", artifactId, lifecycle: "archived" }));
+  }
+  if (parts.length === 2 && parts[1] === "recover" && request.method === "POST") {
+    return Response.json(yield* run({ op: "setLifecycle", artifactId, lifecycle: "active" }));
+  }
+
+  // Revisions
+  if (parts[1] === "revisions") {
+    if (parts.length === 2 && request.method === "GET") {
+      return Response.json(yield* run({ op: "listRevisions", artifactId }));
+    }
+    if (parts.length === 3 && parts[2] && request.method === "GET") {
+      return Response.json(yield* run({ op: "getRevision", artifactId, revisionId: parts[2] }));
+    }
+    if (parts.length === 4 && parts[2] && parts[3] === "restore" && request.method === "POST") {
+      const res = yield* run({ op: "restoreRevision", artifactId, targetRevisionId: parts[2] });
+      return Response.json(res);
+    }
+  }
+
+  // State
+  if (parts[1] === "state" && parts.length === 3 && parts[2]) {
+    const scope = parseScope(parts[2]);
+    if (!scope) return Response.json({ ok: false, error: "invalid_scope" }, { status: 400 });
+    if (request.method === "GET") {
+      return Response.json(yield* run({ op: "getState", artifactId, scope }));
+    }
+    if (request.method === "PATCH") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body) return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      const res = yield* run({
+        op: "patchState",
+        artifactId,
+        scope,
+        value: body.value,
+        expectedVersion: typeof body.expectedVersion === "number" ? body.expectedVersion : undefined,
+      });
+      const status = isRecord(res) && res.ok === false && res.conflict === true ? 409 : 200;
+      return Response.json(res, { status });
+    }
+  }
+
+  // Datasets
+  if (parts[1] === "datasets") {
+    if (parts.length === 2 && request.method === "GET") {
+      return Response.json(yield* run({ op: "listDatasets", artifactId }));
+    }
+    if (parts.length === 3 && parts[2] && request.method === "POST") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body) return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      const res = yield* run({
+        op: "upsertDataset",
+        artifactId,
+        slot: parts[2],
+        snapshot: body.snapshot,
+        cursor: typeof body.cursor === "string" ? body.cursor : null,
+        sourceEventId: typeof body.sourceEventId === "string" ? body.sourceEventId : null,
+        sourceTimestamp: typeof body.sourceTimestamp === "number" ? body.sourceTimestamp : null,
+        freshnessMs: typeof body.freshnessMs === "number" ? body.freshnessMs : null,
+      });
+      return Response.json(res);
+    }
+  }
+
+  // Bindings
+  if (parts[1] === "bindings") {
+    if (parts.length === 2 && request.method === "GET") {
+      return Response.json(yield* run({ op: "listBindings", artifactId }));
+    }
+    if (parts.length === 2 && request.method === "POST") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || typeof body.datasetSlot !== "string" || !isRecord(body.trigger)) {
+        return Response.json({ ok: false, error: "invalid_binding" }, { status: 400 });
+      }
+      const res = yield* run({
+        op: "upsertBinding",
+        id: typeof body.id === "string" ? body.id : undefined,
+        artifactId,
+        datasetSlot: body.datasetSlot,
+        trigger: body.trigger as unknown as ArtifactBindingTrigger,
+        selectedFields: Array.isArray(body.selectedFields) ? (body.selectedFields as readonly string[]) : [],
+        transformScript: typeof body.transformScript === "string" ? body.transformScript : null,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : true,
+      });
+      return Response.json(res, { status: 201 });
+    }
+    if (parts.length === 3 && parts[2] && request.method === "PATCH") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || typeof body.enabled !== "boolean") {
+        return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      }
+      return Response.json(
+        yield* run({
+          op: "setBindingEnabled",
+          bindingId: parts[2],
+          enabled: body.enabled,
+          pausedReason: typeof body.pausedReason === "string" ? body.pausedReason : null,
+        }),
+      );
+    }
+  }
+
+  // Publications
+  if (parts[1] === "publications") {
+    if (parts.length === 2 && request.method === "GET") {
+      return Response.json(yield* run({ op: "listPublications", artifactId }));
+    }
+    if (parts.length === 2 && request.method === "POST") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body) return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      const res = yield* run({
+        op: "createPublication",
+        artifactId,
+        revisionId: typeof body.revisionId === "string" ? body.revisionId : undefined,
+        title: typeof body.title === "string" ? body.title : undefined,
+        refreshMode: (body.refreshMode as ArtifactRefreshMode | undefined) ?? "frozen",
+        projections: Array.isArray(body.projections) ? (body.projections as readonly ArtifactDatasetProjection[]) : [],
+        allowRemix: body.allowRemix === true,
+        allowDownload: body.allowDownload === true,
+        expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : null,
+      });
+      return Response.json(res, { status: isRecord(res) && res.ok === true ? 201 : 400 });
+    }
+    if (parts.length === 4 && parts[2] && parts[3] === "rotate" && request.method === "POST") {
+      return Response.json(yield* run({ op: "rotatePublication", publicationId: parts[2] }));
+    }
+    if (parts.length === 3 && parts[2] && request.method === "DELETE") {
+      return Response.json(yield* run({ op: "revokePublication", publicationId: parts[2] }));
+    }
+  }
+
+  // Named scoped actions
+  if (parts[1] === "actions" && parts.length === 3 && parts[2] && request.method === "POST") {
+    const body = yield* Effect.promise(() => readJsonBody(request));
+    if (!body || typeof body.requestId !== "string") {
+      return Response.json({ ok: false, error: "requestId_required" }, { status: 400 });
+    }
+    const res = yield* run({
+      op: "invokeAction",
+      artifactId,
+      actionName: parts[2],
+      requestId: body.requestId,
+      args: isRecord(body.args) ? body.args : undefined,
+    });
+    return Response.json(res, { status: isRecord(res) && res.ok === true ? 200 : 403 });
+  }
+
+  // Library pin & opened
+  if (parts.length === 2 && parts[1] === "pin" && request.method === "POST") {
+    const body = yield* Effect.promise(() => readJsonBody(request));
+    return Response.json(
+      yield* run({
+        op: "setPin",
+        artifactId,
+        pinned: body?.pinned !== false,
+        pinOrder: typeof body?.pinOrder === "number" ? body.pinOrder : null,
+      }),
+    );
+  }
+  if (parts.length === 2 && parts[1] === "opened" && request.method === "POST") {
+    const body = yield* Effect.promise(() => readJsonBody(request));
+    return Response.json(
+      yield* run({
+        op: "markOpened",
+        artifactId,
+        lastView: typeof body?.lastView === "string" ? body.lastView : null,
+      }),
+    );
+  }
+
+  // Event replay
+  if (parts.length === 2 && parts[1] === "events" && request.method === "GET") {
+    const afterSeq = Math.max(0, Math.floor(Number(url.searchParams.get("afterSeq") ?? 0)));
+    return Response.json(yield* run({ op: "listEventsAfter", artifactId, afterSeq }));
+  }
+
+  // Portable source export (zero credentials / publications)
+  if (parts.length === 2 && parts[1] === "export" && request.method === "GET") {
+    const revisionId = url.searchParams.get("revisionId") ?? undefined;
+    const bundle = yield* run({ op: "exportBundle", artifactId, revisionId });
+    if (!bundle) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+    const safeName = artifactId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    return Response.json(bundle, {
+      headers: {
+        "cache-control": "no-store",
+        "content-disposition": `attachment; filename="${safeName}.tock-artifact.json"`,
+      },
+    });
+  }
+
+  // Fork / remix (copies source & manifest only; never owner bindings or publications)
+  if (parts.length === 2 && parts[1] === "fork" && request.method === "POST") {
+    const body = yield* Effect.promise(() => readJsonBody(request));
+    const res = yield* run({
+      op: "fork",
+      artifactId,
+      revisionId: typeof body?.revisionId === "string" ? body.revisionId : undefined,
+      title: typeof body?.title === "string" ? body.title : undefined,
+      description: typeof body?.description === "string" ? body.description : undefined,
+      author: "owner",
+    });
+    const ok = isRecord(res) && res.ok === true;
+    return Response.json(res, { status: ok ? 201 : 404, headers: { "cache-control": "no-store" } });
+  }
+
+  return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+});

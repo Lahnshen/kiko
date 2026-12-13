@@ -40,6 +40,7 @@ export const ManifestSchema = Schema.Struct({
     routines: Schema.Number,
     tasks: Schema.Number,
     webhooks: Schema.Number,
+    artifacts: Schema.optional(Schema.Number),
   }),
   skipped: Schema.optional(Schema.Array(SkippedRowSchema)),
 });
@@ -99,9 +100,91 @@ const WebhookBackupSchema = Schema.Struct({
   updatedAt: Schema.Number,
 });
 
+const ArtifactBlobBackupSchema = Schema.Struct({
+  digest: Schema.String.check(Schema.isMinLength(1)),
+  bytes: Schema.Number,
+  mediaType: Schema.String,
+  inlineContent: Schema.String,
+  createdAt: Schema.Number,
+});
+
+const ArtifactRevisionBackupSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1)),
+  revisionNumber: Schema.Number,
+  manifestDigest: Schema.String,
+  manifestJson: Schema.String,
+  filesJson: Schema.String,
+  entry: Schema.String,
+  runtimeVersion: Schema.String,
+  author: Schema.String,
+  reason: Schema.String,
+  fileCount: Schema.Number,
+  totalBytes: Schema.Number,
+  createdAt: Schema.Number,
+});
+
+const ArtifactStateBackupSchema = Schema.Struct({
+  scope: Schema.String,
+  principal: Schema.String,
+  version: Schema.Number,
+  valueJson: Schema.String,
+  updatedAt: Schema.Number,
+});
+
+const ArtifactDatasetBackupSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1)),
+  slot: Schema.String.check(Schema.isMinLength(1)),
+  schemaVersion: Schema.Number,
+  sequence: Schema.Number,
+  snapshotJson: Schema.String,
+  cursor: Schema.optional(Schema.NullOr(Schema.String)),
+  freshnessMs: Schema.optional(Schema.NullOr(Schema.Number)),
+  updatedAt: Schema.Number,
+});
+
+const ArtifactBindingBackupSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1)),
+  datasetSlot: Schema.String.check(Schema.isMinLength(1)),
+  triggerKind: Schema.String,
+  triggerRef: Schema.optional(Schema.NullOr(Schema.String)),
+  selectedFieldsJson: Schema.String,
+  transformScript: Schema.optional(Schema.NullOr(Schema.String)),
+  enabled: Schema.Boolean,
+  createdAt: Schema.Number,
+  updatedAt: Schema.Number,
+});
+
+const ArtifactLibraryBackupSchema = Schema.Struct({
+  pinned: Schema.Boolean,
+  pinOrder: Schema.optional(Schema.NullOr(Schema.Number)),
+  lastOpenedAt: Schema.optional(Schema.NullOr(Schema.Number)),
+  lastView: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+const ArtifactBackupSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1)),
+  title: Schema.String.check(Schema.isMinLength(1)),
+  description: Schema.optional(Schema.String),
+  sourceThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+  activeRevisionId: Schema.optional(Schema.NullOr(Schema.String)),
+  revisionNumber: Schema.Number,
+  lifecycle: Schema.String,
+  runtimeVersion: Schema.String,
+  layout: Schema.String,
+  createdAt: Schema.Number,
+  updatedAt: Schema.Number,
+  revision: Schema.optional(Schema.NullOr(ArtifactRevisionBackupSchema)),
+  blobs: Schema.optional(Schema.Array(ArtifactBlobBackupSchema)),
+  state: Schema.optional(Schema.Array(ArtifactStateBackupSchema)),
+  datasets: Schema.optional(Schema.Array(ArtifactDatasetBackupSchema)),
+  bindings: Schema.optional(Schema.Array(ArtifactBindingBackupSchema)),
+  library: Schema.optional(Schema.NullOr(ArtifactLibraryBackupSchema)),
+});
+
 export const RoutinesArraySchema = Schema.Array(RoutineBackupSchema);
 export const TasksArraySchema = Schema.Array(TaskBackupSchema);
 export const WebhooksArraySchema = Schema.Array(WebhookBackupSchema);
+export const ArtifactsArraySchema = Schema.Array(ArtifactBackupSchema);
 
 export type BackupManifest = typeof ManifestSchema.Type;
 export type SkippedRow = typeof SkippedRowSchema.Type;
@@ -109,3 +192,4 @@ export type MemoryItemBackup = typeof MemoryItemBackupSchema.Type;
 export type RoutineBackup = typeof RoutineBackupSchema.Type;
 export type TaskBackup = typeof TaskBackupSchema.Type;
 export type WebhookBackup = typeof WebhookBackupSchema.Type;
+export type ArtifactBackup = typeof ArtifactBackupSchema.Type;

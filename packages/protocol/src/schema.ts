@@ -356,6 +356,7 @@ const SYNC_DOMAINS = [
   "files",
   "deliverables",
   "surfaces",
+  "artifacts",
   "skills",
   "mcp",
   "memory",

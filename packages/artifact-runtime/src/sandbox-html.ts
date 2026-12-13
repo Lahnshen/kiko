@@ -1,0 +1,101 @@
+import { ARTIFACT_RUNTIME_VERSION, type ArtifactSurfaceMode, type ArtifactThemeMode } from "@kiko/protocol/artifacts"
+import { UI_SDK_WEB_SUBPATHS } from "./catalog.js"
+
+export interface SandboxDocumentOptions {
+  readonly runtimeBaseUrl: string
+  readonly nonce: string
+  readonly frameInstanceId: string
+  readonly theme: ArtifactThemeMode
+  readonly surface: ArtifactSurfaceMode
+  readonly reducedMotion: boolean
+  readonly customThemeCss?: string
+}
+
+export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly imports: Record<string, string> } {
+  const base = runtimeBaseUrl.replace(/\/$/, "")
+  const imports: Record<string, string> = {
+    preact: `${base}/preact.js`,
+    "preact/hooks": `${base}/preact-hooks.js`,
+    "preact/compat": `${base}/preact-compat.js`,
+    "preact/jsx-runtime": `${base}/preact-jsx-runtime.js`,
+    "@preact/signals": `${base}/preact-signals.js`,
+    htm: `${base}/htm.js`,
+    "@ui-sdk/web": `${base}/ui-sdk-web.js`,
+    "motion/mini": `${base}/motion-mini.js`,
+    "@tock/runtime": `${base}/tock-runtime.js`,
+    "@tock/artifacts": `${base}/tock-artifacts.js`,
+    "@tock/ui": `${base}/tock-ui.js`,
+    "@tock/charts": `${base}/tock-charts.js`,
+    "@tock/icons": `${base}/tock-icons.js`,
+  }
+  for (const sub of UI_SDK_WEB_SUBPATHS) {
+    imports[`@ui-sdk/web/${sub}`] = `${base}/ui-sdk-web/${sub}.js`
+  }
+  return { imports }
+}
+
+/**
+ * Minimal first-paint fallback before linked stylesheets finish loading.
+ * Full Yuki v3 tokens (Lighter + Moss), Allo/Faculty Glyphic/Paper Mono fonts,
+ * @ui-sdk/core layers, component styles, and chart styles come from the linked CSS files.
+ */
+const BASE_FALLBACK_CSS = `
+html, body { margin: 0; padding: 0; background: transparent; color-scheme: dark; }
+[hidden] { display: none !important; }
+`
+
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+}
+
+export function buildSandboxCsp(runtimeOrigin: string): string {
+  const safeOrigin = runtimeOrigin.replace(/[\r\n;]/g, "")
+  return [
+    "default-src 'none'",
+    `script-src 'unsafe-inline' blob: ${safeOrigin}`,
+    `style-src 'unsafe-inline' ${safeOrigin}`,
+    `font-src ${safeOrigin} data:`,
+    "img-src data: blob:",
+    "connect-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+    "object-src 'none'",
+  ].join("; ")
+}
+
+export function buildSandboxDocumentHtml(options: SandboxDocumentOptions): string {
+  const base = options.runtimeBaseUrl.replace(/\/$/, "")
+  const importMapJson = JSON.stringify(buildRuntimeImportMap(base))
+  let origin = "'self'"
+  try {
+    origin = new URL(base).origin
+  } catch {
+    origin = "'self'"
+  }
+  const csp = buildSandboxCsp(origin)
+  // Exact Yuki cascade order: @ui-sdk/core/layer.css -> @ui-sdk/core/web.css -> yuki-ui-sdk.css
+  const cssLinks = [
+    `<link rel="stylesheet" href="${escapeAttr(`${base}/ui-sdk-layer.css`)}" />`,
+    `<link rel="stylesheet" href="${escapeAttr(`${base}/ui-sdk-web.css`)}" />`,
+    `<link rel="stylesheet" href="${escapeAttr(`${base}/yuki-ui-sdk.css`)}" />`,
+  ].join("\n  ")
+  const customStyle = options.customThemeCss ? `<style data-yuki-override>${options.customThemeCss}</style>` : ""
+
+  return `<!doctype html>
+<html lang="en" data-runtime-version="${ARTIFACT_RUNTIME_VERSION}" data-theme="${escapeAttr(options.theme)}" data-accent="dusk" data-surface="${escapeAttr(options.surface)}" data-reduced-motion="${options.reducedMotion ? "true" : "false"}" data-nonce="${escapeAttr(options.nonce)}" data-frame-id="${escapeAttr(options.frameInstanceId)}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="${escapeAttr(csp)}" />
+  <style>${BASE_FALLBACK_CSS}</style>
+  ${cssLinks}
+  ${customStyle}
+  <script type="importmap">${importMapJson}</script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="${escapeAttr(`${base}/bootstrap.js`)}"></script>
+</body>
+</html>`
+}

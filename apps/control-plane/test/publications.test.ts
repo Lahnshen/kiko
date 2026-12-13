@@ -1,0 +1,62 @@
+import { env } from "cloudflare:test";
+import * as Effect from "effect/Effect";
+import { describe, expect, it } from "vitest";
+import type { ControlPlaneEnv } from "../src/env.js";
+import * as Publications from "../src/Publications.js";
+
+const cpEnv = env as unknown as ControlPlaneEnv;
+
+describe("Control-plane artifact publications resolver", () => {
+  it("registers, rejects non-workers.dev origins, renders zero-cookie viewer shell, and unregisters cleanly", async () => {
+    const rejected = await Effect.runPromise(
+      Publications.register(cpEnv.AUTH_DB, {
+        clerkUserId: "user_1",
+        ownerKey: "owner@example.com",
+        backendOrigin: "https://evil.example.com",
+        publicationId: "pub_123",
+      }),
+    );
+    expect(rejected).toBeNull();
+
+    const registered = await Effect.runPromise(
+      Publications.register(cpEnv.AUTH_DB, {
+        clerkUserId: "user_1",
+        ownerKey: "owner@example.com",
+        backendOrigin: "https://tock-abc.myteam.workers.dev",
+        publicationId: "pub_123",
+      }),
+    );
+    expect(registered).not.toBeNull();
+    if (!registered) return;
+
+    const shell = Publications.renderViewerShell(registered.handle, "https://artifacts.kiko.works");
+    expect(shell.status).toBe(200);
+    expect(shell.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(shell.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    const html = await shell.text();
+    expect(html).toContain('sandbox="allow-scripts"');
+    expect(html).toContain("history.replaceState");
+    expect(html).toContain("@tock/ui");
+    expect(html).toContain("@tock/charts");
+    expect(html).toContain("@tock/icons");
+    expect(html).toContain("@ui-sdk/web/dialog");
+    expect(html).toContain("ui-sdk-layer.css");
+    expect(html).toContain("ui-sdk-web.css");
+    expect(html).toContain("yuki-ui-sdk.css");
+
+    // Missing secret returns generic 404 unavailable
+    const noSecret = await Effect.runPromise(
+      Publications.resolve(new Request("https://artifacts.kiko.works/api/pub/" + registered.handle), cpEnv.AUTH_DB, registered.handle),
+    );
+    expect(noSecret.status).toBe(404);
+    expect(await noSecret.json()).toEqual({ ok: false, error: "unavailable" });
+
+    // Other user cannot unregister
+    const wrongUser = await Effect.runPromise(Publications.unregister(cpEnv.AUTH_DB, "user_2", registered.handle));
+    expect(wrongUser).toBe(false);
+
+    // Owner unregisters cleanly
+    const removed = await Effect.runPromise(Publications.unregister(cpEnv.AUTH_DB, "user_1", registered.handle));
+    expect(removed).toBe(true);
+  });
+});

@@ -11,6 +11,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Paper Mono"; /* typography-ignore: Paper Mono @font-face declaration */
+  src: url("/fonts/PaperMono-Variable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./visual/visual.css";
@@ -173,12 +181,14 @@
     caret-color: var(--yk-caret);
   }
   code,
-  kbd,
   pre,
   samp {
     font-family: var(--font-mono);
     font-variant-ligatures: none;
     font-feature-settings: "kern", "calt" 0, "liga" 0;
+  }
+  kbd {
+    font-family: inherit;
   }
   ::selection {
     color: var(--cds-text-primary);

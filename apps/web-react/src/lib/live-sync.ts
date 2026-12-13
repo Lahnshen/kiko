@@ -94,6 +94,16 @@ export function normalizeAppEvent(ev: AppEvent): DomainChangeEvent | null {
         payload: ev.payload,
       }
     }
+    case "artifact.event": {
+      const rec = Predicate.isObject(ev.payload) ? ev.payload : null
+      return {
+        domain: "artifacts",
+        action: "upsert",
+        id: rec ? readString(rec, "artifactId") : null,
+        sourceEvent: ev.event,
+        payload: ev.payload,
+      }
+    }
     case "mcp.failure": {
       const rec = Predicate.isObject(ev.payload) ? ev.payload : null
       return {

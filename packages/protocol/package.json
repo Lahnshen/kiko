@@ -11,7 +11,8 @@
     "./html-render": "./src/html-render.ts",
     "./visual": "./src/visual/index.ts",
     "./visual/patch": "./src/visual/patch.ts",
-    "./flowchart": "./src/flowchart/index.ts"
+    "./flowchart": "./src/flowchart/index.ts",
+    "./artifacts": "./src/artifacts/index.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"

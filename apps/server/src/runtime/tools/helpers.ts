@@ -15,6 +15,9 @@ import type { PlatformServices } from "../../platform/PlatformLayer.js";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Layer from "effect/Layer";
+import type { ArtifactStreamEvent } from "@kiko/protocol/artifacts";
+import type { Artifacts } from "../../storage/Artifacts.js";
+import type { ArtifactLiveStore } from "../../storage/ArtifactLiveStore.js";
 import type { SurfaceRecord, Surfaces } from "../../storage/Surfaces.js";
 import type { Visuals } from "../../storage/Visuals.js";
 import type { Workspace } from "../../files/Workspace.js";
@@ -104,6 +107,8 @@ export interface KikoToolsDeps {
   skills: Skills["Service"];
   workspace: Workspace["Service"];
   surfaces: Surfaces["Service"];
+  artifacts: Artifacts["Service"];
+  artifactLive: ArtifactLiveStore["Service"];
   visuals: Visuals["Service"];
   tasks: Tasks["Service"];
   djs: Djs["Service"];
@@ -145,6 +150,8 @@ export interface KikoToolsDeps {
     note?: string,
   ) => Effect.Effect<PipelineRunRecord, PipelineNotFound | PipelineRunNotWaiting>;
   onSurfaceUpdated: (surface: SurfaceRecord) => Effect.Effect<void>;
+  onArtifactEvent: (event: ArtifactStreamEvent) => Effect.Effect<void>;
+  getOwner?: () => string;
   onTaskUpdated: (task: TaskRecord) => Effect.Effect<void>;
   onWorkspaceUpdated: (event: WorkspaceUpdatedEvent) => Effect.Effect<void>;
   notifyOwner: (
