@@ -60,7 +60,7 @@ export function ChartFrame({
   return (
     <figure
       data-visual-chart=""
-      className="viz-block @container/chart flex min-w-0 flex-col gap-3 p-3.5 sm:p-4"
+      className="viz-block @container/chart flex min-w-0 flex-col gap-3 p-4"
     >
       {title || subtitle || summary ? (
         <figcaption>

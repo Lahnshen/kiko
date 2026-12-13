@@ -107,7 +107,7 @@ class VisualErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySta
           <button
             type="button"
             onClick={this.handleRetry}
-            className="mt-2.5 inline-flex h-7 cursor-pointer items-center rounded-[var(--viz-radius-control,8px)] bg-control px-3 text-caption font-medium text-primary hover:bg-control-hover"
+            className="mt-2 inline-flex h-7 cursor-pointer items-center rounded-md bg-control px-3 text-caption font-medium text-primary hover:bg-control-hover"
           >
             Retry
           </button>
@@ -172,16 +172,6 @@ export function VisualRenderer({
   useEffect(() => (isStreaming && rootRef.current ? enterParts(rootRef.current) : undefined), [isStreaming])
   callbacksRef.current = { onSend, onOpenFile }
 
-  const wasStreamingRef = useRef(isStreaming)
-  const [justSettled, setJustSettled] = useState(false)
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fires one-shot settle sheen when streaming transitions from true to false
-  useEffect(() => {
-    if (wasStreamingRef.current && !isStreaming) {
-      setJustSettled(true)
-    }
-    wasStreamingRef.current = isStreaming
-  }, [isStreaming])
-
   const toolProvider = useMemo(() => createKikoToolProvider(), [])
 
   const repairedCode = useMemo(
@@ -230,7 +220,6 @@ export function VisualRenderer({
     return () => window.removeEventListener("keydown", onKey)
   }, [expanded])
 
-  // Check whether the renderer actually produced DOM content once settled.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- checks rendered DOM only when settled with fatal errors to decide fallback visibility
   useEffect(() => {
     if (isStreaming || fatalErrors.length === 0) {
@@ -239,7 +228,11 @@ export function VisualRenderer({
     }
     const raf = requestAnimationFrame(() => {
       const el = rootRef.current
-      setRenderedEmpty(!el || el.childElementCount === 0 || (el.textContent?.trim() === "" && !el.querySelector("svg,img,input,canvas")))
+      setRenderedEmpty(
+        !el ||
+          el.childElementCount === 0 ||
+          (el.textContent?.trim() === "" && !el.querySelector("svg,img,input,canvas")),
+      )
     })
     return () => cancelAnimationFrame(raf)
   }, [isStreaming, fatalErrors, repairedCode])
@@ -344,9 +337,9 @@ export function VisualRenderer({
         </div>
       </Renderer.QueryLoading>
       <Renderer.QueryError>
-        <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-block)] px-3 py-2 text-caption text-secondary">
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-field px-3 py-2 text-caption text-secondary">
           <span>Couldn&apos;t load live data.</span>
-          <Renderer.Retry className="inline-flex h-6 cursor-pointer items-center rounded-[6px] bg-control px-2.5 text-caption font-medium text-primary hover:bg-control-hover">
+          <Renderer.Retry className="inline-flex h-6 cursor-pointer items-center rounded-md bg-control px-2 text-caption font-medium text-primary hover:bg-control-hover">
             Retry
           </Renderer.Retry>
         </div>
@@ -356,65 +349,66 @@ export function VisualRenderer({
   )
 
   const showEmptyFallback = !isStreaming && renderedEmpty && fatalErrors.length > 0
+  const hasVisibleBody = Boolean(repairedCode) || !isStreaming
 
   return (
     <VisualErrorBoundary resetKey={resetKey}>
       <div
         aria-busy={isStreaming}
         data-visual-root={visualId ?? "inline"}
-        data-streaming={isStreaming ? "true" : undefined}
-        data-settled={justSettled && !isStreaming ? "true" : undefined}
         className={cn(
-          "viz-shell group/viz my-2.5 min-w-0 max-w-[min(100%,44rem)] p-4 sm:p-5",
+          "group/viz relative my-2 min-w-0 max-w-[min(100%,44rem)]",
           everStreamedRef.current && "tk-viz-in",
           className,
         )}
       >
-        {!isStreaming && !showEmptyFallback ? (
-          <button
-            type="button"
-            onClick={() => setExpanded(true)}
-            title="Expand visual"
-            aria-label="Expand visual"
-            className="absolute right-3 top-3 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-hairline bg-overlay/85 text-secondary opacity-0 backdrop-blur-md transition-all duration-fast hover:border-line hover:bg-raised hover:text-primary group-hover/viz:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-          >
-            <AppIcon icon={ArrowExpand01Icon} className="size-3.5" />
-          </button>
-        ) : null}
+        {hasVisibleBody ? (
+          <div className="viz-shell p-4">
+            {!isStreaming && !showEmptyFallback ? (
+              <button
+                type="button"
+                onClick={() => setExpanded(true)}
+                title="Expand visual"
+                aria-label="Expand visual"
+                className="absolute right-3 top-3 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-full bg-overlay/85 text-secondary opacity-0 backdrop-blur-md transition-all duration-fast hover:bg-raised hover:text-primary group-hover/viz:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+              >
+                <AppIcon icon={ArrowExpand01Icon} className="size-3.5" />
+              </button>
+            ) : null}
 
-        <div className="viz-content @container" ref={rootRef}>
-          <MotionConfig reducedMotion="user">{renderEngine}</MotionConfig>
-        </div>
-
-        {isStreaming ? (
-          <VisualPending className={repairedCode ? "mt-3 pb-0" : "py-1"} />
-        ) : null}
-
-        {showEmptyFallback ? (
-          <div className="flex flex-col gap-2 text-footnote text-secondary">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-primary">Visual couldn&apos;t be displayed</span>
-              {onSend ? (
-                <button
-                  type="button"
-                  onClick={handleAskFix}
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--viz-radius-control,8px)] bg-control px-2.5 text-caption font-medium text-primary hover:bg-control-hover"
-                >
-                  <AppIcon icon={SparklesIcon} className="size-3.5 text-[var(--yk-a-300)]" />
-                  <span>Regenerate</span>
-                </button>
-              ) : null}
+            <div className="viz-content @container" ref={rootRef}>
+              <MotionConfig reducedMotion="user">{renderEngine}</MotionConfig>
             </div>
-            <details>
-              <summary className="cursor-pointer select-none text-caption text-muted hover:text-secondary">
-                Inspect source
-              </summary>
-              <pre className="mt-2 max-h-48 overflow-auto rounded-[var(--viz-radius-control,8px)] border border-hairline bg-sunken p-2.5 font-mono text-2xs text-secondary tk-scroll">
-                {code}
-              </pre>
-            </details>
+
+            {showEmptyFallback ? (
+              <div className="flex flex-col gap-2 text-footnote text-secondary">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-primary">Visual couldn&apos;t be displayed</span>
+                  {onSend ? (
+                    <button
+                      type="button"
+                      onClick={handleAskFix}
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-control px-3 text-caption font-medium text-primary hover:bg-control-hover"
+                    >
+                      <AppIcon icon={SparklesIcon} className="size-3.5 text-[var(--yk-a-300)]" />
+                      <span>Regenerate</span>
+                    </button>
+                  ) : null}
+                </div>
+                <details>
+                  <summary className="cursor-pointer select-none text-caption text-muted hover:text-secondary">
+                    Inspect source
+                  </summary>
+                  <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-sunken p-3 font-mono text-2xs text-secondary tk-scroll">
+                    {code}
+                  </pre>
+                </details>
+              </div>
+            ) : null}
           </div>
         ) : null}
+
+        {isStreaming ? <VisualPending /> : null}
       </div>
 
       {expanded && typeof document !== "undefined"
@@ -428,14 +422,14 @@ export function VisualRenderer({
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="viz-shell relative max-h-[88vh] w-[min(94vw,68rem)] overflow-y-auto p-5 sm:p-6 shadow-modal tk-scroll"
+                className="viz-shell relative max-h-[88vh] w-[min(94vw,68rem)] overflow-y-auto p-6 shadow-modal tk-scroll"
               >
                 <div className="mb-3 flex items-center justify-end">
                   <button
                     type="button"
                     onClick={() => setExpanded(false)}
                     aria-label="Close expanded visual"
-                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-hairline bg-overlay text-secondary transition-colors duration-fast hover:border-line hover:bg-raised hover:text-primary"
+                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full bg-overlay text-secondary transition-colors duration-fast hover:bg-raised hover:text-primary"
                   >
                     <AppIcon icon={Cancel01Icon} className="size-4" />
                   </button>
@@ -471,11 +465,11 @@ function LegacyVisualFallback({
       )}
     >
       <div className="font-medium text-primary">{title || label}</div>
-      <details className="mt-1.5">
+      <details className="mt-2">
         <summary className="cursor-pointer select-none text-caption text-secondary hover:text-primary">
           View specification
         </summary>
-        <pre className="mt-2 max-h-56 overflow-auto rounded-[var(--viz-radius-control,8px)] border border-hairline bg-sunken p-2.5 font-mono text-2xs text-secondary tk-scroll">
+        <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-sunken p-3 font-mono text-2xs text-secondary tk-scroll">
           {source}
         </pre>
       </details>
@@ -525,7 +519,7 @@ export function LiveVisualCard({
     )
   }
 
-  if (effective.streaming) return <VisualPending framed label={effective.title ? `Building ${effective.title}…` : undefined} />
+  if (effective.streaming) return <VisualPending />
 
   return (
     <LegacyVisualFallback
@@ -578,7 +572,7 @@ export function InlineVisualBlock({
     )
   }
 
-  if (isStreaming) return <VisualPending framed />
+  if (isStreaming) return <VisualPending />
 
   if (parsed.openui) {
     return (

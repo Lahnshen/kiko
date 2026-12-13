@@ -724,11 +724,11 @@ describe("Deterministic OpenUI repair & resilience", () => {
     expect(repaired).not.toContain("Churn")
   })
 
-  it("renders framed VisualPending with the luminous lining animation", () => {
-    const html = renderToString(createElement(VisualPending, { framed: true, label: "Drawing chart…" }))
-    expect(html).toContain("viz-shell")
-    expect(html).toContain("viz-pending-track")
+  it("renders unboxed VisualPending with the luminous lining animation", () => {
+    const html = renderToString(createElement(VisualPending, { label: "Building chart" }))
+    expect(html).not.toContain("viz-shell")
+    expect(html).toContain("viz-pending")
     expect(html).toContain("viz-pending-beam")
-    expect(html).toContain("Drawing chart…")
+    expect(html).toContain('aria-label="Building chart"')
   })
 })

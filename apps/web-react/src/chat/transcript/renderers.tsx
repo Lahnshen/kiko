@@ -433,8 +433,7 @@ export function renderTimelineHtmlRender(row: Row<"html-render">): ReactNode {
       <Suspense
         fallback={
           <VisualPending
-            framed
-            label={ref.title && ref.title !== "Visual" ? `Drawing ${ref.title}…` : "Drawing visual…"}
+            label={ref.title && ref.title !== "Visual" ? `Building ${ref.title}` : "Building visual"}
           />
         }
       >

@@ -116,7 +116,7 @@ function ProgressTrack({
       role="progressbar"
       aria-label={label}
       aria-valuenow={percent}
-      className="h-1.5 w-full overflow-hidden rounded-full bg-control"
+      className="h-1 w-full overflow-hidden rounded-full bg-control"
     >
       {percent === undefined ? (
         <div
@@ -235,14 +235,14 @@ export function VisualStatusCard({
   return (
     <div
       data-visual-status-card={status}
-      className="viz-block flex min-w-0 flex-col gap-2.5 px-4 py-3.5"
+      className="viz-block flex min-w-0 flex-col gap-2 px-4 py-3"
     >
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="sr-only">{status}</span>
         {icon ? (
           <span
             className={cn(
-              "inline-flex size-5 shrink-0 items-center justify-center rounded-full border",
+              "inline-flex size-5 shrink-0 items-center justify-center rounded-full",
               tonePillClasses(tone),
             )}
           >
@@ -272,11 +272,11 @@ export function VisualStatusCard({
           {title}
         </span>
         {phase ? (
-          <span className="rounded-full border border-hairline bg-control px-2 py-0.5 text-2xs font-medium text-secondary">
+          <span className="rounded-full bg-control px-2 py-0.5 text-2xs font-medium text-secondary">
             {phase}
           </span>
         ) : null}
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ml-auto flex items-center gap-2">
           {startedAt !== undefined ? <ElapsedTimer startedAt={startedAt} active={isActive} /> : null}
           {pct !== undefined ? (
             <span data-visual-progress="" className="text-caption font-medium tabular-nums text-secondary">
@@ -288,7 +288,7 @@ export function VisualStatusCard({
             <button
               type="button"
               onClick={onAction}
-              className="cursor-pointer rounded-[var(--viz-radius-control,8px)] bg-control px-2.5 py-1 text-caption font-medium text-primary transition-colors duration-fast hover:bg-control-hover"
+              className="cursor-pointer rounded-md bg-control px-2.5 py-1 text-caption font-medium text-primary transition-colors duration-fast hover:bg-control-hover"
             >
               {actionLabel}
             </button>
@@ -301,7 +301,7 @@ export function VisualStatusCard({
       ) : null}
       {detail ? <div className="text-footnote text-secondary">{detail}</div> : null}
       {meta.length > 0 ? (
-        <div className="flex flex-wrap gap-x-4 gap-y-1 pt-0.5 text-caption text-muted">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted">
           {meta.map((item, idx) => (
             <span key={idx}>
               {item.label ? <span className="text-muted">{item.label}: </span> : null}
@@ -312,7 +312,7 @@ export function VisualStatusCard({
       ) : null}
       {children ? (
         <VisualSurfaceLayer>
-          <div className="flex flex-col gap-3.5 pt-1 empty:hidden">{children}</div>
+          <div className="flex flex-col gap-3 pt-1 empty:hidden">{children}</div>
         </VisualSurfaceLayer>
       ) : null}
     </div>
@@ -332,7 +332,7 @@ function StepNodeIcon({ status: rawStatus }: { readonly status: StepStatus | str
   const status = normalizeStepStatus(rawStatus)
   if (status === "completed") {
     return (
-      <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--yk-success)_32%,transparent)] bg-[var(--yk-success-soft)] text-success">
+      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--yk-success-soft)] text-success">
         <span className="sr-only">{status}</span>
         <AppIcon icon={Tick02Icon} className="size-3 stroke-[2.4]" />
       </span>
@@ -340,7 +340,7 @@ function StepNodeIcon({ status: rawStatus }: { readonly status: StepStatus | str
   }
   if (status === "failed") {
     return (
-      <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--yk-tint-orange)_34%,transparent)] bg-[var(--yk-tint-orange-soft)] text-tint-orange">
+      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--yk-tint-orange-soft)] text-tint-orange">
         <span className="sr-only">{status}</span>
         <AppIcon icon={Cancel01Icon} className="size-3 stroke-[2.4]" />
       </span>
@@ -348,7 +348,7 @@ function StepNodeIcon({ status: rawStatus }: { readonly status: StepStatus | str
   }
   if (status === "running") {
     return (
-      <span className="relative flex size-5 shrink-0 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--yk-a-300)_45%,transparent)] bg-[var(--yk-accent-soft)]">
+      <span className="relative flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--yk-accent-soft)]">
         <span className="sr-only">{status}</span>
         <span className="size-2 rounded-full bg-[var(--yk-a-300)]" />
       </span>
@@ -356,14 +356,14 @@ function StepNodeIcon({ status: rawStatus }: { readonly status: StepStatus | str
   }
   if (status === "skipped") {
     return (
-      <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-hairline bg-control text-muted">
+      <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-control text-muted">
         <span className="sr-only">{status}</span>
         <AppIcon icon={NextIcon} className="size-3" />
       </span>
     )
   }
   return (
-    <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-line bg-[var(--viz-surface-tile,var(--yk-bg-field))]">
+    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-control">
       <span className="sr-only">{status}</span>
       <span className="size-1.5 rounded-full bg-[var(--yk-n-7)]" />
     </span>
@@ -388,7 +388,7 @@ export function VisualStepPipeline({
 
   if (orientation === "horizontal") {
     return (
-      <div className="flex flex-col gap-2.5" data-visual-pipeline="">
+      <div className="flex flex-col gap-2" data-visual-pipeline="">
         {title ? <div className="text-heading font-medium text-primary">{title}</div> : null}
         <div className="viz-block flex items-start gap-2 overflow-x-auto px-4 py-3 tk-scroll">
           {safeSteps.map((step, idx) => (
@@ -432,9 +432,9 @@ export function VisualStepPipeline({
   }
 
   return (
-    <div className="flex flex-col gap-2.5" data-visual-pipeline="">
+    <div className="flex flex-col gap-2" data-visual-pipeline="">
       {title ? <div className="text-heading font-medium text-primary">{title}</div> : null}
-      <div className="viz-block flex flex-col px-4 py-3.5">
+      <div className="viz-block flex flex-col px-4 py-3">
         {safeSteps.map((step, idx) => {
           const key = step.id ?? String(idx)
           const expandable = compact && Boolean(step.detail)
@@ -455,7 +455,7 @@ export function VisualStepPipeline({
                   />
                 ) : null}
               </div>
-              <div className={cn("min-w-0 flex-1 pt-0.5", !isLast && (compact ? "pb-2.5" : "pb-3.5"))}>
+              <div className={cn("min-w-0 flex-1 pt-0.5", !isLast && (compact ? "pb-2" : "pb-3"))}>
                 <button
                   type="button"
                   disabled={!expandable}
@@ -556,9 +556,9 @@ export function VisualTimeline({
     return "neutral"
   }
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2">
       {title ? <div className="text-heading font-medium text-primary">{title}</div> : null}
-      <div className="viz-block flex flex-col px-4 py-3.5">
+      <div className="viz-block flex flex-col px-4 py-3">
         {items.map((item, idx) => {
           const isLast = idx === items.length - 1
           return (
@@ -568,18 +568,18 @@ export function VisualTimeline({
               </span>
               <div className="flex flex-col items-center pt-1.5">
                 <span
-                  className="size-2 shrink-0 rounded-full ring-2 ring-[var(--viz-surface-block,var(--yk-bg-overlay))]"
+                  className="size-2 shrink-0 rounded-full"
                   style={{ backgroundColor: toneDotColor(dotTone(item.status)) }}
                 />
                 {!isLast ? <span className="my-1 w-px flex-1 bg-hairline" /> : null}
               </div>
-              <div className={cn("min-w-0 flex-1", !isLast && "pb-3.5")}>
+              <div className={cn("min-w-0 flex-1", !isLast && "pb-3")}>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={cn("text-body font-medium text-primary", item.tone && toneBadgeClasses(item.tone))}>
                     {item.title}
                   </span>
                   {item.tag ? (
-                    <span className="rounded-full border border-hairline bg-control px-2 py-0.5 text-3xs font-medium text-secondary">
+                    <span className="rounded-full bg-control px-2 py-0.5 text-3xs font-medium text-secondary">
                       {item.tag}
                     </span>
                   ) : null}
@@ -644,7 +644,7 @@ export function VisualAnimatedMetric({
   return (
     <div
       data-visual-metric={label}
-      className="viz-tile flex min-w-0 flex-col justify-between gap-1.5 px-3.5 py-3"
+      className="viz-tile flex min-w-0 flex-col justify-between gap-1 px-3 py-3"
     >
       <span className="truncate text-caption font-medium text-secondary">{label}</span>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -675,7 +675,7 @@ export function VisualAnimatedMetric({
           {delta ? (
             <span
               className={cn(
-                "inline-flex items-center rounded-full border px-1.5 py-px text-2xs font-medium tabular-nums",
+                "inline-flex items-center rounded-full px-2 py-px text-2xs font-medium tabular-nums",
                 tonePillClasses(deltaPillTone),
               )}
             >
@@ -773,7 +773,7 @@ export function VisualProgressRing({
   const offset = circumference * (1 - pct)
 
   return (
-    <div className="viz-tile inline-flex items-center gap-3.5 px-3.5 py-2.5">
+    <div className="viz-tile inline-flex items-center gap-3 px-3 py-2.5">
       <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
         <svg width={size} height={size} className="-rotate-90">
           <circle
@@ -830,7 +830,7 @@ export function VisualMeter({
   const denom = Math.max(max ?? sum, sum, 1)
 
   return (
-    <div className="viz-tile flex flex-col gap-2 px-3.5 py-3">
+    <div className="viz-tile flex flex-col gap-2 px-3 py-3">
       <div className="flex items-center justify-between gap-2 text-footnote">
         <span className="font-medium text-primary">{label}</span>
         <span className="tabular-nums text-secondary">
@@ -860,7 +860,7 @@ export function VisualMeter({
         />
       )}
       {segments && segments.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-caption text-secondary">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-secondary">
           {segments.map((seg, idx) => (
             <span key={`${seg.label}-${idx}`} className="inline-flex items-center gap-1.5">
               <span

@@ -87,7 +87,7 @@ export function VisualCarousel({
 
   return (
     <VisualSurfaceLayer>
-      <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           {title ? (
             <div className="text-heading font-medium text-primary">{title}</div>
@@ -99,7 +99,7 @@ export function VisualCarousel({
               type="button"
               aria-label="Previous items"
               onClick={() => slide(-1)}
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-block)] text-secondary transition-colors duration-fast hover:border-line hover:bg-raised hover:text-primary"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md bg-field text-secondary transition-colors duration-fast hover:bg-raised hover:text-primary"
             >
               <AppIcon icon={ArrowLeft01Icon} className="size-3.5" />
             </button>
@@ -107,7 +107,7 @@ export function VisualCarousel({
               type="button"
               aria-label="Next items"
               onClick={() => slide(1)}
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-block)] text-secondary transition-colors duration-fast hover:border-line hover:bg-raised hover:text-primary"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md bg-field text-secondary transition-colors duration-fast hover:bg-raised hover:text-primary"
             >
               <AppIcon icon={ArrowRight01Icon} className="size-3.5" />
             </button>
@@ -153,7 +153,7 @@ export function VisualListBlock({
   return (
     <div className="viz-block flex flex-col overflow-hidden">
       {title ? (
-        <div className="border-b border-hairline px-3.5 py-2.5 text-heading font-medium text-primary">
+        <div className="px-3 pt-3 pb-2 text-heading font-medium text-primary">
           {title}
         </div>
       ) : null}
@@ -175,7 +175,7 @@ export function VisualListBlock({
                   {displayBadge ? (
                     <span
                       className={cn(
-                        "rounded-full border px-2 py-0.5 text-2xs font-medium",
+                        "rounded-full px-2 py-0.5 text-2xs font-medium",
                         tonePillClasses(item.tone),
                       )}
                     >
@@ -194,7 +194,7 @@ export function VisualListBlock({
             </>
           )
           const rowClass = cn(
-            "flex w-full items-center gap-3 px-3.5 text-left transition-colors duration-fast",
+            "flex w-full items-center gap-3 px-3 text-left transition-colors duration-fast",
             compact ? "py-2" : "py-2.5",
             clickable && "cursor-pointer hover:bg-hover",
           )
@@ -262,7 +262,7 @@ export function VisualImageCard({
         className={cn("block w-full bg-field object-cover", aspectClass || "max-h-80")}
       />
       {caption ? (
-        <figcaption className="border-t border-hairline px-3.5 py-2 text-caption text-secondary">
+        <figcaption className="px-3 py-2 text-caption text-secondary">
           {caption}
         </figcaption>
       ) : null}
@@ -304,10 +304,10 @@ export function VisualForm({
         <VisualSurfaceLayer>
           <form
             onSubmit={handleSubmit}
-            className={cn("flex flex-col gap-4", isNested && "viz-block p-4")}
+            className={cn("flex flex-col gap-3", isNested && "viz-block p-4")}
           >
             {title || description ? (
-              <div className="border-b border-hairline pb-3">
+              <div>
                 {title ? (
                   <div className="text-heading font-medium text-primary">
                     {title}
@@ -318,12 +318,12 @@ export function VisualForm({
                 ) : null}
               </div>
             ) : null}
-            <div className="flex flex-col gap-3.5">{children}</div>
+            <div className="flex flex-col gap-3">{children}</div>
             <div className="flex justify-end pt-1">
               <button
                 type="submit"
                 disabled={isStreaming}
-                className={buttonClass("primary", "md", "rounded-[var(--viz-radius-control,8px)]")}
+                className={buttonClass("primary", "md", "rounded-lg")}
               >
                 {submitLabel}
               </button>
@@ -507,7 +507,7 @@ export function VisualRadioGroup({
   return (
     <div role="radiogroup" aria-label={label} className="flex flex-col gap-1.5">
       {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1.5">
         {safeOptions.map((opt) => {
           const checked = current === opt.value
           return (
@@ -518,18 +518,16 @@ export function VisualRadioGroup({
               aria-checked={checked}
               onClick={() => select(opt.value)}
               className={cn(
-                "flex w-full cursor-pointer items-start gap-2.5 rounded-[var(--viz-radius-control,8px)] border px-3 py-2 text-left transition-colors duration-fast",
+                "flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors duration-fast",
                 checked
-                  ? "border-[color-mix(in_srgb,var(--yk-a-300)_42%,transparent)] bg-[var(--yk-accent-faint)]"
-                  : "border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] hover:border-line",
+                  ? "bg-[var(--yk-accent-soft)]"
+                  : "bg-field hover:bg-raised",
               )}
             >
               <span
                 className={cn(
-                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors duration-fast",
-                  checked
-                    ? "border-[var(--yk-a-300)] bg-[var(--yk-a-400)]"
-                    : "border-strong bg-transparent",
+                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full transition-colors duration-fast",
+                  checked ? "bg-[var(--yk-a-400)]" : "bg-control",
                 )}
               >
                 {checked ? <span className="size-1.5 rounded-full bg-white" /> : null}
@@ -585,7 +583,7 @@ export function VisualCheckBoxGroup({
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-1.5">
       {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1.5">
         {safeOptions.map((opt) => {
           const checked = current.includes(opt.value)
           return (
@@ -596,18 +594,16 @@ export function VisualCheckBoxGroup({
               aria-checked={checked}
               onClick={() => toggle(opt.value)}
               className={cn(
-                "flex w-full cursor-pointer items-start gap-2.5 rounded-[var(--viz-radius-control,8px)] border px-3 py-2 text-left transition-colors duration-fast",
+                "flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors duration-fast",
                 checked
-                  ? "border-[color-mix(in_srgb,var(--yk-a-300)_42%,transparent)] bg-[var(--yk-accent-faint)]"
-                  : "border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] hover:border-line",
+                  ? "bg-[var(--yk-accent-soft)]"
+                  : "bg-field hover:bg-raised",
               )}
             >
               <span
                 className={cn(
-                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-fast",
-                  checked
-                    ? "border-transparent bg-[var(--yk-a-400)] text-white"
-                    : "border-strong bg-transparent",
+                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-md transition-colors duration-fast",
+                  checked ? "bg-[var(--yk-a-400)] text-white" : "bg-control",
                 )}
               >
                 {checked ? <AppIcon icon={Tick02Icon} className="size-3 stroke-[2.6]" /> : null}
@@ -639,7 +635,7 @@ export function VisualFollowUpBlock({
   if (safeItems.length === 0) return null
 
   return (
-    <div className="flex flex-col gap-2 border-t border-hairline pt-3">
+    <div className="flex flex-col gap-2 pt-1">
       {title ? <div className="text-caption font-medium text-muted">{title}</div> : null}
       <div className="flex flex-wrap items-center gap-2">
         {safeItems.map((raw, idx) => {
@@ -653,7 +649,7 @@ export function VisualFollowUpBlock({
               onClick={() =>
                 void triggerAction(prompt, undefined, { type: "continue_conversation" })
               }
-              className="group/follow inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] px-3 py-1.5 text-left text-footnote font-medium text-secondary transition-all duration-fast hover:border-line hover:bg-raised hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+              className="group/follow inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-field px-3 py-1.5 text-left text-footnote font-medium text-secondary transition-colors duration-fast hover:bg-raised hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span>{label}</span>
               <AppIcon

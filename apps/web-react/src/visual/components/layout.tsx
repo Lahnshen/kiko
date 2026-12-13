@@ -17,9 +17,9 @@ import { cn } from "~/lib/utils"
 export type VisualTone = "neutral" | "info" | "accent" | "success" | "warning" | "danger"
 
 /**
- * Tracks nesting inside the main `.viz-shell` container:
- * - depth 0: root component directly inside `.viz-shell` (a root Card inhabits the shell seamlessly—no double box)
- * - depth >= 1: inner component inside a layout (inner Cards step up to `.viz-block` elevated tiles)
+ * Tracks nesting inside `.viz-shell`:
+ * - depth 0: root component directly inside `.viz-shell` (a root Card inhabits the shell seamlessly)
+ * - depth >= 1: inner component inside a layout (inner Cards step up to `.viz-block` smooth tonal tiles)
  */
 const VisualSurfaceDepthContext = createContext(0)
 
@@ -73,37 +73,39 @@ export function toneBadgeClasses(tone: VisualTone | string | undefined): string 
   }
 }
 
+/** Borderless soft-wash pill fills strictly following Tock's Lighter palette. */
 export function tonePillClasses(tone: VisualTone | string | undefined): string {
   switch (normalizeVisualTone(tone) ?? tone) {
     case "info":
-      return "border-[color-mix(in_srgb,var(--yk-info)_26%,transparent)] bg-[var(--yk-info-soft)] text-info"
+      return "bg-[var(--yk-info-soft)] text-info"
     case "accent":
-      return "border-[color-mix(in_srgb,var(--yk-a-300)_28%,transparent)] bg-[var(--yk-accent-soft)] text-[var(--yk-a-200)]"
+      return "bg-[var(--yk-accent-soft)] text-[var(--yk-a-200)]"
     case "success":
-      return "border-[color-mix(in_srgb,var(--yk-success)_26%,transparent)] bg-[var(--yk-success-soft)] text-success"
+      return "bg-[var(--yk-success-soft)] text-success"
     case "warning":
-      return "border-[color-mix(in_srgb,var(--yk-warning)_26%,transparent)] bg-[var(--yk-warning-soft)] text-warning"
+      return "bg-[var(--yk-warning-soft)] text-warning"
     case "danger":
-      return "border-[color-mix(in_srgb,var(--yk-tint-orange)_28%,transparent)] bg-[var(--yk-tint-orange-soft)] text-tint-orange"
+      return "bg-[var(--yk-tint-orange-soft)] text-tint-orange"
     default:
-      return "border-hairline bg-control text-secondary"
+      return "bg-control text-secondary"
   }
 }
 
+/** Borderless tonal callout surfaces separated by contrast, not lines. */
 export function toneSurfaceClasses(tone: VisualTone | string | undefined): string {
   switch (normalizeVisualTone(tone) ?? tone) {
     case "info":
-      return "border-[color-mix(in_srgb,var(--yk-info)_22%,transparent)] bg-[color-mix(in_srgb,var(--yk-info)_8%,var(--yk-bg-overlay))]"
+      return "bg-[color-mix(in_srgb,var(--yk-info)_10%,var(--yk-bg-field))]"
     case "accent":
-      return "border-[color-mix(in_srgb,var(--yk-a-300)_24%,transparent)] bg-[color-mix(in_srgb,var(--yk-a-400)_9%,var(--yk-bg-overlay))]"
+      return "bg-[color-mix(in_srgb,var(--yk-a-400)_11%,var(--yk-bg-field))]"
     case "success":
-      return "border-[color-mix(in_srgb,var(--yk-success)_22%,transparent)] bg-[color-mix(in_srgb,var(--yk-success)_8%,var(--yk-bg-overlay))]"
+      return "bg-[color-mix(in_srgb,var(--yk-success)_10%,var(--yk-bg-field))]"
     case "warning":
-      return "border-[color-mix(in_srgb,var(--yk-warning)_24%,transparent)] bg-[color-mix(in_srgb,var(--yk-warning)_8%,var(--yk-bg-overlay))]"
+      return "bg-[color-mix(in_srgb,var(--yk-warning)_10%,var(--yk-bg-field))]"
     case "danger":
-      return "border-[color-mix(in_srgb,var(--yk-tint-orange)_24%,transparent)] bg-[color-mix(in_srgb,var(--yk-tint-orange)_9%,var(--yk-bg-overlay))]"
+      return "bg-[color-mix(in_srgb,var(--yk-tint-orange)_10%,var(--yk-bg-field))]"
     default:
-      return "border-hairline bg-[var(--viz-surface-block,var(--yk-bg-overlay))]"
+      return "bg-field"
   }
 }
 
@@ -125,10 +127,10 @@ export function toneDotColor(tone: VisualTone | string | undefined): string {
 }
 
 const GAP_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
-  xs: "gap-2",
-  sm: "gap-3",
-  md: "gap-4",
-  lg: "gap-5",
+  xs: "gap-1",
+  sm: "gap-2",
+  md: "gap-3",
+  lg: "gap-4",
 }
 
 const PAD_CLASSES: Record<"none" | "sm" | "md" | "lg", string> = {
@@ -160,7 +162,7 @@ export function VisualCard({
   const depth = useVisualSurfaceDepth()
   const isNested = depth > 0
   const hasHeader = Boolean(title || subtitle || badge)
-  const resolvedPad = padding ?? (isNested ? "md" : "none")
+  const resolvedPad = padding ?? (isNested ? "sm" : "none")
 
   return (
     <div
@@ -169,38 +171,28 @@ export function VisualCard({
       className={cn(
         "flex min-w-0 flex-col",
         isNested && "viz-block transition-colors duration-fast",
-        isNested && interactive && "hover:border-line hover:bg-[var(--viz-surface-raised,var(--yk-bg-raised))]",
+        isNested && interactive && "hover:bg-raised",
         !isNested && "gap-4",
       )}
     >
       {hasHeader ? (
-        <div
-          className={cn(
-            isNested
-              ? "border-b border-hairline px-4 py-3"
-              : "border-b border-hairline pb-3.5",
-          )}
-        >
+        <div className={cn(isNested ? "px-3 pt-3 pb-2" : "pb-1")}>
           <VisualSectionHeader title={title ?? ""} subtitle={subtitle} badge={badge} badgeTone={badgeTone} />
         </div>
       ) : null}
       <VisualSurfaceLayer>
         <div
           className={cn(
-            "flex min-w-0 flex-col gap-4 empty:hidden",
+            "flex min-w-0 flex-col gap-3 empty:hidden",
             isNested ? PAD_CLASSES[resolvedPad] : padding ? PAD_CLASSES[padding] : undefined,
+            isNested && hasHeader && resolvedPad !== "none" && "pt-0",
           )}
         >
           {children}
         </div>
       </VisualSurfaceLayer>
       {footer ? (
-        <div
-          className={cn(
-            "text-caption text-muted",
-            isNested ? "border-t border-hairline px-4 py-2.5" : "border-t border-hairline pt-3",
-          )}
-        >
+        <div className={cn("text-caption text-muted", isNested ? "px-3 pb-3" : "pt-1")}>
           {footer}
         </div>
       ) : null}
@@ -278,10 +270,10 @@ export function VisualGrid({
         className={cn(
           "grid min-w-0 gap-[var(--viz-gap)] [&>*]:min-w-0",
           {
-            xs: "[--viz-gap:0.5rem]",
-            sm: "[--viz-gap:0.625rem]",
-            md: "[--viz-gap:0.75rem] @md:[--viz-gap:0.875rem]",
-            lg: "[--viz-gap:0.875rem] @md:[--viz-gap:1rem]",
+            xs: "[--viz-gap:var(--yk-space-1)]",
+            sm: "[--viz-gap:var(--yk-space-2)]",
+            md: "[--viz-gap:var(--yk-space-3)]",
+            lg: "[--viz-gap:var(--yk-space-4)]",
           }[gap],
         )}
         style={{ gridTemplateColumns: tracks }}
@@ -342,13 +334,13 @@ export function VisualTabs({
   return (
     <TabsContext value={{ activeTab }}>
       <VisualSurfaceLayer>
-        <div className="flex min-w-0 flex-col gap-3.5">
+        <div className="flex min-w-0 flex-col gap-3">
           <div
             role="tablist"
             className={cn(
               "flex flex-wrap items-center",
               variant === "pill"
-                ? "w-fit gap-0.5 rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] p-0.5"
+                ? "w-fit gap-0.5 rounded-lg bg-field p-1"
                 : "gap-x-5 border-b border-hairline",
             )}
           >
@@ -364,8 +356,8 @@ export function VisualTabs({
                   className={cn(
                     "relative inline-flex cursor-pointer items-center gap-1.5 text-footnote font-medium transition-colors duration-fast",
                     variant === "pill"
-                      ? "rounded-[6px] px-3 py-1.5"
-                      : "-mb-px pb-2.5 pt-0.5",
+                      ? "rounded-md px-3 py-1"
+                      : "-mb-px pb-2 pt-0.5",
                     selected ? "text-primary" : "text-secondary hover:text-primary",
                   )}
                 >
@@ -376,7 +368,7 @@ export function VisualTabs({
                       className={cn(
                         "absolute inset-0",
                         variant === "pill"
-                          ? "rounded-[6px] bg-raised shadow-[var(--yk-edge-top)]"
+                          ? "rounded-md bg-raised [box-shadow:var(--yk-edge-top)]"
                           : "top-auto h-[2px] rounded-full bg-[var(--yk-a-300)]",
                       )}
                     />
@@ -452,7 +444,7 @@ export function VisualTabPanel({
   if (!ctx || ctx.activeTab !== tabId) return null
   return (
     <VisualSurfaceLayer>
-      <div className="flex min-w-0 flex-col gap-3.5">{children}</div>
+      <div className="flex min-w-0 flex-col gap-3">{children}</div>
     </VisualSurfaceLayer>
   )
 }
@@ -478,13 +470,13 @@ export function VisualAccordion({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors duration-fast hover:bg-hover"
+        className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors duration-fast hover:bg-hover"
       >
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-body font-medium text-primary">{title}</span>
             {badge ? (
-              <span className="rounded-full border border-hairline bg-control px-2 py-0.5 text-3xs font-medium text-secondary">
+              <span className="rounded-full bg-control px-2 py-0.5 text-3xs font-medium text-secondary">
                 {badge}
               </span>
             ) : null}
@@ -509,9 +501,7 @@ export function VisualAccordion({
             className="overflow-hidden"
           >
             <VisualSurfaceLayer>
-              <div className="flex flex-col gap-3 border-t border-hairline px-3.5 py-3 text-secondary">
-                {children}
-              </div>
+              <div className="flex flex-col gap-3 px-3 pb-3 pt-1 text-secondary">{children}</div>
             </VisualSurfaceLayer>
           </motion.div>
         ) : null}
@@ -573,7 +563,7 @@ export function VisualSectionHeader({
       {badge ? (
         <span
           className={cn(
-            "shrink-0 rounded-full border px-2.5 py-0.5 text-caption font-medium",
+            "shrink-0 rounded-full px-2.5 py-0.5 text-caption font-medium",
             tonePillClasses(badgeTone),
           )}
         >
@@ -591,10 +581,10 @@ export function VisualDivider({
   readonly label?: string
   readonly spacing?: "sm" | "md" | "lg"
 }) {
-  const my = spacing === "lg" ? "my-3" : spacing === "md" ? "my-1.5" : "my-0.5"
+  const my = spacing === "lg" ? "my-3" : spacing === "md" ? "my-2" : "my-1"
   if (!label) return <hr className={cn("border-0 border-t border-hairline", my)} />
   return (
-    <div className={cn("flex items-center gap-2.5", my)}>
+    <div className={cn("flex items-center gap-3", my)}>
       <span className="h-px flex-1 bg-hairline" />
       <span className="text-caption font-medium text-muted">{label}</span>
       <span className="h-px flex-1 bg-hairline" />

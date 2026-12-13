@@ -499,19 +499,10 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame({
         : null}
 
       {streaming || !ready ? (
-        <div
-          className={
-            streaming
-              ? "w-full"
-              : "absolute inset-0 flex h-full w-full flex-col justify-center"
-          }
-        >
-          <VisualPending
-            framed
-            label={title && title !== "Visual" ? `Drawing ${title}…` : "Drawing visual…"}
-            className="w-full"
-          />
-        </div>
+        <VisualPending
+          label={title && title !== "Visual" ? `Building ${title}` : "Building visual"}
+          className={streaming ? undefined : "absolute inset-x-0 top-1/2 -translate-y-1/2"}
+        />
       ) : null}
 
       {ready && !streaming ? (

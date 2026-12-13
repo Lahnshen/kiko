@@ -1,68 +1,26 @@
 /*
  * Tock Visual System (Lighter + Dusk)
- * Layered pure-neutral surfaces (#141414 canvas -> #1A1A1A shell -> #1C1C1C block -> #212121 tile/field),
- * specular top hairlines (--yk-edge-top), harmonious chat-native radii, and Dusk accent controls.
+ * Strictly follows Tock tokens.css:
+ * - "Lines: use rarely — space and contrast separate first" (borderless tonal surfaces)
+ * - Exact Lighter radius scale: --yk-radius-panel (8px), --yk-radius-modal (6px), --yk-radius-card (4px), --yk-radius-full
+ * - Exact 4pt spacing rhythm: 4 / 8 / 12 / 16 / 20 / 24px
  */
 
 .viz-shell {
-  --viz-surface-shell: var(--yk-bg-subtle);
-  --viz-surface-block: var(--yk-bg-overlay);
-  --viz-surface-tile: var(--yk-bg-field);
-  --viz-surface-raised: var(--yk-bg-raised);
-  --viz-border: var(--yk-line-subtle);
-  --viz-border-strong: var(--yk-line);
-  --viz-radius-shell: 14px;
-  --viz-radius-block: 10px;
-  --viz-radius-control: 8px;
-  --viz-radius-chip: 999px;
-  --viz-shadow-shell:
-    var(--yk-edge-top),
-    0 1px 2px color-mix(in srgb, var(--yk-black) 28%, transparent),
-    0 12px 32px -16px color-mix(in srgb, var(--yk-black) 58%, transparent);
-  --viz-shadow-block: var(--yk-edge-top);
-
   position: relative;
-  border-radius: var(--viz-radius-shell);
-  border: 1px solid var(--viz-border);
-  background: var(--viz-surface-shell);
-  box-shadow: var(--viz-shadow-shell);
-  transition: border-color var(--yk-dur-base) var(--yk-ease-out);
-}
-
-.viz-shell[data-streaming="true"] {
-  border-color: color-mix(in srgb, var(--yk-a-400) 24%, var(--viz-border));
-}
-
-/* One-shot subtle completion sheen when a streaming visual settles (mirrors .tk-bubble-agent signoff). */
-.viz-shell[data-settled="true"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background-image: linear-gradient(
-    110deg,
-    transparent 30%,
-    color-mix(in srgb, var(--yk-text-primary) 7%, transparent) 50%,
-    transparent 70%
-  );
-  background-repeat: no-repeat;
-  background-size: 220% 100%;
-  animation: tk-signoff 780ms cubic-bezier(0.3, 0.6, 0.2, 1) both;
+  border-radius: var(--yk-radius-panel);
+  background: var(--yk-bg-subtle);
+  box-shadow: var(--yk-edge-top), var(--yk-shadow-sm);
 }
 
 .viz-block {
-  border-radius: var(--viz-radius-block);
-  border: 1px solid var(--viz-border);
-  background: var(--viz-surface-block);
-  box-shadow: var(--viz-shadow-block);
+  border-radius: var(--yk-radius-modal);
+  background: var(--yk-bg-field);
 }
 
 .viz-tile {
-  border-radius: var(--viz-radius-block);
-  border: 1px solid var(--viz-border);
-  background: var(--viz-surface-tile);
-  box-shadow: var(--viz-shadow-block);
+  border-radius: var(--yk-radius-modal);
+  background: var(--yk-bg-field);
 }
 
 .viz-content {
@@ -81,33 +39,25 @@
 }
 
 .viz-content :is(button, a, input, select, textarea):focus-visible {
-  outline: 1.5px solid color-mix(in srgb, var(--yk-a-300) 70%, transparent) !important;
-  outline-offset: 1px;
+  outline: 1px solid var(--yk-a-300);
+  outline-offset: 2px;
 }
 
 .viz-field {
   min-width: 0;
-  border-radius: var(--viz-radius-control, 8px);
-  border: 1px solid var(--yk-line-subtle);
+  border: 0;
+  border-radius: var(--yk-radius-modal);
   background: var(--yk-bg-field);
-  padding-inline: 11px;
+  padding-inline: var(--yk-space-3);
   font-size: var(--cds-font-size-body);
   color: var(--yk-text-primary);
   color-scheme: dark;
-  transition:
-    border-color var(--yk-dur-fast) var(--yk-ease-out),
-    background-color var(--yk-dur-fast) var(--yk-ease-out),
-    box-shadow var(--yk-dur-fast) var(--yk-ease-out);
+  transition: background-color var(--yk-dur-fast) var(--yk-ease-out);
 }
 
-.viz-field:hover:not(:disabled) {
-  border-color: var(--yk-line);
-  background: color-mix(in srgb, var(--yk-bg-field) 86%, var(--yk-white) 3%);
-}
-
+.viz-field:hover:not(:disabled),
 .viz-field:focus {
-  border-color: color-mix(in srgb, var(--yk-a-300) 65%, transparent);
-  box-shadow: 0 0 0 2px var(--yk-accent-faint);
+  background: var(--yk-bg-raised);
 }
 
 .viz-field::placeholder {
@@ -161,16 +111,15 @@ textarea.viz-field {
   width: 14px;
   height: 14px;
   margin-top: -5px;
+  border: 0;
   border-radius: var(--yk-radius-full);
   background: var(--yk-text-primary);
-  border: 2px solid var(--yk-a-400);
-  box-shadow: 0 1px 4px color-mix(in srgb, var(--yk-black) 48%, transparent);
-  transition: transform var(--yk-dur-fast) var(--yk-ease-out), border-color var(--yk-dur-fast) var(--yk-ease-out);
+  box-shadow: var(--yk-shadow-sm);
+  transition: transform var(--yk-dur-fast) var(--yk-ease-out);
 }
 
 .viz-range:hover::-webkit-slider-thumb {
   transform: scale(1.1);
-  border-color: var(--yk-a-300);
 }
 
 .viz-range::-moz-range-track {
@@ -188,48 +137,39 @@ textarea.viz-field {
 .viz-range::-moz-range-thumb {
   width: 14px;
   height: 14px;
+  border: 0;
   border-radius: var(--yk-radius-full);
   background: var(--yk-text-primary);
-  border: 2px solid var(--yk-a-400);
-  box-shadow: 0 1px 4px color-mix(in srgb, var(--yk-black) 48%, transparent);
+  box-shadow: var(--yk-shadow-sm);
 }
 
 .viz-panel {
   animation: tk-viz-fade var(--yk-dur-base) var(--yk-ease-out);
 }
 
-/* Luminous lining animation: shared by streaming OpenUI visuals and HtmlRenderFrame. */
+/* Pure, unboxed luminous lining sweep shared by streaming OpenUI visuals and HtmlRenderFrame. */
 .viz-pending {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-block: 6px;
-}
-
-.viz-pending-track {
-  position: relative;
   height: 2px;
   width: 100%;
   overflow: hidden;
+  margin-block: var(--yk-space-2);
   border-radius: var(--yk-radius-full);
-  background: color-mix(in srgb, var(--yk-white) 7%, transparent);
+  background: var(--yk-line-subtle);
 }
 
 .viz-pending-beam {
-  position: relative;
   display: block;
-  width: 42%;
+  width: 38%;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    var(--yk-a-300) 26%,
+    var(--yk-a-300) 25%,
     var(--yk-viz-2) 55%,
-    var(--yk-viz-3) 80%,
+    var(--yk-viz-3) 82%,
     transparent 100%
   );
-  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--yk-viz-2) 45%, transparent);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -239,19 +179,12 @@ textarea.viz-field {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .viz-shell[data-settled="true"]::after {
-    animation: none;
-    content: none;
-  }
-}
-
 @keyframes viz-sweep {
   from {
     transform: translateX(-110%);
   }
   to {
-    transform: translateX(265%);
+    transform: translateX(290%);
   }
 }
 
@@ -282,7 +215,7 @@ textarea.viz-field {
   --chart-6: var(--yk-viz-4); /* gold */
   --chart-7: var(--yk-viz-5); /* violet */
   --chart-8: var(--yk-viz-1); /* dusk */
-  --chart-background: var(--yk-bg-overlay);
+  --chart-background: var(--yk-bg-field);
   --chart-foreground: var(--yk-text-primary);
   --chart-foreground-muted: var(--yk-text-muted);
   --chart-label: var(--yk-text-secondary);
@@ -293,8 +226,8 @@ textarea.viz-field {
   --chart-brush-border: var(--yk-line-subtle);
   --chart-tooltip-foreground: var(--yk-text-primary);
   --chart-tooltip-muted: var(--yk-text-secondary);
-  --chart-scale-mix: var(--yk-bg-field);
-  --chart-scale-01: var(--yk-bg-field);
+  --chart-scale-mix: var(--yk-bg-overlay);
+  --chart-scale-01: var(--yk-bg-overlay);
   --chart-scale-02: color-mix(in oklab, var(--chart-3) 30%, var(--chart-scale-mix));
   --chart-scale-03: color-mix(in oklab, var(--chart-3) 52%, var(--chart-scale-mix));
   --chart-scale-04: color-mix(in oklab, var(--chart-3) 76%, var(--chart-scale-mix));
@@ -304,16 +237,16 @@ textarea.viz-field {
   --legend-foreground: var(--yk-text-primary);
   --legend-muted: var(--yk-state-hover);
   --legend-muted-foreground: var(--yk-text-secondary);
-  --legend-track: var(--yk-bg-field);
+  --legend-track: var(--yk-bg-overlay);
   --chart-crosshair: var(--cds-chart-axis);
   --chart-indicator-color: var(--yk-text-secondary);
   --chart-indicator-secondary-color: var(--yk-text-muted);
   --chart-marker-background: var(--yk-bg-raised);
   --chart-marker-foreground: var(--yk-text-primary);
-  --chart-marker-border: var(--yk-line);
+  --chart-marker-border: var(--yk-line-subtle);
   --chart-marker-badge-background: var(--yk-bg-raised);
   --chart-marker-badge-foreground: var(--yk-text-primary);
-  --chart-segment-background: var(--yk-bg-field);
+  --chart-segment-background: var(--yk-bg-overlay);
   --chart-segment-line: var(--yk-line-subtle);
   --chart-link: var(--yk-text-muted);
   --chart-link-active: var(--chart-1);

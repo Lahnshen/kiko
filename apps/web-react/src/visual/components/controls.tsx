@@ -37,7 +37,7 @@ export function VisualSegmentedControl({
       <div
         role="radiogroup"
         aria-label={label ?? "Segmented control"}
-        className="inline-flex w-fit flex-wrap items-center gap-0.5 rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] p-0.5"
+        className="inline-flex w-fit flex-wrap items-center gap-0.5 rounded-lg bg-field p-1"
       >
         {options.map((opt) => {
           const selected = opt.value === active
@@ -49,7 +49,7 @@ export function VisualSegmentedControl({
               aria-checked={selected}
               onClick={() => select(opt.value)}
               className={cn(
-                "relative inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] font-medium transition-colors duration-fast",
+                "relative inline-flex cursor-pointer items-center gap-1.5 rounded-md font-medium transition-colors duration-fast",
                 size === "md" ? "px-3 py-1.5 text-footnote" : "px-2.5 py-1 text-footnote",
                 selected ? "text-primary" : "text-secondary hover:text-primary",
               )}
@@ -58,7 +58,7 @@ export function VisualSegmentedControl({
                 <motion.span
                   layoutId={`seg-${uid}`}
                   transition={{ type: "spring", stiffness: 450, damping: 34 }}
-                  className="absolute inset-0 rounded-[6px] bg-raised shadow-[var(--yk-edge-top)]"
+                  className="absolute inset-0 rounded-md bg-raised [box-shadow:var(--yk-edge-top)]"
                 />
               ) : null}
               <span className="relative z-10">{opt.label}</span>
@@ -159,7 +159,7 @@ export function VisualSlider({
         <div className="flex items-center justify-between gap-2 text-caption">
           <span className="font-medium text-secondary">{label ?? ""}</span>
           {showValue ? (
-            <span className="rounded-md bg-field px-1.5 py-0.5 font-medium tabular-nums text-primary">
+            <span className="rounded-md bg-field px-2 py-0.5 font-medium tabular-nums text-primary">
               {unit && ["$", "€", "£", "¥"].includes(unit)
                 ? unit + current.toLocaleString()
                 : current.toLocaleString() + (unit === "%" ? unit : unit ? " " + unit : "")}
@@ -216,7 +216,7 @@ export function VisualSwitch({
       role="switch"
       aria-checked={isOn}
       onClick={toggle}
-      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--viz-radius-control,8px)] px-2 py-1.5 -mx-2 text-left transition-colors duration-fast hover:bg-hover"
+      className="-mx-2 flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-fast hover:bg-hover"
     >
       <div className="min-w-0">
         <div className="text-body font-medium text-primary">{label}</div>
@@ -290,14 +290,14 @@ export function VisualChecklist({
   const doneCount = list.filter(isItemChecked).length
 
   return (
-    <div className="viz-block flex flex-col gap-2 p-3.5" data-visual-checklist="">
+    <div className="viz-block flex flex-col gap-2 p-3" data-visual-checklist="">
       {title || showProgress ? (
         <div className="flex items-center justify-between gap-2 pb-1">
           <span className="text-heading font-medium text-primary">
             {title ?? "Checklist"}
           </span>
           {showProgress ? (
-            <span className="rounded-full border border-hairline bg-control px-2 py-0.5 text-2xs font-medium tabular-nums text-secondary">
+            <span className="rounded-full bg-control px-2 py-0.5 text-2xs font-medium tabular-nums text-secondary">
               {doneCount} / {list.length}
             </span>
           ) : null}
@@ -314,14 +314,14 @@ export function VisualChecklist({
               role="checkbox"
               aria-checked={checked}
               onClick={() => toggleItem(item.id)}
-              className="flex w-full cursor-pointer items-start gap-2.5 py-2.5 text-left transition-colors duration-fast first:pt-1.5 last:pb-0.5 hover:text-primary"
+              className="flex w-full cursor-pointer items-start gap-2.5 py-2 text-left transition-colors duration-fast first:pt-1 last:pb-0.5 hover:text-primary"
             >
               <span
                 className={cn(
-                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-fast",
+                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-md transition-colors duration-fast",
                   checked
-                    ? "border-transparent bg-[var(--yk-a-400)] text-white"
-                    : "border-strong bg-field",
+                    ? "bg-[var(--yk-a-400)] text-white"
+                    : "bg-control",
                 )}
               >
                 {checked ? (
@@ -345,7 +345,7 @@ export function VisualChecklist({
                     {item.label}
                   </span>
                   {item.tag ? (
-                    <span className="rounded-full border border-hairline bg-control px-2 py-px text-3xs font-medium text-secondary">
+                    <span className="rounded-full bg-control px-2 py-px text-3xs font-medium text-secondary">
                       {item.tag}
                     </span>
                   ) : null}
@@ -463,9 +463,9 @@ export function VisualButton({
         variant === "ghost" ? "quiet" : variant,
         size === "md" ? "md" : "default",
         cn(
-          "rounded-[var(--viz-radius-control,8px)] whitespace-normal",
-          variant === "secondary" && "border border-hairline shadow-[var(--yk-edge-top)]",
-          variant === "danger" && "bg-[var(--yk-tint-orange-soft)] text-tint-orange hover:bg-[color-mix(in_srgb,var(--yk-tint-orange)_22%,transparent)]",
+          "rounded-lg whitespace-normal",
+          variant === "danger" &&
+            "bg-[var(--yk-tint-orange-soft)] text-tint-orange hover:bg-[color-mix(in_srgb,var(--yk-tint-orange)_22%,transparent)]",
         ),
       )}
     >

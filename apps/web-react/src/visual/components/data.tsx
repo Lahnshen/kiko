@@ -122,7 +122,7 @@ export function VisualDataTable({
   return (
     <div className="viz-block flex min-w-0 flex-col overflow-hidden">
       {title || searchable || copyCsv ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
           {title ? <div className="text-heading font-medium text-primary">{title}</div> : <span />}
           <div className="flex min-w-0 items-center gap-2">
             {searchable ? (
@@ -134,7 +134,7 @@ export function VisualDataTable({
                   onChange={(e) => setQuery(e.target.value)}
                   aria-label="Filter rows"
                   placeholder="Filter rows…"
-                  className="viz-field h-7 w-44 pl-8 pr-2.5 text-caption"
+                  className="h-7 w-44 rounded-md bg-overlay pl-8 pr-2.5 text-caption text-primary placeholder:text-muted"
                 />
               </label>
             ) : null}
@@ -142,7 +142,7 @@ export function VisualDataTable({
               <button
                 type="button"
                 onClick={handleCopyCsv}
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--viz-radius-control,8px)] px-2 text-caption font-medium text-secondary transition-colors duration-fast hover:bg-hover hover:text-primary"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-caption font-medium text-secondary transition-colors duration-fast hover:bg-hover hover:text-primary"
               >
                 {copied ? (
                   <AppIcon icon={Tick02Icon} className="size-3 text-success" />
@@ -159,7 +159,7 @@ export function VisualDataTable({
       <div className="overflow-x-auto tk-scroll">
         <table className="w-full border-collapse text-left text-body [overflow-wrap:normal]">
           <thead>
-            <tr className="border-b border-hairline bg-band">
+            <tr className="bg-band">
               {columns.map((col) => {
                 const sortable =
                   sortableDefault && col.sortable !== false && col.format !== "sparkline"
@@ -167,7 +167,7 @@ export function VisualDataTable({
                   <th
                     key={col.key}
                     className={cn(
-                      "whitespace-nowrap px-3.5 py-2 text-caption font-medium text-secondary",
+                      "whitespace-nowrap px-3 py-2 text-caption font-medium text-secondary",
                       columnAlign(col),
                     )}
                     aria-sort={
@@ -203,26 +203,23 @@ export function VisualDataTable({
               })}
             </tr>
           </thead>
-          <tbody>
+          <tbody className="divide-y divide-hairline">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={columns.length} className="px-3.5 py-6 text-center text-caption text-muted">
+                <td colSpan={columns.length} className="px-3 py-6 text-center text-caption text-muted">
                   No matching rows
                 </td>
               </tr>
             ) : (
               filtered.map((row, rIdx) => (
-                <tr
-                  key={rIdx}
-                  className="border-b border-hairline transition-colors duration-fast last:border-b-0 hover:bg-hover"
-                >
+                <tr key={rIdx} className="transition-colors duration-fast hover:bg-hover">
                   {columns.map((col) => {
                     const val = row[col.key]
                     return (
                       <td
                         key={col.key}
                         className={cn(
-                          "px-3.5 text-primary",
+                          "px-3 text-primary",
                           compact ? "py-1.5 text-footnote" : "py-2.5 text-body",
                           columnAlign(col),
                         )}
@@ -261,7 +258,7 @@ function renderTableCell(val: unknown, format: DataTableColumn["format"]) {
     return (
       <span
         className={cn(
-          "inline-flex items-center rounded-full border px-2 py-0.5 text-2xs font-medium",
+          "inline-flex items-center rounded-full px-2 py-0.5 text-2xs font-medium",
           tonePillClasses(tone),
         )}
       >
@@ -321,14 +318,14 @@ export function VisualComparisonCard(props: {
   return (
     <div className="viz-block flex min-w-0 flex-col overflow-hidden">
       {title || subtitle ? (
-        <div className="border-b border-hairline px-4 py-3">
+        <div className="px-4 py-3">
           {title ? <div className="text-heading font-medium text-primary">{title}</div> : null}
           {subtitle ? <div className="mt-0.5 text-footnote text-secondary">{subtitle}</div> : null}
         </div>
       ) : null}
       <div
         className={cn(
-          "grid gap-2 border-b border-hairline bg-band px-4 py-2 text-caption font-medium text-secondary",
+          "grid gap-2 bg-band px-4 py-2 text-caption font-medium text-secondary",
           columns.length <= 2 && gridCols,
         )}
         style={gridStyle}
@@ -421,8 +418,8 @@ export function VisualKeyValueList({
       <div
         className={cn(
           layout === "grid"
-            ? "grid grid-cols-1 gap-2.5 @sm:grid-cols-2"
-            : "viz-block divide-y divide-hairline px-3.5",
+            ? "grid grid-cols-1 gap-2 @sm:grid-cols-2"
+            : "viz-block divide-y divide-hairline px-3",
         )}
       >
         {items.map((item, idx) => {
@@ -433,7 +430,7 @@ export function VisualKeyValueList({
               key={idx}
               className={cn(
                 layout === "grid"
-                  ? "viz-tile flex flex-col gap-1 px-3.5 py-2.5"
+                  ? "viz-tile flex flex-col gap-1 px-3 py-2.5"
                   : layout === "stacked"
                     ? "flex flex-col gap-0.5 py-2.5"
                     : "flex items-baseline justify-between gap-4 py-2.5",
@@ -457,7 +454,7 @@ export function VisualKeyValueList({
                     aria-label={`Copy ${item.label}: ${text}`}
                     onClick={() => doCopy(idx, text)}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 border-b border-dashed border-strong text-left transition-colors hover:border-current",
+                      "inline-flex cursor-pointer items-center gap-1.5 text-left transition-colors hover:text-primary",
                       item.tone && toneBadgeClasses(item.tone),
                     )}
                   >
@@ -522,7 +519,7 @@ export function VisualCallout({
   return (
     <div
       className={cn(
-        "flex items-start gap-2.5 rounded-[var(--viz-radius-block,10px)] border px-3.5 py-3 shadow-[var(--yk-edge-top)]",
+        "flex items-start gap-2.5 rounded-lg px-3.5 py-3",
         toneSurfaceClasses(tone),
       )}
     >
@@ -570,13 +567,13 @@ export function VisualEntityCard({
   const safeAvatar = avatar ? safeHref(avatar) : undefined
   const safeLink = href ? safeHref(href) : undefined
   return (
-    <div className="viz-block flex flex-col gap-2.5 p-3.5">
+    <div className="viz-block flex flex-col gap-2 p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           {safeAvatar ? (
             <img src={safeAvatar} alt={name} className="size-9 shrink-0 rounded-full object-cover" />
           ) : initials ? (
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-hairline bg-field text-caption font-semibold text-primary">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-control text-caption font-semibold text-primary">
               {initials}
             </div>
           ) : null}
@@ -601,7 +598,7 @@ export function VisualEntityCard({
         {status ? (
           <span
             className={cn(
-              "shrink-0 rounded-full border px-2 py-0.5 text-2xs font-medium",
+              "shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium",
               tonePillClasses(statusTone),
             )}
           >
@@ -612,7 +609,7 @@ export function VisualEntityCard({
       {description ? <p className="text-footnote text-secondary">{description}</p> : null}
       {tags && tags.length > 0 ? <VisualTagList items={tags} /> : null}
       {Array.isArray(meta) && meta.length > 0 ? (
-        <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-hairline pt-2 text-caption">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-caption">
           {meta.map((m, idx) => (
             <span key={idx} className="text-secondary">
               <span className="text-muted">{m.label}: </span>
@@ -653,13 +650,13 @@ export function VisualLinkCard({
     })()
 
   const inner = (
-    <div className="viz-block group/link flex items-start justify-between gap-3 px-3.5 py-3 transition-colors duration-fast hover:border-line hover:bg-raised">
+    <div className="viz-block group/link flex items-start justify-between gap-3 px-3 py-3 transition-colors duration-fast hover:bg-raised">
       <div className="min-w-0">
         <div className="text-caption text-muted">{resolvedDomain}</div>
         <div className="mt-0.5 flex items-center gap-2">
           <span className="truncate text-body font-medium text-primary">{title}</span>
           {badge ? (
-            <span className="rounded-full border border-hairline bg-control px-2 py-0.5 text-3xs font-medium text-secondary">
+            <span className="rounded-full bg-control px-2 py-0.5 text-3xs font-medium text-secondary">
               {badge}
             </span>
           ) : null}
@@ -721,7 +718,7 @@ export function VisualAvatarGroup({
             title={item.name}
             style={{ backgroundColor: resolveChartColor(item.color, [1, 5, 3, 4][idx % 4]!) }}
             className={cn(
-              "relative inline-flex items-center justify-center rounded-full ring-2 ring-[var(--viz-surface-shell,var(--yk-bg-subtle))] font-semibold text-[var(--yk-bg-canvas)]",
+              "relative inline-flex items-center justify-center rounded-full ring-2 ring-[var(--yk-bg-subtle)] font-semibold text-[var(--yk-bg-canvas)]",
               dim,
             )}
           >
@@ -732,7 +729,7 @@ export function VisualAvatarGroup({
             )}
             {item.status ? (
               <span
-                className="absolute right-0 bottom-0 size-2 rounded-full ring-1 ring-[var(--viz-surface-shell,var(--yk-bg-subtle))]"
+                className="absolute right-0 bottom-0 size-2 rounded-full ring-1 ring-[var(--yk-bg-subtle)]"
                 style={{
                   backgroundColor:
                     item.status === "online"
@@ -768,7 +765,7 @@ export function VisualTagList({
           <span
             key={idx}
             className={cn(
-              "inline-flex items-center rounded-full border px-2.5 py-0.5 text-caption font-medium",
+              "inline-flex items-center rounded-full px-2.5 py-0.5 text-caption font-medium",
               tonePillClasses(tone),
             )}
           >
@@ -795,7 +792,7 @@ export function VisualBadge({
   return (
     <span
       className={cn(
-        "inline-flex w-fit items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-caption font-medium",
+        "inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-0.5 text-caption font-medium",
         tonePillClasses(tone),
       )}
     >
@@ -877,7 +874,7 @@ export function VisualDiffView({
   return (
     <div className="viz-block flex flex-col overflow-hidden">
       {title || filename || beforeLabel || afterLabel ? (
-        <div className="flex items-center justify-between border-b border-hairline bg-band px-3.5 py-2 text-caption text-secondary">
+        <div className="flex items-center justify-between bg-band px-3 py-2 text-caption text-secondary">
           <span className="font-medium text-primary">{title ?? filename ?? ""}</span>
           <span className="flex items-center gap-2 font-mono text-2xs text-muted">
             {beforeLabel ? <span>{beforeLabel}</span> : null}
@@ -887,7 +884,7 @@ export function VisualDiffView({
           </span>
         </div>
       ) : null}
-      <div className="max-h-64 space-y-1 overflow-auto p-3.5 font-mono text-code text-secondary tk-scroll">
+      <div className="max-h-64 space-y-1 overflow-auto p-3 font-mono text-code text-secondary tk-scroll">
         {lines}
       </div>
     </div>
