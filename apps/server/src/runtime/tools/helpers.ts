@@ -1,4 +1,4 @@
-import { defineSignal, type TaskId } from "@earendil-works/pi-durable";
+import { AgentDoc, defineSignal, type TaskId } from "@earendil-works/pi-durable";
 import { lit, obj, str, union } from "@earendil-works/pi-schema";
 import {
   MEMORY_TOPICS,
@@ -232,4 +232,33 @@ export function errJson(error: string, extra?: Record<string, unknown>) {
 
 export function resultJson<T extends { readonly ok: boolean }>(res: T) {
   return res.ok ? okJson(res) : { ...okJson(res), isError: true as const };
+}
+
+/** Reads the active conversation model's contextWindow for dynamic tool spillover, or undefined when unavailable. */
+export async function activeModelContextWindow(
+  api: unknown,
+  context?: unknown,
+): Promise<number | undefined> {
+  if (!api || typeof api !== "object") return undefined;
+  const toolApi = api as {
+    readonly conversationId?: unknown;
+    readonly snapshot?: (
+      doc: typeof AgentDoc,
+      conversationId: unknown,
+      ctx: unknown,
+    ) => Promise<{ readonly model?: { readonly provider: string; readonly modelId: string } } | undefined>;
+    readonly models?: {
+      readonly getModel: (provider: string, modelId: string) => { readonly contextWindow?: number } | undefined;
+    };
+  };
+  if (typeof toolApi.snapshot !== "function" || !toolApi.models || toolApi.conversationId === undefined) {
+    return undefined;
+  }
+  try {
+    const ref = (await toolApi.snapshot(AgentDoc, toolApi.conversationId, context))?.model;
+    if (!ref) return undefined;
+    return toolApi.models.getModel(ref.provider, ref.modelId)?.contextWindow;
+  } catch {
+    return undefined;
+  }
 }

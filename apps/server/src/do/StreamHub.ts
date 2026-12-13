@@ -22,14 +22,8 @@ import { DoInstance, pi, type PiError } from "./DoInstance.js";
 import { encodeJson } from "../platform/Json.js";
 import { DoState } from "./DoState.js";
 import {
-  blockLengthsOf,
-  computeStreamingDiff,
-  inputText,
-  liveMarker,
-  loggedLive,
-  publicEntries,
-  publicWindow,
-  type StreamingEmitted,
+  blockLengthsOf, computeStreamingDiff, inputText, liveMarker, loggedLive,
+  omitOversizedLiveToolResults, publicEntries, publicWindow, type StreamingEmitted,
 } from "./stream-diff.js";
 import { broadcastChatEvent, subscribeAppEvents, unsubscribe } from "./socket-subscriptions.js";
 import {
@@ -376,7 +370,7 @@ export const layer = Layer.effect(
       yield* change(
         threadId,
         {
-          ...(fresh.length ? { entries: fresh } : {}),
+          ...(fresh.length ? { entries: fresh.map(omitOversizedLiveToolResults) } : {}),
           ...(liveChanged ? { live: logged } : {}),
           ...(observed.length ? { steps: observed } : {}),
           ...(queuedChanged ? { queued } : {}),

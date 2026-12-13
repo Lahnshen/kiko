@@ -12,11 +12,64 @@ import {
   type WorkspaceLimit,
 } from "../files/Workspace.js";
 
-const SPILLOVER_THRESHOLD_BYTES = 8_192;
+export const SPILLOVER_MAX_BYTES = 50 * 1024;
+export const SPILLOVER_MAX_LINES = 2_000;
+const MIN_DYNAMIC_SPILLOVER_BYTES = 8 * 1024;
+const MIN_DYNAMIC_SPILLOVER_LINES = 400;
 const SPILLOVER_PREVIEW_ITEMS = 8;
 const SPILLOVER_TEXT_PREVIEW_CHARS = 2_000;
 export const SPILLOVER_SCRATCH_TTL_MS = 24 * 60 * 60 * 1000;
 export const SPILLOVER_PRUNE_EVERY = 32;
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Dynamic spillover budget: OpenCode's 50 KiB / 2,000-line ceiling, scaling down smoothly for small-context models. */
+export function spilloverLimitsForContext(contextWindow?: number): {
+  readonly thresholdBytes: number;
+  readonly maxLines: number;
+} {
+  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
+    return { thresholdBytes: SPILLOVER_MAX_BYTES, maxLines: SPILLOVER_MAX_LINES };
+  }
+  const thresholdBytes = Math.min(
+    SPILLOVER_MAX_BYTES,
+    Math.max(MIN_DYNAMIC_SPILLOVER_BYTES, Math.floor(contextWindow * 0.5)),
+  );
+  const ratio = thresholdBytes / SPILLOVER_MAX_BYTES;
+  const maxLines = Math.min(
+    SPILLOVER_MAX_LINES,
+    Math.max(MIN_DYNAMIC_SPILLOVER_LINES, Math.round(SPILLOVER_MAX_LINES * ratio)),
+  );
+  return { thresholdBytes, maxLines };
+}
+
+/** How many lines `text` has without splitting into an array (matches OpenCode's ToolOutput.countLines). */
+export function countLines(text: string): number {
+  if (text === "") return 0;
+  let count = 1;
+  for (
+    let index = text.indexOf("\n");
+    index !== -1 && index < text.length - 1;
+    index = text.indexOf("\n", index + 1)
+  ) {
+    count += 1;
+  }
+  return count;
+}
+
+/** Grapheme-safe slice of at most `maxChars` UTF-16 code units without splitting an emoji or CRLF pair. */
+function clipTextBoundary(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  if (end > 0 && text.charCodeAt(end - 1) === 13 && text.charCodeAt(end) === 10) {
+    end -= 1;
+  } else if (end > 0 && (text.charCodeAt(end - 1) >= 0x80 || text.charCodeAt(end) >= 0x80)) {
+    const start = text.lastIndexOf("\n", end - 1) + 1;
+    const seg = graphemes.segment(text.slice(start, Math.min(text.length, end + 4))).containing(end - start);
+    if (seg && seg.index < end - start) end = start + seg.index;
+  }
+  return text.slice(0, end);
+}
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
@@ -37,6 +90,7 @@ export interface SpilledToolEnvelope {
   readonly spilled: true;
   readonly path: string;
   readonly bytes: number;
+  readonly totalLines?: number;
   readonly truncated?: true;
   readonly storedBytes?: number;
   readonly format: "json" | "text";
@@ -53,6 +107,8 @@ export type SpilloverOutcome =
 export interface SpilloverOptions {
   readonly prefix?: string;
   readonly thresholdBytes?: number;
+  readonly maxLines?: number;
+  readonly contextWindow?: number;
   readonly now?: number;
   readonly ttlMs?: number;
   readonly pruneEvery?: number;
@@ -220,9 +276,12 @@ export function spillToolResult(
   raw: string,
   opts?: SpilloverOptions,
 ): Effect.Effect<SpilloverOutcome, WorkspaceLimit, SecureRandom.SecureRandom> {
-  const thresholdBytes = opts?.thresholdBytes ?? SPILLOVER_THRESHOLD_BYTES;
+  const dynamic = spilloverLimitsForContext(opts?.contextWindow);
+  const thresholdBytes = opts?.thresholdBytes ?? dynamic.thresholdBytes;
+  const maxLines = opts?.maxLines ?? dynamic.maxLines;
   const bytes = utf8Encoder.encode(raw).byteLength;
-  if (bytes <= thresholdBytes) {
+  const totalLines = countLines(raw);
+  if (bytes <= thresholdBytes && totalLines <= maxLines) {
     return Effect.succeed({ spilled: false, text: raw });
   }
 
@@ -250,15 +309,15 @@ export function spillToolResult(
       totalItems = summary.totalItems;
       preview = summary.preview;
     } else {
-      const lineCount = raw.length === 0 ? 0 : raw.split(/\r?\n/).length;
-      shape = `text (${lineCount} lines, ${bytes} bytes)`;
-      preview = raw.slice(0, SPILLOVER_TEXT_PREVIEW_CHARS);
+      shape = `text (${totalLines} lines, ${bytes} bytes)`;
+      preview = clipTextBoundary(raw, SPILLOVER_TEXT_PREVIEW_CHARS);
     }
 
     const envelope: SpilledToolEnvelope = {
       spilled: true,
       path,
       bytes,
+      ...(!isJson ? { totalLines } : {}),
       ...(truncated ? { truncated: true as const, storedBytes } : {}),
       format: isJson ? "json" : "text",
       shape,

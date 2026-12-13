@@ -18,7 +18,7 @@ describe("spillToolResult", () => {
   it("previews long strings in a spilled JSON result clipped, not whole", async () => {
     await inDo(async (domain) => {
       const workspace = domain.runSync(Workspace);
-      const note = "n".repeat(5_000);
+      const note = "n".repeat(12_000);
       const raw = JSON.stringify(Array.from({ length: 5 }, (_, i) => ({ id: i, note })));
       const outcome = await domain.runPromise(spillToolResult(workspace, raw));
       expect(outcome.spilled).toBe(true);
@@ -33,7 +33,7 @@ describe("spillToolResult", () => {
     await inDo(async (domain) => {
       const workspace = domain.runSync(Workspace);
       for (let i = 0; i < 500; i++) await domain.runPromise(workspace.write(`/workspace/full/${i}.txt`, "x"));
-      const exit = await domain.runPromiseExit(spillToolResult(workspace, "y".repeat(20_000)));
+      const exit = await domain.runPromiseExit(spillToolResult(workspace, "y".repeat(60_000)));
       expect(Exit.isFailure(exit) && exit.cause.reasons.find((reason) => reason._tag === "Fail")?.error).toMatchObject({
         _tag: "WorkspaceLimit",
         reason: "file_count",

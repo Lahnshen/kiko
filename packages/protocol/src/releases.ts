@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.9",
+    releasedAt: "2026-12-13",
+    headline: "Visual MCP screenshots and dynamic tool spillover",
+    summary: "Yuki now sees images returned by MCP tools directly — in both mcp_call and codemode — with dynamic 50 KiB / 2,000-line spillover and safe binary handling.",
+    unwrappedTitle: "What’s new in 0.3.9",
+    highlights: [
+      { title: "Native MCP image vision", detail: "Screenshots and images from MCP tools (standard blocks, data URIs, resources, and JSON-embedded images) now pass directly to vision models and render inline", icon: "sparkles" },
+      { title: "Codemode image collection", detail: "Calling MCP screenshot tools via kiko.callMcp inside codemode automatically attaches captured images to the turn while keeping script values lightweight", icon: "flash" },
+      { title: "Dynamic 50 KiB spillover & WS guards", detail: "Replaced the 8 KB spillover limit with context-aware 50 KiB / 2,000-line limits, binary-safe secret redaction, and Cloudflare frame-size guards", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.8",
     releasedAt: "2026-12-13",
     headline: "Inline MCP connections and a bulletproof artifact runtime",

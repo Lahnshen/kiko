@@ -1,12 +1,15 @@
 import * as Effect from "effect/Effect";
-import { encodeJson } from "../../platform/Json.js";
+import * as Schema from "effect/Schema";
+import { decodeJsonOr, encodeJson } from "../../platform/Json.js";
 import { defineTool, SubmissionSettled, type ToolRegistration } from "@earendil-works/pi-durable";
 import { arr, bool, map, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import { codeRunText } from "@kiko/protocol";
 import { type PluginAgentMatch } from "../../mcp/plugin-bundle.js";
+import { extractMcpMedia, prepareMultimodalToolOutput } from "../../mcp/mcp-result.js";
 import { saveRedactedMemory, vaultFetch } from "../HostActions.js";
 import { spillToolResult } from "../spillover.js";
 import {
+  activeModelContextWindow,
   channelIdOf,
   errJson,
   MemoryTopicParam,
@@ -18,6 +21,8 @@ import {
   SubagentStartFailed,
   type KikoToolsDeps,
 } from "./helpers.js";
+
+const decodeUnknownJson = decodeJsonOr(Schema.Unknown, undefined);
 
 const TaskWriteParams = obj({
   action: strEnum(["propose", "update", "suggest_done", "move"]),
@@ -259,12 +264,16 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
       description:
         "Call any external REST API directly. Supports origin-locked {{secret:name}} placeholders in https:// url, headers, and body with automatic secret redaction.",
       parameters: HttpRequestParams,
-      execute: (args) =>
+      execute: (args, api, context) =>
         runEffect(
           deps,
           Effect.gen(function* () {
+            const contextWindow = yield* Effect.promise(() => activeModelContextWindow(api, context));
             const res = yield* vaultFetch(args);
-            const spilled = yield* spillToolResult(deps.workspace, res.body, { prefix: "http" });
+            const spilled = yield* spillToolResult(deps.workspace, res.body, {
+              prefix: "http",
+              contextWindow,
+            });
             return okJson(
               spilled.spilled
                 ? {
@@ -280,6 +289,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
               Effect.succeed(okJson({ ok: false, error: err.message })),
             ),
           ),
+          context.abortSignal,
         ),
     }),
     defineTool({
@@ -553,11 +563,12 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
       description:
         'Execute TypeScript in the @earendil-works/djs WASM sandbox with kiko.* APIs (fetch, callMcp, rpc, memory, files, scheduleFollowup, notify). Pass description: a few words on what this run does (for example "Fetch a month of stories"); the owner sees it in the work log.',
       parameters: obj({ code: str(), params: opt(map(unknown())), description: opt(str()) }),
-      execute: (args, api) =>
+      execute: (args, api, context) =>
         runEffect(
           deps,
           Effect.gen(function* () {
             const convId = String(api.conversationId);
+            const contextWindow = yield* Effect.promise(() => activeModelContextWindow(api, context));
             const channelInfo = yield* deps.getChannelForSession(convId);
             const res = yield* deps.djs.runCode(args.code, args.params ?? {}, {
               readOnly: deps.isBackgroundSession(convId),
@@ -565,8 +576,42 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
               channelId: channelInfo?.threadId ?? null,
               callBackendRpc: deps.callBackendRpc,
             });
-            return { output: [{ type: "text", text: codeRunText(res) }], isError: !res.ok };
+            // Also extract any images/binaries returned directly by the script (in addition to images
+            // automatically collected from kiko.callMcp calls during execution, matching OpenCode).
+            let runForText = res;
+            const extraImages = [...(res.images ?? [])];
+            const extraBinaries = [...(res.binaries ?? [])];
+            if (res.ok && res.valueJson !== undefined) {
+              const parsed = decodeUnknownJson(res.valueJson);
+              if (parsed !== undefined) {
+                const extracted = extractMcpMedia(parsed);
+                if (extracted.images.length > 0 || extracted.binaries.length > 0) {
+                  extraImages.push(...extracted.images);
+                  extraBinaries.push(...extracted.binaries);
+                  runForText = {
+                    ...res,
+                    valueJson:
+                      extracted.value === undefined
+                        ? undefined
+                        : yield* encodeJson(extracted.value),
+                  };
+                }
+              }
+            }
+            const text = codeRunText(runForText);
+            const output = yield* prepareMultimodalToolOutput(null, {
+              workspace: deps.workspace,
+              files: deps.files,
+              prefix: "codemode",
+              sourceSessionId: convId,
+              contextWindow,
+              extraImages,
+              extraBinaries,
+              textOverride: text,
+            });
+            return { output, isError: !res.ok };
           }),
+          context.abortSignal,
         ),
     }),
   ];

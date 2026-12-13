@@ -39,11 +39,11 @@ import {
   readStoredClientServerIds,
 } from "./mcp-row.js";
 import { makeConnectionHousekeeping } from "./mcp-connections.js";
+import { redactMcpResult } from "./mcp-result.js";
 
 const failureMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 const decodeStoredHeaders = decodeJsonOr(Schema.Record(Schema.String, Schema.String), {});
-const decodeJsonValue = decodeJsonOr(Schema.Unknown, undefined);
 
 export class Mcp extends Context.Service<
   Mcp,
@@ -586,9 +586,7 @@ const make = Effect.gen(function* () {
       );
     }
     clearLastError(server.name);
-    const serialized = typeof result === "string" ? result : yield* encodeJson(result);
-    const safe = yield* vault.redact(serialized);
-    return decodeJsonValue(safe) ?? safe;
+    return yield* redactMcpResult(result, vault.redact);
   });
 
   const { evictConnection, removeConnection, dropOrphanServers, invalidateSecret } =

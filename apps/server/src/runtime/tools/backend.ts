@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import { decodeJsonOr, encodeJson } from "../../platform/Json.js";
 import { spillToolResult } from "../spillover.js";
 import {
+  activeModelContextWindow,
   errJson,
   okJson,
   OwnerAnswer,
@@ -253,6 +254,7 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
       return await runEffect(
         deps,
         Effect.gen(function* () {
+          const contextWindow = yield* Effect.promise(() => activeModelContextWindow(api, context));
           const res = yield* Effect.exit(deps.callBackendRpc!(tag, validatedPayload));
           if (Exit.isFailure(res)) {
             const rawErr = Cause.squash(res.cause);
@@ -271,6 +273,7 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
             .pipe(Effect.orElseSucceed(() => serialized));
           const spilled = yield* spillToolResult(deps.workspace, safe, {
             prefix: `rpc-${method.replace(/[^a-z0-9]+/gi, "-")}`,
+            contextWindow,
           });
           if (spilled.spilled) {
             return okJson({ ok: true, method, ...spilled.envelope });

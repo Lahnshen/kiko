@@ -1,14 +1,13 @@
 import * as Effect from "effect/Effect";
-import { encodeJson } from "../../platform/Json.js";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { bool, map, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import { oneLineDescription } from "../../mcp/policy.js";
-import { spillToolResult } from "../spillover.js";
+import { prepareMultimodalToolOutput } from "../../mcp/mcp-result.js";
 import {
+  activeModelContextWindow,
   channelIdOf,
   errJson,
   okJson,
-  okText,
   resultJson,
   strEnum,
   runEffect,
@@ -294,18 +293,22 @@ export function createAutomationTools(deps: KikoToolsDeps): ToolRegistration[] {
       name: "mcp_call",
       description: "Invoke any tool on any connected Remote MCP server.",
       parameters: obj({ server: str(), tool: str(), args: opt(map(unknown())) }),
-      execute: (args) =>
+      execute: (args, api, context) =>
         runEffect(
           deps,
           Effect.gen(function* () {
+            const contextWindow = yield* Effect.promise(() => activeModelContextWindow(api, context));
             const result = yield* deps.mcp.callTool(args.server, args.tool, args.args ?? {});
-            const raw = typeof result === "string" ? result : yield* encodeJson(result);
-            return okText(
-              (yield* spillToolResult(deps.workspace, raw, {
-                prefix: `mcp-${args.server}-${args.tool}`,
-              })).text,
-            );
+            const output = yield* prepareMultimodalToolOutput(result, {
+              workspace: deps.workspace,
+              files: deps.files,
+              prefix: `mcp-${args.server}-${args.tool}`,
+              sourceSessionId: String(api.conversationId),
+              contextWindow,
+            });
+            return { output };
           }),
+          context.abortSignal,
         ),
     }),
     defineTool({

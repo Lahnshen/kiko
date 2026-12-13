@@ -137,19 +137,19 @@ async function callTool(
 }
 
 describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgrade", () => {
-  it("passes <8 KB tool outputs unchanged and spills 40 KB JSON arrays with 0-loss djs aggregation", async () => {
+  it("passes <=50 KiB tool outputs unchanged and spills >50 KiB JSON arrays with 0-loss djs aggregation", async () => {
     const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("w11-spillover-mcp@test")) as DurableObjectStub<TockDO>;
     await runInDurableObject(stub, async (instance) => {
       const doInst = instance as unknown as DOInternals;
       const smallPayload = { ok: true, count: 2, items: [{ id: 1, amount: 10 }, { id: 2, amount: 20 }] };
-      const largeRows = Array.from({ length: 240 }, (_, i) => ({
+      const largeRows = Array.from({ length: 360 }, (_, i) => ({
         id: `row-${i + 1}`,
         category: i % 3 === 0 ? "infra" : i % 3 === 1 ? "billing" : "support",
         amount: (i + 1) * 10,
         notes: `Detailed telemetry payload record #${i + 1} with deterministic padding ${"x".repeat(80)}`,
       }));
       const rawLargeBytes = new TextEncoder().encode(JSON.stringify(largeRows)).byteLength;
-      expect(rawLargeBytes).toBeGreaterThan(35_000);
+      expect(rawLargeBytes).toBeGreaterThan(55_000);
 
       let mode: "small" | "large-array" | "large-object" | "large-text" = "small";
       const mutableMcp = doInst.mcp as { -readonly [K in keyof typeof doInst.mcp]: (typeof doInst.mcp)[K] };
@@ -164,7 +164,7 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
             messages: Array.from({ length: 12 }, (_, idx) => ({ id: idx, body: "msg" })),
           };
         }
-        return Array.from({ length: 200 }, (_, idx) => `line-${idx + 1}: ${"a".repeat(60)}`).join("\n");
+        return Array.from({ length: 2_100 }, (_, idx) => `line-${idx + 1}: ${"a".repeat(20)}`).join("\n");
       };
       mutableMcp.callTool = () => Effect.promise(fakeCall);
 
@@ -182,7 +182,7 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
         expect(envJson.path).toMatch(/^\/workspace\/\.scratch\/mcp-crm-list_rows-[a-f0-9]+\.json$/);
         expect(envJson.bytes).toBe(rawLargeBytes);
         expect(envJson.format).toBe("json");
-        expect(envJson.totalItems).toBe(240);
+        expect(envJson.totalItems).toBe(360);
         expect(envJson.shape).toContain("id");
         expect(envJson.shape).toContain("category");
         expect(envJson.shape).toContain("amount");
@@ -208,8 +208,8 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
         expect(djsRun).not.toMatchObject({ isError: true });
         const expectedTotal = largeRows.reduce((sum, r) => sum + r.amount, 0);
         expect(JSON.parse(firstText(djsRun))).toEqual({
-          count: 240,
-          infraCount: 80,
+          count: 360,
+          infraCount: 120,
           total: expectedTotal,
         });
 
@@ -223,9 +223,9 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
         const objEnv = JSON.parse(firstText(objSpillRes)) as SpilledToolEnvelope;
         expect(objEnv.spilled).toBe(true);
         expect(objEnv.format).toBe("json");
-        expect(objEnv.totalItems).toBe(240);
+        expect(objEnv.totalItems).toBe(360);
         expect(objEnv.shape).toContain("nextCursor");
-        expect(objEnv.shape).toContain("items[240]");
+        expect(objEnv.shape).toContain("items[360]");
         expect(objEnv.shape).toContain("messages[12]");
         const objPreview = objEnv.preview as { nextCursor: string; items: unknown[]; messages: string };
         expect(objPreview.nextCursor).toBe("cur-99");
@@ -238,7 +238,7 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
         expect(textEnv.spilled).toBe(true);
         expect(textEnv.format).toBe("text");
         expect(textEnv.path).toMatch(/\.txt$/);
-        expect(textEnv.shape).toContain("200 lines");
+        expect(textEnv.shape).toContain("2100 lines");
         expect(typeof textEnv.preview).toBe("string");
         expect((textEnv.preview as string).length).toBe(2_000);
       } finally {
@@ -247,16 +247,16 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
     });
   });
 
-  it("spills large http_request responses without 16 KB blind slicing and keeps small responses inline", async () => {
+  it("spills large http_request responses (>50 KiB) without blind slicing and keeps medium responses inline", async () => {
     const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("w11-spillover-http@test")) as DurableObjectStub<TockDO>;
     await runInDurableObject(stub, async (instance) => {
       const doInst = instance as unknown as DOInternals;
-      const bigItems = Array.from({ length: 180 }, (_, idx) => ({
+      const bigItems = Array.from({ length: 600 }, (_, idx) => ({
         id: idx + 1,
         title: `Issue #${idx + 1} ${"z".repeat(70)}`,
       }));
       const bigBody = JSON.stringify(bigItems);
-      expect(new TextEncoder().encode(bigBody).byteLength).toBeGreaterThan(16_000);
+      expect(new TextEncoder().encode(bigBody).byteLength).toBeGreaterThan(55_000);
 
       const origFetch = globalThis.fetch;
       globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -291,7 +291,7 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
         expect(bigParsed.status).toBe(200);
         expect(bigParsed.ok).toBe(true);
         expect(bigParsed.spilled).toBe(true);
-        expect(bigParsed.totalItems).toBe(180);
+        expect(bigParsed.totalItems).toBe(600);
         const fullRaw = workspaceOf(doInst).read(bigParsed.path);
         expect(fullRaw).toBe(bigBody);
       } finally {
@@ -320,7 +320,7 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
         now: staleTs,
       });
 
-      const payload = "x".repeat(9_000);
+      const payload = "x".repeat(55_000);
       for (let i = 1; i < SPILLOVER_PRUNE_EVERY; i++) {
         doInst.domain.runSync(spillToolResult(doInst.workspace, payload, { prefix: "batch", now }));
       }

@@ -11,6 +11,11 @@ import { Files } from "../files/Files.js";
 import { Workspace } from "../files/Workspace.js";
 import type { Writers } from "../files/Writers.js";
 import { Mcp } from "../mcp/Mcp.js";
+import {
+  extractMcpMedia,
+  type BinaryAttachment,
+  type NormalizedImage,
+} from "../mcp/mcp-result.js";
 import { Memory } from "../memory/Memory.js";
 import { Reports } from "../memory/Reports.js";
 import { DoSessions } from "../platform/DoSessions.js";
@@ -65,6 +70,8 @@ export interface DjsRunResult {
   valueJson?: string;
   logs: string[];
   error?: string;
+  images?: readonly NormalizedImage[];
+  binaries?: readonly BinaryAttachment[];
 }
 
 const DEFAULT_MEMORY_LIMIT = 32 << 20;
@@ -280,6 +287,8 @@ const make = Effect.gen(function* () {
     opts?: DjsRunOptions,
   ): Promise<DjsRunResult> {
     const logs: string[] = [];
+    const collectedImages: NormalizedImage[] = [];
+    const collectedBinaries: BinaryAttachment[] = [];
     const pushLog = (...args: unknown[]) => {
       if (logs.length >= 100) return;
       logs.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
@@ -468,13 +477,20 @@ const make = Effect.gen(function* () {
             `background_read_only: MCP tool "${String(tool)}" lacks readOnlyHint=true and is blocked during background turns`,
           );
         }
-        return run(
+        const rawResult = await run(
           mcp.callTool(
             serverName,
             String(tool),
             (args && typeof args === "object" ? args : {}) as Record<string, unknown>,
           ),
         );
+        const extracted = extractMcpMedia(rawResult);
+        if (extracted.images.length > 0 || extracted.binaries.length > 0) {
+          collectedImages.push(...extracted.images);
+          collectedBinaries.push(...extracted.binaries);
+          return extracted.value;
+        }
+        return rawResult;
       },
       "kiko.rpc": async (method: unknown, payload?: unknown) => {
         const tag = String(method ?? "").trim();
@@ -538,12 +554,20 @@ const make = Effect.gen(function* () {
         ok: true,
         valueJson: value === undefined ? undefined : JSON.stringify(value),
         logs: safeLogs,
+        ...(collectedImages.length > 0 ? { images: collectedImages } : {}),
+        ...(collectedBinaries.length > 0 ? { binaries: collectedBinaries } : {}),
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const safeError = await run(vault.redact(msg));
       const safeLogs = await Promise.all(logs.map((l) => run(vault.redact(l))));
-      return { ok: false, error: safeError, logs: safeLogs };
+      return {
+        ok: false,
+        error: safeError,
+        logs: safeLogs,
+        ...(collectedImages.length > 0 ? { images: collectedImages } : {}),
+        ...(collectedBinaries.length > 0 ? { binaries: collectedBinaries } : {}),
+      };
     } finally {
       sb.dispose();
     }

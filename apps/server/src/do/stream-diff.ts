@@ -9,6 +9,23 @@ const asPublic = (entry: RawEntry) => ({ ...entry, id: String(entry.id) }) as En
 export const publicEntries = (entries: readonly RawEntry[]): readonly EntryRecord[] =>
   entries.filter(isPublic).map(asPublic);
 
+/** Leave huge live toolResult bodies (>256 KiB, e.g. high-res images) for on-demand chat.toolOutput so live WS frames never hit Cloudflare's 1 MiB limit or bloat tock_chat_events. */
+const LIVE_TOOL_RESULT_MAX_BYTES = 256 * 1024;
+const liveToolResultEncoder = new TextEncoder();
+
+export function omitOversizedLiveToolResults(entry: EntryRecord): EntryRecord {
+  if (!entry.model?.some((m) => m.role === "toolResult" && m.content.length > 0)) return entry;
+  let changed = false;
+  const model = entry.model.map((message) => {
+    if (message.role !== "toolResult" || message.content.length === 0) return message;
+    const bytes = liveToolResultEncoder.encode(JSON.stringify(message.content) ?? "").byteLength;
+    if (bytes <= LIVE_TOOL_RESULT_MAX_BYTES) return message;
+    changed = true;
+    return { ...message, content: [], body: { omitted: true as const, bytes } };
+  });
+  return changed ? { ...entry, model } : entry;
+}
+
 export function publicEntryById(entries: readonly RawEntry[], id: string): EntryRecord | undefined {
   const match = entries.find((entry) => String(entry.id) === id && isPublic(entry));
   return match && asPublic(match);
