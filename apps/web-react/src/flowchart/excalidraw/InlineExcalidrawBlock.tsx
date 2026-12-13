@@ -50,6 +50,8 @@ function triggerDownload(blob: Blob, filename: string): void {
 }
 
 type ExcalidrawElements = NonNullable<ExcalidrawInitialDataState["elements"]>
+const EMPTY_APP_STATE: Record<string, unknown> = {}
+const EMPTY_FILES = {} as ExcalidrawInitialDataState["files"]
 
 function normalizeElements(raw: readonly Record<string, unknown>[]): ExcalidrawElements {
   if (raw.length === 0) return [] as unknown as ExcalidrawElements
@@ -76,18 +78,58 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
   const [svgNode, setSvgNode] = useState<SVGSVGElement | null>(null)
   const [renderError, setRenderError] = useState<string | null>(null)
   const [copied, flashCopied] = useFlash(1500)
+  const [editedScene, setEditedScene] = useState<{
+    readonly sourceCode: string
+    readonly elements: ExcalidrawElements
+    readonly appState: Record<string, unknown>
+    readonly files: ExcalidrawInitialDataState["files"]
+  } | null>(null)
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null)
   const previewHostRef = useRef<HTMLSpanElement | null>(null)
 
   const parsed = useMemo(() => (isStreaming ? null : parseExcalidrawFile(code)), [code, isStreaming])
-  const normalizedElements = useMemo(
+  const baseElements = useMemo(
     () => (parsed ? normalizeElements(parsed.elements) : null),
     [parsed],
   )
+  const activeEdited = editedScene && editedScene.sourceCode === code ? editedScene : null
+  const activeElements = activeEdited ? activeEdited.elements : baseElements
+  const activeAppState = activeEdited ? activeEdited.appState : (parsed?.appState ?? EMPTY_APP_STATE)
+  const activeFiles = activeEdited
+    ? activeEdited.files
+    : ((parsed?.files ?? EMPTY_FILES) as ExcalidrawInitialDataState["files"])
+  const activeCode = useMemo(
+    () =>
+      activeEdited
+        ? serializeExcalidrawScene(
+            activeEdited.elements,
+            activeEdited.appState,
+            (activeEdited.files ?? {}) as Record<string, unknown>,
+          )
+        : code,
+    [activeEdited, code],
+  )
+
+  const handleModalOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && apiRef.current) {
+      const api = apiRef.current
+      const elements = api.getSceneElements()
+      if (elements.length > 0) {
+        setEditedScene({
+          sourceCode: code,
+          elements: elements.map((el) => ({ ...el })) as unknown as ExcalidrawElements,
+          appState: { ...(api.getAppState() as unknown as Record<string, unknown>) },
+          files: { ...api.getFiles() },
+        })
+      }
+      apiRef.current = null
+    }
+    setModalOpen(nextOpen)
+  }
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- renders the Excalidraw scene to static SVG for scroll-safe inline display
   useEffect(() => {
-    if (isStreaming || !parsed || !normalizedElements || normalizedElements.length === 0) {
+    if (isStreaming || !parsed || !activeElements || activeElements.length === 0) {
       setSvgNode(null)
       setRenderError(null)
       return
@@ -97,13 +139,13 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
       try {
         await document.fonts?.ready
         const svg = await exportToSvg({
-          elements: normalizedElements,
+          elements: activeElements,
           appState: {
-            ...parsed.appState,
+            ...activeAppState,
             exportWithDarkMode: true,
             exportBackground: false,
           },
-          files: (parsed.files ?? {}) as ExcalidrawInitialDataState["files"],
+          files: activeFiles,
           exportPadding: 16,
         })
         const vb = svg.getAttribute("viewBox")?.split(/\s+/).map(Number)
@@ -129,7 +171,7 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
     return () => {
       cancelled = true
     }
-  }, [isStreaming, normalizedElements, parsed])
+  }, [isStreaming, activeElements, activeAppState, activeFiles, parsed])
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- mounts the generated Excalidraw SVG element into the preview container
   useEffect(() => {
@@ -143,7 +185,7 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
   }, [svgNode, showCode])
 
   const handleCopy = () => {
-    void writeTextToClipboard(code).then(() => flashCopied(true))
+    void writeTextToClipboard(activeCode).then(() => flashCopied(true))
   }
 
   const handleDownloadJson = () => {
@@ -154,7 +196,7 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
           api.getAppState() as unknown as Record<string, unknown>,
           api.getFiles() as unknown as Record<string, unknown>,
         )
-      : code
+      : activeCode
     triggerDownload(
       new Blob([json], { type: "application/vnd.excalidraw+json;charset=utf-8" }),
       `${slugify(title ?? "excalidraw")}.excalidraw`,
@@ -163,23 +205,23 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
 
   const handleDownloadPng = async () => {
     const api = apiRef.current
-    const elements = api ? api.getSceneElements() : normalizedElements
+    const elements = api ? api.getSceneElements() : activeElements
     if (!elements || elements.length === 0) return
     const blob = await exportToBlob({
       elements,
       appState: {
-        ...(api ? api.getAppState() : parsed?.appState),
+        ...(api ? api.getAppState() : activeAppState),
         exportWithDarkMode: true,
         exportBackground: true,
       },
-      files: (api ? api.getFiles() : parsed?.files ?? {}) as ExcalidrawInitialDataState["files"],
+      files: (api ? api.getFiles() : activeFiles) as ExcalidrawInitialDataState["files"],
       mimeType: "image/png",
       exportPadding: 20,
     })
     triggerDownload(blob, `${slugify(title ?? "excalidraw")}.png`)
   }
 
-  const elementCount = normalizedElements?.length ?? 0
+  const elementCount = activeElements?.length ?? 0
   const canRenderScene = !isStreaming && parsed !== null && elementCount > 0 && renderError === null
 
   return (
@@ -274,8 +316,8 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
         </div>
       )}
 
-      {modalOpen && normalizedElements ? (
-        <Dialog open={modalOpen} onOpenChange={setModalOpen}>
+      {modalOpen && activeElements ? (
+        <Dialog open={modalOpen} onOpenChange={handleModalOpenChange}>
           <DialogContent
             showCloseButton={false}
             className="tk-excalidraw-modal flex h-[88dvh] w-[min(95vw,1200px)] max-w-[calc(100vw-2rem)] flex-col gap-3 p-4"
@@ -305,18 +347,18 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
                   apiRef.current = api
                   if (firstBind) {
                     requestAnimationFrame(() => {
-                      api.scrollToContent(normalizedElements, { fitToContent: true, viewportZoomFactor: 0.78 })
+                      api.scrollToContent(activeElements, { fitToContent: true, viewportZoomFactor: 0.78 })
                     })
                   }
                 }}
                 theme="dark"
                 initialData={{
-                  elements: normalizedElements,
+                  elements: activeElements,
                   appState: {
-                    ...parsed?.appState,
+                    ...activeAppState,
                     theme: "dark",
                   },
-                  files: (parsed?.files ?? {}) as ExcalidrawInitialDataState["files"],
+                  files: activeFiles,
                   scrollToContent: true,
                 }}
                 UIOptions={{

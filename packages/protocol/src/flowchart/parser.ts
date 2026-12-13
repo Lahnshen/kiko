@@ -520,7 +520,7 @@ function parseTitleAndSubtitle(rest: string): { readonly title: string; readonly
 }
 
 const EDGE_OP_RE =
-  /^([A-Za-z_][\w.-]*)\s*(<-->|<->|-\.->|\.\.>|==>|--?>|---)\s*(?:\|([^|]+)\|\s*)?([A-Za-z_][\w.-]*)(.*)$/
+  /^([A-Za-z_][\w.-]*?)\s*(<-->|<->|-\.->|\.\.>|==>|--?>|---)\s*(?:\|([^|]+)\|\s*)?([A-Za-z_][\w.-]*)(.*)$/
 
 function parseEdgeOperator(op: string): { readonly style: FlowEdgeStyle; readonly arrows: FlowEdgeArrows } {
   switch (op) {
@@ -681,7 +681,7 @@ export function parseFlowchart(source: string, options: ParseFlowOptions = {}): 
       const existing = nodeMap.get(id)
       const shape = attrs.shape ?? (existing && !existing.placeholder ? existing.shape : "process")
       const tone = attrs.tone ?? (existing && !existing.placeholder ? existing.tone : defaultToneForShape(shape))
-      const currentGroup = groupStack[groupStack.length - 1] ?? existing?.groupId
+      const currentGroup = groupStack[groupStack.length - 1] ?? (existing && !existing.placeholder ? existing.groupId : undefined)
       const nextNode: FlowNode = {
         id,
         shape,

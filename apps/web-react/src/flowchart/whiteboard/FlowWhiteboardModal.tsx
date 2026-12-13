@@ -34,7 +34,8 @@ import { Button, buttonClass } from "~/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "~/components/ui/dialog"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { FlowNodeGraphic } from "../FlowNodeGraphic"
-import { computeFlowLayout, type FlowLayoutResult, type LayoutNode } from "../layout/dagre-layout"
+import { computeFlowLayout, type FlowLayoutResult, type LayoutGroup, type LayoutNode } from "../layout/dagre-layout"
+import { routeOrthogonalEdges } from "../layout/orthogonal-router"
 import type { PortSide } from "../layout/shapes"
 
 interface FlowNodeData extends Record<string, unknown> {
@@ -200,13 +201,103 @@ function buildWhiteboardGraph(
   return { nodes: [...groupNodes, ...flowNodes], edges }
 }
 
+function buildLayoutFromWhiteboard(
+  doc: FlowDocument,
+  direction: FlowDirection,
+  nodes: readonly Node[],
+): FlowLayoutResult {
+  const PAD = 24
+  const rawNodes: LayoutNode[] = []
+  const rawGroups: LayoutGroup[] = []
+
+  for (const node of nodes) {
+    if (node.type === "flowNode") {
+      const data = node.data as FlowNodeData
+      const base = data.layoutNode
+      const x = node.position.x
+      const y = node.position.y
+      rawNodes.push({
+        ...base,
+        x,
+        y,
+        cx: x + base.width / 2,
+        cy: y + base.height / 2,
+      })
+    } else if (node.type === "flowGroup") {
+      const data = node.data as FlowGroupData
+      rawGroups.push({
+        group: data.group,
+        x: node.position.x,
+        y: node.position.y,
+        width: data.width,
+        height: data.height,
+      })
+    }
+  }
+
+  if (rawNodes.length === 0) {
+    return computeFlowLayout(doc, direction)
+  }
+
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const n of rawNodes) {
+    minX = Math.min(minX, n.x)
+    minY = Math.min(minY, n.y)
+    maxX = Math.max(maxX, n.x + n.width)
+    maxY = Math.max(maxY, n.y + n.height)
+  }
+  for (const g of rawGroups) {
+    minX = Math.min(minX, g.x)
+    minY = Math.min(minY, g.y)
+    maxX = Math.max(maxX, g.x + g.width)
+    maxY = Math.max(maxY, g.y + g.height)
+  }
+
+  const shiftX = PAD - minX
+  const shiftY = PAD - minY
+  const shiftedNodes: LayoutNode[] = rawNodes.map((n) => ({
+    ...n,
+    x: n.x + shiftX,
+    y: n.y + shiftY,
+    cx: n.cx + shiftX,
+    cy: n.cy + shiftY,
+  }))
+  const shiftedGroups: LayoutGroup[] = rawGroups.map((g) => ({
+    ...g,
+    x: g.x + shiftX,
+    y: g.y + shiftY,
+  }))
+  const routedEdges = routeOrthogonalEdges(doc.edges, shiftedNodes, direction)
+
+  let finalMaxX = maxX + shiftX + PAD
+  let finalMaxY = maxY + shiftY + PAD
+  for (const edge of routedEdges) {
+    for (const pt of edge.points) {
+      finalMaxX = Math.max(finalMaxX, pt.x + PAD)
+      finalMaxY = Math.max(finalMaxY, pt.y + PAD)
+    }
+  }
+
+  return {
+    direction,
+    width: Math.max(320, Math.ceil(finalMaxX)),
+    height: Math.max(96, Math.ceil(finalMaxY)),
+    nodes: shiftedNodes,
+    edges: routedEdges,
+    groups: shiftedGroups,
+  }
+}
+
 export interface FlowWhiteboardModalProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly doc: FlowDocument
   readonly layout: FlowLayoutResult
-  readonly onExportSvg: () => void
-  readonly onExportPng: () => void
+  readonly onExportSvg: (customLayout: FlowLayoutResult) => void
+  readonly onExportPng: (customLayout: FlowLayoutResult) => void
   readonly onSend?: (text: string) => void
 }
 
@@ -297,12 +388,22 @@ export default function FlowWhiteboardModal({
               <span>Reset layout</span>
             </Button>
 
-            <Button type="button" size="xs" variant="secondary" onClick={onExportSvg}>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() => onExportSvg(buildLayoutFromWhiteboard(doc, direction, nodes))}
+            >
               <AppIcon icon={Download01Icon} className="size-3.5" aria-hidden="true" />
               <span>SVG</span>
             </Button>
 
-            <Button type="button" size="xs" variant="secondary" onClick={onExportPng}>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() => onExportPng(buildLayoutFromWhiteboard(doc, direction, nodes))}
+            >
               <AppIcon icon={Download01Icon} className="size-3.5" aria-hidden="true" />
               <span>PNG</span>
             </Button>

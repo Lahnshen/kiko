@@ -389,4 +389,49 @@ describe("Diagram breakout outside chat bubbles (flowchart, mermaid, excalidraw)
       host.remove()
     }
   })
+
+  it("parses compact arrows without creating phantom nodes", () => {
+    const doc = parseFlowchart(["flow TB", "a-.->b", "c-->d"].join("\n"))
+    expect(doc.nodes.map((n) => n.id)).toEqual(["a", "b", "c", "d"])
+    expect(doc.edges).toHaveLength(2)
+    expect(doc.edges[0]).toMatchObject({ from: "a", to: "b", style: "dashed" })
+    expect(doc.edges[1]).toMatchObject({ from: "c", to: "d", style: "solid" })
+  })
+
+  it("keeps top-level nodes outside a group even when referenced first by an in-group edge", () => {
+    const doc = parseFlowchart(
+      [
+        "flow TB",
+        'group order "Order Service" {',
+        '  node api "API"',
+        "  edge api -> payment",
+        "}",
+        'node payment "Payment provider"',
+      ].join("\n"),
+    )
+    const api = doc.nodes.find((n) => n.id === "api")
+    const payment = doc.nodes.find((n) => n.id === "payment")
+    expect(api?.groupId).toBe("order")
+    expect(payment?.groupId).toBeUndefined()
+  })
+
+  it("routes parallel forward edges onto distinct lanes so labels do not overlap", () => {
+    const doc = parseFlowchart(
+      [
+        "flow TB",
+        'node check [decision] "Check"',
+        'node log "Log result"',
+        'edge check -> log : "Yes"',
+        'edge check -> log : "No"',
+      ].join("\n"),
+    )
+    const layout = computeFlowLayout(doc)
+    expect(layout.edges).toHaveLength(2)
+    const [first, second] = layout.edges
+    expect(first?.labelPosition).toBeDefined()
+    expect(second?.labelPosition).toBeDefined()
+    const dx = Math.abs(first!.labelPosition!.x - second!.labelPosition!.x)
+    const dy = Math.abs(first!.labelPosition!.y - second!.labelPosition!.y)
+    expect(dx + dy).toBeGreaterThan(10)
+  })
 })

@@ -948,7 +948,12 @@ function TextBackedBody({
   readonly onFail: (message: string) => void
   readonly onText: (text: string, truncated: boolean) => void
 }) {
-  const [content, setContent] = useState<{ readonly text: string; readonly truncated: boolean } | null>(null)
+  const [content, setContent] = useState<{
+    readonly text: string
+    readonly truncated: boolean
+    readonly sceneText?: string
+    readonly sceneTooLarge?: boolean
+  } | null>(null)
   const reportText = useEffectEvent((text: string, truncated: boolean) => onText(text, truncated))
   const reportFail = useEffectEvent((message: string) => onFail(message))
 
@@ -960,8 +965,21 @@ function TextBackedBody({
       .arrayBuffer()
       .then((buffer) => {
         if (cancelled) return
-        const decoded = decodeText(new Uint8Array(buffer))
+        const bytes = new Uint8Array(buffer)
+        const decoded = decodeText(bytes)
         reportText(decoded.text, decoded.truncated)
+        if (mode === "excalidraw") {
+          const MAX_EXCALIDRAW_BYTES = 10 * 1024 * 1024
+          if (bytes.byteLength <= MAX_EXCALIDRAW_BYTES) {
+            setContent({
+              ...decoded,
+              sceneText: decoded.truncated ? new TextDecoder("utf-8").decode(bytes) : decoded.text,
+            })
+          } else {
+            setContent({ ...decoded, sceneTooLarge: true })
+          }
+          return
+        }
         setContent(decoded)
       })
       .catch((cause: unknown) => {
@@ -970,7 +988,7 @@ function TextBackedBody({
     return () => {
       cancelled = true
     }
-  }, [blob])
+  }, [blob, mode])
 
   const formattedCode = useMemo(() => {
     if (!content) return ""
@@ -986,7 +1004,7 @@ function TextBackedBody({
 
   return (
     <>
-      {content.truncated ? (
+      {content.truncated && !(showRendered && mode === "excalidraw" && content.sceneText) ? (
         <p className="bg-fill-card px-3 py-1.5 text-caption text-secondary" role="status">
           Preview limited to the first 1 MB of a {blob.size.toLocaleString()} byte file. Save the file to read it in full.
         </p>
@@ -1005,11 +1023,17 @@ function TextBackedBody({
               </Suspense>
             </ErrorBoundary>
           ) : mode === "excalidraw" ? (
-            <ErrorBoundary variant="panel" resetKey={name} label="file preview">
-              <Suspense fallback={<LoadingBand />}>
-                <ExcalidrawViewer text={content.text} title={name} />
-              </Suspense>
-            </ErrorBoundary>
+            content.sceneTooLarge ? (
+              <div className="flex flex-1 items-center justify-center p-6 text-caption text-secondary">
+                Excalidraw drawing exceeds the 10 MB inline preview limit ({blob.size.toLocaleString()} bytes). Save the file to open it locally.
+              </div>
+            ) : (
+              <ErrorBoundary variant="panel" resetKey={name} label="file preview">
+                <Suspense fallback={<LoadingBand />}>
+                  <ExcalidrawViewer text={content.sceneText ?? content.text} title={name} />
+                </Suspense>
+              </ErrorBoundary>
+            )
           ) : mode === "html" ? (
             <HtmlPagePreview html={content.text} title={name} />
           ) : mode === "table" && delimiter ? (

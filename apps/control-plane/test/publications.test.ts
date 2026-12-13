@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import type { ControlPlaneEnv } from "../src/env.js";
+import worker from "../src/index.js";
 import * as Publications from "../src/Publications.js";
 
 const cpEnv = env as unknown as ControlPlaneEnv;
@@ -58,5 +59,21 @@ describe("Control-plane artifact publications resolver", () => {
     // Owner unregisters cleanly
     const removed = await Effect.runPromise(Publications.unregister(cpEnv.AUTH_DB, "user_1", registered.handle));
     expect(removed).toBe(true);
+  });
+
+  it("isolates artifacts.kiko.works to public viewer and resolver routes only", async () => {
+    const artifactsEnv: ControlPlaneEnv = {
+      ...cpEnv,
+      ARTIFACTS_ORIGIN: "https://artifacts.kiko.works",
+    };
+    const pubShell = await worker.fetch(new Request("https://artifacts.kiko.works/pub/abcdef123456"), artifactsEnv);
+    expect(pubShell.status).toBe(200);
+    expect(pubShell.headers.get("content-type")).toContain("text/html");
+
+    const blockedControl = await worker.fetch(new Request("https://artifacts.kiko.works/api/control/health"), artifactsEnv);
+    expect(blockedControl.status).toBe(404);
+
+    const blockedGateway = await worker.fetch(new Request("https://artifacts.kiko.works/api/artifacts"), artifactsEnv);
+    expect(blockedGateway.status).toBe(404);
   });
 });

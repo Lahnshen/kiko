@@ -236,12 +236,26 @@ export function routeOrthogonalEdges(
   let topChannelCount = 0
   let bottomChannelCount = 0
 
+  // Count parallel edges sharing the same (from, to) pair so forward branches get distinct lanes and labels.
+  const pairTotals = new Map<string, number>()
+  for (const edge of edges) {
+    const key = `${edge.from}\u0000${edge.to}`
+    pairTotals.set(key, (pairTotals.get(key) ?? 0) + 1)
+  }
+  const pairSeen = new Map<string, number>()
+
   const routed: RoutedEdge[] = []
 
   for (const edge of edges) {
     const src = byId.get(edge.from)
     const dst = byId.get(edge.to)
     if (!src || !dst) continue
+
+    const pairKey = `${edge.from}\u0000${edge.to}`
+    const pairTotal = pairTotals.get(pairKey) ?? 1
+    const pairIndex = pairSeen.get(pairKey) ?? 0
+    pairSeen.set(pairKey, pairIndex + 1)
+    const parallelOffset = pairTotal > 1 ? (pairIndex - (pairTotal - 1) / 2) * 32 : 0
 
     const isBack = isBackEdgeFor(src, dst, direction, edge.loop)
     let sourceSide: PortSide
@@ -458,6 +472,52 @@ export function routeOrthogonalEdges(
         } else {
           const midX = (pStart.x + pEnd.x) / 2
           points = [pStart, { x: midX, y: pStart.y }, { x: midX, y: pEnd.y }, pEnd]
+        }
+      }
+    }
+
+    if (!isBack && src.node.id !== dst.node.id && parallelOffset !== 0) {
+      if (!horizontal) {
+        const clampedSrcX = Math.max(src.x + 12, Math.min(src.x + src.width - 12, src.cx + parallelOffset * 0.5))
+        const clampedDstX = Math.max(dst.x + 12, Math.min(dst.x + dst.width - 12, dst.cx + parallelOffset * 0.5))
+        const start = { x: clampedSrcX, y: points[0]!.y }
+        const end = { x: clampedDstX, y: points[points.length - 1]!.y }
+        if (Math.abs(start.x - end.x) <= 2) {
+          const laneX = start.x + parallelOffset
+          const midY = (start.y + end.y) / 2
+          const stepY = Math.min(18, Math.abs(end.y - start.y) * 0.25) * Math.sign(end.y - start.y || 1)
+          points = [
+            start,
+            { x: start.x, y: start.y + stepY },
+            { x: laneX, y: start.y + stepY },
+            { x: laneX, y: end.y - stepY },
+            { x: end.x, y: end.y - stepY },
+            end,
+          ]
+          void midY
+        } else {
+          const midY = (start.y + end.y) / 2 + parallelOffset * 0.35
+          points = [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end]
+        }
+      } else {
+        const clampedSrcY = Math.max(src.y + 10, Math.min(src.y + src.height - 10, src.cy + parallelOffset * 0.5))
+        const clampedDstY = Math.max(dst.y + 10, Math.min(dst.y + dst.height - 10, dst.cy + parallelOffset * 0.5))
+        const start = { x: points[0]!.x, y: clampedSrcY }
+        const end = { x: points[points.length - 1]!.x, y: clampedDstY }
+        if (Math.abs(start.y - end.y) <= 2) {
+          const laneY = start.y + parallelOffset
+          const stepX = Math.min(18, Math.abs(end.x - start.x) * 0.25) * Math.sign(end.x - start.x || 1)
+          points = [
+            start,
+            { x: start.x + stepX, y: start.y },
+            { x: start.x + stepX, y: laneY },
+            { x: end.x - stepX, y: laneY },
+            { x: end.x - stepX, y: end.y },
+            end,
+          ]
+        } else {
+          const midX = (start.x + end.x) / 2 + parallelOffset * 0.35
+          points = [start, { x: midX, y: start.y }, { x: midX, y: end.y }, end]
         }
       }
     }

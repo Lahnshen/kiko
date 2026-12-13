@@ -9,6 +9,10 @@
     {
       "pattern": "app.kiko.works",
       "custom_domain": true
+    },
+    {
+      "pattern": "artifacts.kiko.works",
+      "custom_domain": true
     }
   ],
   "d1_databases": [
@@ -29,10 +33,10 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "html_handling": "auto-trailing-slash",
-    // Only the API and the private bundle path run the Worker. Everything else is served from the asset cache without
-    // it: cache headers come from apps/web-react/public/_headers, and http→https on / is the zone's Always Use HTTPS
-    // (scripts/cloudflare-zone.ts).
-    "run_worker_first": ["/api/*", "/ws", "/_bundles/*"]
+    // Only the API, publication shell, and private bundle path run the Worker. Everything else is served from the
+    // asset cache without it: cache headers come from apps/web-react/public/_headers, and http→https on / is the
+    // zone's Always Use HTTPS (scripts/cloudflare-zone.ts).
+    "run_worker_first": ["/api/*", "/ws", "/_bundles/*", "/pub/*"]
   },
   "observability": { "enabled": true },
   "vars": {
@@ -40,6 +44,7 @@
     "CLERK_ISSUER": "https://clerk.kiko.works",
     "CF_OAUTH_CLIENT_ID": "0167bbe4f0276693ae891ad22026958a",
     "CF_OAUTH_REDIRECT_URI": "https://app.kiko.works/connect/callback",
-    "KIKO_SERVER_VERSION": "0.3.4"
+    "ARTIFACTS_ORIGIN": "https://artifacts.kiko.works",
+    "KIKO_SERVER_VERSION": "0.3.5"
   }
 }

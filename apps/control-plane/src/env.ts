@@ -7,6 +7,8 @@ export interface ControlPlaneEnv {
   readonly CF_OAUTH_CLIENT_ID: string;
   readonly CF_OAUTH_REDIRECT_URI: string;
   readonly KIKO_SERVER_VERSION: string;
+  /** Isolated zero-cookie origin for published artifact links (e.g. https://artifacts.kiko.works). */
+  readonly ARTIFACTS_ORIGIN?: string;
   readonly CONTROL_PLANE_MASTER_KEY?: string;
   /** Name new backends are deployed under; unset means `yuki` (ruling R3). Canaries set kiko-canary-ryz-*. */
   readonly BACKEND_WORKER_NAME?: string;

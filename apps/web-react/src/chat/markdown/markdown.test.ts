@@ -257,4 +257,11 @@ describe("ChatMarkdown rendering", () => {
     const settled = renderToStaticMarkup(createElement(ChatMarkdown, { text: "Hello **world**. Next one.", isStreaming: false }))
     expect(settled).not.toContain("tk-unit")
   })
+
+  it("keeps four-space indented literal mermaid fences as prose instead of diagram breakouts", () => {
+    const sample = ["Example syntax:", "", "    ```mermaid", "    graph TD", "      A --> B", "    ```"].join("\n")
+    const segments = splitOpenUISegments(sample, false)
+    expect(segments).toHaveLength(1)
+    expect(segments[0]?.kind).toBe("prose")
+  })
 })

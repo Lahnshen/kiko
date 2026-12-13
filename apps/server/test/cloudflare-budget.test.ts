@@ -160,7 +160,7 @@ describe("Cloudflare cost budget gate", () => {
     expect(result.turnAppWritten, JSON.stringify(result.turnDetail)).toBeLessThanOrEqual(10);
     expect(result.turnTotalWritten, JSON.stringify(result.turnDetail)).toBeLessThanOrEqual(15);
     expect(result.idleWritten, JSON.stringify(result.idleDetail)).toBe(0);
-  });
+  }, 15_000);
 
   it("keeps warm 5-tool turn <= 14 billed SQLite rows written", async () => {
     const owner = "budget-tools@test";

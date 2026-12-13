@@ -17,7 +17,7 @@ import {
   type FlowTone,
 } from "@kiko/protocol/flowchart"
 import { motion, MotionConfig } from "motion/react"
-import { Suspense, useId, useMemo, useRef, useState } from "react"
+import { Suspense, useEffect, useId, useMemo, useRef, useState } from "react"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { IconButton } from "~/components/ui/button"
 import { MarkdownCodeBody } from "~/chat/markdown/MarkdownCodeBlock"
@@ -27,7 +27,7 @@ import { writeTextToClipboard } from "~/lib/clipboard"
 import { cn } from "~/lib/utils"
 import { downloadPngFile, downloadSvgFile, serializeStandaloneSvg } from "./export"
 import { FlowNodeGraphic } from "./FlowNodeGraphic"
-import { computeFlowLayout } from "./layout/dagre-layout"
+import { computeFlowLayout, type FlowLayoutResult } from "./layout/dagre-layout"
 import "./flowchart.css"
 
 const LazyFlowWhiteboardModal = lazyChunk(() => import("./whiteboard/FlowWhiteboardModal"))
@@ -95,6 +95,11 @@ export default function StreamingFlowchart({
   const [showCode, setShowCode] = useState(false)
   const [whiteboardOpen, setWhiteboardOpen] = useState(false)
   const [directionOverride, setDirectionOverride] = useState<FlowDirection | undefined>(undefined)
+  const [whiteboardOverride, setWhiteboardOverride] = useState<{
+    readonly sourceCode: string
+    readonly layout: FlowLayoutResult
+  } | null>(null)
+  const [pendingExport, setPendingExport] = useState<"svg" | "png" | null>(null)
   const [copied, flashCopied] = useFlash(1500)
 
   // Track whether this instance ever observed streaming so settled reloads paint immediately without re-animating.
@@ -104,7 +109,21 @@ export default function StreamingFlowchart({
 
   const rawDoc = useMemo(() => parseFlowchart(code, { streaming: isStreaming }), [code, isStreaming])
   const doc = useMemo(() => stabilizeStreamingDoc(rawDoc, isStreaming), [rawDoc, isStreaming])
-  const layout = useMemo(() => computeFlowLayout(doc, directionOverride), [doc, directionOverride])
+  const autoLayout = useMemo(() => computeFlowLayout(doc, directionOverride), [doc, directionOverride])
+  const layout = whiteboardOverride && whiteboardOverride.sourceCode === code ? whiteboardOverride.layout : autoLayout
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- flushes SVG/PNG export after a rearranged Whiteboard layout commits to the DOM
+  useEffect(() => {
+    if (!pendingExport) return
+    const svg = svgRef.current
+    if (!svg) return
+    if (pendingExport === "svg") {
+      downloadSvgFile(svg, doc.title ?? "flowchart")
+    } else {
+      void downloadPngFile(svg, doc.title ?? "flowchart", 2)
+    }
+    setPendingExport(null)
+  }, [pendingExport, layout, doc.title])
 
   const connectedToHover = useMemo(() => {
     if (!hoveredId) return null
@@ -154,14 +173,19 @@ export default function StreamingFlowchart({
     void downloadPngFile(svg, doc.title ?? "flowchart", 2)
   }
 
-  const handleDownloadSvg = () => {
-    const svg = svgRef.current
-    if (!svg) return
-    downloadSvgFile(svg, doc.title ?? "flowchart")
+  const handleWhiteboardExportSvg = (customLayout: FlowLayoutResult) => {
+    setWhiteboardOverride({ sourceCode: code, layout: customLayout })
+    setPendingExport("svg")
+  }
+
+  const handleWhiteboardExportPng = (customLayout: FlowLayoutResult) => {
+    setWhiteboardOverride({ sourceCode: code, layout: customLayout })
+    setPendingExport("png")
   }
 
   const toggleDirection = () => {
-    const current = directionOverride ?? doc.direction
+    const current = directionOverride ?? layout.direction
+    setWhiteboardOverride(null)
     setDirectionOverride(current === "TB" || current === "BT" ? "LR" : "TB")
   }
 
@@ -498,8 +522,8 @@ export default function StreamingFlowchart({
               onOpenChange={setWhiteboardOpen}
               doc={doc}
               layout={layout}
-              onExportSvg={handleDownloadSvg}
-              onExportPng={handleDownloadPng}
+              onExportSvg={handleWhiteboardExportSvg}
+              onExportPng={handleWhiteboardExportPng}
               onSend={onSend}
             />
           </Suspense>

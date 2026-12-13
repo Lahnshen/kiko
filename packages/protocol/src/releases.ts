@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.5",
+    releasedAt: "2026-12-13",
+    headline: "Living artifacts, streaming flowcharts, sharper charts",
+    summary: "Yuki now builds interactive sandboxed artifacts you can keep updated and share, draws streaming flowcharts and Excalidraw canvases, and renders crisp OpenUI charts.",
+    unwrappedTitle: "What’s new in 0.3.5",
+    highlights: [
+      { title: "Tock Artifacts", detail: "Versioned interactive apps with live datasets, private state, and zero-cookie share links on artifacts.kiko.works", icon: "sparkles" },
+      { title: "Streaming flowcharts & Excalidraw", detail: "Interactive flowcharts with whiteboard editing and inline Excalidraw drawings that keep your edits", icon: "flash" },
+      { title: "Refreshed OpenUI & charts", detail: "19 on-demand Bklit chart types and statement-by-statement visual streaming in Tock’s palette", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.4",
     releasedAt: "2026-12-12",
     headline: "Diagrams, not drawings",

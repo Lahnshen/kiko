@@ -214,6 +214,17 @@ const deploy = Effect.fn("Deploy.upgrade")(function* (request: Request, env: Con
   return json({ ok: true, backend: { ...Backends.toConnected(record, env.KIKO_SERVER_VERSION), healthy } });
 });
 
+const isArtifactsHost = (url: URL, env: ControlPlaneEnv): boolean => {
+  const configured = env.ARTIFACTS_ORIGIN?.trim();
+  if (!configured) return false;
+  try {
+    const artifactsHost = new URL(configured).hostname.toLowerCase();
+    return url.hostname.toLowerCase() === artifactsHost && artifactsHost !== "app.kiko.works";
+  } catch {
+    return false;
+  }
+};
+
 const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: ControlPlaneEnv) {
   const url = new URL(request.url);
 
@@ -225,6 +236,11 @@ const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: 
   if (url.pathname.startsWith("/pub/") && request.method === "GET") {
     const handle = url.pathname.slice("/pub/".length).split("/")[0] ?? "";
     return Publications.renderViewerShell(handle, url.origin);
+  }
+
+  // The dedicated artifacts domain never exposes control-plane APIs, gateway forwarding, or WebSockets.
+  if (isArtifactsHost(url, env)) {
+    return json({ ok: false, error: "not_found" }, 404);
   }
 
   if (Gateway.isGatewayPath(url.pathname)) return yield* Gateway.forward(request, env);
@@ -356,7 +372,8 @@ const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: 
       publicationId: body.publicationId,
     });
     if (!registered) return json({ ok: false, error: "invalid_backend_origin" }, 400);
-    return json({ ok: true, ...registered, shareBaseUrl: `${url.origin}/pub/${registered.handle}` }, 201);
+    const artifactsOrigin = env.ARTIFACTS_ORIGIN?.trim().replace(/\/$/, "") || url.origin;
+    return json({ ok: true, ...registered, shareBaseUrl: `${artifactsOrigin}/pub/${registered.handle}` }, 201);
   }
 
   if (url.pathname.startsWith("/api/control/publications/") && request.method === "DELETE") {
