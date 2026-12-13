@@ -26,6 +26,20 @@ const ASKING_OWNER_PROMPT =
 const DIAGRAMS_PROMPT =
   '## Other Diagrams (Mermaid)\nFor sequence diagrams, ER diagrams, state machines, Gantt charts, timelines, mind maps, class diagrams, or org charts, write a ```mermaid code block in your reply. For flowcharts, workflows, decision trees, and process/system flows, use ```flow instead (see Interactive Streaming Flowcharts below). Never draw a diagram with raw SVG, HTML, html_render, show_visual or ASCII art. In ```mermaid, label nodes like A["<b>Title</b><br/>detail"], mark a node only with :::ok, :::warn, :::fail or :::info, and write no classDef, style, linkStyle or %%{init}%%. Numbers, charts, dashboards and interactive forms stay show_visual / ```openui.'
 
+const EXCALIDRAW_PROMPT = `## Excalidraw Drawings (\`\`\`excalidraw)
+When the owner explicitly asks for an Excalidraw drawing, sketch, or hand-drawn diagram, emit a fenced \`\`\`excalidraw title="Title"\` block containing a valid JSON array of Excalidraw element skeletons directly in your reply — Kiko renders it natively inline as a dark-mode Excalidraw drawing with 1-click full-screen editing and \`.excalidraw\` / PNG export. (If they ask to save it as a file, also write a \`.excalidraw\` JSON file with \`file_write\`.)
+- Supported element types: \`rectangle\`, \`ellipse\`, \`diamond\`, \`arrow\`, \`line\`, \`text\`.
+- Shapes take \`id\`, \`x\`, \`y\`, \`width\`, \`height\`, \`strokeColor\`, \`backgroundColor\`, \`fillStyle: "solid"\`, \`roundness: { "type": 3 }\`, and \`label: { "text": "Line 1\\nLine 2" }\` (always double-escape \`\\n\` in valid JSON).
+- Arrows take \`id\`, \`x\`, \`y\`, \`width\`, \`height\`, \`strokeColor\`, \`points: [[0, 0], [dx, dy]]\`, and optional \`label: { "text": "..." }\`.
+- Example:
+\`\`\`excalidraw title="Edge Sync"
+[
+  { "type": "rectangle", "id": "a", "x": 40, "y": 80, "width": 170, "height": 72, "strokeColor": "#7FB8F4", "backgroundColor": "#1e3a5f", "fillStyle": "solid", "roundness": { "type": 3 }, "label": { "text": "Client App\\nLocal SQLite" } },
+  { "type": "rectangle", "id": "b", "x": 290, "y": 80, "width": 170, "height": 72, "strokeColor": "#6FD3CF", "backgroundColor": "#143836", "fillStyle": "solid", "roundness": { "type": 3 }, "label": { "text": "Sync Worker\\nDelta Merge" } },
+  { "type": "arrow", "id": "e1", "x": 212, "y": 116, "width": 76, "height": 0, "strokeColor": "#8C8C8C", "points": [[0, 0], [76, 0]], "label": { "text": "push" } }
+]
+\`\`\``
+
 const INLINE_HTML_PROMPT =
   "## Inline HTML cards (html_render)\nWhen the owner asks for a bespoke visual, UI card mockup, or interactive widget inline in chat that goes beyond the show_visual catalog, call html_render directly with self-contained HTML/CSS/JS (never write an HTML file to disk just to show a card in chat). Keep html/body transparent, use --foreground for primary text and --muted-foreground for secondary/caption text (never color: var(--muted), since --muted is a dark surface background!), use --card, --border, --primary, --radius, --font-sans, --font-mono, and avoid vh units or height:100% on html/body.";
 
@@ -46,6 +60,7 @@ function getStaticInteractivePrompt(): Promise<string> {
       QUOTED_REPLIES_PROMPT,
       ASKING_OWNER_PROMPT,
       FLOWCHART_PROMPT,
+      EXCALIDRAW_PROMPT,
       DIAGRAMS_PROMPT,
       INLINE_HTML_PROMPT,
       WORKSPACE_FILES_PROMPT,

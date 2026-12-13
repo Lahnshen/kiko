@@ -3,8 +3,8 @@
  * Kept concise and high-signal so models emit accurate, rich, fast-streaming flowcharts on the first try.
  */
 export const FLOWCHART_PROMPT = `## Interactive Streaming Flowcharts (\`\`\`flow)
-For any flowchart, workflow, decision tree, process map, system flow, pipeline, or CI/CD flow, emit a fenced \`\`\`flow code block directly in your reply so it streams progressively node-by-node with interactive click-to-ask boxes and a Whiteboard editor.
-Use \`\`\`mermaid only for non-flowchart diagrams (sequence, ER, Gantt, timeline, mindmap, class). Never draw flowcharts with ASCII art, raw SVG, or html_render.
+For any flowchart, workflow, decision tree, process map, system flow, pipeline, or CI/CD flow, emit a fenced \`\`\`flow code block directly in your reply so it streams progressively node-by-node with interactive click-to-ask boxes.
+Use \`\`\`mermaid only for non-flowchart diagrams (sequence, ER, Gantt, timeline, mindmap, class). Use \`\`\`excalidraw only when the owner specifically asks for Excalidraw or a hand-drawn sketch. Never draw flowcharts with ASCII art, raw SVG, or html_render.
 
 ### Syntax (one statement per line, emitted in top-to-bottom reading order)
 - Header: \`flow TB "Title"\` (or \`LR\`, \`BT\`, \`RL\`)

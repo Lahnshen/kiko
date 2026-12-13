@@ -52,7 +52,6 @@
     "@tiptap/markdown": "^3.35",
     "@tiptap/pm": "^3.35",
     "@tiptap/starter-kit": "^3.35",
-    "@xyflow/react": "^13.1.0",
     "class-variance-authority": "0.7",
     "d3-array": "^3.2.5",
     "d3-sankey": "^0.12.3",

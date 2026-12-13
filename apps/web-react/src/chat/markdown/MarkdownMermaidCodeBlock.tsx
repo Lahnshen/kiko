@@ -57,18 +57,19 @@ export default function MarkdownMermaidCodeBlock({
 
   if (standalone) {
     return (
-      <div
-        className="group/mermaid w-full min-w-0 overflow-hidden rounded-card border border-line bg-surface-panel shadow-panel-sm"
+      <figure
+        className="group/mermaid m-0 w-full min-w-0 select-none"
         data-language="mermaid"
         data-standalone-diagram="mermaid"
+        data-streaming={isStreaming ? "true" : undefined}
       >
-        <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 select-none">
+        <figcaption className="flex items-center justify-between gap-2 px-0.5 pb-2">
           <span className="truncate text-footnote font-medium text-primary">
             {fenceTitle || (isStreaming ? "Building diagram…" : "Diagram")}
           </span>
 
           <div
-            className="flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity duration-snap group-hover/mermaid:opacity-100"
+            className="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity duration-snap group-hover/mermaid:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
             role="toolbar"
             aria-label="Diagram actions"
           >
@@ -107,10 +108,12 @@ export default function MarkdownMermaidCodeBlock({
               />
             </IconButton>
           </div>
-        </div>
+        </figcaption>
+
+        <div className="tk-diagram-rule" data-streaming={isStreaming ? "true" : undefined} />
 
         {showDiagram ? (
-          <div ref={bodyRef} className="w-full px-4 py-5 sm:px-6 sm:py-6">
+          <div ref={bodyRef} className="w-full px-1 py-5 sm:px-2 sm:py-6">
             <ErrorBoundary variant="silent" label="diagram" resetKey={code} fallback={children}>
               <Suspense
                 fallback={
@@ -124,9 +127,11 @@ export default function MarkdownMermaidCodeBlock({
             </ErrorBoundary>
           </div>
         ) : (
-          <div className="bg-code text-start">{children}</div>
+          <div className="my-2 overflow-hidden rounded-lg border border-hairline bg-code text-start">{children}</div>
         )}
-      </div>
+
+        <div className="tk-diagram-rule" />
+      </figure>
     )
   }
 

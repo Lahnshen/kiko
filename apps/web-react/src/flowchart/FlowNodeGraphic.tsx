@@ -24,12 +24,10 @@ export interface FlowNodeGraphicProps {
   readonly height: number
   readonly measured: MeasuredNode
   readonly geometry: ShapeGeometry
-  readonly sheenId: string
 }
 
 /**
- * Shared SVG node renderer (local `[0..width, 0..height]` coordinates) used by both the inline
- * streaming SVG renderer and `@xyflow/react` custom Whiteboard nodes so both views look 1:1 identical.
+ * Pure SVG node renderer in local `[0..width, 0..height]` coordinates.
  */
 export function FlowNodeGraphic({
   node,
@@ -37,7 +35,6 @@ export function FlowNodeGraphic({
   height,
   measured,
   geometry,
-  sheenId,
 }: FlowNodeGraphicProps) {
   const { titleLines, subtitleLines, titleLineHeight, subtitleLineHeight } = measured
   const hasMeta = node.shape === "card" && Boolean(node.meta?.length)
@@ -50,7 +47,7 @@ export function FlowNodeGraphic({
   const centerX = width / 2 + geometry.textOffsetX
   const startY = (height - totalTextH) / 2 + geometry.textOffsetY
 
-  const showLeadDot = !node.icon && (node.shape === "pill" || Boolean(node.status))
+  const showLeadDot = !node.icon && Boolean(node.status)
   const hasLeadGlyph = Boolean(node.icon) || showLeadDot
   const firstTitle = titleLines[0] ?? node.title
   const approxTitleW = Math.min(width - 28, firstTitle.length * 7.2)
@@ -64,15 +61,10 @@ export function FlowNodeGraphic({
       <path
         className="tk-flow-shape"
         d={geometry.outline}
-        strokeWidth={node.placeholder ? 1 : 1.25}
+        strokeWidth={node.placeholder ? 1 : 1.15}
         strokeDasharray={node.placeholder ? "4 3" : undefined}
         strokeLinejoin="round"
       />
-
-      {/* Subtle Yuki top specular sheen */}
-      {geometry.sheenPath ? (
-        <path d={geometry.sheenPath} fill={`url(#${sheenId})`} pointerEvents="none" />
-      ) : null}
 
       {/* Shape structural details (cylinder rim, subroutine double bars, note fold, etc.) */}
       {geometry.details.map((d, idx) => (

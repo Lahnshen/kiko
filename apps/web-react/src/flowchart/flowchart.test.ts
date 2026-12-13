@@ -83,10 +83,14 @@ describe("flowchart protocol parser & streaming resilience", () => {
     expect(loopEdge.loop).toBe("left")
   })
 
-  it("handles character-by-character streaming prefixes with zero crashes", () => {
+  it("handles character-by-character streaming prefixes with zero crashes or mid-token phantom nodes", () => {
+    const validIds = new Set(parseFlowchart(BUG_FIX_FLOW).nodes.map((n) => n.id))
     for (let len = 0; len <= BUG_FIX_FLOW.length; len += 3) {
       const prefix = BUG_FIX_FLOW.slice(0, len)
       const doc = parseFlowchart(prefix, { streaming: true })
+      for (const node of doc.nodes) {
+        expect(validIds.has(node.id)).toBe(true)
+      }
       const layout = computeFlowLayout(doc)
       expect(Number.isFinite(layout.width)).toBe(true)
       expect(Number.isFinite(layout.height)).toBe(true)
@@ -193,6 +197,12 @@ describe("markdown streaming fence splitting for ```flow", () => {
 
     const rawFence = '```flow\nflow TB "Demo"\nnode a [pill] "Start"\nnode b [pro'
     expect(wholeLength(rawFence, false)).toBe(rawFence.lastIndexOf("\n") + 1)
+
+    const withMeta = 'Intro\n```flow title="Deploy"\nnode a [pill] "Start"\n``'
+    expect(splitOpenUISegments(withMeta, true)).toEqual([
+      { kind: "prose", text: "Intro" },
+      { kind: "flowchart", code: 'node a [pill] "Start"\n', open: true, meta: 'title="Deploy"' },
+    ])
   })
 })
 
@@ -213,6 +223,9 @@ describe("StreamingFlowchart React component", () => {
 
     const nodesFirst = parseFlowchart('flow TB "S"\nnode a "A"\nnode b "B"\nnode c "C"\n', { streaming: true })
     expect(stabilizeStreamingDoc(nodesFirst, true).nodes.map((n) => n.id)).toEqual(["a", "b", "c"])
+
+    const emptyGroup = parseFlowchart('flow TB "S"\ngroup svc [sky] "Service" {\n', { streaming: true })
+    expect(stabilizeStreamingDoc(emptyGroup, true).groups).toEqual([])
   })
 
   it("renders interactive nodes and sends resolved follow-up prompt on click", async () => {
@@ -232,6 +245,15 @@ describe("StreamingFlowchart React component", () => {
       expect(nodes).toHaveLength(9)
 
       const reproBtn = host.querySelector('[data-node-id="repro"]')!
+      await act(async () => {
+        reproBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
+        reproBtn.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }))
+      })
+      for (const path of host.querySelectorAll('[data-layer="edges"] path')) {
+        expect(path.getAttribute("stroke")).not.toContain("--yk-a-")
+        expect(path.getAttribute("stroke")).not.toContain("--fc-wire-active")
+      }
+
       await act(async () => {
         reproBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }))
       })

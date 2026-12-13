@@ -608,10 +608,14 @@ export function parseFlowchart(source: string, options: ParseFlowOptions = {}): 
     return stub
   }
 
+  const hasTrailingNewline = source.endsWith("\n")
   const rawLines = source.split(/\r?\n/)
   for (let idx = 0; idx < rawLines.length; idx++) {
     const lineNo = idx + 1
     const isLast = idx === rawLines.length - 1
+    // While streaming, never parse an unterminated trailing line — prevents mid-token phantom nodes
+    // (e.g. `edge a -> r` creating a stub node "r" before "repro" finishes) and half-typed attrs.
+    if (streaming && isLast && !hasTrailingNewline) continue
     const cleaned = stripLineComment(rawLines[idx] ?? "").trim()
     if (!cleaned) continue
 

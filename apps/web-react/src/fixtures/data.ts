@@ -436,7 +436,7 @@ node ship [pill, emerald, icon=check] "Ship the fix"
 edge pass -> ship : "Yes" [tone=emerald]
 \`\`\`
 
-Click any box to ask a follow-up question, or open the Whiteboard to rearrange it.`
+Click any box to ask a follow-up question, or expand the diagram to inspect it.`
 
 export const fixtureAnswer = (text: string): string =>
   /\bflowchart\b/i.test(text)

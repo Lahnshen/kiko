@@ -225,18 +225,19 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
   const canRenderScene = !isStreaming && parsed !== null && elementCount > 0 && renderError === null
 
   return (
-    <div
-      className="group/excalidraw w-full min-w-0 overflow-hidden rounded-card border border-line bg-surface-panel shadow-panel-sm"
+    <figure
+      className="group/excalidraw m-0 w-full min-w-0 select-none"
       data-excalidraw-block=""
-      data-markdown-copy={`\`\`\`excalidraw\n${code.replace(/\n$/, "")}\n\`\`\`\n\n`}
+      data-streaming={isStreaming ? "true" : undefined}
+      data-markdown-copy={`\`\`\`excalidraw\n${activeCode.replace(/\n$/, "")}\n\`\`\`\n\n`}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 select-none">
+      <figcaption className="flex items-center justify-between gap-2 px-0.5 pb-2">
         <span className="truncate text-footnote font-medium text-primary">
           {title || (isStreaming ? "Building Excalidraw scene…" : "Excalidraw")}
         </span>
 
         <div
-          className="flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity duration-snap group-hover/excalidraw:opacity-100"
+          className="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity duration-snap group-hover/excalidraw:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
           role="toolbar"
           aria-label="Excalidraw actions"
         >
@@ -285,21 +286,23 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
             />
           </IconButton>
         </div>
-      </div>
+      </figcaption>
+
+      <div className="tk-diagram-rule" data-streaming={isStreaming ? "true" : undefined} />
 
       {isStreaming ? (
-        <div className="flex h-32 items-center justify-center px-4 text-caption text-muted">
+        <div className="flex h-24 items-center justify-center px-4 text-caption text-muted">
           Drawing Excalidraw scene…
         </div>
       ) : showCode || !canRenderScene ? (
-        <div className="bg-code text-start">
+        <div className="my-2 overflow-hidden rounded-lg border border-hairline bg-code text-start">
           {renderError && !showCode ? (
             <p className="border-b border-hairline px-3.5 py-2 text-caption text-danger">{renderError}</p>
           ) : null}
-          <MarkdownCodeBody code={code} language="json" isStreaming={false} />
+          <MarkdownCodeBody code={activeCode} language="json" isStreaming={false} />
         </div>
       ) : (
-        <div className="relative flex w-full justify-center overflow-x-auto px-4 py-5 sm:px-6 tk-scroll">
+        <div className="relative flex w-full justify-center overflow-x-auto px-1 py-5 sm:px-2 sm:py-6 tk-scroll">
           <button
             type="button"
             aria-label="Open Excalidraw editor"
@@ -308,13 +311,15 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
           >
             <span ref={previewHostRef} className="flex w-full justify-center" />
             {!svgNode ? (
-              <span className="flex h-32 w-full items-center justify-center text-caption text-muted">
+              <span className="flex h-24 w-full items-center justify-center text-caption text-muted">
                 Rendering drawing…
               </span>
             ) : null}
           </button>
         </div>
       )}
+
+      <div className="tk-diagram-rule" />
 
       {modalOpen && activeElements ? (
         <Dialog open={modalOpen} onOpenChange={handleModalOpenChange}>
@@ -374,6 +379,6 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
           </DialogContent>
         </Dialog>
       ) : null}
-    </div>
+    </figure>
   )
 }
