@@ -226,12 +226,12 @@ export default function InlineExcalidrawBlock({ code, title, isStreaming }: Inli
 
   return (
     <figure
-      className="group/excalidraw m-0 w-full min-w-0 select-none"
+      className="group/excalidraw m-0 w-full min-w-0"
       data-excalidraw-block=""
       data-streaming={isStreaming ? "true" : undefined}
       data-markdown-copy={`\`\`\`excalidraw\n${activeCode.replace(/\n$/, "")}\n\`\`\`\n\n`}
     >
-      <figcaption className="flex items-center justify-between gap-2 px-0.5 pb-2">
+      <figcaption className="flex items-center justify-between gap-2 px-0.5 pb-2 select-none">
         <span className="truncate text-footnote font-medium text-primary">
           {title || (isStreaming ? "Building Excalidraw scene…" : "Excalidraw")}
         </span>

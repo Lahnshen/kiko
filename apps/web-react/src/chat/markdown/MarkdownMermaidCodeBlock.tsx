@@ -58,12 +58,12 @@ export default function MarkdownMermaidCodeBlock({
   if (standalone) {
     return (
       <figure
-        className="group/mermaid m-0 w-full min-w-0 select-none"
+        className="group/mermaid m-0 w-full min-w-0"
         data-language="mermaid"
         data-standalone-diagram="mermaid"
         data-streaming={isStreaming ? "true" : undefined}
       >
-        <figcaption className="flex items-center justify-between gap-2 px-0.5 pb-2">
+        <figcaption className="flex items-center justify-between gap-2 px-0.5 pb-2 select-none">
           <span className="truncate text-footnote font-medium text-primary">
             {fenceTitle || (isStreaming ? "Building diagram…" : "Diagram")}
           </span>

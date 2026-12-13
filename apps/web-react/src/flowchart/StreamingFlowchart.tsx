@@ -197,13 +197,13 @@ export default function StreamingFlowchart({
   return (
     <MotionConfig reducedMotion="user">
       <figure
-        className="tk-flow group/flow m-0 w-full min-w-0 select-none"
+        className="tk-flow group/flow m-0 w-full min-w-0"
         data-flowchart=""
         data-streaming={isStreaming ? "true" : undefined}
         data-markdown-copy={`\`\`\`flow\n${code.replace(/\n$/, "")}\n\`\`\`\n\n`}
       >
         {/* Editorial header row */}
-        <figcaption className="flex items-center justify-between gap-2 px-0.5 pb-2">
+        <figcaption className="flex items-center justify-between gap-2 px-0.5 pb-2 select-none">
           <span className="truncate text-footnote font-medium text-primary">{displayTitle}</span>
 
           <div

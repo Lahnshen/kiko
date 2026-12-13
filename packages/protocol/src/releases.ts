@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.7",
+    releasedAt: "2026-12-13",
+    headline: "Cleaner diagrams, steadier streaming, native Excalidraw",
+    summary: "Flowcharts, Mermaid diagrams, and Excalidraw drawings sit cleanly on the canvas with hairline framing, Lightbox expansion, and native Excalidraw prompting.",
+    unwrappedTitle: "What’s new in 0.3.7",
+    highlights: [
+      { title: "Editorial diagram framing", detail: "Unboxed figures on the Lighter canvas with accurate tone hovers and Lightbox SVG expansion", icon: "sparkles" },
+      { title: "Deterministic flowchart streaming", detail: "No phantom mid-token nodes, no detached arrows during layout updates, and hidden empty groups while streaming", icon: "flash" },
+      { title: "Native Excalidraw prompting", detail: "Ask Yuki for an Excalidraw sketch and get an inline dark-mode drawing with full-screen editing", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.6",
     releasedAt: "2026-12-13",
     headline: "Full-page artifacts and lighter, self-healing visuals",
