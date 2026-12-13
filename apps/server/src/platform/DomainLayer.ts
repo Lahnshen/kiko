@@ -28,6 +28,8 @@ import * as Guards from "../runtime/Guards.js";
 import * as Subagents from "../runtime/Subagents.js";
 import * as Models from "../runtime/Models.js";
 import * as Djs from "../runtime/Djs.js";
+import * as Artifacts from "../storage/Artifacts.js";
+import * as ArtifactLiveStore from "../storage/ArtifactLiveStore.js";
 import * as Deliverables from "../storage/Deliverables.js";
 import * as Schema from "../storage/Schema.js";
 import * as Settings from "../storage/Settings.js";
@@ -38,6 +40,7 @@ import * as Visuals from "../storage/Visuals.js";
 
 /** Services that need only the platform. */
 const Base = Layer.mergeAll(
+  Artifacts.layer,
   Settings.layer,
   Tasks.layer,
   Deliverables.layer,
@@ -58,6 +61,7 @@ const Base = Layer.mergeAll(
 
 /** Services built on the base tier. */
 const Features = Layer.mergeAll(
+  ArtifactLiveStore.layer,
   Mcp.layer,
   Embeddings.layer,
   Skills.layer,

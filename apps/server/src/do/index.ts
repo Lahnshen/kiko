@@ -40,6 +40,8 @@ import { Subagents } from "../runtime/Subagents.js";
 import { DEFAULT_LOCAL_OWNER } from "../security/access.js";
 import { Vault } from "../storage/Vault.js";
 import { Conversations } from "../channels/Conversations.js";
+import { Artifacts } from "../storage/Artifacts.js";
+import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Deliverables } from "../storage/Deliverables.js";
 import { Settings } from "../storage/Settings.js";
 import { McpClientCapability } from "../platform/DoMcpClient.js";
@@ -52,8 +54,11 @@ import type {
   SkillRecord,
   ThinkingLevelOption,
 } from "../types.js";
+import { createArtifactsExtension } from "../runtime/tools/artifacts.js";
+import { createKikoExtension } from "../runtime/tools/index.js";
 import { createWebFetchExtension } from "../runtime/tools/webfetch.js";
-import { buildKikoExtension, type KikoContext } from "./context.js";
+import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
+import { kikoToolsDeps, type KikoContext } from "./context.js";
 import { DoRpc } from "./rpc-server.js";
 import { RunState } from "./RunState.js";
 import { requestedModel, SessionOps } from "./SessionOps.js";
@@ -98,6 +103,8 @@ export class TockDO extends DurableObject<Env> {
   private readonly pipelines: Pipelines.Pipelines["Service"];
   private readonly reports: Reports["Service"];
   private readonly surfaces: Surfaces["Service"];
+  private readonly artifacts: Artifacts["Service"];
+  private readonly artifactLive: ArtifactLiveStore["Service"];
   private readonly visuals: Visuals["Service"];
   private readonly emails: Email["Service"];
   private readonly webhooks: Webhooks.Webhooks["Service"];
@@ -146,7 +153,9 @@ export class TockDO extends DurableObject<Env> {
     storage: async () => this.domain.runPromise(this.conversations.storage()),
     harness: async ({ storage, context, onWake }) => {
       const registry = createRegistry();
-      registry.install(buildKikoExtension(this.kikoCtx));
+      const deps = kikoToolsDeps(this.kikoCtx);
+      registry.install(createKikoExtension(deps));
+      registry.install(createArtifactsExtension(deps));
       registry.install(createFitImagesExtension(photonImages));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
       await this.domain.runPromise(this.modelService.ready());
@@ -201,6 +210,8 @@ export class TockDO extends DurableObject<Env> {
           pipelines: yield* Pipelines.Pipelines,
           reports: yield* Reports,
           surfaces: yield* Surfaces,
+          artifacts: yield* Artifacts,
+          artifactLive: yield* ArtifactLiveStore,
           visuals: yield* Visuals,
           emails: yield* Email,
           webhooks: yield* Webhooks.Webhooks,
@@ -237,6 +248,8 @@ export class TockDO extends DurableObject<Env> {
     this.pipelines = services.pipelines;
     this.reports = services.reports;
     this.surfaces = services.surfaces;
+    this.artifacts = services.artifacts;
+    this.artifactLive = services.artifactLive;
     this.visuals = services.visuals;
     this.emails = services.emails;
     this.webhooks = services.webhooks;
@@ -254,7 +267,7 @@ export class TockDO extends DurableObject<Env> {
       settingsStore: this.settingsStore, vault: this.vault, memory: this.memory, guards: this.guards,
       mcp: this.mcp, catalog: this.catalog, plugins: this.plugins, subagents: this.subagents, files: this.files, skills: this.skills,
       workspace: this.workspace, routines: this.routines, pipelines: this.pipelines, reports: this.reports,
-      surfaces: this.surfaces, visuals: this.visuals, emails: this.emails, webhooks: this.webhooks,
+      surfaces: this.surfaces, artifacts: this.artifacts, artifactLive: this.artifactLive, visuals: this.visuals, emails: this.emails, webhooks: this.webhooks,
       tasks: this.tasks, deliverables: this.deliverables, push: this.push, followups: this.followups, notes: this.notes,
       djs: this.djs, models: this.models, credentials: this.credentials, threads: this.threads,
       stream: this.stream, runState: this.runState, runningSessions: this.runningSessions,
@@ -515,6 +528,9 @@ export class TockDO extends DurableObject<Env> {
         return { ...(yield* this.ops.prompt(text, targetSession, { threadId: channelId })), channelId };
       }),
     );
+  }
+  async artifactCommand(cmd: ArtifactDoCommand): Promise<unknown> {
+    return this.started(executeArtifactCommand(cmd));
   }
   async chatPrompt(
     text: string,

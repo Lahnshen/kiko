@@ -1,0 +1,375 @@
+import type {
+  ArtifactBindingTrigger,
+  ArtifactDatasetProjection,
+  ArtifactFileMap,
+  ArtifactLayoutHint,
+  ArtifactLifecycle,
+  ArtifactManifest,
+  ArtifactPatchOp,
+  ArtifactRefreshMode,
+  ArtifactStateScope,
+  ArtifactStreamEvent,
+} from "@kiko/protocol/artifacts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import { DomainEvents } from "../platform/DomainEvents.js";
+import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
+import { Artifacts } from "../storage/Artifacts.js";
+
+export type ArtifactDoCommand =
+  | { readonly op: "list"; readonly lifecycle?: ArtifactLifecycle | "all"; readonly query?: string; readonly limit?: number }
+  | { readonly op: "get"; readonly artifactId: string; readonly revisionId?: string }
+  | {
+      readonly op: "create"
+      readonly id?: string
+      readonly title: string
+      readonly description?: string
+      readonly sourceThreadId?: string | null
+      readonly entry?: string
+      readonly layout?: ArtifactLayoutHint
+      readonly manifest?: Partial<ArtifactManifest>
+      readonly files: ArtifactFileMap
+      readonly author?: string
+      readonly reason?: string
+    }
+  | {
+      readonly op: "patch"
+      readonly artifactId: string
+      readonly expectedRevisionNumber?: number
+      readonly ops: readonly ArtifactPatchOp[]
+      readonly manifestPatch?: Partial<ArtifactManifest>
+      readonly author?: string
+      readonly reason?: string
+    }
+  | { readonly op: "listRevisions"; readonly artifactId: string; readonly limit?: number }
+  | { readonly op: "getRevision"; readonly artifactId: string; readonly revisionId: string }
+  | { readonly op: "restoreRevision"; readonly artifactId: string; readonly targetRevisionId: string; readonly reason?: string }
+  | { readonly op: "setLifecycle"; readonly artifactId: string; readonly lifecycle: ArtifactLifecycle }
+  | { readonly op: "getState"; readonly artifactId: string; readonly scope: ArtifactStateScope }
+  | {
+      readonly op: "patchState"
+      readonly artifactId: string
+      readonly scope: ArtifactStateScope
+      readonly value: unknown
+      readonly expectedVersion?: number
+    }
+  | { readonly op: "listDatasets"; readonly artifactId: string }
+  | {
+      readonly op: "upsertDataset"
+      readonly artifactId: string
+      readonly slot: string
+      readonly snapshot: unknown
+      readonly cursor?: string | null
+      readonly sourceEventId?: string | null
+      readonly sourceTimestamp?: number | null
+      readonly freshnessMs?: number | null
+    }
+  | { readonly op: "listBindings"; readonly artifactId: string }
+  | {
+      readonly op: "upsertBinding"
+      readonly id?: string
+      readonly artifactId: string
+      readonly datasetSlot: string
+      readonly trigger: ArtifactBindingTrigger
+      readonly selectedFields?: readonly string[]
+      readonly transformScript?: string | null
+      readonly enabled?: boolean
+    }
+  | { readonly op: "setBindingEnabled"; readonly bindingId: string; readonly enabled: boolean; readonly pausedReason?: string | null }
+  | { readonly op: "listPublications"; readonly artifactId: string }
+  | {
+      readonly op: "createPublication"
+      readonly artifactId: string
+      readonly revisionId?: string
+      readonly title?: string
+      readonly refreshMode?: ArtifactRefreshMode
+      readonly projections?: readonly ArtifactDatasetProjection[]
+      readonly allowRemix?: boolean
+      readonly allowDownload?: boolean
+      readonly expiresAt?: number | null
+    }
+  | { readonly op: "rotatePublication"; readonly publicationId: string }
+  | { readonly op: "revokePublication"; readonly publicationId: string }
+  | { readonly op: "resolvePublication"; readonly publicationId: string; readonly secret: string }
+  | {
+      readonly op: "invokeAction"
+      readonly artifactId: string
+      readonly actionName: string
+      readonly requestId: string
+      readonly args?: Record<string, unknown>
+    }
+  | { readonly op: "setPin"; readonly artifactId: string; readonly pinned: boolean; readonly pinOrder?: number | null }
+  | { readonly op: "markOpened"; readonly artifactId: string; readonly lastView?: string | null }
+  | { readonly op: "listEventsAfter"; readonly artifactId: string; readonly afterSeq: number }
+  | { readonly op: "exportBundle"; readonly artifactId: string; readonly revisionId?: string }
+  | {
+      readonly op: "fork"
+      readonly artifactId: string
+      readonly revisionId?: string
+      readonly title?: string
+      readonly description?: string
+      readonly author?: string
+    };
+
+export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(function* (cmd: ArtifactDoCommand) {
+  const artifacts = yield* Artifacts;
+  const live = yield* ArtifactLiveStore;
+  const events = yield* DomainEvents;
+
+  const emit = (event: ArtifactStreamEvent) => events.announce("artifact.event", event);
+
+  switch (cmd.op) {
+    case "list": {
+      const [items, library] = yield* Effect.all([
+        artifacts.list({ lifecycle: cmd.lifecycle, query: cmd.query, limit: cmd.limit }),
+        artifacts.listLibrary(),
+      ]);
+      return { artifacts: items, library };
+    }
+    case "get": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact) return null;
+      const [revision, datasets, bindings, publications, library] = yield* Effect.all([
+        artifacts.getRevision(artifact.id, cmd.revisionId),
+        live.listDatasets(artifact.id),
+        live.listBindings(artifact.id),
+        live.listPublications(artifact.id),
+        artifacts.listLibrary(),
+      ]);
+      const lib = library.find((entry) => entry.artifactId === artifact.id) ?? null;
+      return { artifact, revision: revision ?? null, datasets, bindings, publications, library: lib };
+    }
+    case "create": {
+      const res = yield* artifacts.create(cmd);
+      if (res.ok) {
+        yield* emit({
+          artifactId: res.artifact.id,
+          seq: res.eventSeq,
+          causeId: null,
+          createdAt: res.revision.createdAt,
+          payload: {
+            kind: "revision",
+            revisionId: res.revision.id,
+            revisionNumber: res.revision.revisionNumber,
+            title: res.artifact.title,
+            author: res.revision.author,
+            reason: res.revision.reason,
+          },
+        });
+      }
+      return res;
+    }
+    case "patch": {
+      const res = yield* artifacts.patch(cmd);
+      if (res.ok) {
+        yield* emit({
+          artifactId: res.artifact.id,
+          seq: res.eventSeq,
+          causeId: null,
+          createdAt: res.revision.createdAt,
+          payload: {
+            kind: "revision",
+            revisionId: res.revision.id,
+            revisionNumber: res.revision.revisionNumber,
+            title: res.artifact.title,
+            author: res.revision.author,
+            reason: res.revision.reason,
+          },
+        });
+      }
+      return res;
+    }
+    case "listRevisions":
+      return { revisions: yield* artifacts.listRevisions(cmd.artifactId, cmd.limit) };
+    case "getRevision":
+      return { revision: (yield* artifacts.getRevision(cmd.artifactId, cmd.revisionId)) ?? null };
+    case "restoreRevision": {
+      const res = yield* artifacts.restoreRevision({
+        artifactId: cmd.artifactId,
+        targetRevisionId: cmd.targetRevisionId,
+        author: "owner",
+        reason: cmd.reason,
+      });
+      if (res.ok) {
+        yield* emit({
+          artifactId: res.artifact.id,
+          seq: res.eventSeq,
+          causeId: null,
+          createdAt: res.revision.createdAt,
+          payload: {
+            kind: "revision",
+            revisionId: res.revision.id,
+            revisionNumber: res.revision.revisionNumber,
+            title: res.artifact.title,
+            author: res.revision.author,
+            reason: res.revision.reason,
+          },
+        });
+      }
+      return res;
+    }
+    case "setLifecycle": {
+      const updated = yield* artifacts.setLifecycle(cmd.artifactId, cmd.lifecycle);
+      return { artifact: updated ?? null };
+    }
+    case "getState":
+      return yield* artifacts.getState(cmd.artifactId, cmd.scope);
+    case "patchState": {
+      const res = yield* artifacts.patchState(cmd);
+      if (res.ok) {
+        const statePayload = {
+          kind: "state" as const,
+          scope: cmd.scope,
+          principal: "owner",
+          version: res.version,
+          value: res.value,
+        };
+        const seq = yield* live.appendEvent(cmd.artifactId, "state", statePayload, null, res.updatedAt);
+        yield* emit({
+          artifactId: cmd.artifactId,
+          seq,
+          causeId: null,
+          createdAt: res.updatedAt,
+          payload: statePayload,
+        });
+      }
+      return res;
+    }
+    case "listDatasets":
+      return { datasets: yield* live.listDatasets(cmd.artifactId) };
+    case "upsertDataset": {
+      const res = yield* live.upsertDatasetSnapshot(cmd);
+      if (res.ok && res.applied && res.eventSeq !== undefined) {
+        yield* emit({
+          artifactId: cmd.artifactId,
+          seq: res.eventSeq,
+          causeId: null,
+          createdAt: res.dataset.updatedAt,
+          payload: {
+            kind: "dataset",
+            slot: cmd.slot,
+            datasetSequence: res.dataset.sequence,
+            snapshot: res.dataset.snapshot,
+            updatedAt: res.dataset.updatedAt,
+          },
+        });
+      }
+      return res;
+    }
+    case "listBindings":
+      return { bindings: yield* live.listBindings(cmd.artifactId) };
+    case "upsertBinding":
+      return { binding: yield* live.upsertBinding(cmd) };
+    case "setBindingEnabled":
+      return { binding: (yield* live.setBindingEnabled(cmd.bindingId, cmd.enabled, cmd.pausedReason)) ?? null };
+    case "listPublications":
+      return { publications: yield* live.listPublications(cmd.artifactId) };
+    case "createPublication":
+      return yield* live.createPublication(cmd);
+    case "rotatePublication":
+      return yield* live.rotatePublicationSecret(cmd.publicationId);
+    case "revokePublication":
+      return { revoked: yield* live.revokePublication(cmd.publicationId) };
+    case "resolvePublication":
+      return yield* live.resolvePublication(cmd.publicationId, cmd.secret);
+    case "invokeAction": {
+      const rev = yield* artifacts.getRevision(cmd.artifactId);
+      if (!rev) return { ok: false, error: "artifact_not_found" };
+      if (!rev.manifest.permissions.actions.includes(cmd.actionName)) {
+        const receipt = yield* live.recordActionReceipt({
+          artifactId: cmd.artifactId,
+          actionName: cmd.actionName,
+          requestId: cmd.requestId,
+          status: "rejected",
+          error: "action_not_permitted",
+        });
+        return { ok: false, error: "action_not_permitted", receipt };
+      }
+      const receipt = yield* live.recordActionReceipt({
+        artifactId: cmd.artifactId,
+        actionName: cmd.actionName,
+        requestId: cmd.requestId,
+        status: "completed",
+        result: { accepted: true, args: cmd.args ?? {} },
+      });
+      return { ok: true, receipt };
+    }
+    case "setPin":
+      return { library: yield* artifacts.setPin(cmd.artifactId, cmd.pinned, cmd.pinOrder) };
+    case "markOpened":
+      return { library: yield* artifacts.markOpened(cmd.artifactId, cmd.lastView) };
+    case "listEventsAfter":
+      return yield* live.listEventsAfter(cmd.artifactId, cmd.afterSeq);
+    case "exportBundle": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact) return null;
+      const revision = yield* artifacts.getRevision(artifact.id, cmd.revisionId);
+      if (!revision) return null;
+      const datasets = yield* live.listDatasets(artifact.id);
+      return {
+        format: "tock-artifact-export.v1",
+        exportedAt: DateTime.formatIso(DateTime.makeUnsafe(revision.createdAt)),
+        artifact: {
+          id: artifact.id,
+          title: artifact.title,
+          description: artifact.description,
+          layout: artifact.layout,
+        },
+        revision: {
+          id: revision.id,
+          revisionNumber: revision.revisionNumber,
+          entry: revision.entry,
+          runtimeVersion: revision.runtimeVersion,
+          manifest: revision.manifest,
+          files: revision.files,
+        },
+        datasets: datasets.map((d) => ({
+          slot: d.slot,
+          sequence: d.sequence,
+          snapshot: d.snapshot,
+          updatedAt: d.updatedAt,
+        })),
+      };
+    }
+    case "fork": {
+      const source = yield* artifacts.get(cmd.artifactId);
+      if (!source) return { ok: false, error: "artifact_not_found" };
+      const rev = yield* artifacts.getRevision(source.id, cmd.revisionId);
+      if (!rev) return { ok: false, error: "revision_not_found" };
+      // Remix copies only source files and manifest — never owner bindings, publications, or credentials.
+      const nextTitle = cmd.title?.trim() || `${source.title} (Fork)`;
+      const res = yield* artifacts.create({
+        title: nextTitle,
+        description: cmd.description ?? source.description,
+        sourceThreadId: null,
+        entry: rev.entry,
+        layout: source.layout,
+        manifest: {
+          ...rev.manifest,
+          title: nextTitle,
+          description: cmd.description ?? rev.manifest.description,
+        },
+        files: rev.files,
+        author: cmd.author ?? "owner",
+        reason: `fork:${source.id}@${rev.id}`,
+      });
+      if (res.ok) {
+        yield* emit({
+          artifactId: res.artifact.id,
+          seq: res.eventSeq,
+          causeId: null,
+          createdAt: res.revision.createdAt,
+          payload: {
+            kind: "revision",
+            revisionId: res.revision.id,
+            revisionNumber: res.revision.revisionNumber,
+            title: res.artifact.title,
+            author: res.revision.author,
+            reason: res.revision.reason,
+          },
+        });
+      }
+      return res;
+    }
+  }
+});

@@ -25,9 +25,10 @@ import type { Djs } from "../runtime/Djs.js";
 import { allowedSpec, parseModelSpec } from "../runtime/model-spec.js";
 import type { Subagents } from "../runtime/Subagents.js";
 import { SubagentStartFailed, type KikoToolsDeps } from "../runtime/tools/helpers.js";
-import { createKikoExtension } from "../runtime/tools/index.js";
 import type { Vault } from "../storage/Vault.js";
 import type { Conversations } from "../channels/Conversations.js";
+import type { Artifacts } from "../storage/Artifacts.js";
+import type { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import type { Deliverables } from "../storage/Deliverables.js";
 import type { Settings } from "../storage/Settings.js";
 import type { SurfaceRecord, Surfaces } from "../storage/Surfaces.js";
@@ -62,6 +63,8 @@ export interface KikoContext {
   readonly pipelines: Pipelines["Service"];
   readonly reports: Reports["Service"];
   readonly surfaces: Surfaces["Service"];
+  readonly artifacts: Artifacts["Service"];
+  readonly artifactLive: ArtifactLiveStore["Service"];
   readonly visuals: Visuals["Service"];
   readonly emails: Email["Service"];
   readonly webhooks: Webhooks["Service"];
@@ -312,6 +315,8 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     skills: ctx.skills,
     workspace: ctx.workspace,
     surfaces: ctx.surfaces,
+    artifacts: ctx.artifacts,
+    artifactLive: ctx.artifactLive,
     visuals: ctx.visuals,
     tasks: ctx.tasks,
     djs: ctx.djs,
@@ -330,6 +335,8 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     runPipeline: (id, input) => ctx.pipelines.run(id, input ?? ""),
     resumePipeline: (id, ok, note) => ctx.pipelines.resume(id, ok, note),
     onSurfaceUpdated: (s: SurfaceRecord) => ctx.stream.announce("surface.updated", s),
+    onArtifactEvent: (ev) => ctx.stream.announce("artifact.event", ev),
+    getOwner: ctx.getOwner,
     onTaskUpdated: (t: TaskRecord) => ctx.stream.announce("task.updated", t),
     onWorkspaceUpdated: (ev) => ctx.stream.announce("workspace.updated", ev),
     notifyOwner: (t, b, u, sid) => ctx.ops.notifyOwner(t, b, u, sid),
@@ -371,8 +378,4 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
       return { model, thinkingLevel: ch?.config.thinkingLevel ?? null };
     }),
   };
-}
-
-export function buildKikoExtension(ctx: KikoContext) {
-  return createKikoExtension(kikoToolsDeps(ctx));
 }

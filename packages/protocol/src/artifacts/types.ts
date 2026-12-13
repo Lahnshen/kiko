@@ -1,0 +1,342 @@
+export const ARTIFACT_RUNTIME_VERSION = "1"
+
+export const ARTIFACT_LIMITS = {
+  maxFiles: 64,
+  maxFileBytes: 256 * 1024,
+  maxTotalBytes: 2 * 1024 * 1024,
+  maxTitleLength: 140,
+  maxDescriptionLength: 500,
+  maxStateValueBytes: 128 * 1024,
+  maxDatasetSnapshotBytes: 1024 * 1024,
+  maxEventWindow: 200,
+} as const
+
+export const PINNED_RUNTIME_IMPORTS = [
+  "preact",
+  "preact/hooks",
+  "preact/compat",
+  "@preact/signals",
+  "htm",
+  "@ui-sdk/web",
+  "motion/mini",
+  "@tock/runtime",
+  "@tock/artifacts",
+  "@tock/ui",
+  "@tock/charts",
+  "@tock/icons",
+] as const
+
+export type PinnedRuntimeImport = (typeof PINNED_RUNTIME_IMPORTS)[number]
+
+export function isPinnedRuntimeImport(specifier: string): boolean {
+  if ((PINNED_RUNTIME_IMPORTS as readonly string[]).includes(specifier)) return true
+  if (specifier.startsWith("@ui-sdk/web/")) return true
+  return false
+}
+
+export type ArtifactLifecycle = "active" | "archived" | "deleted"
+export type ArtifactLayoutHint = "inline" | "split" | "full" | "auto"
+export type ArtifactRefreshMode = "frozen" | "live" | "follow_releases"
+export type ArtifactStateScope = "personal" | "shared" | "draft"
+export type ArtifactThemeMode = "lighter" | "moss"
+export type ArtifactSurfaceMode = "transparent" | "standalone"
+
+export interface ArtifactPermissions {
+  readonly stateScopes: readonly ArtifactStateScope[]
+  readonly datasets: readonly string[]
+  readonly actions: readonly string[]
+  readonly filesPick?: boolean
+  readonly export?: boolean
+  readonly navigate?: boolean
+}
+
+export interface ArtifactDatasetSlotSpec {
+  readonly slot: string
+  readonly description?: string
+  readonly fields?: readonly string[]
+}
+
+export interface ArtifactActionSpec {
+  readonly name: string
+  readonly description?: string
+  readonly requiresApproval?: boolean
+}
+
+export interface ArtifactManifest {
+  readonly entry: string
+  readonly runtimeVersion: string
+  readonly title: string
+  readonly description?: string
+  readonly layout?: ArtifactLayoutHint
+  readonly datasets?: readonly ArtifactDatasetSlotSpec[]
+  readonly actions?: readonly ArtifactActionSpec[]
+  readonly permissions: ArtifactPermissions
+}
+
+export type ArtifactFileMap = Readonly<Record<string, string>>
+
+export type ArtifactPatchOp =
+  | { readonly kind: "create"; readonly path: string; readonly content: string }
+  | { readonly kind: "replace"; readonly path: string; readonly content: string }
+  | {
+      readonly kind: "patch"
+      readonly path: string
+      readonly find: string
+      readonly replace: string
+      readonly all?: boolean
+    }
+  | { readonly kind: "delete"; readonly path: string }
+  | { readonly kind: "rename"; readonly from: string; readonly to: string }
+
+export type ArtifactValidationCode =
+  | "syntax_error"
+  | "disallowed_import"
+  | "unresolved_relative_import"
+  | "missing_entry"
+  | "missing_default_export"
+  | "invalid_path"
+  | "budget_exceeded"
+  | "invalid_manifest"
+  | "undeclared_dataset"
+  | "undeclared_action"
+  | "invalid_permission"
+
+export interface ArtifactValidationIssue {
+  readonly code: ArtifactValidationCode
+  readonly message: string
+  readonly path?: string
+  readonly line?: number
+  readonly column?: number
+  readonly specifier?: string
+  readonly suggestion?: string
+}
+
+export type ArtifactValidationResult =
+  | {
+      readonly ok: true
+      readonly imports: readonly string[]
+      readonly totalBytes: number
+      readonly fileCount: number
+    }
+  | {
+      readonly ok: false
+      readonly issues: readonly ArtifactValidationIssue[]
+    }
+
+export interface ArtifactProvenance {
+  readonly kind: "prompt" | "visual_promotion" | "html_promotion" | "workspace" | "fork"
+  readonly sourceId?: string
+  readonly sourceThreadId?: string
+  readonly note?: string
+}
+
+export interface ArtifactRecord {
+  readonly id: string
+  readonly title: string
+  readonly description: string
+  readonly sourceThreadId: string | null
+  readonly provenance: ArtifactProvenance | null
+  readonly draftRevisionId: string | null
+  readonly activeRevisionId: string | null
+  readonly revisionNumber: number
+  readonly lifecycle: ArtifactLifecycle
+  readonly runtimeVersion: string
+  readonly layout: ArtifactLayoutHint
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface ArtifactRevisionSummary {
+  readonly id: string
+  readonly artifactId: string
+  readonly revisionNumber: number
+  readonly parentRevisionId: string | null
+  readonly manifestDigest: string
+  readonly entry: string
+  readonly runtimeVersion: string
+  readonly author: string
+  readonly reason: string
+  readonly fileCount: number
+  readonly totalBytes: number
+  readonly createdAt: number
+}
+
+export interface ArtifactRevisionDetail extends ArtifactRevisionSummary {
+  readonly manifest: ArtifactManifest
+  readonly files: ArtifactFileMap
+}
+
+export interface ArtifactStateEntry {
+  readonly artifactId: string
+  readonly scope: ArtifactStateScope
+  readonly principal: string
+  readonly version: number
+  readonly value: unknown
+  readonly updatedAt: number
+}
+
+export type ArtifactStatePatchResult =
+  | { readonly ok: true; readonly version: number; readonly value: unknown; readonly updatedAt: number }
+  | {
+      readonly ok: false
+      readonly conflict: true
+      readonly currentVersion: number
+      readonly currentValue: unknown
+    }
+
+export interface ArtifactDatasetRecord {
+  readonly id: string
+  readonly artifactId: string
+  readonly slot: string
+  readonly schemaVersion: number
+  readonly sequence: number
+  readonly snapshot: unknown
+  readonly cursor: string | null
+  readonly lastCheckedAt: number | null
+  readonly lastSuccessAt: number | null
+  readonly lastError: string | null
+  readonly freshnessMs: number | null
+  readonly updatedAt: number
+}
+
+export type ArtifactBindingTrigger =
+  | { readonly kind: "routine"; readonly routineId: string }
+  | { readonly kind: "webhook"; readonly webhookId: string }
+  | { readonly kind: "manual" }
+
+export interface ArtifactBindingRecord {
+  readonly id: string
+  readonly artifactId: string
+  readonly datasetSlot: string
+  readonly trigger: ArtifactBindingTrigger
+  readonly selectedFields: readonly string[]
+  readonly transformScript: string | null
+  readonly enabled: boolean
+  readonly pausedReason: string | null
+  readonly failureCount: number
+  readonly lastRunAt: number | null
+  readonly lastSuccessAt: number | null
+  readonly lastError: string | null
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface ArtifactDatasetProjection {
+  readonly slot: string
+  readonly allowedFields: readonly string[]
+}
+
+export interface ArtifactPublicationRecord {
+  readonly id: string
+  readonly artifactId: string
+  readonly revisionId: string
+  readonly title: string
+  readonly refreshMode: ArtifactRefreshMode
+  readonly projections: readonly ArtifactDatasetProjection[]
+  readonly allowRemix: boolean
+  readonly allowDownload: boolean
+  readonly expiresAt: number | null
+  readonly revokedAt: number | null
+  readonly revocationEpoch: number
+  readonly accessCount: number
+  readonly lastAccessedAt: number | null
+  readonly createdAt: number
+}
+
+export interface ArtifactPublicPayload {
+  readonly publicationId: string
+  readonly artifactId: string
+  readonly revisionId: string
+  readonly title: string
+  readonly refreshMode: ArtifactRefreshMode
+  readonly manifest: ArtifactManifest
+  readonly files: ArtifactFileMap
+  readonly datasets: Readonly<Record<string, { readonly sequence: number; readonly snapshot: unknown; readonly updatedAt: number }>>
+  readonly allowRemix: boolean
+  readonly allowDownload: boolean
+  readonly publishedAt: number
+}
+
+export interface ArtifactLibraryItem {
+  readonly artifactId: string
+  readonly pinned: boolean
+  readonly pinOrder: number | null
+  readonly lastOpenedAt: number | null
+  readonly lastView: string | null
+}
+
+export interface ArtifactActionReceipt {
+  readonly id: string
+  readonly artifactId: string
+  readonly actionName: string
+  readonly requestId: string
+  readonly status: "completed" | "rejected" | "pending_approval" | "failed"
+  readonly result: unknown
+  readonly error: string | null
+  readonly createdAt: number
+}
+
+export interface ArtifactRuntimeCatalog {
+  readonly runtimeVersion: string
+  readonly pinnedImports: readonly string[]
+  readonly uiSdkVersion: string
+  readonly uiSdkElements: readonly string[]
+  readonly uiComponents: readonly string[]
+  readonly chartComponents: readonly string[]
+  readonly iconLibrary: {
+    readonly importSpecifier: string
+    readonly renderer: string
+    readonly count: number
+    readonly sampleIcons: readonly string[]
+  }
+  readonly typographyRules: {
+    readonly ui: string
+    readonly headings: string
+    readonly mono: string
+  }
+  readonly motionExports: readonly string[]
+  readonly yukiTokenHints: readonly string[]
+  readonly examples: Readonly<Record<string, string>>
+}
+
+const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/
+
+export function normalizeArtifactPath(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "")
+  if (!trimmed || trimmed.startsWith("/") || trimmed.endsWith("/") || trimmed.includes("\0")) {
+    return null
+  }
+  const parts = trimmed.split("/")
+  for (const part of parts) {
+    if (!part || part === "." || part === ".." || !SAFE_PATH_SEGMENT.test(part)) {
+      return null
+    }
+  }
+  return parts.join("/")
+}
+
+export function projectDatasetValue(value: unknown, allowedFields: readonly string[]): unknown {
+  if (allowedFields.length === 0) return null
+  const allow = new Set(allowedFields)
+  const pickRecord = (item: unknown): unknown => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return item
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(item)) {
+      if (allow.has(k)) out[k] = v
+    }
+    return out
+  }
+  if (Array.isArray(value)) {
+    return value.map(pickRecord)
+  }
+  if (value !== null && typeof value === "object") {
+    const rec = value as Record<string, unknown>
+    if (Array.isArray(rec.items)) {
+      const projected = pickRecord(rec) as Record<string, unknown>
+      projected.items = rec.items.map(pickRecord)
+      return projected
+    }
+    return pickRecord(rec)
+  }
+  return value
+}

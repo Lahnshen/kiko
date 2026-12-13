@@ -499,11 +499,11 @@
  * ================================================================================================================= */
 
 :root {
-  /* Typefaces: Allo for UI, Faculty Glyphic for titles, Source Serif 4 for long reading */
+  /* Typefaces: Allo for UI, Faculty Glyphic for titles, Source Serif 4 for long reading, Paper Mono for code */
   --yk-font-sans: "Allo", ui-sans-serif, system-ui, sans-serif;
   --yk-font-title: "Faculty Glyphic", var(--yk-font-sans);
   --yk-font-serif: "Source Serif 4 Variable", Georgia, serif;
-  --yk-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --yk-font-mono: "Paper Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   --cds-font-sans: var(--yk-font-sans);
   --cds-font-title: var(--yk-font-title);

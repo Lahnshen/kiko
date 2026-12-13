@@ -243,6 +243,7 @@ export const AppEvent = Schema.Union([
   /** The first event of every app-event subscription: it is live, so state read from here on misses no announcement. */
   Schema.Struct({ seq: Schema.Int, event: Schema.Literal("events.subscribed"), payload: Schema.Null }),
   Schema.Struct({ seq: Schema.Int, event: Schema.Literal("surface.updated"), payload: SurfaceDocumentPayload }),
+  Schema.Struct({ seq: Schema.Int, event: Schema.Literal("artifact.event"), payload: Schema.Unknown }),
   Schema.Struct({
     seq: Schema.Int,
     event: Schema.Literal("thread.meta"),

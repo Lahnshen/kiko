@@ -8,6 +8,9 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import * as Layer from "effect/Layer";
 import { Threads } from "../channels/Threads.js";
+import { DomainEvents } from "../platform/DomainEvents.js";
+import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
+import { applyTriggerToArtifactBindings } from "./artifact-living.js";
 import { deleteReturningChanged, PRUNE_EVERY, pruneByCutoff } from "../lib/sql.js";
 import { DoSessions } from "../platform/DoSessions.js";
 import { DoStorage } from "../platform/DoStorage.js";
@@ -161,6 +164,8 @@ const make = Effect.gen(function* () {
   const tasks = yield* DoTasks;
   const sessions = yield* DoSessions;
   const threads = yield* Threads;
+  const artifactLive = yield* ArtifactLiveStore;
+  const domainEvents = yield* DomainEvents;
   const vault = yield* Vault;
   const djs = yield* Djs;
   const random = yield* SecureRandom.SecureRandom;
@@ -350,6 +355,18 @@ const make = Effect.gen(function* () {
   });
 
   const process = Effect.fnUntraced(function* (delivery: WebhookDeliveryPayload) {
+    // Feed any bound living artifact datasets with pure DJS transforms (zero model calls).
+    const artifactOutcomes = yield* applyTriggerToArtifactBindings(
+      { live: artifactLive, djs, events: domainEvents },
+      "webhook",
+      delivery.hookId,
+      delivery.payload,
+      { sourceEventId: delivery.deliveryId },
+    );
+    if (delivery.filterPlugin === "artifact-only" && artifactOutcomes.length > 0) {
+      return;
+    }
+
     let summary: string | undefined;
     let routedChannelId = delivery.channelId;
     if (delivery.filterPlugin) {

@@ -43,6 +43,7 @@ export class TockDO extends DurableObject<Env> implements Pick<Owner, PublicRpc>
   listFiles(...args: Parameters<Owner["listFiles"]>) { return this.#owner.listFiles(...args); }
   searchFiles(...args: Parameters<Owner["searchFiles"]>) { return this.#owner.searchFiles(...args); }
   renderHtmlVisual(...args: Parameters<Owner["renderHtmlVisual"]>) { return this.#owner.renderHtmlVisual(...args); }
+  artifactCommand(...args: Parameters<Owner["artifactCommand"]>) { return this.#owner.artifactCommand(...args); }
   renderSharedHtmlVisual(...args: Parameters<Owner["renderSharedHtmlVisual"]>) { return this.#owner.renderSharedHtmlVisual(...args); }
   exportBackup(...args: Parameters<Owner["exportBackup"]>) { return this.#owner.exportBackup(...args); }
   importBackup(...args: Parameters<Owner["importBackup"]>) { return this.#owner.importBackup(...args); }

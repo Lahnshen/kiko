@@ -11,6 +11,7 @@
     "canary": "vitest run --config canary/vitest.config.ts"
   },
   "dependencies": {
+    "@kiko/artifact-runtime": "workspace:*",
     "@kiko/protocol": "workspace:*",
     "effect": "4.2.0"
   },

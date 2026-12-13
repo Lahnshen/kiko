@@ -1,7 +1,8 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "ignorePatterns": [
-    "apps/web-react/public/vendor/**"
+    "apps/web-react/public/vendor/**",
+    "apps/web-react/public/artifact-runtime/**"
   ],
   "jsPlugins": [
     "./packages/lint/index.ts",

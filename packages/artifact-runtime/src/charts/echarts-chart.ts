@@ -1,0 +1,242 @@
+import { CanvasRenderer, SVGRenderer } from "echarts/renderers"
+import type { ComponentType, ReactNode } from "preact/compat"
+import * as echarts from "echarts/core"
+
+export const ECHARTS_RENDERERS = {
+  canvas: "canvas",
+  svg: "svg",
+} as const
+
+export type EChartsRenderer = (typeof ECHARTS_RENDERERS)[keyof typeof ECHARTS_RENDERERS]
+
+export const DEFAULT_ECHARTS_RENDERER = ECHARTS_RENDERERS.canvas
+
+echarts.use([CanvasRenderer, SVGRenderer])
+
+// Yuki themes are dark-only (Lighter & Moss). Map both EvilCharts theme keys so user configs
+// passing either `{ dark: [...] }` or `{ light: [...] }` resolve cleanly inside Yuki artifacts.
+export const THEMES = { light: "", dark: "" } as const
+export type ThemeKey = keyof typeof THEMES
+export const THEME_KEYS = Object.keys(THEMES) as ThemeKey[]
+
+export const YUKI_VIZ_TOKENS = [
+  "var(--yk-viz-1)",
+  "var(--yk-viz-2)",
+  "var(--yk-viz-3)",
+  "var(--yk-viz-4)",
+  "var(--yk-viz-5)",
+  "var(--yk-viz-6)",
+  "var(--yk-viz-7)",
+  "var(--yk-viz-8)",
+] as const
+
+export const YUKI_VIZ_FALLBACKS = [
+  "#8A7CC0",
+  "#7FB8F4",
+  "#6FD3CF",
+  "#F6C453",
+  "#B9A2F2",
+  "#A3CF7A",
+  "#F2A66B",
+  "#F08CB5",
+] as const
+
+export type AtLeastOneThemeColor =
+  | { light: string[]; dark?: string[] }
+  | { light?: string[]; dark: string[] }
+
+export type ChartConfig = Record<
+  string,
+  {
+    label?: ReactNode
+    icon?: ComponentType
+    colors?: AtLeastOneThemeColor
+  }
+>
+
+export function getColorsCount(item: ChartConfig[string]): number {
+  if (!item.colors) return 1
+  const counts = THEME_KEYS.map((theme) => item.colors?.[theme]?.length ?? 0)
+  return Math.max(...counts, 1)
+}
+
+export function distributeColors(colors: string[], maxCount: number): string[] {
+  const available = colors.length
+  if (available === 0) return Array.from({ length: maxCount }, () => YUKI_VIZ_TOKENS[0])
+  if (available >= maxCount) return colors.slice(0, maxCount)
+
+  const result: string[] = []
+  const baseSlots = Math.floor(maxCount / available)
+  const extraSlots = maxCount % available
+
+  for (let i = 0; i < available; i++) {
+    const isExtra = i >= available - extraSlots
+    const slots = baseSlots + (isExtra ? 1 : 0)
+    const color = colors[i] ?? colors[0] ?? YUKI_VIZ_TOKENS[0]
+    for (let j = 0; j < slots; j++) result.push(color)
+  }
+
+  return result
+}
+
+/**
+ * Emits `--color-{key}-{n}` scoped to `[data-chart="{id}"]`.
+ * Prefers `item.colors.dark`, falls back to `item.colors.light`, and if `colors` is omitted,
+ * automatically assigns Yuki's `--yk-viz-1..8` categorical palette in order.
+ */
+export function buildChartCss(id: string, config: ChartConfig): string {
+  const entries = Object.entries(config)
+  if (!entries.length) return ""
+
+  const decls: string[] = []
+  entries.forEach(([key, item], seriesIdx) => {
+    const authored = item.colors?.dark?.length
+      ? item.colors.dark
+      : item.colors?.light?.length
+        ? item.colors.light
+        : [YUKI_VIZ_TOKENS[seriesIdx % YUKI_VIZ_TOKENS.length]!]
+    const count = getColorsCount(item)
+    const distributed = distributeColors(authored, count)
+    distributed.forEach((color, index) => {
+      decls.push(`  --color-${key}-${index}: ${color};`)
+    })
+  })
+
+  return `[data-chart="${id}"] {\n${decls.join("\n")}\n}`
+}
+
+let normalizerCtx: CanvasRenderingContext2D | null = null
+export function normalizeColor(value: string): string {
+  const raw = value.trim()
+  if (!raw || typeof document === "undefined") return raw
+
+  if (!normalizerCtx) {
+    try {
+      const canvas = document.createElement("canvas")
+      canvas.width = 1
+      canvas.height = 1
+      normalizerCtx = canvas.getContext("2d", { willReadFrequently: true })
+    } catch {
+      normalizerCtx = null
+    }
+  }
+  if (!normalizerCtx) return raw
+
+  try {
+    normalizerCtx.clearRect(0, 0, 1, 1)
+    normalizerCtx.fillStyle = "#000"
+    normalizerCtx.fillStyle = raw
+    normalizerCtx.fillRect(0, 0, 1, 1)
+    const data = normalizerCtx.getImageData(0, 0, 1, 1).data
+    const r = data[0] ?? 0
+    const g = data[1] ?? 0
+    const b = data[2] ?? 0
+    const a = data[3] ?? 255
+    return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`
+  } catch {
+    return raw
+  }
+}
+
+export function withAlpha(color: string, alpha: number): string {
+  const match = color.match(/rgba?\(([^)]+)\)/)
+  if (!match?.[1]) return color
+  const parts = match[1].split(",").map((p) => p.trim())
+  const r = parts[0] ?? "0"
+  const g = parts[1] ?? "0"
+  const b = parts[2] ?? "0"
+  const a = parts[3]
+  const base = a === undefined ? 1 : Number.parseFloat(a) || 0
+  return `rgba(${r}, ${g}, ${b}, ${(base * alpha).toFixed(3)})`
+}
+
+export type ResolvedColors = {
+  series: Record<string, string[]>
+  tokens: {
+    mutedForeground: string
+    border: string
+    foreground: string
+    background: string
+  }
+}
+
+function readCssToken(
+  computed: CSSStyleDeclaration,
+  names: readonly string[],
+  fallback: string,
+): string {
+  for (const name of names) {
+    const val = computed.getPropertyValue(name).trim()
+    if (val) return normalizeColor(val)
+  }
+  return normalizeColor(fallback)
+}
+
+/**
+ * Reads series colors & Yuki v3 tokens directly from the live DOM (zero shadcn/Tailwind probe).
+ */
+export function resolveColors(
+  container: HTMLElement,
+  config: ChartConfig,
+  seriesKeys: string[],
+): ResolvedColors {
+  const computed = getComputedStyle(container)
+  const series: Record<string, string[]> = {}
+
+  seriesKeys.forEach((key, idx) => {
+    const item = config[key] ?? {}
+    const count = getColorsCount(item)
+    const fallback = YUKI_VIZ_FALLBACKS[idx % YUKI_VIZ_FALLBACKS.length]!
+    const slots: string[] = []
+    for (let n = 0; n < count; n++) {
+      const raw = computed.getPropertyValue(`--color-${key}-${n}`).trim()
+      if (raw) {
+        slots.push(normalizeColor(raw))
+      } else {
+        const vizToken = computed.getPropertyValue(`--yk-viz-${(idx % 8) + 1}`).trim()
+        slots.push(normalizeColor(vizToken || fallback))
+      }
+    }
+    series[key] = slots
+  })
+
+  const tokens = {
+    mutedForeground: readCssToken(computed, ["--yk-text-muted", "--cds-chart-muted"], "#8C8C8C"),
+    border: readCssToken(computed, ["--yk-line", "--cds-chart-grid"], "rgba(255, 255, 255, 0.09)"),
+    foreground: readCssToken(computed, ["--yk-text-primary"], "#F3F3F3"),
+    background: readCssToken(computed, ["--yk-bg-canvas", "--yk-n-1"], "#141414"),
+  }
+
+  return { series, tokens }
+}
+
+export function seriesPaint(slots: string[]): string | echarts.graphic.LinearGradient {
+  if (slots.length <= 1) return slots[0] ?? YUKI_VIZ_FALLBACKS[0]
+  const stops = slots.map((color, i) => ({ offset: i / (slots.length - 1), color }))
+  return new echarts.graphic.LinearGradient(0, 0, 1, 0, stops)
+}
+
+export function indicatorBackground(key: string, colorsCount: number): string {
+  if (colorsCount <= 1) return `var(--color-${key}-0)`
+  const stops = Array.from({ length: colorsCount }, (_, i) => {
+    const offset = (i / (colorsCount - 1)) * 100
+    return `var(--color-${key}-${i}) ${offset}%`
+  }).join(", ")
+  return `linear-gradient(to right, ${stops})`
+}
+
+export function flattenColor(color: string, base: string): string {
+  const parse = (value: string): [number, number, number, number] => {
+    const parts = value
+      .match(/rgba?\(([^)]+)\)/)?.[1]
+      ?.split(",")
+      .map((part) => Number.parseFloat(part))
+    if (!parts || parts.length < 3) return [0, 0, 0, 1]
+    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 1]
+  }
+  const [r, g, b, a] = parse(color)
+  const [baseR, baseG, baseB] = parse(base)
+  const mix = (channel: number, baseChannel: number) =>
+    Math.round(channel * a + baseChannel * (1 - a))
+  return `rgb(${mix(r, baseR)}, ${mix(g, baseG)}, ${mix(b, baseB)})`
+}

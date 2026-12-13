@@ -22,9 +22,32 @@
       "ignore": ["test/fixtures/**"]
     },
     "apps/web-react": {
-      "entry": ["src/**/*.test.ts", "src/fixtures/connection.ts", "public/vendor/rough.js", "public/vendor/echarts.min.js"],
+      "entry": [
+        "src/**/*.test.ts",
+        "src/fixtures/connection.ts",
+        "src/artifacts/ArtifactFrame.tsx",
+        "src/artifacts/artifact-api.ts",
+        "public/vendor/rough.js",
+        "public/vendor/echarts.min.js"
+      ],
+      "ignore": ["public/artifact-runtime/**"],
       // vite.config.ts reads @pierre/words by path; allo-font is read by scripts/subset-fonts.py and a CSS url().
       "ignoreDependencies": ["@pierre/words", "allo-font"]
+    },
+    "packages/artifact-runtime": {
+      "entry": [
+        "scripts/build-runtime.ts",
+        "scripts/sync-yuki-tokens.ts",
+        "src/bootstrap.ts",
+        "src/runtime-entry.ts",
+        "src/register-ui-sdk.ts",
+        "src/charts/index.ts",
+        "src/icons/index.ts",
+        "src/ui/index.ts",
+        "src/**/*.test.ts",
+        "src/**/*.test.tsx"
+      ],
+      "ignoreDependencies": ["happy-dom"]
     },
     "packages/*": { "includeEntryExports": true },
     "packages/lint": {

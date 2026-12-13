@@ -1,6 +1,6 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { BackupManifest, SkippedRow } from "./backup-shared.js";
+import type { ArtifactBackup, BackupManifest, SkippedRow } from "./backup-shared.js";
 
 const decodeColumn = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
@@ -260,6 +260,226 @@ export function collectPortableEntries(
   }));
   files["webhooks.json"] = JSON.stringify(webhooks, null, 2);
 
+  // Portable artifacts backup (metadata, active revision + inline blobs, state, datasets, bindings — never publication secrets).
+  const artifacts: ArtifactBackup[] = [];
+  const hasArtifactsTable =
+    sql
+      .exec<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tock_artifacts' LIMIT 1`)
+      .toArray().length > 0;
+  if (hasArtifactsTable) {
+    const artifactRows = sql
+      .exec<{
+        id: string;
+        title: string;
+        description: string;
+        source_thread_id: string | null;
+        active_revision_id: string | null;
+        revision_number: number;
+        lifecycle: string;
+        runtime_version: string;
+        layout: string;
+        created_at: number;
+        updated_at: number;
+      }>(
+        `SELECT id, title, description, source_thread_id, active_revision_id, revision_number,
+                lifecycle, runtime_version, layout, created_at, updated_at
+         FROM tock_artifacts
+         WHERE lifecycle != 'deleted'
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .toArray();
+
+    for (const a of artifactRows) {
+      const artifactId = String(a.id);
+      const activeRevId = a.active_revision_id ? String(a.active_revision_id) : null;
+      const revRow = activeRevId
+        ? sql
+            .exec<{
+              id: string;
+              revision_number: number;
+              manifest_digest: string;
+              manifest_json: string;
+              files_json: string;
+              entry: string;
+              runtime_version: string;
+              author: string;
+              reason: string;
+              file_count: number;
+              total_bytes: number;
+              created_at: number;
+            }>(
+              `SELECT id, revision_number, manifest_digest, manifest_json, files_json, entry,
+                      runtime_version, author, reason, file_count, total_bytes, created_at
+               FROM tock_artifact_revisions WHERE id = ?`,
+              activeRevId,
+            )
+            .toArray()[0]
+        : undefined;
+
+      const blobs: Array<{
+        digest: string;
+        bytes: number;
+        mediaType: string;
+        inlineContent: string;
+        createdAt: number;
+      }> = [];
+      if (revRow) {
+        const filesMapOpt = decodeColumn(String(revRow.files_json));
+        if (Option.isSome(filesMapOpt) && filesMapOpt.value && typeof filesMapOpt.value === "object") {
+          const seenDigests = new Set<string>();
+          for (const val of Object.values(filesMapOpt.value as Record<string, unknown>)) {
+            const rawRef =
+              typeof val === "string"
+                ? val
+                : val && typeof val === "object" && typeof (val as { digest?: unknown }).digest === "string"
+                  ? (val as { digest: string }).digest
+                  : null;
+            const digest = rawRef?.startsWith("sha256:") ? rawRef.slice("sha256:".length) : rawRef;
+            if (!digest || seenDigests.has(digest)) continue;
+            seenDigests.add(digest);
+            const blobRow = sql
+              .exec<{ digest: string; bytes: number; media_type: string; inline_content: string | null; created_at: number }>(
+                `SELECT digest, bytes, media_type, inline_content, created_at FROM tock_artifact_blobs WHERE digest = ?`,
+                digest,
+              )
+              .toArray()[0];
+            if (blobRow && typeof blobRow.inline_content === "string") {
+              blobs.push({
+                digest: String(blobRow.digest),
+                bytes: Number(blobRow.bytes),
+                mediaType: String(blobRow.media_type),
+                inlineContent: blobRow.inline_content,
+                createdAt: Number(blobRow.created_at),
+              });
+            }
+          }
+        }
+      }
+
+      const stateRows = sql
+        .exec<{ scope: string; principal: string; version: number; value_json: string; updated_at: number }>(
+          `SELECT scope, principal, version, value_json, updated_at FROM tock_artifact_state WHERE artifact_id = ?`,
+          artifactId,
+        )
+        .toArray();
+
+      const datasetRows = sql
+        .exec<{
+          id: string;
+          slot: string;
+          schema_version: number;
+          sequence: number;
+          snapshot_json: string;
+          cursor: string | null;
+          freshness_ms: number | null;
+          updated_at: number;
+        }>(
+          `SELECT id, slot, schema_version, sequence, snapshot_json, cursor, freshness_ms, updated_at
+           FROM tock_artifact_datasets WHERE artifact_id = ? ORDER BY slot ASC`,
+          artifactId,
+        )
+        .toArray();
+
+      const bindingRows = sql
+        .exec<{
+          id: string;
+          dataset_slot: string;
+          trigger_kind: string;
+          trigger_ref: string | null;
+          selected_fields_json: string;
+          transform_script: string | null;
+          enabled: number;
+          created_at: number;
+          updated_at: number;
+        }>(
+          `SELECT id, dataset_slot, trigger_kind, trigger_ref, selected_fields_json, transform_script, enabled, created_at, updated_at
+           FROM tock_artifact_bindings WHERE artifact_id = ? ORDER BY created_at ASC`,
+          artifactId,
+        )
+        .toArray();
+
+      const libRow = sql
+        .exec<{ pinned: number; pin_order: number | null; last_opened_at: number | null; last_view: string | null }>(
+          `SELECT pinned, pin_order, last_opened_at, last_view FROM tock_artifact_library WHERE artifact_id = ?`,
+          artifactId,
+        )
+        .toArray()[0];
+
+      artifacts.push({
+        id: artifactId,
+        title: String(a.title),
+        description: String(a.description ?? ""),
+        sourceThreadId: a.source_thread_id ? String(a.source_thread_id) : null,
+        activeRevisionId: activeRevId,
+        revisionNumber: Number(a.revision_number),
+        lifecycle: String(a.lifecycle),
+        runtimeVersion: String(a.runtime_version),
+        layout: String(a.layout),
+        createdAt: Number(a.created_at),
+        updatedAt: Number(a.updated_at),
+        revision: revRow
+          ? {
+              id: String(revRow.id),
+              revisionNumber: Number(revRow.revision_number),
+              manifestDigest: String(revRow.manifest_digest),
+              manifestJson: String(revRow.manifest_json),
+              filesJson: String(revRow.files_json),
+              entry: String(revRow.entry),
+              runtimeVersion: String(revRow.runtime_version),
+              author: String(revRow.author),
+              reason: String(revRow.reason ?? ""),
+              fileCount: Number(revRow.file_count),
+              totalBytes: Number(revRow.total_bytes),
+              createdAt: Number(revRow.created_at),
+            }
+          : null,
+        blobs,
+        state: stateRows.map((s) => ({
+          scope: String(s.scope),
+          principal: String(s.principal),
+          version: Number(s.version),
+          valueJson: String(s.value_json),
+          updatedAt: Number(s.updated_at),
+        })),
+        datasets: datasetRows.map((d) => ({
+          id: String(d.id),
+          slot: String(d.slot),
+          schemaVersion: Number(d.schema_version),
+          sequence: Number(d.sequence),
+          snapshotJson: String(d.snapshot_json),
+          cursor: d.cursor ? String(d.cursor) : null,
+          freshnessMs: d.freshness_ms !== null && d.freshness_ms !== undefined ? Number(d.freshness_ms) : null,
+          updatedAt: Number(d.updated_at),
+        })),
+        bindings: bindingRows.map((b) => ({
+          id: String(b.id),
+          datasetSlot: String(b.dataset_slot),
+          triggerKind: String(b.trigger_kind),
+          triggerRef: b.trigger_ref ? String(b.trigger_ref) : null,
+          selectedFieldsJson: String(b.selected_fields_json),
+          transformScript: b.transform_script ? String(b.transform_script) : null,
+          enabled: Number(b.enabled) !== 0,
+          createdAt: Number(b.created_at),
+          updatedAt: Number(b.updated_at),
+        })),
+        library: libRow
+          ? {
+              pinned: Number(libRow.pinned) !== 0,
+              pinOrder: libRow.pin_order !== null && libRow.pin_order !== undefined ? Number(libRow.pin_order) : null,
+              lastOpenedAt:
+                libRow.last_opened_at !== null && libRow.last_opened_at !== undefined
+                  ? Number(libRow.last_opened_at)
+                  : null,
+              lastView: libRow.last_view ? String(libRow.last_view) : null,
+            }
+          : null,
+      });
+    }
+  }
+  if (artifacts.length > 0) {
+    files["artifacts.json"] = JSON.stringify(artifacts, null, 2);
+  }
+
   const manifest: BackupManifest = {
     version: 1,
     exportedAt: new Date(now).toISOString(),
@@ -271,6 +491,7 @@ export function collectPortableEntries(
       routines: routines.length,
       tasks: tasks.length,
       webhooks: webhooks.length,
+      ...(artifacts.length > 0 ? { artifacts: artifacts.length } : {}),
     },
     ...(skipped.length > 0 ? { skipped } : {}),
   };
