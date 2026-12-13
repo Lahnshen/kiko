@@ -2,11 +2,47 @@ export type OpenUISegment =
   | { readonly kind: "prose"; readonly text: string }
   | { readonly kind: "openui"; readonly code: string; readonly open: boolean }
   | { readonly kind: "visual"; readonly code: string; readonly open: boolean; readonly lang: string }
+  | { readonly kind: "flowchart"; readonly code: string; readonly open: boolean }
+  | { readonly kind: "mermaid"; readonly code: string; readonly open: boolean; readonly meta?: string }
+  | { readonly kind: "excalidraw"; readonly code: string; readonly open: boolean; readonly meta?: string }
+
+export type BreakoutSegment = Exclude<OpenUISegment, { readonly kind: "prose" }>
 
 export type AssistantSegment = OpenUISegment
 
+export function isBreakoutSegment(segment: OpenUISegment): segment is BreakoutSegment {
+  return segment.kind !== "prose"
+}
+
+export function isDiagramSegment(segment: OpenUISegment): boolean {
+  return segment.kind === "flowchart" || segment.kind === "mermaid" || segment.kind === "excalidraw"
+}
+
+export function serializeBreakoutSegment(segment: BreakoutSegment): string {
+  let maxTicks = 2
+  for (const match of segment.code.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length
+  }
+  const fence = "`".repeat(Math.max(3, maxTicks + 1))
+  const lang =
+    segment.kind === "visual"
+      ? segment.lang
+      : segment.kind === "flowchart"
+        ? "flow"
+        : segment.kind === "mermaid"
+          ? segment.meta
+            ? `mermaid ${segment.meta}`
+            : "mermaid"
+          : segment.kind === "excalidraw"
+            ? segment.meta
+              ? `excalidraw ${segment.meta}`
+              : "excalidraw"
+            : "openui"
+  return segment.open ? `${fence}${lang}\n${segment.code}` : `${fence}${lang}\n${segment.code}\n${fence}`
+}
+
 const OPENUI_LANG_PREFIX =
-  /^`{3,}[ \t]*(?:o(?:p(?:e(?:n(?:u(?:i(?:-(?:l(?:a(?:n(?:g)?)?)?)?)?)?)?)?)?)?|v(?:i(?:s(?:u(?:a(?:l)?)?)?)?)?|j(?:s(?:o(?:n(?:-(?:r(?:e(?:n(?:d(?:e(?:r)?)?)?)?)?)?)?)?)?)?)?$/i
+  /^`{3,}[ \t]*(?:o(?:p(?:e(?:n(?:u(?:i(?:-(?:l(?:a(?:n(?:g)?)?)?)?)?)?)?)?)?)?|v(?:i(?:s(?:u(?:a(?:l)?)?)?)?)?|j(?:s(?:o(?:n(?:-(?:r(?:e(?:n(?:d(?:e(?:r)?)?)?)?)?)?)?)?)?)?|f(?:l(?:o(?:w(?:c(?:h(?:a(?:r(?:t)?)?)?)?)?)?)?)?|m(?:e(?:r(?:m(?:a(?:i(?:d(?:[ \t]+[^\r\n]*)?)?)?)?)?)?)?|e(?:x(?:c(?:a(?:l(?:i(?:d(?:r(?:a(?:w(?:[ \t]+[^\r\n]*)?)?)?)?)?)?)?)?)?)?)?$/i
 
 export function splitPendingMarker(text: string): { readonly visible: string; readonly held: string } {
   const lastNl = text.lastIndexOf("\n")
@@ -59,7 +95,8 @@ export function splitPendingMarker(text: string): { readonly visible: string; re
   return { visible: text, held: "" }
 }
 
-const OPENUI_FENCE_OPEN = /^[ \t]*(`{3,})[ \t]*(openui(?:-lang)?|visual|json-render)[ \t]*$/i
+const OPENUI_FENCE_OPEN =
+  /^[ \t]*(`{3,})[ \t]*(?:(openui(?:-lang)?|visual|json-render|flow(?:chart)?)[ \t]*|(mermaid|excalidraw)(?:[ \t]+([^\r\n]*?))?[ \t]*)$/i
 const ANY_FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})[^`~]*$/
 
 export function splitOpenUISegments(raw: string, streaming: boolean): readonly OpenUISegment[] {
@@ -69,12 +106,21 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
   const segments: OpenUISegment[] = []
   let proseLines: string[] = []
   let inOtherFence: { readonly char: string; readonly len: number } | null = null
-  let inBlock: { readonly len: number; readonly lang: string; readonly lines: string[] } | null = null
+  let inBlock: { readonly len: number; readonly lang: string; readonly meta?: string; readonly lines: string[] } | null = null
 
-  const pushBlock = (block: { readonly lang: string; readonly lines: string[] }, open: boolean) => {
+  const pushBlock = (
+    block: { readonly lang: string; readonly meta?: string; readonly lines: string[] },
+    open: boolean,
+  ) => {
     const code = block.lines.join("\n")
     const lower = block.lang.toLowerCase()
-    if (lower.startsWith("openui")) {
+    if (lower === "flow" || lower === "flowchart") {
+      segments.push({ kind: "flowchart", code, open })
+    } else if (lower === "mermaid") {
+      segments.push(block.meta ? { kind: "mermaid", code, open, meta: block.meta } : { kind: "mermaid", code, open })
+    } else if (lower === "excalidraw") {
+      segments.push(block.meta ? { kind: "excalidraw", code, open, meta: block.meta } : { kind: "excalidraw", code, open })
+    } else if (lower.startsWith("openui")) {
       segments.push({ kind: "openui", code, open })
     } else {
       segments.push({ kind: "visual", code, open, lang: lower })
@@ -122,7 +168,9 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
     const openMatch = OPENUI_FENCE_OPEN.exec(line)
     if (openMatch && (!streaming || !isLast)) {
       flushProse(false)
-      inBlock = { len: openMatch[1]!.length, lang: openMatch[2]!, lines: [] }
+      const lang = openMatch[2] ?? openMatch[3]!
+      const meta = openMatch[4]?.trim() || undefined
+      inBlock = { len: openMatch[1]!.length, lang, meta, lines: [] }
       continue
     }
 

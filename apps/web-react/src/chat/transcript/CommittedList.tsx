@@ -123,14 +123,17 @@ function keyExtractor(item: MessagesTimelineRow): string {
  * LegendList estimates unmeasured rows from their type's average. Long messages of equal length
  * can differ in height by orders of magnitude, so each gets its own type to avoid nested-update loops.
  */
+const VISUAL_FENCE_HINT_RE = /`{3,}[ \t]*(?:openui(?:-lang)?|visual|json-render|flow(?:chart)?|mermaid|excalidraw)\b/i
+
 function getItemType(item: MessagesTimelineRow): string {
   if (item.kind === "html-render" || item.kind === "sent-message") {
     return `${item.kind}:${item.id}`
   }
   if (item.kind !== "message") return item.kind
   if (item.message.streaming) return `message:streaming:${item.message.id}`
-  const textLength =
-    typeof item.message?.text === "string" ? item.message.text.length : 0
+  const text = typeof item.message?.text === "string" ? item.message.text : ""
+  if (VISUAL_FENCE_HINT_RE.test(text)) return `message:visual:${item.message.id}`
+  const textLength = text.length
   const lengthBucket = Math.max(0, Math.floor(Math.log2(textLength / 1000)))
   return lengthBucket < 2
     ? `message:${item.message.role}:${lengthBucket}`

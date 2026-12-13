@@ -10,7 +10,8 @@
     "./surface": "./src/surface/index.ts",
     "./html-render": "./src/html-render.ts",
     "./visual": "./src/visual/index.ts",
-    "./visual/patch": "./src/visual/patch.ts"
+    "./visual/patch": "./src/visual/patch.ts",
+    "./flowchart": "./src/flowchart/index.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"

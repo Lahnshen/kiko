@@ -43,6 +43,7 @@ import { cn } from "~/lib/utils"
 
 const PdfViewer = lazyChunk(() => import("~/components/files/PdfViewer"))
 const MermaidViewer = lazyChunk(() => import("~/components/files/MermaidViewer"))
+const ExcalidrawViewer = lazyChunk(() => import("~/components/files/ExcalidrawViewer"))
 const OfficeViewer = lazyChunk(() => import("~/components/files/OfficeViewer"))
 const BinaryViewer = lazyChunk(() => import("~/components/files/BinaryViewer"))
 
@@ -111,7 +112,7 @@ function formatJsonIfValid(text: string): string {
 function sourceLangFor(name: string, kind: PreviewKind, delimiter: "," | "\t" | null): string {
   if (kind === "markdown") return "md"
   if (kind === "html") return "html"
-  if (kind === "ipynb") return "json"
+  if (kind === "ipynb" || kind === "excalidraw") return "json"
   if (kind === "mermaid" || delimiter) return "text"
   const ext = name.split(".").pop()?.toLowerCase() ?? ""
   return lang(ext) && lang(ext) !== "plaintext" ? ext : "text"
@@ -1003,6 +1004,12 @@ function TextBackedBody({
                 <MermaidViewer text={content.text} title={name} />
               </Suspense>
             </ErrorBoundary>
+          ) : mode === "excalidraw" ? (
+            <ErrorBoundary variant="panel" resetKey={name} label="file preview">
+              <Suspense fallback={<LoadingBand />}>
+                <ExcalidrawViewer text={content.text} title={name} />
+              </Suspense>
+            </ErrorBoundary>
           ) : mode === "html" ? (
             <HtmlPagePreview html={content.text} title={name} />
           ) : mode === "table" && delimiter ? (
@@ -1113,6 +1120,7 @@ export function AttachmentFilePreview({
 
   const renderedToggleLabel = () => {
     if (mode === "mermaid") return rendered ? "Show Mermaid source" : "Show rendered diagram"
+    if (mode === "excalidraw") return rendered ? "Show Excalidraw source" : "Show Excalidraw canvas"
     if (mode === "markdown") return rendered ? "Show markdown source" : "Show rendered markdown"
     if (mode === "table") return rendered ? "Show source" : "Show table"
     if (kind === "ipynb") return rendered ? "Show notebook source" : "Show rendered notebook"
@@ -1152,7 +1160,7 @@ export function AttachmentFilePreview({
   }
 
   const isTextBacked =
-    kind === "text" || kind === "markdown" || kind === "mermaid" || kind === "html" || kind === "ipynb"
+    kind === "text" || kind === "markdown" || kind === "mermaid" || kind === "excalidraw" || kind === "html" || kind === "ipynb"
   const hasToggle = Boolean(mode || kind === "ipynb")
   const showingCodeSurface = isTextBacked && (!hasToggle || !rendered)
   const displaySize = sizeBytes ?? blob.size

@@ -228,7 +228,7 @@ let expandedImageUrl: string | null = null
  * A blob URL, unlike a data URL, passes the desktop connect-src policy that media
  * save and copy actions fetch through.
  */
-function diagramImageUrl(svg: SVGSVGElement): string {
+export function diagramImageUrl(svg: SVGSVGElement): string {
   const element = svg.cloneNode(true) as SVGSVGElement
   const computed = getComputedStyle(svg)
   for (const name of PELE_COLOR_VARIABLES) {

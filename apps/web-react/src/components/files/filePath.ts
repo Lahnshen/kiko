@@ -125,7 +125,7 @@ export function fileBreadcrumbParent(directoryPath: string): string | null {
 }
 
 export function isRichPreviewablePath(path: string): boolean {
-  return /\.(md|markdown|mdown|mkd|mdx|mmd|mermaid|html?)$/i.test(path)
+  return /\.(md|markdown|mdown|mkd|mdx|mmd|mermaid|excalidraw|html?)$/i.test(path)
 }
 
 export function mimeForWorkspaceFilename(name: string): string {
@@ -140,6 +140,8 @@ export function mimeForWorkspaceFilename(name: string): string {
     case ".mmd":
     case ".mermaid":
       return "text/vnd.mermaid"
+    case ".excalidraw":
+      return "application/vnd.excalidraw+json"
     case ".html":
     case ".htm":
       return "text/html"

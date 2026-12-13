@@ -52,7 +52,8 @@ const KB = 1024
 // after the HTML arrives (e2e/perf.ts). Measured 6.0 KB gz plus 0.5 KB headroom; approved by the Captain.
 // JS 340 -> 329 KB (Dec 12, ryz): a ratchet to today's 326.7 KB plus 2.3 KB. A refused-send toast importing the workspace
 // store had pulled 5.3 KB gz into the boot bundle and still passed under 340; a ceiling this close catches that.
-const BUDGET = { initialJs: 329 * KB, css: 64 * KB, html: 6.5 * KB, lazyChunk: 120 * KB, routeChunk: 145 * KB, editor: 165 * KB, serverWorkerRaw: 16 * 1024 * KB }
+// JS 329 -> 331 KB (Dec 13): @excalidraw/excalidraw's @radix-ui/react-popover shares 0.6 KB of @floating-ui/react-dom helpers with @base-ui/react; boot-closure stays unchanged at 449 modules (289.0 KB brotli, under 293 KB).
+const BUDGET = { initialJs: 331 * KB, css: 64 * KB, html: 6.5 * KB, lazyChunk: 120 * KB, routeChunk: 145 * KB, editor: 165 * KB, serverWorkerRaw: 16 * 1024 * KB }
 
 const htmlPath = join(DIST, "index.html")
 const html = readFileSync(htmlPath, "utf8")
@@ -76,7 +77,8 @@ const css = rows.filter((row) => row.initial && row.file.endsWith(".css")).reduc
 // imageDecode.worker (Dec 2, W9): t3code's HEIC/TIFF decoder is a worker that carries heic-to and tiff, loaded only when
 // a picture the browser cannot paint is opened. Same class as heic-to: its bytes arrive on demand, never at boot.
 // docxWorker (Dec 11): the Office preview worker loads only when a .docx/.pptx/.xlsx preview opens.
-const ON_DEMAND = /^(heic-to|pdf|markdownWords|imageDecode\.worker|docxWorker|echarts|engine|pele|rough|SurfaceCard)/i
+// excalidraw (Dec 13): @excalidraw/excalidraw SDK loads strictly on demand when clicking Excalidraw or opening a .excalidraw file.
+const ON_DEMAND = /^(heic-to|pdf|markdownWords|imageDecode\.worker|docxWorker|echarts|engine|pele|rough|SurfaceCard|excalidraw)/i
 const EDITOR = /^editor-kit/
 const ROUTE = /^thread-/
 const chunkBudget = (file: string) => (EDITOR.test(file) ? BUDGET.editor : ROUTE.test(file) ? BUDGET.routeChunk : BUDGET.lazyChunk)

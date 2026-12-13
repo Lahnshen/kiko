@@ -10,6 +10,7 @@ export type PreviewKind =
   | "html"
   | "markdown"
   | "mermaid"
+  | "excalidraw"
   | "font"
   | "archive"
   | "sqlite"
@@ -26,7 +27,7 @@ export type PreviewKind =
   | "unsupported"
 
 /** The kinds with a rendered view and a source view behind the Preview / Source toggle. */
-export type RenderedMode = "markdown" | "mermaid" | "html" | "table"
+export type RenderedMode = "markdown" | "mermaid" | "excalidraw" | "html" | "table"
 
 const GENERIC = new Set(["application/octet-stream", "binary/octet-stream", "application/unknown", "video/mp2t", "video/vnd.dlna.mpeg-tts"])
 const IMAGE_MIME = new Set(["image/heic", "image/heif", "image/tiff"])
@@ -90,6 +91,9 @@ export function previewKind(name: string, rawMime?: string): PreviewKind {
   if (mime === "text/html") return "html"
   if (mime === "text/markdown" || mime === "text/x-markdown") return "markdown"
   if (mime === "text/vnd.mermaid") return "mermaid"
+  if (mime === "application/vnd.excalidraw+json" || ((loose || mime === "application/json") && ext === ".excalidraw")) {
+    return "excalidraw"
+  }
   if (mime.startsWith("font/") || (ext === ".otf" && mime === "application/vnd.oasis.opendocument.formula-template")) return "font"
   if (IMAGE_MIME.has(mime) || mime.startsWith("image/")) return "image"
   if (mime.startsWith("video/") && !loose) return "video"
@@ -121,7 +125,7 @@ export function previewDelimiter(name: string, rawMime?: string): "," | "\t" | n
 }
 
 export function renderedMode(kind: PreviewKind, delimiter: string | null): RenderedMode | null {
-  if (kind === "markdown" || kind === "mermaid" || kind === "html") return kind
+  if (kind === "markdown" || kind === "mermaid" || kind === "excalidraw" || kind === "html") return kind
   return delimiter ? "table" : null
 }
 
