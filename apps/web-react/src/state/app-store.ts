@@ -18,6 +18,7 @@ import {
   type ChatEvent,
   type EntryRecord,
   type LiveState,
+  type OAuthNeedsData,
   type QueuedSend,
   type SessionStream,
   type StepsById,
@@ -224,6 +225,25 @@ function sameLiveStructure(a: ThreadLiveStructure, b: ThreadLiveStructure): bool
   return sameValueDeep(a.live, b.live)
 }
 
+function syncThreadPendingOAuth(
+  prevMap: Readonly<Record<string, OAuthNeedsData>>,
+  id: string,
+  nextOAuth: OAuthNeedsData | null | undefined,
+): Readonly<Record<string, OAuthNeedsData>> {
+  const valid = nextOAuth?.kind === "oauth" ? nextOAuth : undefined
+  const existing = prevMap[id]
+  if (valid === undefined) {
+    if (existing === undefined) return prevMap
+    const next = { ...prevMap }
+    delete next[id]
+    return next
+  }
+  if (existing === valid || (existing !== undefined && sameValueDeep(existing, valid))) {
+    return prevMap
+  }
+  return { ...prevMap, [id]: valid }
+}
+
 function stripItemOccurrenceSuffix(id: string): string {
   return id.replace(/#\d+$/, "")
 }
@@ -281,6 +301,8 @@ export interface AppStoreState {
   liveStructure: Readonly<Record<string, ThreadLiveStructure>>
   /** Asks the backend took an answer for, hidden from the dock until the run records the answer. */
   answeredAsks: Readonly<Record<string, readonly string[]>>
+  /** Pending inline OAuth / MCP connect ask metadata keyed by thread id, including unlisted threads like MAIN_THREAD_ID. */
+  pendingOAuthByThread: Readonly<Record<string, OAuthNeedsData>>
   threadModelOverrides: Readonly<Record<string, ThreadModelOverride>>
   subagentsByParent: Readonly<Record<string, readonly SubagentRecord[]>>
   subagentByChildThread: Readonly<Record<string, SubagentRecord>>
@@ -304,6 +326,7 @@ export const useAppStore = create<AppStoreState>()(() => ({
   live: {},
   liveStructure: {},
   answeredAsks: {},
+  pendingOAuthByThread: {},
   threadModelOverrides: {},
   subagentsByParent: {},
   subagentByChildThread: {},
@@ -325,6 +348,13 @@ export const useThreadLiveStructure = (id: string) =>
   useAppStore((s) => s.liveStructure[id] ?? EMPTY_LIVE_STRUCTURE)
 export const useThreadRunActive = (id: string) =>
   useAppStore((s) => s.liveStructure[id]?.runActive ?? s.live[id]?.runActive ?? false)
+export const useThreadPendingOAuth = (id: string): OAuthNeedsData | null =>
+  useAppStore(
+    (s) =>
+      s.pendingOAuthByThread[id] ??
+      s.sessions.find((session) => session.id === id)?.needsData ??
+      null,
+  )
 export const useLiveMessageText = (
   sessionId: string,
   messageId: string,
@@ -722,6 +752,7 @@ function purgeThread(id: string): void {
     const live = { ...prev.live }
     const liveStructure = { ...prev.liveStructure }
     const answeredAsks = { ...prev.answeredAsks }
+    const pendingOAuthByThread = { ...prev.pendingOAuthByThread }
     const threadModelOverrides = { ...prev.threadModelOverrides }
     const subagentsByParent = { ...prev.subagentsByParent }
     const sidebarSubagentsByParent = { ...prev.sidebarSubagentsByParent }
@@ -739,6 +770,7 @@ function purgeThread(id: string): void {
     delete live[id]
     delete liveStructure[id]
     delete answeredAsks[id]
+    delete pendingOAuthByThread[id]
     delete threadModelOverrides[id]
     delete subagentsByParent[id]
     delete sidebarSubagentsByParent[id]
@@ -748,6 +780,7 @@ function purgeThread(id: string): void {
       live,
       liveStructure,
       answeredAsks,
+      pendingOAuthByThread,
       threadModelOverrides,
       subagentsByParent,
       subagentByChildThread,
@@ -821,7 +854,20 @@ function streamChat(sessionId: string, reset = false): void {
   }
   const unsub = subscribeBackend("chat.subscribe", payload, (ev: ChatEvent) => {
     if (streamGenerations.get(sessionId) !== generation) return
-    if (ev.type === "snapshot") markOnce("first-snapshot")
+    if (ev.type === "snapshot") {
+      markOnce("first-snapshot")
+      const snapshotOAuth = ev.pendingOAuth?.kind === "oauth" ? ev.pendingOAuth : null
+      useAppStore.setState((prev) => {
+        const pendingOAuthByThread = syncThreadPendingOAuth(
+          prev.pendingOAuthByThread,
+          sessionId,
+          snapshotOAuth,
+        )
+        return pendingOAuthByThread === prev.pendingOAuthByThread
+          ? prev
+          : { pendingOAuthByThread }
+      })
+    }
     fresh.add(sessionId)
     const prev = chatOf(sessionId)
     const next = applyServerEvent(prev, ev)
@@ -1103,7 +1149,20 @@ const fetchSessionsOnce: Effect.Effect<void, RequestError> = Effect.gen(function
         else delete sidebarSubagentsByParent[session.id]
       }
     }
-    return { sessions: merged, sessionsLoaded: true, sidebarSubagentsByParent }
+    let pendingOAuthByThread = prev.pendingOAuthByThread
+    for (const session of fromServer) {
+      pendingOAuthByThread = syncThreadPendingOAuth(
+        pendingOAuthByThread,
+        session.id,
+        session.needs && session.needsData?.kind === "oauth" ? session.needsData : null,
+      )
+    }
+    return {
+      sessions: merged,
+      sessionsLoaded: true,
+      sidebarSubagentsByParent,
+      ...(pendingOAuthByThread !== prev.pendingOAuthByThread ? { pendingOAuthByThread } : {}),
+    }
   })
   void idb.putSessions(merged)
   for (const sessionId of drifted) streamChat(sessionId, true)
@@ -1163,15 +1222,33 @@ export function handleAppEvent(ev: AppEvent): void {
     }
     case "session.needs": {
       const { sessionId, needs, needsKind, needsData } = ev.payload
-      if (!useAppStore.getState().sessions.some((s) => s.id === sessionId)) void refreshSessions()
+      if (
+        sessionId !== MAIN_THREAD_ID &&
+        !useAppStore.getState().sessions.some((s) => s.id === sessionId)
+      ) {
+        void refreshSessions()
+      }
+      const nextOAuth = needs && needsData?.kind === "oauth" ? needsData : null
       useAppStore.setState((prev) => {
+        const pendingOAuthByThread = syncThreadPendingOAuth(
+          prev.pendingOAuthByThread,
+          sessionId,
+          nextOAuth,
+        )
         const idx = prev.sessions.findIndex((s) => s.id === sessionId)
-        if (idx < 0) return prev
+        if (idx < 0) {
+          return pendingOAuthByThread === prev.pendingOAuthByThread
+            ? prev
+            : { pendingOAuthByThread }
+        }
         const next = [...prev.sessions]
         const cur = next[idx]!
         const updated = { ...cur, needs, needsKind, needsData: needsData ?? null }
         next[idx] = { ...updated, status: statusOfChat(updated, chats.get(sessionId)) }
-        return { sessions: next }
+        return {
+          sessions: next,
+          ...(pendingOAuthByThread !== prev.pendingOAuthByThread ? { pendingOAuthByThread } : {}),
+        }
       })
       return
     }

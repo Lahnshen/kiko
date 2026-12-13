@@ -18,12 +18,13 @@ import { Guards } from "../runtime/Guards.js";
 import { Steps } from "../runtime/Steps.js";
 import type { QueuedSend } from "../types.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
+import { DoStorage } from "../platform/DoStorage.js";
 import { DoInstance, pi, type PiError } from "./DoInstance.js";
 import { encodeJson } from "../platform/Json.js";
 import { DoState } from "./DoState.js";
 import {
   blockLengthsOf, computeStreamingDiff, inputText, liveMarker, loggedLive,
-  omitOversizedLiveToolResults, publicEntries, publicWindow, type StreamingEmitted,
+  omitOversizedLiveToolResults, pendingOAuthForSession, publicEntries, publicWindow, type StreamingEmitted,
 } from "./stream-diff.js";
 import { broadcastChatEvent, subscribeAppEvents, unsubscribe } from "./socket-subscriptions.js";
 import {
@@ -85,6 +86,7 @@ export const layer = Layer.effect(
   StreamHub,
   Effect.gen(function* () {
     const { ctx, harness } = yield* DoInstance;
+    const { sql } = yield* DoStorage;
     const state = yield* DoState;
     const threads = yield* Threads;
     const chatLog = yield* ChatLog;
@@ -581,6 +583,7 @@ export const layer = Layer.effect(
         liveSent.set(threadId, liveMarker(logged));
         streamingEmitted.set(threadId, { message: streaming, blockLengths: streaming ? blockLengthsOf(streaming) : [] });
       }
+      const pendingOAuth = session === undefined ? null : pendingOAuthForSession(sql, session);
       const snapshot: ChatSnapshot = {
         type: "snapshot",
         streamId: stream.streamId,
@@ -593,6 +596,7 @@ export const layer = Layer.effect(
         steps: session === undefined ? [] : Object.values(yield* steps.list(session)),
         queued,
         placed: [],
+        ...(pendingOAuth ? { pendingOAuth } : {}),
       };
       return snapshot;
     });

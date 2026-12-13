@@ -838,7 +838,11 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
             return null;
           }
         })();
-        const isPendingOAuth = activeAsk && source.pendingOAuth?.kind === "oauth";
+        const isPendingOAuth =
+          activeAsk &&
+          (source.pendingOAuth?.kind === "oauth" ||
+            slot?.status === "sleeping" ||
+            slot?.status === "waiting");
         const isSettledInteractive = answered && parsedReply?.interactive === true;
         if (isPendingOAuth || isSettledInteractive) {
           const answeredAt = answered ? result.message.timestamp : undefined;
@@ -846,18 +850,21 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
           const record = stepFor(block.id, at);
           const startedAt = record?.startedAt ?? at;
           const endedAt = isPendingOAuth ? null : (record?.endedAt ?? result?.message.timestamp ?? at ?? null);
-          const oauth = isPendingOAuth ? source.pendingOAuth! : null;
+          const oauth = isPendingOAuth && source.pendingOAuth?.kind === "oauth" ? source.pendingOAuth : null;
+          const argStr = (value: unknown): string | undefined =>
+            typeof value === "string" && value.trim() ? value.trim() : undefined;
           const serverName =
             oauth?.serverName ||
             (typeof parsedReply?.server === "string" && parsedReply.server) ||
-            (typeof block.arguments.name === "string" && block.arguments.name.trim()) ||
-            (typeof block.arguments.composioToolkit === "string" && block.arguments.composioToolkit.trim()) ||
-            (typeof block.arguments.url === "string" && block.arguments.url.trim()) ||
+            argStr(block.arguments.name) ||
+            argStr(block.arguments.composioToolkit) ||
+            argStr(block.arguments.url) ||
             "MCP Server";
           const serverUrl =
             oauth?.serverUrl ||
             (typeof parsedReply?.url === "string" && parsedReply.url) ||
-            (typeof block.arguments.url === "string" ? block.arguments.url.trim() : "");
+            argStr(block.arguments.url) ||
+            "";
           const authMode: "oauth" | "key" | "composio" =
             oauth?.authMode ??
             (parsedReply?.authFlow === "composio" || typeof block.arguments.composioToolkit === "string"
@@ -865,6 +872,15 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
               : block.arguments.authMode === "headers"
                 ? "key"
                 : "oauth");
+          const headerName = oauth?.headerName ?? argStr(block.arguments.headerName);
+          const headerPrefix =
+            oauth?.headerPrefix !== undefined
+              ? oauth.headerPrefix
+              : typeof block.arguments.headerPrefix === "string"
+                ? block.arguments.headerPrefix
+                : undefined;
+          const toolkitSlug = oauth?.toolkitSlug ?? argStr(block.arguments.composioToolkit);
+          const reason = oauth?.reason ?? argStr(block.arguments.purpose);
           const oauthStatus = isPendingOAuth
             ? ("pending" as const)
             : result?.aborted
@@ -889,11 +905,11 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
             authMode,
             ...(oauth?.serverId ? { serverId: oauth.serverId } : {}),
             ...(oauth?.authUrl ? { authUrl: oauth.authUrl } : {}),
-            ...(oauth?.headerName ? { headerName: oauth.headerName } : {}),
-            ...(oauth?.headerPrefix !== undefined ? { headerPrefix: oauth.headerPrefix } : {}),
+            ...(headerName ? { headerName } : {}),
+            ...(headerPrefix !== undefined ? { headerPrefix } : {}),
             ...(oauth?.vaultName ? { vaultName: oauth.vaultName } : {}),
-            ...(oauth?.toolkitSlug ? { toolkitSlug: oauth.toolkitSlug } : {}),
-            ...(oauth?.reason ? { reason: oauth.reason } : {}),
+            ...(toolkitSlug ? { toolkitSlug } : {}),
+            ...(reason ? { reason } : {}),
             ...(toolCount !== undefined ? { toolCount } : {}),
           });
           if (isPendingOAuth) secretWaiting = true;

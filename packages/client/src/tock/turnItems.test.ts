@@ -383,6 +383,82 @@ describe("kikoTimelineInput", () => {
       }));
       expect(directApiKey.visibleTurnItems.at(-1)?.item.type).toBe("dynamic_tool");
     });
+
+    it("renders connect_mcp oauth_request immediately while sleeping before pendingOAuth arrives, then upgrades with authUrl, while running apiKey calls stay dynamic_tool", () => {
+      const sleepingBeforePending = kikoTimelineInput(source({
+        entries: [
+          askTurn("connect_mcp", {
+            name: "Composio",
+            url: "https://connect.composio.dev/mcp",
+            authMode: "oauth",
+            purpose: "Authorize Composio tools",
+            headerName: "x-api-key",
+            headerPrefix: "",
+          }),
+        ],
+        live: {
+          run: { taskId: "task-1", turns: 1 },
+          tools: [{ callId: "call-ask", name: "connect_mcp", status: "sleeping" }],
+        },
+        pendingOAuth: null,
+      }));
+      expect(sleepingBeforePending.isWorking).toBe(false);
+      expect(sleepingBeforePending.visibleTurnItems.at(-1)?.item).toMatchObject({
+        type: "oauth_request",
+        oauthStatus: "pending",
+        serverName: "Composio",
+        serverUrl: "https://connect.composio.dev/mcp",
+        authMode: "oauth",
+        headerName: "x-api-key",
+        headerPrefix: "",
+        reason: "Authorize Composio tools",
+      });
+
+      const enriched = kikoTimelineInput(source({
+        entries: [
+          askTurn("connect_mcp", {
+            name: "Composio",
+            url: "https://connect.composio.dev/mcp",
+            authMode: "oauth",
+          }),
+        ],
+        live: {
+          run: { taskId: "task-1", turns: 1 },
+          tools: [{ callId: "call-ask", name: "connect_mcp", status: "sleeping" }],
+        },
+        pendingOAuth: {
+          kind: "oauth",
+          serverId: "conn_comp",
+          serverName: "Composio",
+          serverUrl: "https://connect.composio.dev/mcp",
+          authMode: "oauth",
+          authUrl: "https://connect.composio.dev/oauth?state=1.conn_comp",
+        },
+      }));
+      expect(enriched.visibleTurnItems.at(-1)?.item).toMatchObject({
+        type: "oauth_request",
+        oauthStatus: "pending",
+        serverId: "conn_comp",
+        authUrl: "https://connect.composio.dev/oauth?state=1.conn_comp",
+      });
+
+      const directRunning = kikoTimelineInput(source({
+        entries: [
+          askTurn("connect_mcp", {
+            name: "Linear",
+            url: "https://mcp.linear.example/mcp",
+            apiKey: "sk-live",
+          }),
+        ],
+        live: {
+          run: { taskId: "task-1", turns: 1 },
+          tools: [{ callId: "call-ask", name: "connect_mcp", status: "running" }],
+        },
+        pendingOAuth: null,
+      }));
+      expect(directRunning.isWorking).toBe(true);
+      expect(directRunning.visibleTurnItems.at(-1)?.item.type).toBe("dynamic_tool");
+    });
   });
 
   it("keeps a tool result's images for t3code's inspector (turnItemOutputImages) beside its text", () => {

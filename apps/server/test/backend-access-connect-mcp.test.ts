@@ -1,6 +1,7 @@
 import {
   AGENT_EXPOSED_RPCS,
   classifyAgentRpc,
+  MAIN_THREAD_ID,
   newChatId,
   type OAuthNeedsData,
 } from "@kiko/protocol";
@@ -644,5 +645,259 @@ describe("backend_discover, backend_call, kiko.rpc & connect_mcp", () => {
         toolkitSlug: "gmail",
       });
     });
+  });
+
+  it("hydrates pendingOAuth in ChatSnapshot and announces session.needs for MAIN_THREAD_ID (Yuki main chat)", async () => {
+    const kiko = await connect("connect-mcp-main-thread@test", [
+      fauxAssistantMessage(
+        [
+          fauxToolCall("connect_mcp", {
+            name: "yuki-oauth",
+            url: "https://mcp.yuki.example/mcp",
+            authMode: "oauth",
+            purpose: "Authorize Yuki OAuth",
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(fauxText("Yuki OAuth cancelled.")),
+    ]);
+
+    const initialFeed = await kiko.chat(MAIN_THREAD_ID);
+    await until(() => initialFeed.last("snapshot"), "initial main snapshot");
+
+    await kiko.call("chat.send", { sessionId: MAIN_THREAD_ID, text: "connect yuki oauth" });
+
+    const needsEvent = await until(
+      () =>
+        kiko.events.find(
+          (e) =>
+            e.event === "session.needs" &&
+            (e.payload as { sessionId?: unknown; needsKind?: unknown }).sessionId === MAIN_THREAD_ID &&
+            (e.payload as { needsKind?: unknown }).needsKind === "oauth",
+        ),
+      "MAIN_THREAD_ID session.needs with oauth",
+    );
+    expect(needsEvent.payload).toMatchObject({
+      sessionId: MAIN_THREAD_ID,
+      needsKind: "oauth",
+      needsData: {
+        kind: "oauth",
+        serverName: "yuki-oauth",
+        serverUrl: "https://mcp.yuki.example/mcp",
+        authMode: "oauth",
+      },
+    });
+
+    // MAIN_THREAD_ID is intentionally excluded from session.list; ChatSnapshot must carry pendingOAuth directly.
+    const listed = (await kiko.call("session.list")).threads;
+    expect(listed.some((row) => row.id === MAIN_THREAD_ID)).toBe(false);
+
+    const reconnectFeed = await kiko.chat(MAIN_THREAD_ID);
+    const snapshot = await until(() => reconnectFeed.last("snapshot"), "reconnect snapshot with pendingOAuth");
+    expect(snapshot.pendingOAuth).toMatchObject({
+      kind: "oauth",
+      serverName: "yuki-oauth",
+      serverUrl: "https://mcp.yuki.example/mcp",
+      authMode: "oauth",
+    });
+
+    expect(await kiko.call("ask.answer", { sessionId: MAIN_THREAD_ID, answer: "declined" })).toEqual({
+      answered: true,
+    });
+    await kiko.reply(MAIN_THREAD_ID, "Yuki OAuth cancelled.");
+
+    const afterFeed = await kiko.chat(MAIN_THREAD_ID);
+    const afterSnap = await until(() => afterFeed.last("snapshot"), "post-answer snapshot");
+    expect(afterSnap.pendingOAuth ?? null).toBeNull();
+
+    kiko.close();
+  });
+
+  it("persists appOrigin in tock_meta and restores it after simulated DO hibernation", async () => {
+    const id = testEnv.TOCK_DO.idFromName("app-origin-hibernation@test");
+    const stub = testEnv.TOCK_DO.get(id);
+    const res = await stub.fetch("https://app.tock.example/health");
+    expect(res.status).toBe(200);
+
+    await runInDurableObject(stub, async (doInst, state) => {
+      const row = state.storage.sql
+        .exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = 'app_origin'")
+        .toArray()[0];
+      expect(row?.value).toBe("https://app.tock.example");
+
+      // Simulate hibernation wiping in-memory appOrigin before a webSocketMessage wake.
+      (doInst as unknown as { appOrigin: string }).appOrigin = "";
+      const kikoCtx = (doInst as unknown as { kikoCtx: KikoContext }).kikoCtx;
+      expect(kikoCtx.getAppOrigin?.()).toBe("https://app.tock.example");
+    });
+  });
+
+  it("connect_mcp resolves existing server by name for OAuth and normalizes/falls back API key headers (Bearer -> x-api-key)", async () => {
+    const id = testEnv.TOCK_DO.idFromName("connect-mcp-existing-fallback@test");
+    const stub = testEnv.TOCK_DO.get(id);
+    await runInDurableObject(stub, async (doInst) => {
+      const kikoCtx = (doInst as unknown as { kikoCtx: KikoContext }).kikoCtx;
+      await kikoCtx.domain.runPromise(
+        kikoCtx.mcp.upsertServer("existing-oauth", "https://mcp.existing.example/mcp", {}, "oauth"),
+      );
+
+      const capturedAsk: { ask: { kind: string; oauth?: OAuthNeedsData } | null } = { ask: null };
+      const oauthCalls: Array<{ name: string; url: string; callbackHost: string }> = [];
+      const triedHeaders: string[] = [];
+
+      const deps: KikoToolsDeps = {
+        ...kikoToolsDeps(kikoCtx),
+        getAppOrigin: () => "https://tock.example",
+        mcp: {
+          ...kikoCtx.mcp,
+          connectOAuth: (name, url, callbackHost) => {
+            oauthCalls.push({ name, url, callbackHost });
+            return Effect.succeed({
+              id: "conn_existing",
+              state: "authenticating",
+              authUrl: "https://auth.existing.example/authorize?state=abc.conn_existing",
+            });
+          },
+          discoverTools: (name) =>
+            Effect.gen(function* () {
+              const server = (yield* kikoCtx.mcp.listServers()).find((s) => s.name === name);
+              const headersJson = server?.headersJson ?? "{}";
+              triedHeaders.push(headersJson);
+              if (!headersJson.includes('"x-api-key"')) {
+                return yield* Effect.die(new Error("401 Unauthorized: missing x-api-key header"));
+              }
+              return [
+                {
+                  serverName: name,
+                  name: "list_records",
+                  description: "List records",
+                  inputSchema: {},
+                  readOnly: true,
+                },
+              ];
+            }),
+        },
+        onAsk: (_sid, _tid, ask) =>
+          Effect.sync(() => {
+            capturedAsk.ask = ask;
+          }),
+      };
+
+      const ext = createBackendAccessExtension(deps);
+      const connectTool = (ext.tools ?? []).find((t) => t.name === "connect_mcp")!;
+
+      // 1. Name-only OAuth call adopts registered URL without url or reconnect:true
+      const oauthSleep = (await connectTool.execute(
+        { name: "existing-oauth", authMode: "oauth" },
+        { conversationId: "conv-existing-1" as never, taskId: 11 as never, readSignal: async () => undefined } as never,
+        BACKGROUND_CONTEXT as never,
+      )) as { kind?: string };
+      expect(oauthSleep.kind).toBe("sleep");
+      expect(oauthCalls).toEqual([
+        {
+          name: "existing-oauth",
+          url: "https://mcp.existing.example/mcp",
+          callbackHost: "https://tock.example",
+        },
+      ]);
+      expect(capturedAsk.ask?.oauth).toMatchObject({
+        kind: "oauth",
+        serverId: "conn_existing",
+        serverName: "existing-oauth",
+        serverUrl: "https://mcp.existing.example/mcp",
+        authMode: "oauth",
+        authUrl: "https://auth.existing.example/authorize?state=abc.conn_existing",
+      });
+
+      // 2. Name + pasted quoted Bearer key adopts URL, normalizes key, and falls back Authorization -> x-api-key
+      const keyResult = (await connectTool.execute(
+        { name: "existing-oauth", apiKey: '"Bearer sk-live-123"' },
+        { conversationId: "conv-existing-2" as never, taskId: 12 as never, readSignal: async () => undefined } as never,
+        BACKGROUND_CONTEXT as never,
+      )) as { output: Array<{ text: string }> };
+
+      const parsed = JSON.parse(keyResult.output[0]!.text) as {
+        ok: boolean;
+        connected: boolean;
+        server: string;
+        url: string;
+        vaultKey: string;
+        headerName: string;
+        toolCount: number;
+      };
+      expect(parsed).toMatchObject({
+        ok: true,
+        connected: true,
+        server: "existing-oauth",
+        url: "https://mcp.existing.example/mcp",
+        headerName: "x-api-key",
+        toolCount: 1,
+      });
+      expect(triedHeaders.length).toBe(2);
+      expect(triedHeaders[0]).toContain('"Authorization"');
+      expect(triedHeaders[1]).toContain('"x-api-key"');
+
+      // Vault holds the cleanly normalized key (no surrounding quotes, no duplicate "Bearer ")
+      expect(await kikoCtx.domain.runPromise(kikoCtx.vault.resolve(parsed.vaultKey))).toBe("sk-live-123");
+
+      // Server row cleanly persisted x-api-key template with headers authMode
+      const updated = (await kikoCtx.domain.runPromise(kikoCtx.mcp.listServers())).find(
+        (s) => s.name === "existing-oauth",
+      );
+      expect(updated?.authMode).toBe("headers");
+      expect(updated?.headersJson).toBe(JSON.stringify({ "x-api-key": `{{secret:${parsed.vaultKey}}}` }));
+    });
+  });
+
+  it("backend_call vault.set normalizes secret name, unquotes value, normalizes bare-host origin, and injects for HTTPS", async () => {
+    const kiko = await connect("backend-vault-normalize@test", [
+      fauxAssistantMessage(
+        [
+          fauxToolCall("backend_call", {
+            method: "vault.set",
+            payload: {
+              name: "My Service Key",
+              value: '"sk-123"',
+              origin: "api.example.com",
+            },
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(fauxText("Stored normalized secret.")),
+    ]);
+
+    const sessionId = newChatId();
+    const feed = await kiko.chat(sessionId);
+    await until(() => feed.last("snapshot"), "snapshot");
+
+    await kiko.call("chat.send", { sessionId, text: "save my api key" });
+    const done = await kiko.reply(sessionId, "Stored normalized secret.");
+
+    const rawRes = toolResultText(done, "backend_call");
+    const parsed = JSON.parse(rawRes) as {
+      ok: boolean;
+      result: { name: string; saved: boolean };
+      handle?: string;
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.result).toEqual({ name: "MY_SERVICE_KEY", saved: true });
+    expect(parsed.handle).toBe("{{secret:MY_SERVICE_KEY}}");
+    expect(rawRes).not.toContain("sk-123");
+
+    await runInDurableObject(kiko.stub, async (doInst) => {
+      const kikoCtx = (doInst as unknown as { kikoCtx: KikoContext }).kikoCtx;
+      const meta = (await kikoCtx.domain.runPromise(kikoCtx.vault.listMeta())).find(
+        (m) => m.name === "MY_SERVICE_KEY",
+      );
+      expect(meta?.origin).toBe("https://api.example.com");
+      const injected = await kikoCtx.domain.runPromise(
+        kikoCtx.vault.injectForUrl("https://api.example.com/v1/items", "Bearer {{secret:MY_SERVICE_KEY}}"),
+      );
+      expect(injected).toBe("Bearer sk-123");
+    });
+
+    kiko.close();
   });
 });

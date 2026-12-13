@@ -12,6 +12,7 @@ import type * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { normalizeApiKey } from "../lib/api-key.js";
 
 // Register statically bundled OAuth flows so pi-ai never falls back to dynamic
 // `import(new URL(..., import.meta.url))` (which crashes in Cloudflare Workers
@@ -221,35 +222,42 @@ export const validateAndSaveProviderApiKey = Effect.fn("ProviderAuth.setApiKey")
   providerId: string,
   rawKey: string,
 ) {
-  const provider = models.getProvider(providerId);
+  const trimmedProvider = providerId.trim();
+  const provider =
+    models.getProvider(trimmedProvider) ??
+    models.getProviders().find((p) => {
+      const target = trimmedProvider.toLowerCase();
+      return p.id.toLowerCase() === target || (p.name ?? "").trim().toLowerCase() === target;
+    });
   if (!provider) {
     return yield* refuse(`Unknown model provider "${providerId}". Refresh or update @earendil-works/pi-ai.`);
   }
+  const canonicalId = provider.id;
   if (!provider.auth.apiKey) {
     return yield* refuse(`Provider "${provider.name}" does not accept API keys. Use OAuth sign-in instead.`);
   }
-  const key = rawKey.trim();
+  const key = normalizeApiKey(rawKey, "Bearer ");
   if (!key) return yield* refuse("API key cannot be empty.");
   const failedFor = (message: string) => `Validation failed for ${provider.name}: ${message}`;
 
-  const auth = yield* piCall(() => models.getAuth(providerId, { apiKey: key }), failedFor);
+  const auth = yield* piCall(() => models.getAuth(canonicalId, { apiKey: key }), failedFor);
   if (!auth) return yield* refuse(`Provider "${provider.name}" rejected the API key configuration.`);
 
   if (provider.refreshModels) {
-    const previous = yield* piCall(() => credentials.read(providerId));
-    yield* piCall(() => credentials.modify(providerId, async () => ({ type: "api_key", key })));
+    const previous = yield* piCall(() => credentials.read(canonicalId));
+    yield* piCall(() => credentials.modify(canonicalId, async () => ({ type: "api_key", key })));
     const liveCheck = Effect.gen(function* () {
-      const refreshed = yield* piCall(() => models.refresh({ providers: [providerId], force: true, allowNetwork: true }), failedFor);
+      const refreshed = yield* piCall(() => models.refresh({ providers: [canonicalId], force: true, allowNetwork: true }), failedFor);
       if (refreshed?.aborted) return yield* refuse(failedFor(`Live validation for ${provider.name} was aborted`));
-      const error = refreshed?.errors?.get(providerId);
+      const error = refreshed?.errors?.get(canonicalId);
       if (error) return yield* refuse(failedFor(error.message || `Live validation failed for ${provider.name}`));
     });
     const restore = piCall(async () => {
-      if (previous) await credentials.modify(providerId, async () => previous);
-      else await credentials.delete(providerId);
+      if (previous) await credentials.modify(canonicalId, async () => previous);
+      else await credentials.delete(canonicalId);
     });
     yield* liveCheck.pipe(Effect.tapError(() => restore));
-    return { providerId, modelCount: provider.getModels().length };
+    return { providerId: canonicalId, modelCount: provider.getModels().length };
   }
 
   const probeModel = provider.getModels()[0];
@@ -257,7 +265,7 @@ export const validateAndSaveProviderApiKey = Effect.fn("ProviderAuth.setApiKey")
     return yield* refuse(`Cannot validate the API key for ${provider.name}: no model is available to probe.`);
   }
   const now = yield* Clock.currentTimeMillis;
-  const probeSession = `kiko-probe-${providerId}-${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+  const probeSession = `kiko-probe-${canonicalId}-${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
   const res = yield* piCall(
     (signal) =>
       models.completeSimple(
@@ -275,8 +283,8 @@ export const validateAndSaveProviderApiKey = Effect.fn("ProviderAuth.setApiKey")
   if (res.stopReason === "error" || res.stopReason === "aborted") {
     return yield* refuse(failedFor(res.errorMessage || `${provider.name} rejected the API key`));
   }
-  yield* piCall(() => credentials.modify(providerId, async () => ({ type: "api_key", key })));
-  return { providerId, modelCount: provider.getModels().length };
+  yield* piCall(() => credentials.modify(canonicalId, async () => ({ type: "api_key", key })));
+  return { providerId: canonicalId, modelCount: provider.getModels().length };
 });
 
 /**

@@ -26,7 +26,7 @@ export const providerHandlers = {
     const saved = yield* models
       .setApiKey(payload.providerId, payload.apiKey)
       .pipe(asRpcFailure);
-    yield* providerConnected(payload.providerId);
+    yield* providerConnected(saved.providerId);
     return saved;
   }),
   "providers.oauthStart": Effect.fn("Rpc.providers.oauthStart")(function* (

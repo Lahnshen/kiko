@@ -1,6 +1,23 @@
 import { SystemEntry } from "@earendil-works/pi-durable";
-import { entryWindow, WINDOW_MAX_ENTRIES } from "@kiko/protocol";
+import { entryWindow, OAuthNeedsData, WINDOW_MAX_ENTRIES } from "@kiko/protocol";
 import type { AssistantMessage, EntryRecord, LiveState } from "@kiko/protocol";
+import * as Schema from "effect/Schema";
+import { decodeJsonOr } from "../platform/Json.js";
+
+const decodePendingOAuthAsk = decodeJsonOr(
+  Schema.NullOr(Schema.Struct({ kind: Schema.Literal("oauth"), oauth: OAuthNeedsData })),
+  null,
+);
+
+/** Reads an unanswered inline OAuth / MCP connect ask directly from SQLite so snapshots stay independent of RunState. */
+export function pendingOAuthForSession(sql: SqlStorage, sessionId: string): OAuthNeedsData | null {
+  const row = sql
+    .exec<{ ask: string }>("SELECT ask FROM pending_asks WHERE session_id = ? AND answered = 0", sessionId)
+    .toArray()[0];
+  if (!row) return null;
+  const ask = decodePendingOAuthAsk(row.ask);
+  return ask?.kind === "oauth" ? ask.oauth : null;
+}
 
 type RawEntry = { readonly id: unknown };
 const isPublic = (entry: RawEntry) => !SystemEntry.is(entry as Parameters<typeof SystemEntry.is>[0]);

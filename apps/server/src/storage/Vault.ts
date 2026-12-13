@@ -87,10 +87,17 @@ const parseUrl = (raw: string): URL | null => {
   }
 };
 
+const BARE_HTTPS_HOST_RE =
+  /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+(?::\d{1,5})?(?:\/.*)?$/;
+
 const normalizeOrigin = Effect.fnUntraced(function* (origin: string) {
   const trimmed = origin.trim();
   if (!trimmed) return "";
-  const parsed = parseUrl(trimmed);
+  const candidate =
+    !trimmed.includes("://") && !/\s/.test(trimmed) && BARE_HTTPS_HOST_RE.test(trimmed)
+      ? `https://${trimmed}`
+      : trimmed;
+  const parsed = parseUrl(candidate);
   if (!parsed) return yield* new SecretInvalid({ reason: "origin_unparseable", value: origin });
   if (parsed.protocol !== "https:")
     return yield* new SecretInvalid({ reason: "origin_not_https", value: parsed.protocol });

@@ -330,7 +330,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
     defineTool({
       name: "request_secret",
       description:
-        "Ask the owner for a secret value (API key, token, password) through a masked inline card. The value is stored in the encrypted vault, bound to origin, and never shown to you; use it as {{secret:NAME}} in http_request to that origin. Pass name (UPPER_SNAKE vault key), purpose (one line: what it unlocks), origin (the https origin it will be sent to), and optionally label (human-friendly card title, e.g. 'npm Access Token (Publish)'), placeholder (input hint, e.g. 'npm_...'), and url (sign-in or token creation page shown as an Open button). Resumes with stored or declined.",
+        "Ask the owner for a secret value (API key, token, password) they have not provided yet via a masked inline card. If the owner already pasted a key in chat, do not re-ask with this tool — store it directly with connect_mcp, backend_call('vault.set', ...), or backend_call('providers.setApiKey', ...). Values submitted through this card are encrypted in the vault, bound to origin, and used as {{secret:NAME}} in http_request. Pass name (UPPER_SNAKE vault key), purpose (one line: what it unlocks), origin (the https origin it will be sent to), and optionally label, placeholder, and url. Resumes with stored or declined.",
       parameters: obj({
         name: str(),
         purpose: str(),

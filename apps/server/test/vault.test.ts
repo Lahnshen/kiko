@@ -72,4 +72,22 @@ describe("Vault", () => {
       ]);
     });
   });
+
+  it("normalizes bare HTTPS host origins while rejecting explicit non-https schemes and unparseable junk", async () => {
+    await withVault(async (domain) => {
+      const vault = domain.runSync(Vault);
+      await domain.runPromise(vault.set("HOST_ONLY", "secret-val", "", "", "api.example.com"));
+      await domain.runPromise(vault.set("HOST_WITH_PATH", "secret-val-2", "", "", "api.example.com/v1/test"));
+      const metas = await domain.runPromise(vault.listMeta());
+      expect(metas.find((m) => m.name === "HOST_ONLY")?.origin).toBe("https://api.example.com");
+      expect(metas.find((m) => m.name === "HOST_WITH_PATH")?.origin).toBe("https://api.example.com");
+      expect(
+        await domain.runPromise(vault.injectForUrl("https://api.example.com/v2", "Bearer {{secret:HOST_ONLY}}")),
+      ).toBe("Bearer secret-val");
+
+      for (const bad of ["http://api.example.com", "ftp://api.example.com", "javascript:alert(1)", "not a url", "localhost"]) {
+        expect(failureTag(await domain.runPromiseExit(vault.set("BAD", "val", "", "", bad)))).toBe("SecretInvalid");
+      }
+    });
+  });
 });

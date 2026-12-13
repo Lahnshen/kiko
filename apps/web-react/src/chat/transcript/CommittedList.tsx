@@ -47,13 +47,13 @@ import { prefersReducedMotion } from "~/lib/motion"
 import { installColumnSlide, installRowGlide } from "./stream-motion"
 import { cn } from "~/lib/utils"
 import {
-  useAppStore,
   useConnection,
   historyPageMs,
   prefetchHistory,
   isThreadWorking,
   useThreadCommitted,
   useThreadLiveStructure,
+  useThreadPendingOAuth,
   useThreadSubagents,
 } from "~/state/app-store"
 import { subagentsByCallIdOf } from "~/state/thread-timeline"
@@ -308,9 +308,7 @@ export const CommittedList = memo(function CommittedList({
   const committed = useThreadCommitted(sessionId)
   const liveStructure = useThreadLiveStructure(sessionId)
   const subagents = useThreadSubagents(sessionId)
-  const pendingOAuth = useAppStore(
-    (s) => s.sessions.find((session) => session.id === sessionId)?.needsData ?? null,
-  )
+  const pendingOAuth = useThreadPendingOAuth(sessionId)
   const connection = useConnection()
   const online = isConnected(connection)
 

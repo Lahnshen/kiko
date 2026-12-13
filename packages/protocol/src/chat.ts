@@ -2,7 +2,7 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import * as SchemaGetter from "effect/SchemaGetter"
 import { Fallback, LenientArray } from "./lenient"
-import { AssistantMessage, Entries, LiveState, QueuedSend, StepRecord } from "./schema"
+import { AssistantMessage, Entries, LiveState, OAuthNeedsData, QueuedSend, StepRecord } from "./schema"
 
 const LenientOptional = <S extends Schema.Codec<any, any, never, never>>(schema: S) => {
   const decodeValue = Schema.decodeUnknownOption(schema)
@@ -68,6 +68,8 @@ export const ChatSnapshot = Schema.Struct({
   placed: LenientArray(Placed),
   /** The snapshot holds the newest entries only (contract C4); older ones come from `chat.history`. Absent: none older. */
   window: Schema.optionalKey(ChatWindowSchema),
+  /** Live pending OAuth / MCP connect ask metadata so unlisted threads (e.g. MAIN_THREAD_ID) hydrate inline cards on subscribe. */
+  pendingOAuth: LenientOptionalNullOr(OAuthNeedsData, null),
 })
 export type ChatSnapshot = typeof ChatSnapshot.Type
 
