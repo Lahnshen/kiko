@@ -192,7 +192,7 @@ export function renderTimelineMarkdown(
   )
 }
 
-function StreamingAssistantMessage({
+function AssistantMessage({
   row,
   timestamp,
   callbacks,
@@ -272,32 +272,10 @@ export function renderTimelineMessage(
     )
   }
 
-  if (msg.streaming) {
-    return (
-      <StreamingAssistantMessage
-        row={row}
-        timestamp={timestamp}
-        callbacks={callbacks}
-      />
-    )
-  }
-
-  return (
-    <MessageBubble
-      role="assistant"
-      text={msg.text}
-      messageRef={msg.id}
-      timestamp={timestamp}
-      isStreaming={false}
-      sessionId={callbacks.sessionId}
-      groupedWithPrev={Boolean(row.groupedWithPrevious)}
-      groupedWithNext={Boolean(row.groupedWithNext)}
-      renderMarkdown={callbacks.renderMarkdown}
-      onOpenFile={callbacks.onOpenFile}
-      onOpenThread={callbacks.onOpenThread}
-      onOpenImage={callbacks.onOpenImage}
-    />
-  )
+  // One component for an assistant message from its first streamed unit to long after it settles: when the stream
+  // ends the bubble, its markdown blocks and anything inside them stay mounted, so the reply never re-renders, re-lays
+  // out or loses its last units' arrival when it is committed.
+  return <AssistantMessage row={row} timestamp={timestamp} callbacks={callbacks} />
 }
 
 const TERMINAL_ERROR_STATUSES: Readonly<Record<string, string>> = {

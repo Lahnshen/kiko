@@ -44,12 +44,12 @@ export function useStreamMotion<T extends HTMLElement>(streaming: boolean, text:
   return ref
 }
 
-/** How long the airy edge takes to firm up once a reply ends (index.css [data-air]). */
-const AIR_SETTLE_MS = 560
+/** How long a reply's sign-off lasts once it ends (index.css [data-air="off"]: the one sweep across its bubble). */
+const AIR_SETTLE_MS = 900
 
 /**
- * The airy edge of a reply being written: "on" while it streams (its last lines dissolve into the bubble's open bottom
- * edge), "off" for a moment after it ends so the edge firms up instead of snapping, then nothing.
+ * A reply's live state for its styles: "on" while it streams (its newest lines surface through the bubble's opening
+ * edge), "off" for its sign-off right after it ends (one light sweep across the bubble), then nothing.
  */
 export function useAirEdge(streaming: boolean): "on" | "off" | undefined {
   const [settling, setSettling] = useState(false)

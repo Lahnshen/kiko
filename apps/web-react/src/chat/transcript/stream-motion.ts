@@ -34,6 +34,9 @@ export const ADD = springEasing(14, 1)
 export const GROW = springEasing(22, 1)
 const FADE_MS = 140
 
+/** How long after a turn stops its rows and column still glide: the reply is committed and settles in this window. */
+const TURN_TAIL_MS = 2500
+
 const still = () => prefersReducedMotion() || (typeof document !== "undefined" && document.hidden)
 
 /** How much of the reply's bottom a running opening still hides, so a new opening continues from where the last one is. */
@@ -124,7 +127,7 @@ export function installRowGlide(viewport: HTMLElement, active: () => boolean): (
   let lastActive = Number.NEGATIVE_INFINITY
   const observer = new MutationObserver((records) => {
     if (active()) lastActive = performance.now()
-    const live = performance.now() - lastActive < 1500 && !still()
+    const live = performance.now() - lastActive < TURN_TAIL_MS && !still()
     for (const record of records) {
       const container = record.target
       if (!(container instanceof HTMLElement) || container.style.position !== "absolute") continue
@@ -211,9 +214,11 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
     height = nextHeight
     const now = performance.now()
     if (active()) lastActive = now
-    if (now - lastActive > 1500 || now - input < 1000 || still()) return
+    if (now - lastActive > TURN_TAIL_MS || now - input < 1000 || still()) return
     const atEnd = viewport.scrollHeight - nextTop - viewport.clientHeight <= 2
-    const follows = (moved > 0 && grew > 0) || (moved < 0 && grew < 0)
+    // Down onto the end: the list following its content (a unit, or a reply re-measured as it is committed). Up: the
+    // end shrinking under a reader who is on it.
+    const follows = moved > 0 || (moved < 0 && grew < 0)
     if (follows && atEnd && Math.abs(moved) <= 600) slide(moved)
   }
   // Every programmatic move (the list following its end, the transcript pinning it) settles as it happens.

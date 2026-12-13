@@ -23,6 +23,7 @@ import { MarkdownCodeBlock, MarkdownCodeBody } from "./MarkdownCodeBlock"
 import { isClosedCodeFence } from "./code-fence"
 import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
 import { createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
+import { unitEndsAfter } from "./stream-units"
 import { NO_ITEMS } from "~/lib/no-items"
 
 const LazyMarkdownMermaidCodeBlock = lazyChunk(() => import("./MarkdownMermaidCodeBlock"))
@@ -272,7 +273,18 @@ function rehypeMentions() {
  * words fade in once, when it lands. `ends` are where each unit ended in the block's source; text is split on them by
  * its source position. Units only ever append, so earlier spans keep their place and never animate again.
  */
-function rehypeUnits(ends: readonly number[]) {
+/** A burst's sentences arrive this far apart, and the cascade never takes longer than this many of them. */
+const UNIT_BEAT_MS = 55
+const UNIT_BEATS = 7
+
+interface Units {
+  readonly source: string
+  readonly ends: readonly number[]
+  /** Each unit's place among the units that landed in the same render; its fade waits that many beats. */
+  readonly order: readonly number[]
+}
+
+function rehypeUnits({ ends, order }: Units) {
   return () => (tree: HastRootNode) => {
     const unitAt = (offset: number) => {
       let unit = 0
@@ -297,7 +309,9 @@ function rehypeUnits(ends: readonly number[]) {
           let from = 0
           for (const cut of [...cuts.map((at) => at - start), child.value.length]) {
             const piece = child.value.slice(from, cut)
-            if (piece) next.push({ type: "element", tagName: "span", properties: { className: ["tk-unit"], "data-unit": String(unitAt(start + from)) }, children: [{ type: "text", value: piece }] })
+            const unit = unitAt(start + from)
+            const beat = Math.min(order[unit] ?? 0, UNIT_BEATS)
+            if (piece) next.push({ type: "element", tagName: "span", properties: { className: ["tk-unit"], "data-unit": String(unit), ...(beat ? { style: `animation-delay:${beat * UNIT_BEAT_MS}ms` } : {}) }, children: [{ type: "text", value: piece }] })
             from = cut
           }
           continue
@@ -354,7 +368,7 @@ function rehypeLineBreaks() {
 
 const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkMath]
 /** rehype plugins per mode; KaTeX joins once it has loaded (chat/markdown/math.ts). */
-function rehypePlugins(katex: Pluggable | null, lineBreaks: boolean | undefined, units: readonly number[] | null): NonNullable<Options["rehypePlugins"]> {
+function rehypePlugins(katex: Pluggable | null, lineBreaks: boolean | undefined, units: Units | null): NonNullable<Options["rehypePlugins"]> {
   return [
     ...(katex ? [katex] : []),
     rehypeMentions as never,
@@ -1314,14 +1328,25 @@ const MarkdownBlock = memo(function MarkdownBlock({
 }) {
   const source = useMemo(() => escapeCurrency(content), [content])
   const katex = useKatexPlugin(source)
-  // Unit ends are offsets in what Markdown parses (`source`), so they are kept in that text.
-  const [units, setUnits] = useState<{ readonly source: string; readonly ends: readonly number[] }>({ source, ends: [source.length] })
-  let ends = units.ends
+  // Unit ends are offsets in what Markdown parses (`source`), so they are kept in that text. What lands in one render is
+  // split into its sentences and lines, and each gets its place in the cascade (`order`): a burst arrives one sentence
+  // after another instead of as one block.
+  const [units, setUnits] = useState<Units>({ source, ends: [source.length], order: [0] })
+  let current = units
   if (units.source !== source) {
-    ends = source.startsWith(units.source) ? [...units.ends, source.length] : [source.length]
-    setUnits({ source, ends })
+    const appended = source.startsWith(units.source)
+    const added = appended ? [...unitEndsAfter(source, units.source.length), source.length] : [source.length]
+    current = appended
+      ? { source, ends: [...units.ends, ...added], order: [...units.order, ...added.map((_, index) => index)] }
+      : { source, ends: [source.length], order: [0] }
+    setUnits(current)
   }
-  const plugins = useMemo(() => rehypePlugins(katex, lineBreaks, streaming ? ends : null), [katex, lineBreaks, streaming, ends])
+  // A block that streamed keeps its units once it settles, so the last ones still arrive and nothing re-renders.
+  const unitized = streaming || current.ends.length > 1
+  const plugins = useMemo(
+    () => rehypePlugins(katex, lineBreaks, unitized ? current : null),
+    [katex, lineBreaks, unitized, current],
+  )
   const block = useMemo(() => ({ streaming, text: content }), [streaming, content])
   return (
     <StreamingBlock value={block}>

@@ -288,29 +288,9 @@ for (const width of [900, 1280]) {
 }
 }
 
-if (runs("stream")) {
-await toEnd()
-{
-  const f = await measure(async () => {
-    await send("Stream a long answer")
-    await idle()
-  }, { bubbles: true, ms: 300 })
-  const off = f.filter((x) => x.dist > TOLERANCE)
-  const blank = f.map((x) => x.bubble).filter((x) => x !== null)
-  record("stream pinned: frames off the end", f.length > 0 && off.length === 0, { frames: f.length, off: off.length, worst: Math.max(0, ...f.map((x) => x.dist)) })
-  record("stream: hidden text below what shows", Math.max(0, ...blank) <= BUBBLE_BLANK_LIMIT, { worst: Math.max(0, ...blank), framesOver: blank.filter((x) => x > BUBBLE_BLANK_LIMIT).length, series: blank.filter((x, i) => i === 0 || x !== blank[i - 1]).slice(0, 60).join(",") })
-}
-}
-
 // A glide's biggest step in one frame is well under this; a jump is a whole row's height or more.
 const ROW_STEP_LIMIT = 24
-if (runs("rows")) {
-await toEnd()
-{
-  const f = await measure(async () => {
-    await send("Look into why the login loop happens on mobile")
-    await idle()
-  }, { rows: true, ms: 600 })
+const rowJumps = (f) => {
   let worst = 0
   const jumps = []
   for (let i = 1; i < f.length; i++) {
@@ -323,6 +303,32 @@ await toEnd()
       if (step > ROW_STEP_LIMIT) jumps.push(i + ":" + id.slice(0, 12) + ":" + before[id] + "->" + after[id])
     }
   }
+  return { worst, jumps }
+}
+
+if (runs("stream")) {
+await toEnd()
+{
+  const f = await measure(async () => {
+    await send("Stream a long answer")
+    await idle()
+  }, { bubbles: true, rows: true, ms: 600 })
+  const off = f.filter((x) => x.dist > TOLERANCE)
+  const blank = f.map((x) => x.bubble).filter((x) => x !== null)
+  record("stream pinned: frames off the end", f.length > 0 && off.length === 0, { frames: f.length, off: off.length, worst: Math.max(0, ...f.map((x) => x.dist)) })
+  record("stream: rows glide, never jump", f.length > 0 && rowJumps(f).jumps.length === 0, { worstStep: rowJumps(f).worst, jumps: rowJumps(f).jumps.length, first: rowJumps(f).jumps.slice(0, 6).join(" ") })
+  record("stream: hidden text below what shows", Math.max(0, ...blank) <= BUBBLE_BLANK_LIMIT, { worst: Math.max(0, ...blank), framesOver: blank.filter((x) => x > BUBBLE_BLANK_LIMIT).length, series: blank.filter((x, i) => i === 0 || x !== blank[i - 1]).slice(0, 60).join(",") })
+}
+}
+
+if (runs("rows")) {
+await toEnd()
+{
+  const f = await measure(async () => {
+    await send("Look into why the login loop happens on mobile")
+    await idle()
+  }, { rows: true, ms: 600 })
+  const { worst, jumps } = rowJumps(f)
   const off = f.filter((x) => x.dist > TOLERANCE)
   record("turn: rows glide, never jump", f.length > 0 && jumps.length === 0, { frames: f.length, worstStep: worst, jumps: jumps.length, first: jumps.slice(0, 6).join(" ") })
   record("turn pinned: frames off the end", f.length > 0 && off.length === 0, { frames: f.length, off: off.length, worst: Math.max(0, ...f.map((x) => x.dist)) })

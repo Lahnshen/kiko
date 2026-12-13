@@ -108,3 +108,17 @@ export function wholeLength(block: string, final: boolean, stalled = false): num
   }
   return 0
 }
+
+/**
+ * Where the units end in `text` after `from`: each sentence end and line end, so a burst that lands at once (a fast
+ * model, a slow network, the end of a reply) still arrives as its sentences, one after another, rather than one block.
+ */
+export function unitEndsAfter(text: string, from: number): number[] {
+  const cuts = new Set<number>()
+  for (const match of text.matchAll(SENTENCE_END)) {
+    const end = match.index + match[0].length
+    if (end > from && end < text.length) cuts.add(end)
+  }
+  for (let at = text.indexOf("\n", from); at !== -1 && at < text.length - 1; at = text.indexOf("\n", at + 1)) cuts.add(at + 1)
+  return [...cuts].sort((a, b) => a - b)
+}

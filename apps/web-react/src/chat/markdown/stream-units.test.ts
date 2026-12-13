@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { wholeLength } from "./stream-units"
+import { unitEndsAfter, wholeLength } from "./stream-units"
 
 const shown = (block: string, final = false, stalled = false) => block.slice(0, wholeLength(block, final, stalled))
 
@@ -50,5 +50,10 @@ describe("a streaming block shows whole units only", () => {
     expect(wholeLength(done, false)).toBe(done.length)
     const quoted = head + 'c = Text("a ) ] \\" still open\n'
     expect(wholeLength(quoted, false)).toBe(head.length)
+  })
+
+  it("splits a burst into the sentences and lines that landed in it", () => {
+    const text = "Done. Now the next part arrives: one sentence. Another one!\n- an item\n- the last"
+    expect(unitEndsAfter(text, 5)).toEqual([text.indexOf(":") + 1, text.indexOf("sentence.") + 9, text.indexOf("!") + 1, text.indexOf("\n") + 1, text.indexOf("- the") ])
   })
 })
