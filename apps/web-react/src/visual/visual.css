@@ -1,0 +1,150 @@
+.viz-content {
+  font-family: var(--cds-font-sans);
+  font-size: var(--cds-font-size-body);
+  line-height: var(--cds-leading-body);
+  color: var(--yk-text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.viz-content :is(p, pre, figure) {
+  margin: 0;
+}
+
+.viz-content :is(button, a, input, select, textarea):focus-visible {
+  outline: 1px solid var(--yk-a-300);
+  outline-offset: 2px;
+}
+
+.viz-field {
+  min-width: 0;
+  border-radius: var(--yk-radius-control);
+  background: var(--yk-bg-field);
+  padding-inline: 12px;
+  color: var(--yk-text-primary);
+  color-scheme: dark;
+}
+
+.viz-field::placeholder {
+  color: var(--yk-text-muted);
+}
+
+textarea.viz-field {
+  field-sizing: content;
+  min-height: 5rem;
+  max-height: 16rem;
+  resize: vertical;
+  @supports (field-sizing: content) {
+    resize: none;
+  }
+}
+
+.viz-accordion {
+  border-bottom: none;
+}
+
+.viz-accordion:last-child {
+  border-bottom: 1px solid var(--yk-line-subtle);
+}
+
+.viz-panel {
+  animation: tk-viz-fade var(--yk-dur-base) var(--yk-ease-out);
+}
+
+.viz-pending {
+  height: 2px;
+  overflow: hidden;
+  margin-block: 10px;
+  border-radius: var(--yk-radius-full);
+  background: var(--yk-line-subtle);
+}
+
+.viz-pending span {
+  display: block;
+  width: 34%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, var(--yk-viz-2), var(--yk-viz-3), transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-still]) :is(.viz-pending span, .viz-indeterminate) {
+    animation: viz-sweep var(--yk-dur-skeleton-sweep) ease-in-out infinite;
+    animation-play-state: var(--visible-animation-state, paused);
+  }
+}
+
+@keyframes viz-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(334%); }
+}
+
+@media (pointer: coarse) {
+  .viz-content :is(.viz-field, input[type="search"]) {
+    font-size: var(--cds-font-size-base);
+  }
+}
+
+/* Bklit uses both CSS variables and Tailwind colors, including in SVG portals. */
+@theme inline {
+  --color-chart-label: var(--yk-text-secondary);
+  --color-chart-tooltip-background: var(--yk-bg-overlay);
+  --color-chart-tooltip-foreground: var(--yk-text-primary);
+  --color-chart-tooltip-muted: var(--yk-text-secondary);
+  --color-legend-muted: var(--yk-state-hover);
+  --color-legend-foreground: var(--yk-text-secondary);
+  --color-legend-muted-foreground: var(--yk-text-primary);
+}
+
+.viz-content {
+  /* Fixed categorical slots stay distinct from the app's selectable accent. */
+  --chart-1: var(--yk-viz-2); /* blue */
+  --chart-2: var(--yk-viz-7); /* apricot */
+  --chart-3: var(--yk-viz-3); /* aqua */
+  --chart-4: var(--yk-viz-8); /* rose */
+  --chart-5: var(--yk-viz-6); /* green */
+  --chart-6: var(--yk-viz-4); /* gold */
+  --chart-7: var(--yk-viz-5); /* violet */
+  --chart-8: var(--yk-viz-1); /* dusk */
+  --chart-background: var(--yk-bg-subtle);
+  --chart-foreground: var(--yk-text-primary);
+  --chart-foreground-muted: var(--yk-text-muted);
+  --chart-label: var(--yk-text-secondary);
+  --chart-tooltip-background: var(--yk-bg-overlay);
+  --chart-line-primary: var(--chart-1);
+  --chart-line-secondary: var(--chart-2);
+  --chart-grid: var(--cds-chart-grid);
+  --chart-brush-border: var(--yk-line-subtle);
+  --chart-tooltip-foreground: var(--yk-text-primary);
+  --chart-tooltip-muted: var(--yk-text-secondary);
+  --chart-scale-mix: var(--yk-bg-field);
+  --chart-scale-01: var(--yk-bg-field);
+  --chart-scale-02: color-mix(in oklab, var(--chart-3) 30%, var(--chart-scale-mix));
+  --chart-scale-03: color-mix(in oklab, var(--chart-3) 52%, var(--chart-scale-mix));
+  --chart-scale-04: color-mix(in oklab, var(--chart-3) 76%, var(--chart-scale-mix));
+  --chart-scale-05: var(--chart-3);
+  --chart-scale-pattern-color: var(--yk-bg-canvas);
+  --legend: var(--yk-bg-overlay);
+  --legend-foreground: var(--yk-text-primary);
+  --legend-muted: var(--yk-state-hover);
+  --legend-muted-foreground: var(--yk-text-secondary);
+  --legend-track: var(--yk-bg-field);
+  --chart-crosshair: var(--cds-chart-axis);
+  --chart-indicator-color: var(--yk-text-secondary);
+  --chart-indicator-secondary-color: var(--yk-text-muted);
+  --chart-marker-background: var(--yk-bg-overlay);
+  --chart-marker-foreground: var(--yk-text-primary);
+  --chart-marker-border: var(--yk-line-subtle);
+  --chart-marker-badge-background: var(--yk-bg-raised);
+  --chart-marker-badge-foreground: var(--yk-text-primary);
+  --chart-segment-background: var(--yk-bg-field);
+  --chart-segment-line: var(--yk-line-subtle);
+  --chart-link: var(--yk-text-muted);
+  --chart-link-active: var(--chart-1);
+  --chart-positive: var(--cds-chart-status-good);
+  --chart-negative: var(--cds-chart-status-critical);
+}
+
+.viz-content .sankey-nodes .fill-foreground {
+  fill: var(--yk-text-primary);
+}

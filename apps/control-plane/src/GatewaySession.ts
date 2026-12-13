@@ -10,7 +10,7 @@ import * as Schema from "effect/Schema";
  * and access key, encrypted with the control-plane master key, so the gateway reads neither Clerk nor D1 per request
  * (a D1 read from the edge measured +200 ms on every call). HttpOnly: the page never sees the key.
  */
-export const COOKIE = "__Host-kiko_gw";
+const COOKIE = "__Host-kiko_gw";
 const TIME_TO_LIVE_S = 7 * 24 * 60 * 60;
 
 /** What a gateway session holds: whose it is, until when, and the backend to forward to with its key. */

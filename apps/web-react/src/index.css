@@ -13,6 +13,7 @@
 
 @import "tailwindcss";
 @import "./tokens.css";
+@import "./visual/visual.css";
 
 @custom-variant dark (&:is(.dark, .dark *));
 @custom-variant light (&:not(.dark, .dark *));
@@ -1133,7 +1134,7 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
    chat-markdown wrapping rules (overflow-wrap: anywhere) would let columns
    shrink to single characters, so restore word-boundary wrapping: the min
    column width is the longest word, and only wider content scrolls. */
-.chat-markdown table {
+.chat-markdown table:where(:not(.viz-content *)) {
   width: 100%;
   border-collapse: collapse;
   overflow-wrap: normal;
@@ -1145,26 +1146,26 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
 
 /* Top-aligned so wrapped rows share a first line, with uniform horizontal
    padding inside the bordered table card. */
-.chat-markdown th,
-.chat-markdown td {
+.chat-markdown th:where(:not(.viz-content *)),
+.chat-markdown td:where(:not(.viz-content *)) {
   padding: 0.45rem 0.75rem;
   text-wrap: pretty;
   text-align: start;
   vertical-align: top;
 }
 
-.chat-markdown thead th {
+.chat-markdown thead th:where(:not(.viz-content *)) {
   border-bottom: 1px solid color-mix(in srgb, var(--cds-border-line) 60%, transparent);
   padding-block: 0.55rem;
   font-weight: var(--font-weight-semibold);
 }
 
-.chat-markdown tbody td {
+.chat-markdown tbody td:where(:not(.viz-content *)) {
   border-bottom: 1px solid color-mix(in srgb, var(--cds-border-line) 60%, transparent);
 }
 
 /* Caps a long path, URL, or chip at 24rem; text past the cap wraps. */
-.chat-markdown :is(th, td) {
+.chat-markdown :is(th, td):where(:not(.viz-content *)) {
   max-width: 24rem;
   overflow-wrap: break-word;
 }

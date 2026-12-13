@@ -1256,7 +1256,7 @@ let historyPageEwmaMs = 400
 export const historyPageMs = (): number => historyPageEwmaMs
 
 /** Prepends the next page of history before the loaded window (C4's chat.history); one page in flight per chat. */
-export function loadOlder(sessionId: string): Promise<void> {
+function loadOlder(sessionId: string): Promise<void> {
   const inFlight = loadingOlder.get(sessionId)
   if (inFlight) return inFlight
   const current = chatOf(sessionId)

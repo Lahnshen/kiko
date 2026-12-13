@@ -1,4 +1,5 @@
 import { escapeCurrency } from "./math"
+import { visualFenceHeader } from "./splitOpenUISegments"
 
 /**
  * Where a streaming Markdown block can be cut so that what shows is whole: a reply reveals in units, never letter by
@@ -47,9 +48,7 @@ const lastLineEnd = (block: string) => block.lastIndexOf("\n") + 1
  * The end of the last whole statement of a streaming OpenUI fence: a line end outside any string and with every bracket
  * closed, so the renderer never sees half a value (a data row cut mid-number draws a chart that dives to zero).
  */
-function lastStatementEnd(block: string): number {
-  const start = block.indexOf("\n") + 1
-  if (start === 0) return 0
+function lastStatementEnd(block: string, start: number): number {
   let end = start
   let depth = 0
   let quote: string | null = null
@@ -77,7 +76,9 @@ export function wholeLength(block: string, final: boolean, stalled = false): num
   const kind = kindOf(block)
   if (kind === "fence") {
     // An OpenUI program shows a statement at a time; other code a line at a time (the opening line names the language).
-    if (/^\s*(?:```|~~~)\s*openui/.test(block)) return lastStatementEnd(block)
+    const newline = block.indexOf("\n")
+    if (newline < 0) return 0
+    if (visualFenceHeader(block.slice(0, newline).trim())) return lastStatementEnd(block, newline + 1)
     return lastLineEnd(block)
   }
   if (kind === "math") return 0

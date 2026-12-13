@@ -54,7 +54,7 @@ function readDataUrlBlob(src: string): Blob {
   }
 }
 
-export class MediaFetchError extends Schema.TaggedError<MediaFetchError>()("MediaFetchError", {
+class MediaFetchError extends Schema.TaggedError<MediaFetchError>()("MediaFetchError", {
   status: Schema.optionalKey(Schema.Number),
   cause: Schema.optionalKey(Schema.Defect()),
 }) {

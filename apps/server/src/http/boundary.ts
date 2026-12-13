@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 /** A promise the Worker awaited rejected, for the routes that answer some rejections themselves. */
-export class CallRejected extends Schema.TaggedError<CallRejected, { readonly brand: unique symbol }>()("CallRejected", {
+class CallRejected extends Schema.TaggedError<CallRejected, { readonly brand: unique symbol }>()("CallRejected", {
   cause: Schema.Defect(),
 }) {}
 

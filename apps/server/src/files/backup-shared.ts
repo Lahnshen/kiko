@@ -23,7 +23,7 @@ export function isInvalidBackupError(error: unknown): error is Error {
   return error instanceof Error && error.message.startsWith("invalid_backup:");
 }
 
-export const SkippedRowSchema = Schema.Struct({
+const SkippedRowSchema = Schema.Struct({
   table: Schema.String,
   key: Schema.String,
   reason: Schema.String,

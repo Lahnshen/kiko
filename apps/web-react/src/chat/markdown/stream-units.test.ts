@@ -52,6 +52,16 @@ describe("a streaming block shows whole units only", () => {
     expect(wholeLength(quoted, false)).toBe(head.length)
   })
 
+  it.each(["openui-lang", "OPENUI", "visual", "json-render"])("holds partial %s data during a stall", (lang) => {
+    const head = "```" + lang + "\n"
+    expect(wholeLength(head + 'root = LineChart([\n  {m: "Jan", value: 4', false, true)).toBe(head.length)
+  })
+
+  it("holds incomplete tilde-fenced chart rows through a stall", () => {
+    const head = "~~~~OpenUI-Lang\r\nroot = Card([line])\r\n"
+    expect(shown(head + 'line = LineChart([\r\n  {m: "Jan", v: 12', false, true)).toBe(head)
+  })
+
   it("splits a burst into the sentences and lines that landed in it", () => {
     const text = "Done. Now the next part arrives: one sentence. Another one!\n- an item\n- the last"
     expect(unitEndsAfter(text, 5)).toEqual([text.indexOf(":") + 1, text.indexOf("sentence.") + 9, text.indexOf("!") + 1, text.indexOf("\n") + 1, text.indexOf("- the") ])

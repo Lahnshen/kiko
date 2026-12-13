@@ -1,3 +1,4 @@
+import { VisualPending } from "~/visual/VisualPending"
 import { MAIN_THREAD_ID } from "@kiko/protocol"
 import { useNavigate } from "@tanstack/react-router"
 import { Suspense, useCallback, useEffect } from "react"
@@ -135,7 +136,7 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
             <Suspense
               key={`visual:${idx}`}
               fallback={
-                <div className="my-2 h-24 animate-skeleton rounded-card border border-hairline bg-surface-1" />
+                <VisualPending />
               }
             >
               <LazyInlineVisualBlock
@@ -167,7 +168,7 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
       <ErrorBoundary variant="inline" label="visual">
         <Suspense
           fallback={
-            <div className="my-2 h-24 animate-skeleton rounded-card border border-hairline bg-surface-1" />
+            <VisualPending />
           }
         >
           <LazyLiveVisualCard

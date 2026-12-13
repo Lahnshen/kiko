@@ -24,8 +24,6 @@ export class BackendFileError extends Schema.TaggedError<BackendFileError>()("Ba
   }
 }
 
-export const isBackendUnreachable = (error: unknown): boolean => Schema.is(BackendFileError)(error) && error.status === undefined
-
 /**
  * A file from the user's backend at a same-origin path (app.kiko.works' gateway attaches the backend's key); refused
  * answers fail with their status.

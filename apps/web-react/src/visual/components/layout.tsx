@@ -1,6 +1,6 @@
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { AnimatePresence, motion } from "motion/react"
+import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import {
   Children,
   createContext,
@@ -14,7 +14,7 @@ import {
 } from "react"
 import { cn } from "~/lib/utils"
 
-export type VisualTone = "neutral" | "accent" | "success" | "warning" | "danger"
+export type VisualTone = "neutral" | "info" | "accent" | "success" | "warning" | "danger"
 
 /** Normalize protocol ToneSchema values (good/warn/bad/info) to VisualTone. */
 export function normalizeVisualTone(tone: unknown): VisualTone | undefined {
@@ -29,8 +29,9 @@ export function normalizeVisualTone(tone: unknown): VisualTone | undefined {
     case "bad":
     case "error":
       return "danger"
-    case "accent":
     case "info":
+      return "info"
+    case "accent":
       return "accent"
     case "neutral":
       return "neutral"
@@ -41,39 +42,43 @@ export function normalizeVisualTone(tone: unknown): VisualTone | undefined {
 
 export function toneBadgeClasses(tone: VisualTone | string | undefined): string {
   switch (normalizeVisualTone(tone) ?? tone) {
+    case "info":
+      return "text-info"
     case "accent":
-      return "bg-accent/15 text-accent border-accent/25"
+      return "text-[var(--yk-a-300)]"
     case "success":
-      return "bg-success text-success border-success/30"
+      return "text-success"
     case "warning":
-      return "bg-warning text-warning border-warning/30"
+      return "text-warning"
     case "danger":
-      return "bg-danger text-danger border-danger/30"
+      return "text-tint-orange"
     default:
-      return "bg-fill-control text-secondary border-hairline"
+      return "text-secondary"
   }
 }
 
 export function toneDotColor(tone: VisualTone | string | undefined): string {
   switch (normalizeVisualTone(tone) ?? tone) {
+    case "info":
+      return "var(--yk-info)"
     case "accent":
-      return "var(--cds-fill-accent)"
+      return "var(--yk-a-300)"
     case "success":
       return "var(--cds-chart-status-good)"
     case "warning":
       return "var(--cds-chart-status-warning)"
     case "danger":
-      return "var(--cds-chart-status-critical)"
+      return "var(--yk-tint-orange)"
     default:
-      return "var(--cds-text-muted)"
+      return "var(--yk-text-primary)"
   }
 }
 
 const GAP_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
   xs: "gap-1.5",
   sm: "gap-2.5",
-  md: "gap-3.5",
-  lg: "gap-5",
+  md: "gap-4",
+  lg: "gap-6",
 }
 
 const PAD_CLASSES: Record<"none" | "sm" | "md" | "lg", string> = {
@@ -89,7 +94,7 @@ export function VisualCard({
   badge,
   badgeTone,
   footer,
-  padding = "md",
+  padding = "none",
   interactive = false,
   children,
 }: {
@@ -102,37 +107,16 @@ export function VisualCard({
   readonly interactive?: boolean
   readonly children?: ReactNode
 }) {
-  const hasHeader = Boolean(title || subtitle || badge)
   return (
     <div
       data-visual-card=""
-      className={cn(
-        "flex min-w-0 flex-col rounded-card border border-line bg-surface-panel shadow-panel-sm",
-        interactive && "transition-colors duration-fast hover:border-strong",
-      )}
+      className={cn("flex min-w-0 flex-col gap-3.5", PAD_CLASSES[padding], interactive && "hover:bg-hover")}
     >
-      {hasHeader ? (
-        <div className="flex items-start justify-between gap-3 border-b border-hairline px-4 py-3">
-          <div className="min-w-0">
-            {title ? <div className="text-body font-semibold text-primary">{title}</div> : null}
-            {subtitle ? <div className="mt-0.5 text-caption text-secondary">{subtitle}</div> : null}
-          </div>
-          {badge ? (
-            <span
-              className={cn(
-                "shrink-0 rounded-full border px-2 py-0.5 text-2xs font-medium",
-                toneBadgeClasses(badgeTone),
-              )}
-            >
-              {badge}
-            </span>
-          ) : null}
-        </div>
+      {title || subtitle || badge ? (
+        <VisualSectionHeader title={title ?? ""} subtitle={subtitle} badge={badge} badgeTone={badgeTone} />
       ) : null}
-      <div className={cn("flex min-w-0 flex-col gap-3.5", PAD_CLASSES[padding])}>{children}</div>
-      {footer ? (
-        <div className="border-t border-hairline px-4 py-2 text-caption text-muted">{footer}</div>
-      ) : null}
+      <div className="flex min-w-0 flex-col gap-6 empty:hidden">{children}</div>
+      {footer ? <div className="text-footnote text-muted">{footer}</div> : null}
     </div>
   )
 }
@@ -194,34 +178,23 @@ export function VisualGrid({
   readonly gap?: "xs" | "sm" | "md" | "lg"
   readonly children?: ReactNode
 }) {
-  const safeGap = GAP_CLASSES[gap] ?? GAP_CLASSES.md
-  if (columns === "auto") {
-    return (
-      <div
-        className={cn("grid min-w-0", safeGap)}
-        style={{ gridTemplateColumns: "repeat(auto-fit, minmax(10rem, 1fr))" }}
-      >
-        {children}
-      </div>
-    )
-  }
-  const colCount = Math.max(1, Math.min(6, Math.round(Number(columns) || 2)))
-  if (colCount >= 5) {
-    return (
-      <div className={cn("grid min-w-0", safeGap)} style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}>
-        {children}
-      </div>
-    )
-  }
-  const colCls =
-    colCount === 1
-      ? "grid-cols-1"
-      : colCount === 3
-        ? "grid-cols-1 sm:grid-cols-3"
-        : colCount === 4
-          ? "grid-cols-2 sm:grid-cols-4"
-          : "grid-cols-1 sm:grid-cols-2"
-  return <div className={cn("grid min-w-0", colCls, safeGap)}>{children}</div>
+  const count = Math.max(1, Math.min(6, Math.round(Number(columns) || 2)))
+  // Fit the available chat column, including nested grids and narrow split panes.
+  const tracks = columns === "auto" ? "repeat(auto-fit, minmax(min(100%, 10rem), 1fr))"
+    : `repeat(auto-fill, minmax(min(100%, max(6.25rem, (100% - ${count - 1} * var(--viz-gap)) / ${count})), 1fr))`
+  return (
+    <div
+      className={cn("grid min-w-0 gap-[var(--viz-gap)] [&>*]:min-w-0", {
+        xs: "[--viz-gap:0.375rem]",
+        sm: "[--viz-gap:0.625rem]",
+        md: "[--viz-gap:0.875rem] @md:[--viz-gap:1.25rem]",
+        lg: "[--viz-gap:1rem] @md:[--viz-gap:1.75rem]",
+      }[gap])}
+      style={{ gridTemplateColumns: tracks }}
+    >
+      {children}
+    </div>
+  )
 }
 
 interface TabsCtxValue {
@@ -234,7 +207,7 @@ export function VisualTabs({
   tabs,
   defaultTab,
   value,
-  variant = "pill",
+  variant = "underline",
   onValueChange,
   children,
 }: {
@@ -282,8 +255,8 @@ export function VisualTabs({
           className={cn(
             "flex flex-wrap items-center gap-1",
             variant === "pill"
-              ? "w-fit rounded-lg border border-hairline bg-surface-1 p-1"
-              : "border-b border-hairline pb-1",
+              ? "w-fit rounded-pill bg-field p-0.5"
+              : "gap-x-5",
           )}
         >
           {safeTabs.map((tab) => {
@@ -296,7 +269,8 @@ export function VisualTabs({
                 aria-selected={selected}
                 onClick={() => selectTab(tab.id)}
                 className={cn(
-                  "relative inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-caption font-medium transition-colors duration-fast",
+                  "relative inline-flex cursor-pointer items-center gap-1.5 text-body transition-colors duration-fast",
+                  variant === "pill" ? "rounded-pill px-3 py-1" : "pb-1.5",
                   selected ? "text-primary" : "text-secondary hover:text-primary",
                 )}
               >
@@ -307,14 +281,14 @@ export function VisualTabs({
                     className={cn(
                       "absolute inset-0 rounded-md",
                       variant === "pill"
-                        ? "bg-surface-panel shadow-sm ring-1 ring-line"
-                        : "bottom-[-5px] top-auto h-0.5 rounded-full bg-fill-accent",
+                        ? "bg-control"
+                        : "top-auto h-[1.5px] bg-[var(--yk-text-primary)]",
                     )}
                   />
                 ) : null}
                 <span className="relative z-10">{tab.label}</span>
                 {tab.badge ? (
-                  <span className="relative z-10 rounded-full bg-fill-control px-1.5 py-0.25 text-3xs text-secondary">
+                  <span className="relative z-10 text-footnote text-muted">
                     {tab.badge}
                   </span>
                 ) : null}
@@ -323,7 +297,7 @@ export function VisualTabs({
           })}
         </div>
 
-        <div role="tabpanel" className="min-w-0">
+        <div role="tabpanel" className="min-w-0 viz-panel" key={activeTab}>
           {childList.length > 0 ? (
             <TabChildrenAdapter activeIdx={activeIdx}>{children}</TabChildrenAdapter>
           ) : null}
@@ -403,27 +377,28 @@ export function VisualAccordion({
   readonly children?: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
+  const reduced = useReducedMotion()
   return (
-    <div className="overflow-hidden rounded-xl border border-hairline bg-surface-1/50">
+    <div className="viz-accordion border-y border-hairline">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors duration-fast hover:bg-fill-ghost-hover"
+        className="flex w-full cursor-pointer items-center gap-2.5 py-2.5 text-left hover:text-primary"
       >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className="truncate text-footnote font-medium text-primary">{title}</span>
+            <span className="text-body text-primary">{title}</span>
             {badge ? (
-              <span className="rounded-full bg-fill-control px-1.5 py-0.25 text-3xs text-secondary">{badge}</span>
+              <span className="text-footnote text-muted">{badge}</span>
             ) : null}
           </div>
-          {subtitle ? <div className="text-caption text-secondary">{subtitle}</div> : null}
+          {subtitle ? <div className="text-body text-secondary">{subtitle}</div> : null}
         </div>
         <motion.span
-          animate={{ rotate: open ? 180 : 0 }}
+          animate={{ rotate: open ? 0 : -90 }}
           transition={{ duration: 0.18 }}
-          className="shrink-0 text-secondary"
+          className="order-first shrink-0 text-muted"
         >
           <AppIcon icon={ArrowDown01Icon} className="size-4" />
         </motion.span>
@@ -434,10 +409,10 @@ export function VisualAccordion({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: reduced ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <div className="flex flex-col gap-3 border-t border-hairline px-3.5 py-3">{children}</div>
+            <div className="flex flex-col gap-3 pb-3 pl-6 text-secondary">{children}</div>
           </motion.div>
         ) : null}
       </AnimatePresence>
@@ -456,14 +431,14 @@ export function VisualSplit({
 }) {
   const cols =
     ratio === "60/40"
-      ? "sm:grid-cols-[3fr_2fr]"
+      ? "@md:grid-cols-[3fr_2fr]"
       : ratio === "40/60"
-        ? "sm:grid-cols-[2fr_3fr]"
+        ? "@md:grid-cols-[2fr_3fr]"
         : ratio === "70/30"
-          ? "sm:grid-cols-[7fr_3fr]"
+          ? "@md:grid-cols-[7fr_3fr]"
           : ratio === "30/70"
-            ? "sm:grid-cols-[3fr_7fr]"
-            : "sm:grid-cols-2"
+            ? "@md:grid-cols-[3fr_7fr]"
+            : "@md:grid-cols-2"
   return <div className={cn("grid min-w-0 grid-cols-1", cols, GAP_CLASSES[gap])}>{children}</div>
 }
 
@@ -481,18 +456,18 @@ export function VisualSectionHeader({
   readonly badgeTone?: VisualTone
 }) {
   return (
-    <div className="flex items-start justify-between gap-2">
+    <div className="flex items-baseline justify-between gap-2.5">
       <div className="min-w-0">
         {eyebrow ? (
-          <div className="text-3xs font-semibold tracking-wider text-muted uppercase">{eyebrow}</div>
+          <div className="text-footnote text-muted">{eyebrow}</div>
         ) : null}
-        <div className="text-body font-semibold text-primary">{title}</div>
-        {subtitle ? <div className="text-caption text-secondary">{subtitle}</div> : null}
+        <div className="text-base font-medium text-primary">{title}</div>
+        {subtitle ? <div className="text-body text-secondary">{subtitle}</div> : null}
       </div>
       {badge ? (
         <span
           className={cn(
-            "shrink-0 rounded-full border px-2 py-0.5 text-2xs font-medium",
+            "max-w-[45%] text-footnote",
             toneBadgeClasses(badgeTone),
           )}
         >
@@ -515,7 +490,7 @@ export function VisualDivider({
   return (
     <div className={cn("flex items-center gap-2.5", my)}>
       <span className="h-px flex-1 bg-hairline" />
-      <span className="text-3xs font-medium tracking-wide text-muted uppercase">{label}</span>
+      <span className="text-footnote text-muted">{label}</span>
       <span className="h-px flex-1 bg-hairline" />
     </div>
   )

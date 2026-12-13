@@ -13,10 +13,13 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react"
+import { MotionConfig } from "motion/react"
 import { createPortal } from "react-dom"
 import { toast } from "~/components/ui/toast"
 import { cn } from "~/lib/utils"
 import { enterParts } from "~/chat/transcript/stream-motion"
+import { observeVisibleAnimation } from "~/lib/visibleAnimation"
+import { VisualPending } from "./VisualPending"
 import { kikoOpenUILibrary } from "./registry"
 import { createKikoToolProvider } from "./tool-provider"
 import { useVisualById } from "./visual-store"
@@ -307,8 +310,7 @@ export function VisualRenderer({
       onError={handleErrors}
     >
       <Renderer.QueryLoading>
-        <div className="mb-2 flex items-center gap-2 rounded-lg bg-surface-1/80 px-3 py-1.5 text-caption text-secondary">
-          <span className="size-2 animate-pulse rounded-full bg-accent" />
+        <div ref={observeVisibleAnimation} className="live-tool-shine mb-2 w-fit text-footnote text-secondary">
           <span>Loading live data…</span>
         </div>
       </Renderer.QueryLoading>
@@ -327,9 +329,9 @@ export function VisualRenderer({
   return (
     <VisualErrorBoundary resetKey={resetKey}>
       <div
-        ref={rootRef}
+        aria-busy={isStreaming}
         data-visual-root={visualId ?? "inline"}
-        className={cn("group/viz relative my-2 max-w-[min(100%,44rem)] tk-viz-in", className)}
+        className={cn("group/viz relative my-3 min-w-0 max-w-[min(100%,44rem)] tk-viz-in", className)}
       >
         {!isStreaming ? (
           <button
@@ -337,13 +339,16 @@ export function VisualRenderer({
             onClick={() => setExpanded(true)}
             title="Expand visual"
             aria-label="Expand visual"
-            className="absolute top-2 right-2 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-lg bg-surface-panel/90 text-secondary opacity-0 shadow-panel-sm backdrop-blur-sm transition-opacity hover:bg-fill-ghost-selected hover:text-primary group-hover/viz:opacity-100 focus-visible:opacity-100"
+            className="absolute -top-6 right-0 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-lg bg-surface-panel/90 text-secondary opacity-0 pointer-coarse:opacity-100 shadow-panel-sm backdrop-blur-sm transition-opacity hover:bg-fill-ghost-selected hover:text-primary group-hover/viz:opacity-100 focus-visible:opacity-100"
           >
             <AppIcon icon={ArrowExpand01Icon} className="size-3.5" />
           </button>
         ) : null}
 
-        {renderEngine}
+        <div className="viz-content @container" ref={rootRef}>
+          <MotionConfig reducedMotion="user">{renderEngine}</MotionConfig>
+        </div>
+        {isStreaming ? <VisualPending /> : null}
 
         {!isStreaming && fatalErrors.length > 0 ? (
           <div className="mt-2 rounded-xl border border-line bg-surface-panel px-3 py-2 text-caption text-secondary">
@@ -397,7 +402,9 @@ export function VisualRenderer({
                     <AppIcon icon={Cancel01Icon} className="size-4" />
                   </button>
                 </div>
-                {renderEngine}
+                <div className="viz-content @container">
+                  <MotionConfig reducedMotion="user">{renderEngine}</MotionConfig>
+                </div>
               </div>
             </div>,
             document.body,
@@ -482,6 +489,8 @@ export function LiveVisualCard({
     )
   }
 
+  if (effective.streaming) return <VisualPending />
+
   // Graceful read-only fallback for pre-OpenUI historical visualSpec / surface documents
   return (
     <LegacyVisualFallback
@@ -518,17 +527,17 @@ export function InlineVisualBlock({
   // render, including while streaming settles into parseable OpenUI.
   const parsed = useMemo(() => {
     try {
+      if (isStreaming) return {}
       return parseInlineVisualBlock(code, language)
     } catch {
       return {}
     }
-  }, [code, language])
+  }, [code, language, isStreaming])
 
   if (!looksLikeLegacyJson && (isStreaming || isOpenUICode(trimmed))) {
     return (
       <VisualRenderer
         code={code}
-        specVersion={code.length}
         isStreaming={isStreaming}
         onSend={onSend}
         onOpenFile={onOpenFile}
@@ -536,15 +545,7 @@ export function InlineVisualBlock({
     )
   }
 
-  if (isStreaming) {
-    return (
-      <div
-        role="status"
-        aria-label="Building visual"
-        className="my-2 h-24 max-w-[min(100%,44rem)] animate-skeleton rounded-card border border-hairline"
-      />
-    )
-  }
+  if (isStreaming) return <VisualPending />
 
   if (parsed.openui) {
     return (
