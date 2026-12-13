@@ -63,6 +63,27 @@ function wordsWasmUrl(): Plugin {
   }
 }
 
+/**
+ * Excalidraw dynamically imports `@excalidraw/mermaid-to-excalidraw` (~1.4 MB of duplicate mermaid/cytoscape
+ * chunks) only for its optional Text-to-Diagram Mermaid tab. Kiko converts flowcharts directly via
+ * `flowToExcalidraw.ts` and renders Mermaid with `pele`, so stubbing it keeps dist/assets lean.
+ */
+function stubExcalidrawMermaid(): Plugin {
+  const virtualId = "\0kiko:stub-excalidraw-mermaid"
+  return {
+    name: "kiko-stub-excalidraw-mermaid",
+    enforce: "pre",
+    resolveId(id) {
+      if (id === "@excalidraw/mermaid-to-excalidraw") return virtualId
+    },
+    load(id) {
+      if (id === virtualId) {
+        return `export async function parseMermaidToExcalidraw() { throw new Error("Use Kiko flowcharts or Mermaid blocks directly."); }\n`
+      }
+    },
+  }
+}
+
 function inlineBootLogo(): Plugin {
   const logoSvg = readFileSync(join(import.meta.dirname, "public/brand/yuki-fuji.svg"), "utf8").trim()
   return {
@@ -106,6 +127,7 @@ export default defineConfig(({ command }) => {
     },
     plugins: [
       wordsWasmUrl(),
+      stubExcalidrawMermaid(),
       inlineBootLogo(),
       preloadFonts(),
       ...(command === "build" && !fixturesEnabled
@@ -222,7 +244,10 @@ export default defineConfig(({ command }) => {
         // The transcript's virtual list is a large vendor only the lazy thread route uses: its own chunk keeps
         // ThreadScreen within its budget and stays cached across deploys. Only the list's own modules move.
         codeSplitting: {
-          groups: [{ name: "legend-list", test: /node_modules[\\/]@legendapp[\\/]list/, includeDependenciesRecursively: false }],
+          groups: [
+            { name: "legend-list", test: /node_modules[\\/]@legendapp[\\/]list/, includeDependenciesRecursively: false },
+            { name: "excalidraw-sdk", test: /node_modules[\\/]@excalidraw[\\/]excalidraw/, includeDependenciesRecursively: false },
+          ],
         },
       },
     },

@@ -169,6 +169,9 @@ export function VisualRenderer({
 }: VisualRendererProps) {
   const callbacksRef = useRef({ onSend, onOpenFile })
   const rootRef = useRef<HTMLDivElement>(null)
+  // Monotonic arrival: only animate entry when this visual actually streamed in, never on commit or history reload.
+  const everStreamedRef = useRef(isStreaming)
+  if (isStreaming) everStreamedRef.current = true
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- animates each component a streaming program adds as it mounts
   useEffect(() => (isStreaming && rootRef.current ? enterParts(rootRef.current) : undefined), [isStreaming])
   callbacksRef.current = { onSend, onOpenFile }
@@ -331,7 +334,11 @@ export function VisualRenderer({
       <div
         aria-busy={isStreaming}
         data-visual-root={visualId ?? "inline"}
-        className={cn("group/viz relative my-3 min-w-0 max-w-[min(100%,44rem)] tk-viz-in", className)}
+        className={cn(
+          "group/viz relative min-w-0 max-w-[min(100%,44rem)]",
+          everStreamedRef.current && "tk-viz-in",
+          className,
+        )}
       >
         {!isStreaming ? (
           <button

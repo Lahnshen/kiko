@@ -411,10 +411,39 @@ export const fixtureWorkspaceContents = new Map<string, { content: string; updat
   ],
 ])
 
+const FIXTURE_FLOWCHART_REPLY = `Here is a bug-fix workflow with decision gates and two feedback loops:
+
+\`\`\`flow
+flow TB "Bug-Fix Workflow"
+node start [pill, emerald, icon=bug] "Bug report received"
+node repro [process, dusk] "Reproduce the bug" | "Write a failing test" [prompt="Walk me through writing a minimal failing test for this bug"]
+edge start -> repro
+node check [decision, amber] "Reproduced?"
+edge repro -> check
+node ask [manual, clay, icon=user] "Ask reporter" | "Request steps"
+edge check -> ask : "No" [tone=clay]
+edge ask -.-> repro [tone=clay, loop=right]
+node root [process, dusk, icon=search] "Find root cause" | "Trace to the first fault"
+edge check -> root : "Yes" [tone=emerald]
+node fix [process, dusk, icon=code] "Fix in code" | "Change the faulty line"
+edge root -> fix
+node test [subproc, sky, icon=terminal] "Run test suite"
+edge fix -> test
+node pass [decision, amber] "Tests pass?"
+edge test -> pass
+edge pass -.-> fix : "No" [tone=rose, loop=left]
+node ship [pill, emerald, icon=check] "Ship the fix"
+edge pass -> ship : "Yes" [tone=emerald]
+\`\`\`
+
+Click any box to ask a follow-up question, or open the Whiteboard to rearrange it.`
+
 export const fixtureAnswer = (text: string): string =>
-  /^(hi|hey|hello)\b/i.test(text.trim())
-    ? "Hi Keyur, what’s up?"
-    : "On it. I’ll post back here when it’s ready."
+  /\bflowchart\b/i.test(text)
+    ? FIXTURE_FLOWCHART_REPLY
+    : /^(hi|hey|hello)\b/i.test(text.trim())
+      ? "Hi Keyur, what’s up?"
+      : "On it. I’ll post back here when it’s ready."
 
 export const nextEntry = (role: "user" | "assistant", text: string, at = Date.now()): EntryRecord =>
   role === "user" ? user(text, at) : agent(text, at)

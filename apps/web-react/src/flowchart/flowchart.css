@@ -1,0 +1,243 @@
+/*
+ * Yuki v3 Semantic Flowchart Tokens & Motion
+ * 100% derived via color-mix(in oklab, ...) from tokens.css (--yk-*) — zero hardcoded hex literals.
+ * Loaded lazily with the flowchart chunk so initial CSS budget stays untouched.
+ */
+
+.tk-flow {
+  --fc-canvas: var(--yk-bg-sunken);
+  --fc-surface: var(--yk-bg-subtle);
+  --fc-field: var(--yk-bg-field);
+  --fc-wire: var(--yk-n-8);
+  --fc-wire-active: var(--yk-a-300);
+  --fc-label-bg: var(--yk-bg-subtle);
+  --fc-label-border: var(--yk-line);
+  --fc-group-bg: color-mix(in oklab, var(--yk-bg-field) 56%, transparent);
+  --fc-group-border: var(--yk-line-strong);
+  --fc-group-ink: var(--yk-text-secondary);
+  --fc-sub-ink: var(--yk-text-secondary);
+  --fc-badge-bg: color-mix(in oklab, var(--yk-white) 8%, transparent);
+
+  /* Default neutral node tokens */
+  --fc-fill: var(--yk-bg-field);
+  --fc-fill-hover: var(--yk-bg-raised);
+  --fc-stroke: var(--yk-line-strong);
+  --fc-ink: var(--yk-text-primary);
+  --fc-dot: var(--yk-n-9);
+  --fc-glow: color-mix(in oklab, var(--yk-white) 10%, transparent);
+}
+
+.tk-flow [data-fc-tone="neutral"] {
+  --fc-fill: var(--yk-bg-field);
+  --fc-fill-hover: var(--yk-bg-raised);
+  --fc-stroke: var(--yk-line-strong);
+  --fc-ink: var(--yk-text-primary);
+  --fc-dot: var(--yk-n-9);
+  --fc-glow: color-mix(in oklab, var(--yk-white) 10%, transparent);
+}
+
+.tk-flow [data-fc-tone="dusk"] {
+  --fc-fill: color-mix(in oklab, var(--yk-a-400) 16%, var(--yk-bg-field));
+  --fc-fill-hover: color-mix(in oklab, var(--yk-a-400) 24%, var(--yk-bg-field));
+  --fc-stroke: color-mix(in oklab, var(--yk-a-400) 54%, var(--yk-line-strong));
+  --fc-ink: color-mix(in oklab, var(--yk-a-200) 52%, var(--yk-text-primary));
+  --fc-dot: var(--yk-a-300);
+  --fc-glow: color-mix(in oklab, var(--yk-a-400) 24%, transparent);
+}
+
+.tk-flow [data-fc-tone="emerald"] {
+  --fc-fill: color-mix(in oklab, var(--yk-green) 14%, var(--yk-bg-field));
+  --fc-fill-hover: color-mix(in oklab, var(--yk-green) 22%, var(--yk-bg-field));
+  --fc-stroke: color-mix(in oklab, var(--yk-green) 48%, var(--yk-line-strong));
+  --fc-ink: color-mix(in oklab, var(--yk-green) 58%, var(--yk-text-primary));
+  --fc-dot: var(--yk-green);
+  --fc-glow: color-mix(in oklab, var(--yk-green) 22%, transparent);
+}
+
+.tk-flow [data-fc-tone="sky"] {
+  --fc-fill: color-mix(in oklab, var(--yk-tint-blue) 14%, var(--yk-bg-field));
+  --fc-fill-hover: color-mix(in oklab, var(--yk-tint-blue) 22%, var(--yk-bg-field));
+  --fc-stroke: color-mix(in oklab, var(--yk-tint-blue) 48%, var(--yk-line-strong));
+  --fc-ink: color-mix(in oklab, var(--yk-tint-blue) 56%, var(--yk-text-primary));
+  --fc-dot: var(--yk-tint-blue);
+  --fc-glow: color-mix(in oklab, var(--yk-tint-blue) 22%, transparent);
+}
+
+.tk-flow [data-fc-tone="lagoon"] {
+  --fc-fill: color-mix(in oklab, var(--yk-tint-aqua) 13%, var(--yk-bg-field));
+  --fc-fill-hover: color-mix(in oklab, var(--yk-tint-aqua) 21%, var(--yk-bg-field));
+  --fc-stroke: color-mix(in oklab, var(--yk-tint-aqua) 46%, var(--yk-line-strong));
+  --fc-ink: color-mix(in oklab, var(--yk-tint-aqua) 55%, var(--yk-text-primary));
+  --fc-dot: var(--yk-tint-aqua);
+  --fc-glow: color-mix(in oklab, var(--yk-tint-aqua) 22%, transparent);
+}
+
+.tk-flow [data-fc-tone="amber"] {
+  --fc-fill: color-mix(in oklab, var(--yk-tint-yellow) 12%, var(--yk-bg-field));
+  --fc-fill-hover: color-mix(in oklab, var(--yk-tint-yellow) 20%, var(--yk-bg-field));
+  --fc-stroke: color-mix(in oklab, var(--yk-tint-yellow) 48%, var(--yk-line-strong));
+  --fc-ink: color-mix(in oklab, var(--yk-tint-yellow) 58%, var(--yk-text-primary));
+  --fc-dot: var(--yk-tint-yellow);
+  --fc-glow: color-mix(in oklab, var(--yk-tint-yellow) 22%, transparent);
+}
+
+.tk-flow [data-fc-tone="clay"] {
+  --fc-fill: color-mix(in oklab, var(--yk-tint-orange) 14%, var(--yk-bg-field));
+  --fc-fill-hover: color-mix(in oklab, var(--yk-tint-orange) 22%, var(--yk-bg-field));
+  --fc-stroke: color-mix(in oklab, var(--yk-tint-orange) 48%, var(--yk-line-strong));
+  --fc-ink: color-mix(in oklab, var(--yk-tint-orange) 55%, var(--yk-text-primary));
+  --fc-dot: var(--yk-tint-orange);
+  --fc-glow: color-mix(in oklab, var(--yk-tint-orange) 22%, transparent);
+}
+
+.tk-flow [data-fc-tone="rose"] {
+  --fc-fill: color-mix(in oklab, var(--yk-red) 14%, var(--yk-bg-field));
+  --fc-fill-hover: color-mix(in oklab, var(--yk-red) 22%, var(--yk-bg-field));
+  --fc-stroke: color-mix(in oklab, var(--yk-red) 52%, var(--yk-line-strong));
+  /* Honors Yuki's rule: alert/rose body text stays crisp primary ink, never muddy pink */
+  --fc-ink: var(--yk-text-primary);
+  --fc-dot: var(--yk-red);
+  --fc-glow: color-mix(in oklab, var(--yk-red) 24%, transparent);
+}
+
+/* Edge semantic tone strokes */
+.tk-flow [data-fc-edge-tone="neutral"] { --fc-wire-color: var(--yk-n-8); --fc-wire-ink: var(--yk-text-secondary); }
+.tk-flow [data-fc-edge-tone="dusk"]    { --fc-wire-color: color-mix(in oklab, var(--yk-a-400) 70%, var(--yk-n-8)); --fc-wire-ink: var(--yk-a-200); }
+.tk-flow [data-fc-edge-tone="emerald"] { --fc-wire-color: color-mix(in oklab, var(--yk-green) 68%, var(--yk-n-8)); --fc-wire-ink: var(--yk-green); }
+.tk-flow [data-fc-edge-tone="sky"]     { --fc-wire-color: color-mix(in oklab, var(--yk-tint-blue) 68%, var(--yk-n-8)); --fc-wire-ink: var(--yk-tint-blue); }
+.tk-flow [data-fc-edge-tone="lagoon"]  { --fc-wire-color: color-mix(in oklab, var(--yk-tint-aqua) 68%, var(--yk-n-8)); --fc-wire-ink: var(--yk-tint-aqua); }
+.tk-flow [data-fc-edge-tone="amber"]   { --fc-wire-color: color-mix(in oklab, var(--yk-tint-yellow) 68%, var(--yk-n-8)); --fc-wire-ink: var(--yk-tint-yellow); }
+.tk-flow [data-fc-edge-tone="clay"]    { --fc-wire-color: color-mix(in oklab, var(--yk-tint-orange) 68%, var(--yk-n-8)); --fc-wire-ink: var(--yk-tint-orange); }
+.tk-flow [data-fc-edge-tone="rose"]    { --fc-wire-color: color-mix(in oklab, var(--yk-red) 72%, var(--yk-n-8)); --fc-wire-ink: var(--yk-red); }
+
+/* Group semantic containers */
+.tk-flow [data-fc-group-tone="neutral"] { --fc-group-bg: color-mix(in oklab, var(--yk-bg-field) 42%, transparent); --fc-group-border: var(--yk-line-strong); --fc-group-ink: var(--yk-text-secondary); }
+.tk-flow [data-fc-group-tone="dusk"]    { --fc-group-bg: color-mix(in oklab, var(--yk-a-400) 7%, transparent); --fc-group-border: color-mix(in oklab, var(--yk-a-400) 32%, transparent); --fc-group-ink: var(--yk-a-200); }
+.tk-flow [data-fc-group-tone="emerald"] { --fc-group-bg: color-mix(in oklab, var(--yk-green) 6%, transparent); --fc-group-border: color-mix(in oklab, var(--yk-green) 28%, transparent); --fc-group-ink: var(--yk-green); }
+.tk-flow [data-fc-group-tone="sky"]     { --fc-group-bg: color-mix(in oklab, var(--yk-tint-blue) 6%, transparent); --fc-group-border: color-mix(in oklab, var(--yk-tint-blue) 28%, transparent); --fc-group-ink: var(--yk-tint-blue); }
+.tk-flow [data-fc-group-tone="lagoon"]  { --fc-group-bg: color-mix(in oklab, var(--yk-tint-aqua) 6%, transparent); --fc-group-border: color-mix(in oklab, var(--yk-tint-aqua) 28%, transparent); --fc-group-ink: var(--yk-tint-aqua); }
+.tk-flow [data-fc-group-tone="amber"]   { --fc-group-bg: color-mix(in oklab, var(--yk-tint-yellow) 6%, transparent); --fc-group-border: color-mix(in oklab, var(--yk-tint-yellow) 28%, transparent); --fc-group-ink: var(--yk-tint-yellow); }
+.tk-flow [data-fc-group-tone="clay"]    { --fc-group-bg: color-mix(in oklab, var(--yk-tint-orange) 6%, transparent); --fc-group-border: color-mix(in oklab, var(--yk-tint-orange) 28%, transparent); --fc-group-ink: var(--yk-tint-orange); }
+.tk-flow [data-fc-group-tone="rose"]    { --fc-group-bg: color-mix(in oklab, var(--yk-red) 6%, transparent); --fc-group-border: color-mix(in oklab, var(--yk-red) 30%, transparent); --fc-group-ink: var(--yk-red); }
+
+.tk-flow-stage {
+  background:
+    radial-gradient(circle at 50% 0%, color-mix(in oklab, var(--yk-a-400) 6%, transparent), transparent 62%),
+    var(--yk-bg-subtle);
+}
+
+.tk-flow .tk-flow-shape {
+  fill: var(--fc-fill);
+  stroke: var(--fc-stroke);
+  transition:
+    fill var(--yk-dur-fast) var(--yk-ease-out),
+    stroke var(--yk-dur-fast) var(--yk-ease-out),
+    filter var(--yk-dur-fast) var(--yk-ease-out);
+}
+.tk-flow-node {
+  cursor: pointer;
+  outline: none;
+  transition: opacity var(--yk-dur-base) var(--yk-ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .tk-flow-node:hover .tk-flow-shape {
+    fill: var(--fc-fill-hover);
+    filter: drop-shadow(0 0 10px var(--fc-glow));
+  }
+}
+.tk-flow-node:focus-visible .tk-flow-shape {
+  stroke: var(--yk-a-300);
+  stroke-width: 1.75;
+}
+.tk-flow-node[data-dimmed="true"] {
+  opacity: 0.28;
+}
+
+.tk-flow-edge-group {
+  transition: opacity var(--yk-dur-base) var(--yk-ease-out);
+}
+.tk-flow-edge-group[data-dimmed="true"] {
+  opacity: 0.16;
+}
+
+@keyframes tk-flow-march {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+.tk-flow-edge-animated {
+  stroke-dasharray: 5 4;
+  animation: tk-flow-march 1.1s linear infinite;
+}
+
+@keyframes tk-flow-status-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(1.35); }
+}
+.tk-flow-status-running {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tk-flow-status-pulse 1.35s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tk-flow-edge-animated,
+  .tk-flow-status-running {
+    animation: none;
+  }
+}
+
+.tk-flow-title {
+  fill: var(--fc-ink);
+  font-size: var(--cds-font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--cds-tracking-footnote);
+}
+.tk-flow-sub {
+  fill: var(--fc-sub-ink);
+  font-size: var(--cds-font-size-2xs);
+  font-weight: var(--font-weight-normal);
+}
+.tk-flow-badge {
+  fill: var(--fc-ink);
+  font-size: var(--cds-font-size-3xs);
+  font-weight: var(--font-weight-badge);
+}
+.tk-flow-meta-key {
+  fill: var(--yk-text-muted);
+  font-size: var(--cds-font-size-2xs);
+}
+.tk-flow-meta-val {
+  fill: var(--yk-text-primary);
+  font-size: var(--cds-font-size-2xs);
+  font-weight: var(--font-weight-medium);
+}
+.tk-flow-group-label {
+  fill: var(--fc-group-ink);
+  font-size: var(--cds-font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.02em;
+}
+.tk-flow-edge-label {
+  fill: var(--fc-wire-ink);
+  font-size: var(--cds-font-size-2xs);
+  font-weight: var(--font-weight-badge);
+}
+
+/* ReactFlow Whiteboard theme overrides (lazy-loaded with Whiteboard modal) */
+.tk-flow-whiteboard .react-flow {
+  background: var(--yk-bg-sunken);
+  --xy-background-color: var(--yk-bg-sunken);
+  --xy-controls-button-background-color: var(--yk-bg-overlay);
+  --xy-controls-button-background-color-hover: var(--yk-bg-raised);
+  --xy-controls-button-color: var(--yk-text-primary);
+  --xy-controls-button-border-color: var(--yk-line);
+  --xy-minimap-background-color: var(--yk-bg-subtle);
+  --xy-minimap-mask-background-color: color-mix(in oklab, var(--yk-bg-sunken) 72%, transparent);
+}
+.tk-flow-whiteboard .react-flow__edge-text {
+  font-size: var(--cds-font-size-2xs);
+  font-weight: var(--font-weight-badge);
+}
+.tk-flow-whiteboard .react-flow__attribution {
+  display: none;
+}

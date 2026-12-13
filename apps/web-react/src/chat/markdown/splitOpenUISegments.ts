@@ -2,23 +2,80 @@ export type OpenUISegment =
   | { readonly kind: "prose"; readonly text: string }
   | { readonly kind: "openui"; readonly code: string; readonly open: boolean }
   | { readonly kind: "visual"; readonly code: string; readonly open: boolean; readonly lang: string }
+  | { readonly kind: "flowchart"; readonly code: string; readonly open: boolean }
+  | { readonly kind: "mermaid"; readonly code: string; readonly open: boolean; readonly meta?: string }
+  | { readonly kind: "excalidraw"; readonly code: string; readonly open: boolean; readonly meta?: string }
+
+export type BreakoutSegment = Exclude<OpenUISegment, { readonly kind: "prose" }>
 
 export type AssistantSegment = OpenUISegment
 
+export function isBreakoutSegment(segment: OpenUISegment): segment is BreakoutSegment {
+  return segment.kind !== "prose"
+}
+
+export function isDiagramSegment(segment: OpenUISegment): boolean {
+  return segment.kind === "flowchart" || segment.kind === "mermaid" || segment.kind === "excalidraw"
+}
+
+export function serializeBreakoutSegment(segment: BreakoutSegment): string {
+  let maxTicks = 2
+  for (const match of segment.code.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length
+  }
+  const fence = "`".repeat(Math.max(3, maxTicks + 1))
+  const lang =
+    segment.kind === "visual"
+      ? segment.lang
+      : segment.kind === "flowchart"
+        ? "flow"
+        : segment.kind === "mermaid"
+          ? segment.meta
+            ? `mermaid ${segment.meta}`
+            : "mermaid"
+          : segment.kind === "excalidraw"
+            ? segment.meta
+              ? `excalidraw ${segment.meta}`
+              : "excalidraw"
+            : "openui"
+  return segment.open ? `${fence}${lang}\n${segment.code}` : `${fence}${lang}\n${segment.code}\n${fence}`
+}
+
 const VISUAL_LANGUAGES = ["openui", "openui-lang", "visual", "json-render"]
-const FENCE_HEADER = /^[ \t]*(`{3,}|~{3,})[ \t]*([\w-]*)[ \t]*$/i
-const FENCE_CLOSE = /^[ \t]*(`+|~+)[ \t]*$/
+const BREAKOUT_NO_META_LANGUAGES = [...VISUAL_LANGUAGES, "flow", "flowchart"]
+const BREAKOUT_META_LANGUAGES = ["mermaid", "excalidraw"]
+const ALL_BREAKOUT_LANGUAGES = [...BREAKOUT_NO_META_LANGUAGES, ...BREAKOUT_META_LANGUAGES]
+const FENCE_HEADER = /^ {0,3}(`{3,}|~{3,})[ \t]*([\w-]*)(?:[ \t]+([^\r\n]*?))?[ \t]*$/i
+const FENCE_CLOSE = /^ {0,3}(`+|~+)[ \t]*$/
 
 function pendingVisualFence(line: string): boolean {
   const match = FENCE_HEADER.exec(line)
-  return !!match && VISUAL_LANGUAGES.some((lang) => lang.startsWith(match[2]!.toLowerCase()))
+  if (!match) return false
+  const lang = match[2]!.toLowerCase()
+  const meta = match[3]
+  if (meta) return BREAKOUT_META_LANGUAGES.includes(lang)
+  return ALL_BREAKOUT_LANGUAGES.some((candidate) => candidate.startsWith(lang))
 }
 
 export function visualFenceHeader(line: string) {
   const match = FENCE_HEADER.exec(line)
-  if (!match) return null
+  if (!match || match[3]) return null
   const lang = match[2]!.toLowerCase()
   return VISUAL_LANGUAGES.includes(lang) ? { marker: match[1]!, lang } : null
+}
+
+function breakoutFenceHeader(line: string) {
+  const match = FENCE_HEADER.exec(line)
+  if (!match) return null
+  const lang = match[2]!.toLowerCase()
+  const meta = match[3]?.trim() || undefined
+  if (BREAKOUT_NO_META_LANGUAGES.includes(lang) && !meta) {
+    return { marker: match[1]!, lang, meta: undefined }
+  }
+  if (BREAKOUT_META_LANGUAGES.includes(lang)) {
+    return { marker: match[1]!, lang, meta }
+  }
+  return null
 }
 
 export function splitPendingMarker(text: string): { readonly visible: string; readonly held: string } {
@@ -28,7 +85,7 @@ export function splitPendingMarker(text: string): { readonly visible: string; re
   const trimmed = tailLine.trim()
   if (!trimmed) return { visible: text, held: "" }
 
-  if (pendingVisualFence(trimmed)) {
+  if (pendingVisualFence(tailLine)) {
     return { visible: text.slice(0, lineStart), held: tailLine }
   }
 
@@ -72,7 +129,7 @@ export function splitPendingMarker(text: string): { readonly visible: string; re
   return { visible: text, held: "" }
 }
 
-const ANY_FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})[^`~]*$/
+const ANY_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[^`~]*$/
 
 export function splitOpenUISegments(raw: string, streaming: boolean): readonly OpenUISegment[] {
   if (!raw) return []
@@ -81,14 +138,24 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
   const segments: OpenUISegment[] = []
   let proseLines: string[] = []
   let inOtherFence: string | null = null
-  let inBlock: { readonly marker: string; readonly lang: string; readonly lines: string[] } | null = null
+  let inBlock: { readonly marker: string; readonly lang: string; readonly meta?: string; readonly lines: string[] } | null = null
 
-  const pushBlock = (block: { readonly lang: string; readonly lines: string[] }, open: boolean) => {
+  const pushBlock = (
+    block: { readonly lang: string; readonly meta?: string; readonly lines: string[] },
+    open: boolean,
+  ) => {
     const code = block.lines.join("\n")
-    if (block.lang.startsWith("openui")) {
+    const lower = block.lang.toLowerCase()
+    if (lower === "flow" || lower === "flowchart") {
+      segments.push({ kind: "flowchart", code, open })
+    } else if (lower === "mermaid") {
+      segments.push(block.meta ? { kind: "mermaid", code, open, meta: block.meta } : { kind: "mermaid", code, open })
+    } else if (lower === "excalidraw") {
+      segments.push(block.meta ? { kind: "excalidraw", code, open, meta: block.meta } : { kind: "excalidraw", code, open })
+    } else if (lower.startsWith("openui")) {
       segments.push({ kind: "openui", code, open })
     } else {
-      segments.push({ kind: "visual", code, open, lang: block.lang })
+      segments.push({ kind: "visual", code, open, lang: lower })
     }
   }
 
@@ -127,7 +194,7 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
       continue
     }
 
-    const openMatch = visualFenceHeader(line)
+    const openMatch = breakoutFenceHeader(line)
     if (openMatch && (!streaming || !isLast)) {
       flushProse(false)
       inBlock = { ...openMatch, lines: [] }

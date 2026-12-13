@@ -18,7 +18,12 @@ import {
 } from "@hugeicons/core-free-icons"
 import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
 import { isImage, isVideo } from "~/chat/composer/attachments"
-import { splitOpenUISegments } from "~/chat/markdown/splitOpenUISegments"
+import {
+  isBreakoutSegment,
+  isDiagramSegment,
+  serializeBreakoutSegment,
+  splitOpenUISegments,
+} from "~/chat/markdown/splitOpenUISegments"
 import { openLightbox, type LightboxItem } from "~/chat/lightbox-state"
 import {
   authorOf,
@@ -791,6 +796,75 @@ function AttachmentStrip({
 const BUBBLE_COLUMN_CLASS =
   "relative flex w-fit min-w-0 max-w-[max(calc(100%-clamp(7.5rem,37.5%-2.25rem,15rem)),12rem)] flex-col max-md:max-w-full"
 
+interface ProseAgentBubbleProps {
+  readonly text: string
+  readonly isStreaming: boolean
+  readonly allowSignOff: boolean
+  readonly messageRef?: string
+  readonly tail: boolean
+  readonly groupedWithPrev: boolean
+  readonly groupedWithNext: boolean
+  readonly parsedQuote: ParsedQuote | null | undefined
+  readonly sessionId?: string
+  readonly onMouseDown: () => void
+  readonly onDoubleClick: (event: MouseEvent<HTMLDivElement>) => void
+  readonly reactionEl: ReactNode
+  readonly actionBarEl: ReactNode
+  readonly children: ReactNode
+}
+
+/**
+ * Individual assistant prose bubble that owns its own `useStreamMotion` and `data-air` edge.
+ * Keeping motion scoped to each `.tk-bubble-agent` ensures growth in a visual/diagram card or
+ * later prose segment never clips, masks, or wipes out already-settled prose above it.
+ */
+function ProseAgentBubble({
+  text,
+  isStreaming,
+  allowSignOff,
+  messageRef,
+  tail,
+  groupedWithPrev,
+  groupedWithNext,
+  parsedQuote,
+  sessionId,
+  onMouseDown,
+  onDoubleClick,
+  reactionEl,
+  actionBarEl,
+  children,
+}: ProseAgentBubbleProps) {
+  const streamMotionRef = useStreamMotion<HTMLDivElement>(isStreaming, text)
+  const air = useAirEdge(isStreaming, allowSignOff)
+
+  return (
+    <div className="flex w-full items-center justify-start gap-sm max-md:flex-col max-md:items-start max-md:gap-1 @max-[500px]/timeline:flex-col @max-[500px]/timeline:items-start @max-[500px]/timeline:gap-1 pointer-coarse:flex-col pointer-coarse:items-start pointer-coarse:gap-1">
+      <div className={cn(BUBBLE_COLUMN_CLASS, "items-start")}>
+        <div
+          ref={streamMotionRef}
+          data-air={air}
+          data-agent-message-bubble=""
+          data-ref={messageRef}
+          data-tail={tail ? "true" : undefined}
+          data-group-prev={groupedWithPrev ? "true" : undefined}
+          data-group-next={groupedWithNext ? "true" : undefined}
+          dir="auto"
+          onMouseDown={onMouseDown}
+          onDoubleClick={onDoubleClick}
+          className="tk-bubble-agent min-w-0 max-w-full text-body"
+        >
+          {parsedQuote && (
+            <ReplyQuoteBlock quote={parsedQuote} side="agent" sessionId={sessionId} />
+          )}
+          {children}
+        </div>
+        {reactionEl}
+      </div>
+      {actionBarEl}
+    </div>
+  )
+}
+
 export function MessageBubble(props: MessageBubbleProps) {
   const [actionsOpen, setActionsOpen] = useState(false)
   const selectionAtMouseDownRef = useRef(false)
@@ -804,8 +878,6 @@ export function MessageBubble(props: MessageBubbleProps) {
     const parsedQuote = parseQuote(safeText)
     return { parsedQuote, displayBody: parsedQuote ? parsedQuote.body : safeText }
   }, [safeText])
-  const streamMotionRef = useStreamMotion<HTMLDivElement>(props.role === "assistant" && Boolean(props.isStreaming), safeText)
-  const air = useAirEdge(props.role === "assistant" && Boolean(props.isStreaming))
 
   if (props.role === "user") {
     const {
@@ -984,9 +1056,7 @@ export function MessageBubble(props: MessageBubbleProps) {
     () => (renderMarkdown ? splitOpenUISegments(displayBody, isStreaming) : null),
     [displayBody, isStreaming, renderMarkdown],
   )
-  const hasVisualSegment = Boolean(
-    segments && segments.some((seg) => seg.kind === "openui" || seg.kind === "visual"),
-  )
+  const hasVisualSegment = Boolean(segments && segments.some(isBreakoutSegment))
 
   const actionBarEl = !isStreaming ? (
     <div
@@ -1023,19 +1093,20 @@ export function MessageBubble(props: MessageBubbleProps) {
       />
     ) : null
 
-  if (hasVisualSegment && segments && renderMarkdown) {
-    const visibleSegments = segments.filter(
-      (seg) => seg.kind !== "prose" || seg.text.trim().length > 0,
-    )
+  const visibleSegments = useMemo(() => {
+    if (!renderMarkdown || !segments) return null
+    const filtered = segments.filter((seg) => seg.kind !== "prose" || seg.text.trim().length > 0)
+    return filtered.length > 0 ? filtered : [{ kind: "prose" as const, text: displayBody }]
+  }, [displayBody, renderMarkdown, segments])
+
+  if (visibleSegments && renderMarkdown) {
     const firstProseIdx = visibleSegments.findIndex((seg) => seg.kind === "prose")
     const lastIdx = visibleSegments.length - 1
 
     return (
       <div
-        ref={streamMotionRef}
-        data-air={air}
         data-side="agent"
-        data-ref={messageRef}
+        data-ref={hasVisualSegment ? messageRef : undefined}
         className={cn(
           "group group/assistant flex w-full flex-col gap-2",
           reaction && "pb-4",
@@ -1051,47 +1122,46 @@ export function MessageBubble(props: MessageBubbleProps) {
           const isLast = idx === lastIdx
           if (seg.kind === "prose") {
             const showHeaderExtras = idx === firstProseIdx
+            const proseContent = seg.text.trim()
+            const proseStreaming = isStreaming && isLast
             return (
-              <div
+              <ProseAgentBubble
                 key={`prose-${idx}`}
-                className="flex w-full items-center justify-start gap-sm max-md:flex-col max-md:items-start max-md:gap-1 @max-[500px]/timeline:flex-col @max-[500px]/timeline:items-start @max-[500px]/timeline:gap-1 pointer-coarse:flex-col pointer-coarse:items-start pointer-coarse:gap-1"
+                text={proseContent}
+                isStreaming={proseStreaming}
+                allowSignOff={isLast && !isStreaming}
+                messageRef={!hasVisualSegment ? messageRef : undefined}
+                tail={isLast ? effectiveTail : false}
+                groupedWithPrev={groupedWithPrev || idx > 0}
+                groupedWithNext={groupedWithNext || !isLast}
+                parsedQuote={showHeaderExtras ? parsedQuote : null}
+                sessionId={sessionId}
+                onMouseDown={handleMouseDownSnapshot}
+                onDoubleClick={handleDoubleClick}
+                reactionEl={isLast ? reactionEl : null}
+                actionBarEl={isLast ? actionBarEl : null}
               >
-                <div className={cn(BUBBLE_COLUMN_CLASS, "items-start")}>
-                  <div
-                    data-agent-message-bubble=""
-                    data-tail={(isLast ? effectiveTail : false) ? "true" : undefined}
-                    data-group-prev={groupedWithPrev || idx > 0 ? "true" : undefined}
-                    data-group-next={groupedWithNext || !isLast ? "true" : undefined}
-                    dir="auto"
-                    onMouseDown={handleMouseDownSnapshot} onDoubleClick={handleDoubleClick}
-                    className="tk-bubble-agent min-w-0 max-w-full text-body"
-                  >
-                    {showHeaderExtras && parsedQuote && (
-                      <ReplyQuoteBlock quote={parsedQuote} side="agent" sessionId={sessionId} />
-                    )}
-                    {renderMarkdown({
-                      content: seg.text.trim(),
-                      isStreaming: isStreaming && isLast,
-                      sessionId,
-                      onOpenFile,
-                      onOpenThread,
-                      onOpenImage,
-                    })}
-                  </div>
-                  {isLast && reactionEl}
-                </div>
-                {isLast && actionBarEl}
-              </div>
+                {renderMarkdown({
+                  content: proseContent,
+                  isStreaming: proseStreaming,
+                  sessionId,
+                  onOpenFile,
+                  onOpenThread,
+                  onOpenImage,
+                })}
+              </ProseAgentBubble>
             )
           }
 
-          const lang = seg.kind === "visual" ? seg.lang : "openui"
-          const fenced = seg.open
-            ? `\`\`\`${lang}\n${seg.code}`
-            : `\`\`\`${lang}\n${seg.code}\n\`\`\``
+          const fenced = serializeBreakoutSegment(seg)
+          const diagram = isDiagramSegment(seg)
           return (
-            <div key={`viz-${idx}`} className="relative flex w-full flex-col items-start gap-1">
-              <div className="relative w-full max-w-[min(100%,44rem)]">
+            <div
+              key={`viz-${seg.kind}-${idx}`}
+              data-breakout-visual={seg.kind}
+              className="relative flex w-full flex-col items-start gap-1"
+            >
+              <div className={cn("relative w-full", !diagram && "max-w-[min(100%,44rem)]")}>
                 {renderMarkdown({
                   content: fenced,
                   isStreaming: seg.open,
@@ -1112,8 +1182,6 @@ export function MessageBubble(props: MessageBubbleProps) {
 
   return (
     <div
-      ref={streamMotionRef}
-      data-air={air}
       data-side="agent"
       className={cn(
         "group group/assistant flex w-full flex-col",
@@ -1121,40 +1189,23 @@ export function MessageBubble(props: MessageBubbleProps) {
         className,
       )}
     >
-      <div className="flex w-full items-center justify-start gap-sm max-md:flex-col max-md:items-start max-md:gap-1 @max-[500px]/timeline:flex-col @max-[500px]/timeline:items-start @max-[500px]/timeline:gap-1 pointer-coarse:flex-col pointer-coarse:items-start pointer-coarse:gap-1">
-        <div className={cn(BUBBLE_COLUMN_CLASS, "items-start")}>
-          <div
-            data-agent-message-bubble=""
-            data-ref={messageRef}
-            data-tail={effectiveTail ? "true" : undefined}
-            data-group-prev={groupedWithPrev ? "true" : undefined}
-            data-group-next={groupedWithNext ? "true" : undefined}
-            dir="auto"
-            onMouseDown={handleMouseDownSnapshot} onDoubleClick={handleDoubleClick}
-            className="tk-bubble-agent min-w-0 max-w-full text-body"
-          >
-            {parsedQuote && (
-              <ReplyQuoteBlock quote={parsedQuote} side="agent" sessionId={sessionId} />
-            )}
-            {renderMarkdown ? (
-              renderMarkdown({
-                content: displayBody,
-                isStreaming,
-                sessionId,
-                onOpenFile,
-                onOpenThread,
-                onOpenImage,
-              })
-            ) : (
-              <PlainMarkdownFallback content={displayBody} />
-            )}
-          </div>
-
-          {reactionEl}
-        </div>
-
-        {actionBarEl}
-      </div>
+      <ProseAgentBubble
+        text={displayBody}
+        isStreaming={isStreaming}
+        allowSignOff={!isStreaming}
+        messageRef={messageRef}
+        tail={effectiveTail}
+        groupedWithPrev={groupedWithPrev}
+        groupedWithNext={groupedWithNext}
+        parsedQuote={parsedQuote}
+        sessionId={sessionId}
+        onMouseDown={handleMouseDownSnapshot}
+        onDoubleClick={handleDoubleClick}
+        reactionEl={reactionEl}
+        actionBarEl={actionBarEl}
+      >
+        <PlainMarkdownFallback content={displayBody} />
+      </ProseAgentBubble>
     </div>
   )
 }

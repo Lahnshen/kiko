@@ -27,6 +27,8 @@ import { unitEndsAfter } from "./stream-units"
 import { NO_ITEMS } from "~/lib/no-items"
 
 const LazyMarkdownMermaidCodeBlock = lazyChunk(() => import("./MarkdownMermaidCodeBlock"))
+const LazyStreamingFlowchart = lazyChunk(() => import("~/flowchart/StreamingFlowchart"))
+const LazyInlineExcalidrawBlock = lazyChunk(() => import("~/flowchart/excalidraw/InlineExcalidrawBlock"))
 
 export interface ChatMarkdownProps {
   readonly text: string
@@ -40,6 +42,7 @@ export interface ChatMarkdownProps {
   readonly onOpenImage?: (src: string, alt: string) => void
   readonly renderOpenUI?: (code: string, isStreaming: boolean, index: number) => ReactNode
   readonly renderVisual?: (code: string, isStreaming: boolean, index: number, lang: string) => ReactNode
+  readonly renderFlowchart?: (code: string, isStreaming: boolean, index: number) => ReactNode
 }
 
 interface MarkdownActionsContextValue {
@@ -116,7 +119,7 @@ interface HastRootNode {
 type HastChildNode = HastTextNode | HastElementNode | { readonly type: string; readonly children?: HastChildNode[] }
 
 const MAX_HAST_DEPTH = 64
-const SKIP_FOG_SUBTREE_TAGS = new Set(["pre", "code", "style", "script", "math", "svg"])
+const SKIP_FOG_SUBTREE_TAGS = new Set(["pre", "style", "script", "math", "svg"])
 const SKIP_MENTION_SUBTREE_TAGS = new Set(["pre", "code", "a", "style", "script"])
 const STRUCTURAL_CONTAINER_TAGS = new Set(["table", "thead", "tbody", "tfoot", "tr", "ul", "ol"])
 
@@ -1328,10 +1331,15 @@ const MarkdownBlock = memo(function MarkdownBlock({
 }) {
   const source = useMemo(() => escapeCurrency(content), [content])
   const katex = useKatexPlugin(source)
-  // Unit ends are offsets in what Markdown parses (`source`), so they are kept in that text. What lands in one render is
-  // split into its sentences and lines, and each gets its place in the cascade (`order`): a burst arrives one sentence
-  // after another instead of as one block.
-  const [units, setUnits] = useState<Units>({ source, ends: [source.length], order: [0] })
+  // Track whether this block ever streamed so a 1-sentence block keeps its .tk-unit spans when settling
+  // instead of tearing down spans mid-blur-fade, while settled history renders plain without overhead.
+  const everStreamedRef = useRef(streaming)
+  if (streaming) everStreamedRef.current = true
+  const [units, setUnits] = useState<Units>(() => {
+    if (!streaming) return { source, ends: [source.length], order: [0] }
+    const initial = [...unitEndsAfter(source, 0), source.length]
+    return { source, ends: initial, order: initial.map((_, index) => index) }
+  })
   let current = units
   if (units.source !== source) {
     const appended = source.startsWith(units.source)
@@ -1341,8 +1349,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
       : { source, ends: [source.length], order: [0] }
     setUnits(current)
   }
-  // A block that streamed keeps its units once it settles, so the last ones still arrive and nothing re-renders.
-  const unitized = streaming || current.ends.length > 1
+  const unitized = everStreamedRef.current || current.ends.length > 1
   const plugins = useMemo(
     () => rehypePlugins(katex, lineBreaks, unitized ? current : null),
     [katex, lineBreaks, unitized, current],
@@ -1386,6 +1393,26 @@ function OpenUIFallbackCard({ code, isStreaming }: { readonly code: string; read
   )
 }
 
+function BreakoutSlot({
+  streaming,
+  single,
+  animate = true,
+  children,
+}: {
+  readonly streaming: boolean
+  readonly single: boolean
+  readonly animate?: boolean
+  readonly children: ReactNode
+}) {
+  const everStreamedRef = useRef(streaming)
+  if (streaming) everStreamedRef.current = true
+  return (
+    <div className={cn(animate && everStreamedRef.current && "tk-viz-in", !single && "my-2")}>
+      {children}
+    </div>
+  )
+}
+
 function ProseSegment({
   text,
   isStreaming,
@@ -1413,6 +1440,7 @@ export function ChatMarkdown({
   onOpenImage,
   renderOpenUI,
   renderVisual,
+  renderFlowchart,
 }: ChatMarkdownProps) {
   const callbacksRef = useRef({ onOpenFile, onOpenThread, onOpenImage, onSend })
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- publishes the latest callbacks to the ref that memoized markdown renderers call
@@ -1439,8 +1467,13 @@ export function ChatMarkdown({
 
   if (segments.length === 0) return null
 
+  const isSingleBreakout = segments.length === 1 && segments[0]!.kind !== "prose"
+
   let openUICount = 0
   let visualCount = 0
+  let flowchartCount = 0
+  let mermaidCount = 0
+  let excalidrawCount = 0
 
   return (
     <MarkdownDataProvider>
@@ -1455,23 +1488,109 @@ export function ChatMarkdown({
           data-streaming={isStreaming ? "" : undefined}
         >
           {segments.map((segment, index) => {
+            if (segment.kind === "flowchart") {
+              const flowIndex = flowchartCount++
+              return (
+                <BreakoutSlot key={`flowchart-${flowIndex}`} streaming={segment.open} single={isSingleBreakout}>
+                  {renderFlowchart ? (
+                    renderFlowchart(segment.code, segment.open, flowIndex)
+                  ) : (
+                    <Suspense
+                      fallback={
+                        <div className="h-28 animate-skeleton rounded-card border border-line bg-surface-panel" />
+                      }
+                    >
+                      <LazyStreamingFlowchart
+                        code={segment.code}
+                        isStreaming={segment.open}
+                        onSend={onSend}
+                        onOpenFile={onOpenFile}
+                      />
+                    </Suspense>
+                  )}
+                </BreakoutSlot>
+              )
+            }
+
+            if (segment.kind === "mermaid") {
+              const diagramIndex = mermaidCount++
+              const fenceTitle = extractFenceTitle(segment.meta)
+              const highlightedCode = (
+                <MarkdownCodeBody code={segment.code} language="mermaid" isStreaming={segment.open} />
+              )
+              return (
+                <BreakoutSlot key={`mermaid-${diagramIndex}`} streaming={segment.open} single={isSingleBreakout}>
+                  <Suspense
+                    fallback={
+                      <MarkdownCodeBlock
+                        code={segment.code}
+                        language="mermaid"
+                        title={fenceTitle}
+                        isStreaming={segment.open}
+                      />
+                    }
+                  >
+                    <LazyMarkdownMermaidCodeBlock
+                      code={segment.code}
+                      fenceTitle={fenceTitle}
+                      isStreaming={segment.open}
+                      onExpand={expandDiagram}
+                      standalone
+                    >
+                      {highlightedCode}
+                    </LazyMarkdownMermaidCodeBlock>
+                  </Suspense>
+                </BreakoutSlot>
+              )
+            }
+
+            if (segment.kind === "excalidraw") {
+              const sceneIndex = excalidrawCount++
+              const fenceTitle = extractFenceTitle(segment.meta)
+              return (
+                <BreakoutSlot key={`excalidraw-${sceneIndex}`} streaming={segment.open} single={isSingleBreakout}>
+                  <Suspense
+                    fallback={
+                      <div className="h-32 animate-skeleton rounded-card border border-line bg-surface-panel" />
+                    }
+                  >
+                    <LazyInlineExcalidrawBlock
+                      code={segment.code}
+                      title={fenceTitle}
+                      isStreaming={segment.open}
+                    />
+                  </Suspense>
+                </BreakoutSlot>
+              )
+            }
+
             if (segment.kind === "visual") {
               const visualIndex = visualCount++
               return (
-                <div key={`visual-${visualIndex}`} className="my-2">
+                <BreakoutSlot
+                  key={`visual-${visualIndex}`}
+                  streaming={segment.open}
+                  single={isSingleBreakout}
+                  animate={!renderVisual}
+                >
                   {renderVisual ? (
                     renderVisual(segment.code, segment.open, visualIndex, segment.lang)
                   ) : (
                     <OpenUIFallbackCard code={segment.code} isStreaming={segment.open} />
                   )}
-                </div>
+                </BreakoutSlot>
               )
             }
 
             if (segment.kind === "openui") {
               const openUIIndex = openUICount++
               return (
-                <div key={`openui-${openUIIndex}`} className="my-2">
+                <BreakoutSlot
+                  key={`openui-${openUIIndex}`}
+                  streaming={segment.open}
+                  single={isSingleBreakout}
+                  animate={!renderOpenUI && !renderVisual}
+                >
                   {renderOpenUI ? (
                     renderOpenUI(segment.code, segment.open, openUIIndex)
                   ) : renderVisual ? (
@@ -1479,7 +1598,7 @@ export function ChatMarkdown({
                   ) : (
                     <OpenUIFallbackCard code={segment.code} isStreaming={segment.open} />
                   )}
-                </div>
+                </BreakoutSlot>
               )
             }
 
