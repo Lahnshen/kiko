@@ -14,7 +14,7 @@ export const isGatewayPath = (pathname: string): boolean =>
 const FORWARDABLE_ORIGIN = /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/;
 
 /** The sandbox every backend response opens in: scripts and forms run, but never with app.kiko.works' origin. */
-export const BACKEND_CONTENT_SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
+const BACKEND_CONTENT_SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
 
 class BackendUnreachable extends Schema.TaggedError<BackendUnreachable, { readonly brand: unique symbol }>()("BackendUnreachable", {
   cause: Schema.Defect(),

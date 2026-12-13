@@ -4,14 +4,14 @@ import { prefersReducedMotion } from "~/lib/motion"
  * The motion of a streaming reply, measured from the Claude Duet recording frame by frame (60 fps): each time a unit
  * lands the column slides up on a critically damped spring at ω ≈ 14 (41% of the way in 100 ms, 77% by 200 ms, at rest
  * by ~450 ms). The bubble opens on the same spring, so its bottom edge holds still on screen while the new line is
- * uncovered from the top. The first unit grows the bubble from nothing on ω 22. New words fade in over 140 ms.
+ * uncovered from the top. The first unit grows the bubble from nothing on ω 22.
  *
  * Everything here is a Web Animation on transform, clip-path or opacity: the compositor runs it and no script runs
  * per frame. A spring becomes a CSS `linear()` easing once, at module load.
  */
 
 /** A spring's position over its settle time as a CSS `linear()` easing, sampled every ~1/40 of it. */
-export function springEasing(omega: number, zeta: number): { readonly easing: string; readonly duration: number } {
+function springEasing(omega: number, zeta: number): { readonly easing: string; readonly duration: number } {
   const position = (t: number) => {
     if (zeta >= 1) return 1 - (1 + omega * t) * Math.exp(-omega * t)
     const damped = omega * Math.sqrt(1 - zeta * zeta)
@@ -29,10 +29,9 @@ export function springEasing(omega: number, zeta: number): { readonly easing: st
 }
 
 /** A unit joining an open reply: the column slide and the bubble opening share it. */
-export const ADD = springEasing(14, 1)
+const ADD = springEasing(14, 1)
 /** The first unit: the bubble grows in from nothing. */
-export const GROW = springEasing(22, 1)
-const FADE_MS = 140
+const GROW = springEasing(22, 1)
 
 /** How long after a turn stops its rows and column still glide: the reply is committed and settles in this window. */
 const TURN_TAIL_MS = 2500
@@ -77,14 +76,6 @@ export function growBubble(bubble: HTMLElement, radius: string): void {
     ],
     { id: "tk-open", duration: GROW.duration, easing: GROW.easing },
   )
-}
-
-/** New words fade in, a beat after the bubble starts to open. */
-export function fadeIn(elements: Iterable<Element>, delay: number): void {
-  if (still()) return
-  for (const element of elements) {
-    element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS, delay, easing: "ease-out", fill: "backwards" })
-  }
 }
 
 /**

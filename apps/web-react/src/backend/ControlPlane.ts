@@ -17,7 +17,7 @@ const BackendResponse = Schema.Union([
 ])
 
 /** Whose move a refusal is (C5): the user's, the platform's, or not known. */
-export const ControlPlaneFault = Schema.Union([DeployFault, Schema.Literal("unknown")])
+const ControlPlaneFault = Schema.Union([DeployFault, Schema.Literal("unknown")])
 export type ControlPlaneFault = typeof ControlPlaneFault.Type
 
 export class ControlPlaneError extends Schema.TaggedError<ControlPlaneError>()("ControlPlaneError", {

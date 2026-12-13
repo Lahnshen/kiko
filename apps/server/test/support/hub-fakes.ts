@@ -93,7 +93,7 @@ export function fakeHarness(script: HarnessScript) {
   return harness;
 }
 
-export function fakeChatLog() {
+function fakeChatLog() {
   const appended: Array<{ threadId: string; update: ChatUpdate; durable: boolean }> = [];
   const seqs = new Map<string, number>();
   const sent = new Map<string, string | null>();
