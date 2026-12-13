@@ -692,11 +692,10 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   }
 }
 
-/* The airy edge of a reply being written. The bubble keeps its solid, rounded shape; only its text breathes: the
-   last lines fade softly toward the bottom (--tk-air), so text never runs hard into the bubble's edge, and each unit
-   surfaces through that fade as the bubble's edge sweeps down over it (--tk-reveal, animated by openBubble), coming
-   into focus as the reply grows past it. When the reply ends the fade firms up (useAirEdge keeps "off" for the
-   transition) instead of snapping. */
+/* The airy edge of a reply being written. The bubble keeps its solid, rounded shape; only the text being revealed
+   breathes: as the bubble's edge sweeps down over new lines (--tk-reveal, animated by openBubble), the text fades out
+   just above it (--tk-air rides the same animation and shrinks to nothing as the lines land). Text that has arrived is
+   always fully bright, even while the model pauses. */
 @property --tk-air {
   syntax: "<length>";
   inherits: true;
@@ -706,15 +705,6 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   syntax: "<length>";
   inherits: true;
   initial-value: 0px;
-}
-[data-air] {
-  transition: --tk-air 520ms cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-[data-air="on"] {
-  --tk-air: 1.7em;
-}
-[data-air="off"] {
-  --tk-air: 0px;
 }
 [data-air] .chat-markdown {
   --tk-air-edge: calc(100% - var(--tk-reveal));
