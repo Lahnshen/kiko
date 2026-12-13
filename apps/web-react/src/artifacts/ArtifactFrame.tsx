@@ -330,7 +330,7 @@ export function ArtifactFrame({
 
   return (
     <div className="relative w-full">
-      {runtimeError && (
+      {runtimeError && surface !== "standalone" && (
         <div role="alert" className="mb-2 flex items-center justify-between gap-3 rounded-md border border-line-strong bg-surface-subtle px-3 py-2 text-caption">
           <div className="min-w-0">
             <strong className="text-primary">Artifact {runtimeError.phase} error:</strong>{" "}
@@ -371,7 +371,14 @@ export function ArtifactFrame({
         referrerPolicy="no-referrer"
         srcDoc={srcDoc}
         onLoad={handleLoad}
-        style={{ width: "100%", height: `${height}px`, border: 0, display: "block", background: "transparent" }}
+        style={{
+          width: "100%",
+          minHeight: surface === "standalone" ? "100dvh" : undefined,
+          height: `${height}px`,
+          border: 0,
+          display: "block",
+          background: "transparent",
+        }}
       />
     </div>
   )

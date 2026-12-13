@@ -189,6 +189,7 @@ export function pickDomProps(
   props: Record<string, unknown>,
   omit: ReadonlySet<string>,
 ): Record<string, unknown> {
+  if (!props || typeof props !== "object") return {}
   const out: Record<string, unknown> = {}
   for (const [key, val] of Object.entries(props)) {
     if (val === undefined || omit.has(key) || key === "children" || key === "className" || key === "class") {

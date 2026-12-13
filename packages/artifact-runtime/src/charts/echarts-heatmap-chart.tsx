@@ -2,6 +2,7 @@ import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
   getColorsCount,
+  normalizeChartConfig,
   resolveColors,
   withAlpha,
   type ChartConfig,
@@ -157,9 +158,9 @@ export type HeatmapAnimationType = "none" | "default";
 export type HeatmapSelection = { date: string; value: number };
 
 export interface EChartsHeatmapChartProps {
-  data: HeatmapDatum[]; // one entry per day that has a value
-  config: ChartConfig; // the series key's label + color ramp (one color per intensity level)
-  children: ReactNode; // composed parts — <Cell>, <MonthLabel>, <DayLabel>, <Tooltip>, <Legend>
+  data?: HeatmapDatum[]; // one entry per day that has a value
+  config?: ChartConfig; // the series key's label + color ramp (auto-inferred if omitted)
+  children?: ReactNode; // composed parts — <Cell>, <MonthLabel>, <DayLabel>, <Tooltip>, <Legend>
   className?: string; // extra classes for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   range?: HeatmapRange; // calendar window; defaults to the trailing year
@@ -860,8 +861,8 @@ type LiveState = {
  * its only dependencies are `react`, `echarts`, and `motion`.
  */
 export function EChartsHeatmapChart({
-  data,
-  config,
+  data: rawData,
+  config: rawConfig,
   children,
   className,
   renderer = DEFAULT_ECHARTS_RENDERER,
@@ -903,10 +904,15 @@ export function EChartsHeatmapChart({
 
   const [selectedDate, setSelectedDate] = useState<string | null>(defaultSelectedDate);
 
+  const data = useMemo<HeatmapDatum[]>(() => (Array.isArray(rawData) ? rawData : []), [rawData]);
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const { cell, monthLabel, dayLabel, tooltip: tooltipSlot, legend } = collected;
 
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, undefined, { fallbackKeys: cell.dataKey ? [cell.dataKey] : ["value"] }),
+    [rawConfig, cell.dataKey],
+  );
   const css = useMemo(() => buildChartCss(chartId, config), [chartId, config]);
 
   // The ramp has as many levels as the config has colors for the cell's key.

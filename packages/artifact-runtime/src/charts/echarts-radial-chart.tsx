@@ -12,6 +12,7 @@ import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
   getColorsCount,
+  normalizeChartConfig,
   resolveColors,
   withAlpha,
   type ChartConfig,
@@ -140,9 +141,9 @@ export type RadialVariant = "full" | "semi";
 // imported + re-exported at the top of this file.
 
 export interface EChartsRadialChartProps<TData extends Record<string, unknown>> {
-  data: TData[]; // rows rendered by the chart — one bar (ring) per row
-  config: ChartConfig; // bar colors + labels, keyed by each bar's name
-  nameKey: keyof TData & string; // data key holding each bar's name
+  data?: TData[]; // rows rendered by the chart — one bar (ring) per row
+  config?: ChartConfig; // bar colors + labels, keyed by each bar's name (auto-inferred if omitted)
+  nameKey?: keyof TData & string; // data key holding each bar's name
   className?: string; // extra classes for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   variant?: RadialVariant; // arc shape — full circle or half circle
@@ -882,9 +883,9 @@ type LiveState = {
  * self-contained: its only dependencies are `react`, `echarts`, and `motion`.
  */
 export function EChartsRadialChart<TData extends Record<string, unknown>>({
-  data,
-  config,
-  nameKey,
+  data: rawData,
+  config: rawConfig,
+  nameKey: rawNameKey,
   className,
   renderer = DEFAULT_ECHARTS_RENDERER,
   variant = "full",
@@ -930,14 +931,20 @@ export function EChartsRadialChart<TData extends Record<string, unknown>>({
 
   const [selectedBar, setSelectedBar] = useState<string | null>(defaultSelectedDataKey);
 
+  const data = useMemo(() => (Array.isArray(rawData) ? rawData : ([] as TData[])), [rawData]);
+  const sampleRow = data[0] && typeof data[0] === "object" ? data[0] : null;
+  const nameKey = (rawNameKey ?? (sampleRow ? Object.keys(sampleRow).find((k) => typeof sampleRow[k] === "string") : undefined) ?? "name") as keyof TData & string;
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const { radialBar, tooltip: tooltipSlot, legend: legendSlot } = collected;
 
-  const configKeys = useMemo(() => Object.keys(config), [config]);
-
   // Bar names + values, in data order (index 0 → innermost ring).
   const categories = useMemo(() => data.map((row) => String(row[nameKey])), [data, nameKey]);
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, undefined, { fallbackKeys: categories }),
+    [rawConfig, categories],
+  );
+  const configKeys = useMemo(() => Object.keys(config), [config]);
   const values = useMemo(
     () => data.map((row) => Number(row[radialBar.dataKey]) || 0),
     [data, radialBar.dataKey],

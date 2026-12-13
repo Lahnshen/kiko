@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
+  normalizeChartConfig,
   getColorsCount,
   resolveColors,
   withAlpha,
@@ -129,8 +130,8 @@ export type GridType = "polygon" | "circle";
 // imported + re-exported at the top of this file.
 
 export interface EChartsRadarChartProps<TData extends Record<string, unknown>> {
-  data: TData[]; // rows rendered by the chart — each row is one angle-axis category
-  config: ChartConfig; // series colors + labels
+  data?: TData[]; // rows rendered by the chart — each row is one angle-axis category
+  config?: ChartConfig; // series colors + labels (auto-inferred if omitted)
   className?: string; // extra classes for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   animation?: boolean; // master switch for the intro draw-in — false renders instantly
@@ -782,8 +783,8 @@ type LiveState = {
  * `react`, `echarts`, and `motion`.
  */
 export function EChartsRadarChart<TData extends Record<string, unknown>>({
-  data,
-  config,
+  data: rawData,
+  config: rawConfig,
   className,
   renderer = DEFAULT_ECHARTS_RENDERER,
   animation = true,
@@ -831,6 +832,8 @@ export function EChartsRadarChart<TData extends Record<string, unknown>>({
 
   const [selectedDataKey, setSelectedDataKey] = useState<string | null>(defaultSelectedDataKey);
 
+  const data = useMemo(() => (Array.isArray(rawData) ? rawData : ([] as TData[])), [rawData]);
+  const config = useMemo(() => normalizeChartConfig(rawConfig, data), [rawConfig, data]);
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const {

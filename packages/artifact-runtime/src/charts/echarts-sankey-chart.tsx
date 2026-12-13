@@ -12,6 +12,7 @@ import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
   getColorsCount,
+  normalizeChartConfig,
   resolveColors,
   withAlpha,
   type ChartConfig,
@@ -170,9 +171,9 @@ export type SankeyData = {
 };
 
 export interface EChartsSankeyChartProps {
-  data: SankeyData; // nodes + links rendered by the chart
-  config: ChartConfig; // node colors + labels keyed by node name
-  children: ReactNode; // composed parts — <Node>, <NodeLabel>, <Link>, <Tooltip>
+  data?: SankeyData; // nodes + links rendered by the chart
+  config?: ChartConfig; // node colors + labels keyed by node name (auto-inferred if omitted)
+  children?: ReactNode; // composed parts — <Node>, <NodeLabel>, <Link>, <Tooltip>
   className?: string; // extra classes for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   nodeWidth?: number; // width of each node in pixels
@@ -1054,8 +1055,8 @@ type LiveState = {
  * its only dependencies are `react`, `echarts`, and `motion`.
  */
 export function EChartsSankeyChart({
-  data,
-  config,
+  data: rawData,
+  config: rawConfig,
   children,
   className,
   renderer = DEFAULT_ECHARTS_RENDERER,
@@ -1098,6 +1099,13 @@ export function EChartsSankeyChart({
 
   const [selectedNode, setSelectedNode] = useState<string | null>(defaultSelectedNode);
 
+  const data = useMemo<SankeyData>(
+    () =>
+      rawData && Array.isArray(rawData.nodes) && Array.isArray(rawData.links)
+        ? rawData
+        : { nodes: [], links: [] },
+    [rawData],
+  );
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const { nodeConfig, nodeLabel, linkConfig, tooltip: tooltipSlot } = collected;
@@ -1105,10 +1113,13 @@ export function EChartsSankeyChart({
   const nodeValues = useMemo(() => computeNodeValues(data), [data]);
   const outsideLabels = nodeLabel?.position === "outside";
 
-  const css = useMemo(() => buildChartCss(chartId, config), [chartId, config]);
-
   // Node names double as the color keys — resolve `--color-{name}-{n}` for each.
   const nodeNames = useMemo(() => data.nodes.map((node) => node.name), [data]);
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, undefined, { fallbackKeys: nodeNames }),
+    [rawConfig, nodeNames],
+  );
+  const css = useMemo(() => buildChartCss(chartId, config), [chartId, config]);
 
   // Refresh the click handler's snapshot of the latest callbacks/flags every render.
   live.handlers = {

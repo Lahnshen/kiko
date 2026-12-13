@@ -30,14 +30,16 @@ export interface IconProps extends BaseProps {
 }
 
 function normalizeSvgAttrs(
-  attrs: Readonly<Record<string, string | number>>,
+  attrs: Readonly<Record<string, string | number>> | undefined,
   strokeWidth?: number | string,
   color?: string,
 ): Record<string, string | number> {
   const normalized: Record<string, string | number> = {}
-  for (const [rawKey, value] of Object.entries(attrs)) {
-    const key = SVG_ATTR_MAP[rawKey] ?? rawKey
-    normalized[key] = value
+  if (attrs && typeof attrs === "object") {
+    for (const [rawKey, value] of Object.entries(attrs)) {
+      const key = SVG_ATTR_MAP[rawKey] ?? rawKey
+      normalized[key] = value
+    }
   }
   if (strokeWidth !== undefined && ("stroke-width" in normalized || "stroke" in normalized)) {
     normalized["stroke-width"] = strokeWidth
@@ -48,8 +50,9 @@ function normalizeSvgAttrs(
   return normalized
 }
 
-export function Icon(props: IconProps): UIElement {
+export function Icon(props: IconProps): UIElement | null {
   const { icon, size = 16, strokeWidth, color } = props
+  if (!Array.isArray(icon)) return null
   const hasLabel = Boolean(props["aria-label"] ?? props["aria-labelledby"])
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_ICON_PROPS)
 

@@ -53,6 +53,7 @@ export function CounterWidget() {
       <\${Badge} variant="secondary" data-testid="count-badge">Count: \${count.value}<//>
       <\${Button} data-testid="inc-btn" onClick=\${() => { count.value += 1 }}>
         <\${Icon} icon=\${CheckmarkCircle02Icon} size=\${14} />
+        <\${Icon} icon=\${undefined} size=\${14} />
         Increment
       <//>
     </div>
@@ -64,7 +65,7 @@ import "./styles.css"
 import { html, signal } from "@tock/runtime"
 import { useEffect } from "preact/hooks"
 import { Card, CardHeader, CardTitle, CardContent, Tabs, TabsList, TabsTrigger, TabsContent, Metric, Toaster, toast } from "@tock/ui"
-import { BarChart } from "@tock/charts"
+import { AreaChart, BarChart, PieChart } from "@tock/charts"
 import { context, data, state, actions } from "@tock/artifacts"
 import { animate } from "motion/mini"
 import { CounterWidget } from "./widget.js"
@@ -123,10 +124,13 @@ export default function App() {
             <//>
             <\${TabsContent} value="chart">
               <div data-testid="chart-box" style="height:220px;width:100%;">
-                <\${BarChart} data=\${chartData} config=\${{ revenue: { label: "Revenue" } }} xDataKey="month" className="h-full w-full">
-                  <\${BarChart.XAxis} dataKey="month" />
-                  <\${BarChart.Bar} dataKey="revenue" />
-                <//>
+                <\${BarChart} data=\${chartData} />
+              </div>
+              <div data-testid="chart-shorthand" style="height:220px;width:100%;margin-top:16px;">
+                <\${AreaChart} data=\${chartData} xKey="month" series=\${[{ key: "revenue", label: "Revenue" }]} />
+              </div>
+              <div data-testid="chart-pie-auto" style="height:220px;width:100%;margin-top:16px;">
+                <\${PieChart} data=\${[{ name: "Direct", value: 65 }, { name: "Organic", value: 35 }]} />
               </div>
             <//>
             <\${TabsContent} value="info">
@@ -280,7 +284,7 @@ const errors: string[] = []
 
 try {
   // Scenario 1: Private sandbox iframe via buildSandboxDocumentHtml (all 56 @ui-sdk/web subpaths + @tock/ui + @tock/charts + @tock/icons + @tock/artifacts + motion/mini + fonts)
-  const page = await browser.newPage()
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push(`[console.error] ${msg.text()}`)
   })
@@ -313,11 +317,19 @@ try {
   await frame.getByTestId("inc-btn").click()
   await frame.getByTestId("count-badge").filter({ hasText: "Count: 2" }).waitFor({ timeout: 5_000 })
 
-  // Check ECharts actually rendered a canvas or svg inside chart-box
-  await frame.locator('[data-testid="chart-box"] canvas, [data-testid="chart-box"] svg').first().waitFor({ timeout: 5_000 })
-  const chartRendered = await frame.locator('[data-testid="chart-box"] canvas, [data-testid="chart-box"] svg').count()
-  if (chartRendered < 1) {
-    errors.push("[chart] EvilCharts BarChart did not render canvas or svg")
+  // Check standalone artifact opens full-width like a normal website (never clamped to 740px on the left)
+  const bodyWidth = await frame.locator("body").evaluate((el) => el.getBoundingClientRect().width)
+  if (bodyWidth < 1200) {
+    errors.push(`[layout] standalone body width was ${bodyWidth}px (expected >= 1200px full-width website)`)
+  }
+
+  // Check ECharts actually rendered canvases for zero-config BarChart, shorthand AreaChart, and zero-config PieChart
+  for (const testId of ["chart-box", "chart-shorthand", "chart-pie-auto"]) {
+    await frame.locator(`[data-testid="${testId}"] canvas, [data-testid="${testId}"] svg`).first().waitFor({ timeout: 5_000 })
+  }
+  const chartRendered = await frame.locator('[data-testid="chart-box"] canvas, [data-testid="chart-shorthand"] canvas, [data-testid="chart-pie-auto"] canvas').count()
+  if (chartRendered < 3) {
+    errors.push(`[chart] Expected 3 rendered ECharts canvases, got ${chartRendered}`)
   }
 
   // Check bridge events reported ready and zero report_error

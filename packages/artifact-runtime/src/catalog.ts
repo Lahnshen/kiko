@@ -432,14 +432,16 @@ const count = signal(0)
 
 export default function App() {
   return html\`
-    <${"${Card}"}>
-      <${"${CardHeader}"}><${"${CardTitle}"}>Counter: \${count.value}<//><//>
-      <${"${CardContent}"}>
-        <${"${Button}"} variant="solid" onClick=\${() => { count.value++; state.patch("personal", { count: count.value }) }}>
-          Increment
+    <div class="yk-page">
+      <${"${Card}"}>
+        <${"${CardHeader}"}><${"${CardTitle}"}>Counter: \${count.value}<//><//>
+        <${"${CardContent}"}>
+          <${"${Button}"} variant="solid" onClick=\${() => { count.value++; state.patch("personal", { count: count.value }) }}>
+            Increment
+          <//>
         <//>
       <//>
-    <//>
+    </div>
   \`
 }`,
     dashboardWithEvilCharts: `import { html } from "@tock/runtime"
@@ -455,7 +457,7 @@ export default function App() {
     { day: "Wed", value: 61 },
   ]
   return html\`
-    <div class="yk-stack">
+    <div class="yk-page yk-stack">
       <${"${MetricGrid}"}>
         <${"${Metric}"} label="Weekly total" value="171" delta="+14%" tone="success" />
       <//>
@@ -464,7 +466,7 @@ export default function App() {
           <${"${CardTitle}"}><${"${Icon}"} icon=\${ChartUpIcon} size=\${16} /> Activity<//>
         <//>
         <${"${CardContent}"}>
-          <${"${AreaChart}"} data=\${series} config=\${{ value: { label: "Activity" } }} style=\${{ height: 240 }}>
+          <${"${AreaChart}"} data=\${series} config=\${{ value: { label: "Activity" } }} xDataKey="day" style=\${{ height: 240 }}>
             <${"${AreaChart.Area}"} dataKey="value" />
             <${"${AreaChart.XAxis}"} dataKey="day" />
             <${"${AreaChart.Tooltip}"} />

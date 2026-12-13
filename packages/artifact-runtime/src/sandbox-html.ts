@@ -12,7 +12,7 @@ export interface SandboxDocumentOptions {
 }
 
 /** Cache-busting revision query for unhashed runtime entrypoints in /artifact-runtime/v1/. */
-export const ARTIFACT_RUNTIME_REV = "3"
+export const ARTIFACT_RUNTIME_REV = "4"
 
 export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly imports: Record<string, string> } {
   const base = runtimeBaseUrl.replace(/\/$/, "")
@@ -44,8 +44,11 @@ export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly import
  * @ui-sdk/core layers, component styles, and chart styles come from the linked CSS files.
  */
 const BASE_FALLBACK_CSS = `
-html, body { margin: 0; padding: 0; background: transparent; color-scheme: dark; }
-[hidden] { display: none !important; }
+@layer ui-sdk, yuki;
+@layer ui-sdk {
+  html, body { margin: 0; padding: 0; background: transparent; color-scheme: dark; }
+  [hidden] { display: none !important; }
+}
 `
 
 function escapeAttr(value: string): string {

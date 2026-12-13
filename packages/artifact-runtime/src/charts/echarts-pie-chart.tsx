@@ -12,6 +12,7 @@ import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
   getColorsCount,
+  normalizeChartConfig,
   resolveColors,
   withAlpha,
   type ChartConfig,
@@ -167,10 +168,10 @@ export type BackgroundVariant =
   | "bubbles";
 
 export interface EChartsPieChartProps<TData extends Record<string, unknown>> {
-  data: TData[]; // rows rendered by the chart — one sector each
-  config: ChartConfig; // sector colors + labels, keyed by the sector name
-  dataKey: keyof TData & string; // key holding each sector's numeric value
-  nameKey: keyof TData & string; // key holding each sector's name
+  data?: TData[]; // rows rendered by the chart — one sector each
+  config?: ChartConfig; // sector colors + labels, keyed by the sector name (auto-inferred if omitted)
+  dataKey?: keyof TData & string; // key holding each sector's numeric value
+  nameKey?: keyof TData & string; // key holding each sector's name
   className?: string; // extra classes for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   // Master switch for the intro draw-in. Not present on the Recharts twin (which
@@ -875,10 +876,10 @@ type LiveState = {
  * dependencies are `react`, `echarts`, and `motion`.
  */
 export function EChartsPieChart<TData extends Record<string, unknown>>({
-  data,
-  config,
-  dataKey,
-  nameKey,
+  data: rawData,
+  config: rawConfig,
+  dataKey: rawDataKey,
+  nameKey: rawNameKey,
   className,
   renderer = DEFAULT_ECHARTS_RENDERER,
   animation = true,
@@ -921,15 +922,39 @@ export function EChartsPieChart<TData extends Record<string, unknown>>({
   const selectedSector =
     selectedSectorProp !== undefined ? selectedSectorProp : internalSelectedSector;
 
+  const data = useMemo(() => (Array.isArray(rawData) ? rawData : ([] as TData[])), [rawData]);
+  const sampleRow = data[0] && typeof data[0] === "object" ? data[0] : null;
+  const nameKey = (rawNameKey ?? (sampleRow ? Object.keys(sampleRow).find((k) => typeof sampleRow[k] === "string") : undefined) ?? "name") as keyof TData & string;
+  const dataKey = (rawDataKey ?? (sampleRow ? Object.keys(sampleRow).find((k) => k !== nameKey && typeof sampleRow[k] === "number") : undefined) ?? "value") as keyof TData & string;
+
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
-  const { pie, tooltip: tooltipSlot, legend: legendSlot, background: backgroundSlot } = collected;
+  const { pie: rawPie, tooltip: rawTooltipSlot, legend: legendSlot, background: backgroundSlot } = collected;
+  const pie = rawPie ?? {
+    variant: "gradient" as const,
+    innerRadius: DEFAULT_INNER_RADIUS,
+    outerRadius: DEFAULT_OUTER_RADIUS,
+    cornerRadius: DEFAULT_CORNER_RADIUS,
+    paddingAngle: DEFAULT_PADDING_ANGLE,
+    startAngle: DEFAULT_START_ANGLE,
+    endAngle: DEFAULT_END_ANGLE,
+    isClickable: false,
+    labelDataKey: null,
+    labelPosition: "inside" as const,
+  };
+  const tooltipSlot = rawTooltipSlot.present || rawPie !== null
+    ? rawTooltipSlot
+    : { ...rawTooltipSlot, present: true };
 
   // Sector names in data order — the keys color resolution, the legend, and the
   // click handler all agree on. Config is keyed by these same names.
   const sectorKeys = useMemo(
     () => data.map((row) => String(row[nameKey as string])),
     [data, nameKey],
+  );
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, undefined, { fallbackKeys: sectorKeys }),
+    [rawConfig, sectorKeys],
   );
 
   const css = useMemo(() => buildChartCss(chartId, config), [chartId, config]);

@@ -40,14 +40,16 @@ body {
 }
 input, textarea, button, select { font-family: inherit; }
 
-html[data-surface="page"],
-html[data-surface="standalone"] { background: var(--yk-bg-canvas); min-height: 100%; }
-html[data-surface="page"] body,
-html[data-surface="standalone"] body { max-width: var(--yk-artifact-measure); margin: 0 auto; padding: 48px 28px 80px; }
+html[data-surface="page"] { background: var(--yk-bg-canvas); min-height: 100%; }
+html[data-surface="page"] body { max-width: var(--yk-artifact-measure); margin: 0 auto; padding: 48px 28px 80px; }
+html[data-surface="standalone"] { background: var(--yk-bg-canvas); min-height: 100%; width: 100%; }
+html[data-surface="standalone"] body { width: 100%; max-width: none; min-height: 100dvh; margin: 0; padding: 0; background: var(--yk-bg-canvas); }
+html[data-surface="standalone"] #root { width: 100%; min-height: 100dvh; }
 html[data-surface="pane"] body { padding: 24px 28px 48px; }
 html[data-surface="inline"] body,
 html[data-surface="transparent"] body { padding: 20px 24px; }
 #root { min-height: 100%; }
+.yk-page { width: 100%; max-width: 1120px; margin: 0 auto; padding: 36px 28px 72px; }
 
 ::selection { background: var(--yk-accent-soft); color: var(--yk-text-primary); }
 
@@ -938,18 +940,31 @@ caption { caption-side: top; padding-bottom: 10px; text-align: left; font-weight
 .yk-changed { animation: yk-changed 1.6s var(--yk-ease-out) both; }
 
 .tock-artifact-error {
-  padding: 12px 14px;
-  border-radius: var(--yk-radius-card);
-  border: 1px solid var(--yk-line-strong);
+  width: min(560px, calc(100% - 48px));
+  margin: 72px auto;
+  padding: 20px 24px;
+  border-radius: var(--yk-radius-panel);
   background: var(--yk-bg-subtle);
+  box-shadow: var(--yk-edge-top), 0 0 0 1px var(--yk-line-subtle);
   color: var(--yk-text-primary);
 }
+.tock-artifact-error strong {
+  display: block;
+  font-family: var(--yk-font-title);
+  font-weight: 400;
+  font-size: var(--cds-font-size-base);
+}
 .tock-artifact-error pre {
-  margin: 8px 0 0;
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--yk-radius-card);
+  background: var(--yk-bg-canvas);
   font-family: var(--yk-font-mono);
   font-size: var(--cds-font-size-caption);
+  line-height: 1.5;
   color: var(--yk-text-secondary);
   white-space: pre-wrap;
+  word-break: break-word;
 }
 
 /* ---------- 12. Motion and reduced motion ---------------------------------------------------------------- */

@@ -3,10 +3,12 @@ import {
   buildChartCss,
   flattenColor,
   getColorsCount,
+  normalizeChartConfig,
   resolveColors,
   seriesPaint,
   withAlpha,
   type ChartConfig,
+  type ChartSeriesShorthand,
   type EChartsRenderer,
   type ResolvedColors,
 } from "./echarts-chart.js";
@@ -208,10 +210,12 @@ export type CurveType =
 // re-exported at the top of this file.
 
 export interface EChartsComposedChartProps<TData extends Record<string, unknown>> {
-  data: TData[]; // rows rendered by the chart
-  config: ChartConfig; // series colors + labels for every bar and line
+  data?: TData[]; // rows rendered by the chart
+  config?: ChartConfig; // series colors + labels for every bar and line (auto-inferred if omitted)
   renderer?: EChartsRenderer; // rendering engine — defaults to canvas
   xDataKey?: keyof TData & string; // x category key — falls back to the <XAxis> dataKey / first free column
+  xKey?: keyof TData & string;
+  series?: readonly ChartSeriesShorthand[];
   className?: string; // extra classes for the chart container
   curveType?: CurveType; // default curve interpolation each <Line> inherits
   animation?: boolean; // master switch for the intro draw-in — false renders instantly
@@ -1407,10 +1411,12 @@ type LiveState = {
  * `echarts`, and `motion`.
  */
 export function EChartsComposedChart<TData extends Record<string, unknown>>({
-  data,
-  config,
+  data: rawData,
+  config: rawConfig,
   renderer = DEFAULT_ECHARTS_RENDERER,
   xDataKey,
+  xKey,
+  series,
   className,
   curveType = "linear",
   animation = true,
@@ -1475,6 +1481,12 @@ export function EChartsComposedChart<TData extends Record<string, unknown>>({
 
   const [selectedDataKey, setSelectedDataKey] = useState<string | null>(defaultSelectedDataKey);
 
+  const data = useMemo(() => (Array.isArray(rawData) ? rawData : ([] as TData[])), [rawData]);
+  const effectiveXDataKey = xDataKey ?? xKey;
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, data, { series, excludeKeys: [effectiveXDataKey as string | undefined] }),
+    [rawConfig, data, series, effectiveXDataKey],
+  );
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const {
@@ -1503,15 +1515,15 @@ export function EChartsComposedChart<TData extends Record<string, unknown>>({
   // x category key: <XAxis dataKey> → root xDataKey → first data column no series claims.
   const xCategoryKey = useMemo(() => {
     if (xAxisSlot.dataKey) return xAxisSlot.dataKey;
-    if (xDataKey) return xDataKey as string;
+    if (effectiveXDataKey) return effectiveXDataKey as string;
     const firstRow = data[0];
-    if (firstRow) {
+    if (firstRow && typeof firstRow === "object") {
       const claimed = new Set(seriesKeys);
       const found = Object.keys(firstRow).find((key) => !claimed.has(key));
       if (found) return found;
     }
     return "";
-  }, [xAxisSlot.dataKey, xDataKey, data, seriesKeys]);
+  }, [xAxisSlot.dataKey, effectiveXDataKey, data, seriesKeys]);
 
   // The intro draw-in follows the first declared series' setting, falling back to
   // the root default.

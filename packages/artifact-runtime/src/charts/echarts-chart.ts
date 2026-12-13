@@ -54,8 +54,91 @@ export type ChartConfig = Record<
   }
 >
 
-export function getColorsCount(item: ChartConfig[string]): number {
-  if (!item.colors) return 1
+export type ChartSeriesShorthand =
+  | string
+  | {
+      readonly key?: string
+      readonly dataKey?: string
+      readonly label?: ReactNode
+      readonly name?: ReactNode
+      readonly color?: string
+    }
+
+const DEFAULT_CATEGORY_KEYS = new Set(["x", "name", "label", "category", "date", "day", "month", "year", "time", "timestamp", "id"])
+
+/**
+ * Normalizes an optional/partial `ChartConfig` so charts never throw on missing `config`,
+ * accept `series` shorthand arrays, and auto-infer numeric columns from `data` when needed.
+ */
+export function normalizeChartConfig(
+  config: ChartConfig | null | undefined,
+  data?: readonly Record<string, unknown>[] | null,
+  options?: {
+    readonly series?: readonly ChartSeriesShorthand[] | null
+    readonly excludeKeys?: readonly (string | undefined)[]
+    readonly fallbackKeys?: readonly string[]
+  },
+): ChartConfig {
+  if (config && typeof config === "object" && !Array.isArray(config)) {
+    const out: ChartConfig = {}
+    for (const [key, raw] of Object.entries(config)) {
+      out[key] = raw && typeof raw === "object" ? raw : { label: key }
+    }
+    if (Object.keys(out).length > 0) return out
+  }
+
+  const out: ChartConfig = {}
+  if (Array.isArray(options?.series) && options.series.length > 0) {
+    for (const entry of options.series) {
+      if (typeof entry === "string" && entry.trim()) {
+        out[entry.trim()] = { label: entry.trim() }
+      } else if (entry && typeof entry === "object") {
+        const key = (entry.key ?? entry.dataKey ?? "").trim()
+        if (!key) continue
+        out[key] = {
+          label: entry.label ?? entry.name ?? key,
+          ...(entry.color ? { colors: { dark: [entry.color], light: [entry.color] } } : {}),
+        }
+      }
+    }
+    if (Object.keys(out).length > 0) return out
+  }
+
+  if (Array.isArray(options?.fallbackKeys) && options.fallbackKeys.length > 0) {
+    for (const key of options.fallbackKeys) {
+      if (key) out[key] = { label: key }
+    }
+    if (Object.keys(out).length > 0) return out
+  }
+
+  if (Array.isArray(data) && data.length > 0) {
+    const excluded = new Set(
+      (options?.excludeKeys ?? []).filter((k): k is string => typeof k === "string" && k.length > 0),
+    )
+    const sample = data.find((row) => row && typeof row === "object")
+    if (sample) {
+      for (const [key, val] of Object.entries(sample)) {
+        if (excluded.has(key) || DEFAULT_CATEGORY_KEYS.has(key.toLowerCase())) continue
+        if (typeof val === "number" && Number.isFinite(val)) {
+          out[key] = { label: key }
+        }
+      }
+      // Fallback: if all keys were in DEFAULT_CATEGORY_KEYS, still pick any numeric column.
+      if (Object.keys(out).length === 0) {
+        for (const [key, val] of Object.entries(sample)) {
+          if (excluded.has(key)) continue
+          if (typeof val === "number" && Number.isFinite(val)) {
+            out[key] = { label: key }
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+export function getColorsCount(item?: ChartConfig[string] | null): number {
+  if (!item?.colors) return 1
   const counts = THEME_KEYS.map((theme) => item.colors?.[theme]?.length ?? 0)
   return Math.max(...counts, 1)
 }
@@ -84,12 +167,14 @@ export function distributeColors(colors: string[], maxCount: number): string[] {
  * Prefers `item.colors.dark`, falls back to `item.colors.light`, and if `colors` is omitted,
  * automatically assigns Yuki's `--yk-viz-1..8` categorical palette in order.
  */
-export function buildChartCss(id: string, config: ChartConfig): string {
+export function buildChartCss(id: string, config?: ChartConfig | null): string {
+  if (!config || typeof config !== "object") return ""
   const entries = Object.entries(config)
   if (!entries.length) return ""
 
   const decls: string[] = []
-  entries.forEach(([key, item], seriesIdx) => {
+  entries.forEach(([key, rawItem], seriesIdx) => {
+    const item = rawItem && typeof rawItem === "object" ? rawItem : {}
     const authored = item.colors?.dark?.length
       ? item.colors.dark
       : item.colors?.light?.length
@@ -177,14 +262,15 @@ function readCssToken(
  */
 export function resolveColors(
   container: HTMLElement,
-  config: ChartConfig,
+  config: ChartConfig | null | undefined,
   seriesKeys: string[],
 ): ResolvedColors {
+  const safeConfig: ChartConfig = config && typeof config === "object" ? config : {}
   const computed = getComputedStyle(container)
   const series: Record<string, string[]> = {}
 
   seriesKeys.forEach((key, idx) => {
-    const item = config[key] ?? {}
+    const item = safeConfig[key] ?? {}
     const count = getColorsCount(item)
     const fallback = YUKI_VIZ_FALLBACKS[idx % YUKI_VIZ_FALLBACKS.length]!
     const slots: string[] = []

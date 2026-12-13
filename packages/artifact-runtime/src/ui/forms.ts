@@ -1008,7 +1008,9 @@ export interface FormStore<TValues extends Record<string, unknown>> {
 }
 
 export function createForm<TValues extends Record<string, unknown>>(options: FormOptions<TValues>): FormStore<TValues> {
-  let initial: TValues = { ...options.defaultValues }
+  let initial: TValues = (options?.defaultValues && typeof options.defaultValues === "object"
+    ? { ...options.defaultValues }
+    : {}) as TValues
   const values = signal<TValues>({ ...initial })
   const errors = signal<Partial<Record<keyof TValues, string>>>({})
   const touched = signal<Partial<Record<keyof TValues, boolean>>>({})

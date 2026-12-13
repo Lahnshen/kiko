@@ -162,6 +162,7 @@ const OMIT_DATA_TABLE = new Set([
 ])
 
 function readColumnValue<T>(row: T, col: DataTableColumn<T>): unknown {
+  if (row === null || row === undefined) return undefined
   if (typeof col.accessor === "function") return col.accessor(row)
   if (col.accessor !== undefined) return row[col.accessor]
   const record = row as unknown as Record<string, unknown>
@@ -170,8 +171,8 @@ function readColumnValue<T>(row: T, col: DataTableColumn<T>): unknown {
 
 export function DataTable<T>(props: DataTableProps<T>): UIElement {
   const {
-    columns,
-    data,
+    columns: rawColumns,
+    data: rawData,
     getRowId,
     searchable = false,
     searchPlaceholder = "Filter rows...",
@@ -183,6 +184,8 @@ export function DataTable<T>(props: DataTableProps<T>): UIElement {
     emptyDescription = "Adjust your filter or add data to get started.",
     caption,
   } = props
+  const columns = Array.isArray(rawColumns) ? rawColumns : []
+  const data = Array.isArray(rawData) ? rawData : []
 
   const query = useSignal("")
   const sortState = useSignal<{ readonly colId: string | null; readonly dir: "asc" | "desc" }>({

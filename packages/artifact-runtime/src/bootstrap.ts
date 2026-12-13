@@ -136,20 +136,9 @@ export function startArtifactSandbox(): void {
       render(
         h(
           "div",
-          {
-            role: "alert",
-            class: "tock-artifact-error",
-            style: "padding:24px;font-family:var(--yk-font-sans,system-ui,sans-serif);color:var(--yk-fg-primary,#f3f3f3);",
-          },
+          { role: "alert", class: "tock-artifact-error" },
           h("strong", null, "Artifact failed to load"),
-          h(
-            "pre",
-            {
-              style:
-                "margin-top:8px;white-space:pre-wrap;font-family:var(--yk-font-mono,monospace);font-size:12px;color:var(--yk-fg-secondary,#a0a0a0);",
-            },
-            err.message,
-          ),
+          h("pre", null, err.message),
         ),
         rootEl,
       )
