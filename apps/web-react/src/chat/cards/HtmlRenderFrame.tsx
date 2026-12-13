@@ -8,7 +8,7 @@ import {
 } from "@kiko/protocol/html-render"
 import { Button, buttonClass } from "~/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "~/components/ui/dialog"
-import { SkeletonBox } from "~/components/ui/controls"
+import { VisualPending } from "~/visual/VisualPending"
 import * as Schema from "effect/Schema"
 import { storedJson } from "../../lib/web-storage"
 
@@ -20,28 +20,30 @@ const STORAGE_KEY = "kiko:heights:visual"
 const MAX_HEIGHT_ENTRIES = 200
 
 const THEME_KEYS = [
-  ["--background", "--cds-page-bg"],
-  ["--foreground", "--cds-text-primary"],
-  ["--muted", "--cds-surface-2"],
-  ["--muted-foreground", "--cds-text-secondary"],
-  ["--card", "--cds-surface-panel"],
-  ["--card-foreground", "--cds-text-primary"],
-  ["--popover", "--cds-surface-popover"],
-  ["--popover-foreground", "--cds-text-primary"],
-  ["--secondary", "--cds-fill-control"],
-  ["--secondary-foreground", "--cds-text-primary"],
-  ["--border", "--cds-border-line"],
-  ["--ring", "--cds-fill-accent"],
-  ["--primary", "--cds-fill-accent"],
-  ["--primary-foreground", "--cds-fill-primary"],
-  ["--accent", "--cds-fill-accent"],
-  ["--accent-foreground", "--cds-fill-primary"],
-  ["--success", "--cds-text-success"],
-  ["--warning", "--cds-text-warning"],
-  ["--danger", "--cds-text-danger"],
-  ["--destructive", "--cds-text-danger"],
-  ["--code-background", "--cds-bg-neutral"],
-  ["--radius", "--radius-lg"],
+  ["--background", "--yk-bg-canvas"],
+  ["--foreground", "--yk-text-primary"],
+  ["--muted", "--yk-bg-overlay"],
+  ["--muted-foreground", "--yk-text-secondary"],
+  ["--card", "--yk-bg-subtle"],
+  ["--card-foreground", "--yk-text-primary"],
+  ["--popover", "--yk-bg-overlay"],
+  ["--popover-foreground", "--yk-text-primary"],
+  ["--secondary", "--yk-bg-field"],
+  ["--secondary-foreground", "--yk-text-primary"],
+  ["--border", "--yk-line-subtle"],
+  ["--ring", "--yk-a-300"],
+  ["--primary", "--yk-haze-mid"],
+  ["--primary-foreground", "--yk-text-on-accent"],
+  ["--accent", "--yk-accent"],
+  ["--accent-foreground", "--yk-text-on-accent"],
+  ["--info", "--yk-info"],
+  ["--success", "--yk-success"],
+  ["--warning", "--yk-warning"],
+  ["--danger", "--yk-danger"],
+  ["--destructive", "--yk-danger"],
+  ["--destructive-foreground", "--yk-text-inverse"],
+  ["--code-background", "--yk-bg-field"],
+  ["--radius", "--yk-radius-panel"],
   ["--font-sans", "--font-sans"],
   ["--font-mono", "--font-mono"],
   ["--chart-1", "--cds-chart-categorical-1"],
@@ -462,8 +464,8 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame({
   return (
     <div
       ref={boxRef}
-      className="group/html-render relative w-full max-w-190 min-w-0 [contain:layout_style]"
-      style={{ height: `${height}px` }}
+      className="group/html-render relative my-1.5 w-full max-w-190 min-w-0 [contain:layout_style]"
+      style={streaming ? undefined : { height: `${height}px` }}
     >
       {nearEver && !streaming
         ? frames.map((slot) => {
@@ -488,7 +490,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame({
                 }}
                 className={
                   isActive
-                    ? "relative z-1 block size-full border-0 bg-transparent opacity-100 transition-opacity duration-snap ease-out"
+                    ? "tk-viz-in relative z-1 block size-full border-0 bg-transparent opacity-100 transition-opacity duration-base ease-out"
                     : "pointer-events-none absolute inset-0 z-0 block size-full border-0 bg-transparent opacity-0"
                 }
               />
@@ -498,22 +500,17 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame({
 
       {streaming || !ready ? (
         <div
-          role="status"
-          aria-label="Building visual"
-          className="absolute inset-0 flex h-full w-full flex-col gap-3 rounded-xl bg-surface-0 p-4"
+          className={
+            streaming
+              ? "w-full"
+              : "absolute inset-0 flex h-full w-full flex-col justify-center"
+          }
         >
-          <div className="flex items-center gap-3">
-            <SkeletonBox className="size-9 rounded-lg" />
-            <div className="min-w-0 flex-1">
-              <SkeletonBox className="h-3.5 w-36 rounded-sm" />
-              <SkeletonBox className="mt-2 h-3 w-24 rounded-sm" />
-            </div>
-          </div>
-          <div className="grid min-h-0 flex-1 grid-cols-3 items-end gap-3">
-            <SkeletonBox className="h-2/5 rounded-md" />
-            <SkeletonBox className="h-3/5 rounded-md" />
-            <SkeletonBox className="h-4/5 rounded-md" />
-          </div>
+          <VisualPending
+            framed
+            label={title && title !== "Visual" ? `Drawing ${title}…` : "Drawing visual…"}
+            className="w-full"
+          />
         </div>
       ) : null}
 

@@ -135,9 +135,7 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
           <ErrorBoundary variant="inline" label="visual">
             <Suspense
               key={`visual:${idx}`}
-              fallback={
-                <VisualPending />
-              }
+              fallback={<VisualPending framed />}
             >
               <LazyInlineVisualBlock
                 code={code}
@@ -167,9 +165,7 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
     (props: SurfaceRenderProps) => (
       <ErrorBoundary variant="inline" label="visual">
         <Suspense
-          fallback={
-            <VisualPending />
-          }
+          fallback={<VisualPending framed />}
         >
           <LazyLiveVisualCard
             surface={props.surface}

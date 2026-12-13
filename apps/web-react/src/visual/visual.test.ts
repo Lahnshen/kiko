@@ -3,6 +3,7 @@ import {
   KIKO_COMPONENT_SCHEMAS,
   mergeOpenUI,
   parseInlineVisualBlock,
+  repairOpenUI,
   validateOpenUI,
 } from "@kiko/protocol/visual"
 import { Renderer } from "@openuidev/react-lang"
@@ -34,6 +35,7 @@ import {
 import { VisualAnimatedMetric, VisualProgressBar } from "./components/status"
 import { VisualDataTable, VisualDiffView, VisualMarkdownText } from "./components/data"
 import { VisualSlider } from "./components/controls"
+import { VisualPending } from "./VisualPending"
 import { kikoOpenUILibrary } from "./registry"
 import { createKikoToolProvider } from "./tool-provider"
 import { receiveVisualUpdate, useVisualStore } from "./visual-store"
@@ -666,5 +668,67 @@ describe("Bklit chart adapters", () => {
     const render = (props: Record<string, unknown>) => renderToString(createElement(Donut as never, { props }))
     expect(render({ data: [{ label: "Desktop" }] })).toBe("")
     expect(render({ data: [{ label: "Desktop", value: 32 }], subtitle: null, height: 180 })).not.toBe("")
+  })
+})
+
+describe("Deterministic OpenUI repair & resilience", () => {
+  it("repairs bare single child passed to children array slots (e.g. ActionBar(Button(...)))", () => {
+    const broken = [
+      `root = Stack([steps, metrics, warn, actions])`,
+      `steps = StepPipeline([{label: "Cart", status: "done"}, {label: "Shipping", status: "active"}], "horizontal")`,
+      `metrics = StatGrid([{label: "Subtotal", value: 129, prefix: "$"}, {label: "Total", value: 157.22, prefix: "$"}], 2)`,
+      `warn = Callout("Check before paying", "Shipping and tax show up here.", "warning")`,
+      `actions = ActionBar(Button("Continue to payment", @ToAssistant("Continue"), "primary"))`,
+    ].join("\n")
+
+    const repaired = repairOpenUI(broken)
+    expect(repaired).toContain(`ActionBar([Button("Continue to payment"`)
+
+    const validated = validateOpenUI(broken)
+    expect(validated.ok).toBe(true)
+  })
+
+  it("repairs swapped positional args, aliased component names, excess args, and missing root", () => {
+    const messy = [
+      "```openui",
+      `heading = Heading("Checkout Summary")`,
+      `kpi = Metric("Total", 157.22, "$", "", "+4%", "up")`,
+      `note = Alert("Taxes estimated at checkout")`,
+      `kv = KeyValueList([{key: "Region", value: "US"}], 2)`,
+      `row = Row([kpi, kv], "sm")`,
+      `card = Card("Order Review", [heading, row, note, missingNode], "Subtitle", "Live", "success", "md", "extra-ignored")`,
+      "```",
+    ].join("\n")
+
+    const repaired = repairOpenUI(messy)
+    expect(repaired).toContain("SectionHeader(")
+    expect(repaired).toContain("AnimatedMetric(")
+    expect(repaired).toContain("Callout(null,")
+    expect(repaired).toContain('Stack([kpi, kv], "horizontal"')
+    expect(repaired).not.toContain("missingNode")
+    expect(repaired).not.toContain("extra-ignored")
+    expect(repaired).toMatch(/^root = /m)
+
+    const validated = validateOpenUI(messy)
+    expect(validated.ok).toBe(true)
+  })
+
+  it("drops trailing incomplete statements cleanly while streaming", () => {
+    const partial = [
+      `root = Stack([m1, m2])`,
+      `m1 = AnimatedMetric("MRR", 124500, "$")`,
+      `m2 = AnimatedMetric("Churn", `,
+    ].join("\n")
+    const repaired = repairOpenUI(partial, { streaming: true })
+    expect(repaired).toContain(`m1 = AnimatedMetric("MRR", 124500, "$")`)
+    expect(repaired).not.toContain("Churn")
+  })
+
+  it("renders framed VisualPending with the luminous lining animation", () => {
+    const html = renderToString(createElement(VisualPending, { framed: true, label: "Drawing chart…" }))
+    expect(html).toContain("viz-shell")
+    expect(html).toContain("viz-pending-track")
+    expect(html).toContain("viz-pending-beam")
+    expect(html).toContain("Drawing chart…")
   })
 })

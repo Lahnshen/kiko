@@ -16,7 +16,23 @@ import { cn } from "~/lib/utils"
 
 export type VisualTone = "neutral" | "info" | "accent" | "success" | "warning" | "danger"
 
-/** Normalize protocol ToneSchema values (good/warn/bad/info) to VisualTone. */
+/**
+ * Tracks nesting inside the main `.viz-shell` container:
+ * - depth 0: root component directly inside `.viz-shell` (a root Card inhabits the shell seamlessly—no double box)
+ * - depth >= 1: inner component inside a layout (inner Cards step up to `.viz-block` elevated tiles)
+ */
+const VisualSurfaceDepthContext = createContext(0)
+
+export function useVisualSurfaceDepth(): number {
+  return useContext(VisualSurfaceDepthContext)
+}
+
+export function VisualSurfaceLayer({ children }: { readonly children?: ReactNode }) {
+  const depth = useVisualSurfaceDepth()
+  return <VisualSurfaceDepthContext value={depth + 1}>{children}</VisualSurfaceDepthContext>
+}
+
+/** Normalize protocol ToneSchema values (good/warn/bad/info/success/warning/danger/error) to VisualTone. */
 export function normalizeVisualTone(tone: unknown): VisualTone | undefined {
   switch (tone) {
     case "success":
@@ -45,7 +61,7 @@ export function toneBadgeClasses(tone: VisualTone | string | undefined): string 
     case "info":
       return "text-info"
     case "accent":
-      return "text-[var(--yk-a-300)]"
+      return "text-[var(--yk-a-200)]"
     case "success":
       return "text-success"
     case "warning":
@@ -54,6 +70,40 @@ export function toneBadgeClasses(tone: VisualTone | string | undefined): string 
       return "text-tint-orange"
     default:
       return "text-secondary"
+  }
+}
+
+export function tonePillClasses(tone: VisualTone | string | undefined): string {
+  switch (normalizeVisualTone(tone) ?? tone) {
+    case "info":
+      return "border-[color-mix(in_srgb,var(--yk-info)_26%,transparent)] bg-[var(--yk-info-soft)] text-info"
+    case "accent":
+      return "border-[color-mix(in_srgb,var(--yk-a-300)_28%,transparent)] bg-[var(--yk-accent-soft)] text-[var(--yk-a-200)]"
+    case "success":
+      return "border-[color-mix(in_srgb,var(--yk-success)_26%,transparent)] bg-[var(--yk-success-soft)] text-success"
+    case "warning":
+      return "border-[color-mix(in_srgb,var(--yk-warning)_26%,transparent)] bg-[var(--yk-warning-soft)] text-warning"
+    case "danger":
+      return "border-[color-mix(in_srgb,var(--yk-tint-orange)_28%,transparent)] bg-[var(--yk-tint-orange-soft)] text-tint-orange"
+    default:
+      return "border-hairline bg-control text-secondary"
+  }
+}
+
+export function toneSurfaceClasses(tone: VisualTone | string | undefined): string {
+  switch (normalizeVisualTone(tone) ?? tone) {
+    case "info":
+      return "border-[color-mix(in_srgb,var(--yk-info)_22%,transparent)] bg-[color-mix(in_srgb,var(--yk-info)_8%,var(--yk-bg-overlay))]"
+    case "accent":
+      return "border-[color-mix(in_srgb,var(--yk-a-300)_24%,transparent)] bg-[color-mix(in_srgb,var(--yk-a-400)_9%,var(--yk-bg-overlay))]"
+    case "success":
+      return "border-[color-mix(in_srgb,var(--yk-success)_22%,transparent)] bg-[color-mix(in_srgb,var(--yk-success)_8%,var(--yk-bg-overlay))]"
+    case "warning":
+      return "border-[color-mix(in_srgb,var(--yk-warning)_24%,transparent)] bg-[color-mix(in_srgb,var(--yk-warning)_8%,var(--yk-bg-overlay))]"
+    case "danger":
+      return "border-[color-mix(in_srgb,var(--yk-tint-orange)_24%,transparent)] bg-[color-mix(in_srgb,var(--yk-tint-orange)_9%,var(--yk-bg-overlay))]"
+    default:
+      return "border-hairline bg-[var(--viz-surface-block,var(--yk-bg-overlay))]"
   }
 }
 
@@ -70,15 +120,15 @@ export function toneDotColor(tone: VisualTone | string | undefined): string {
     case "danger":
       return "var(--yk-tint-orange)"
     default:
-      return "var(--yk-text-primary)"
+      return "var(--yk-a-300)"
   }
 }
 
 const GAP_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
-  xs: "gap-1.5",
-  sm: "gap-2.5",
+  xs: "gap-2",
+  sm: "gap-3",
   md: "gap-4",
-  lg: "gap-6",
+  lg: "gap-5",
 }
 
 const PAD_CLASSES: Record<"none" | "sm" | "md" | "lg", string> = {
@@ -94,7 +144,7 @@ export function VisualCard({
   badge,
   badgeTone,
   footer,
-  padding = "none",
+  padding,
   interactive = false,
   children,
 }: {
@@ -107,16 +157,53 @@ export function VisualCard({
   readonly interactive?: boolean
   readonly children?: ReactNode
 }) {
+  const depth = useVisualSurfaceDepth()
+  const isNested = depth > 0
+  const hasHeader = Boolean(title || subtitle || badge)
+  const resolvedPad = padding ?? (isNested ? "md" : "none")
+
   return (
     <div
       data-visual-card=""
-      className={cn("flex min-w-0 flex-col gap-3.5", PAD_CLASSES[padding], interactive && "hover:bg-hover")}
+      data-nested={isNested ? "true" : undefined}
+      className={cn(
+        "flex min-w-0 flex-col",
+        isNested && "viz-block transition-colors duration-fast",
+        isNested && interactive && "hover:border-line hover:bg-[var(--viz-surface-raised,var(--yk-bg-raised))]",
+        !isNested && "gap-4",
+      )}
     >
-      {title || subtitle || badge ? (
-        <VisualSectionHeader title={title ?? ""} subtitle={subtitle} badge={badge} badgeTone={badgeTone} />
+      {hasHeader ? (
+        <div
+          className={cn(
+            isNested
+              ? "border-b border-hairline px-4 py-3"
+              : "border-b border-hairline pb-3.5",
+          )}
+        >
+          <VisualSectionHeader title={title ?? ""} subtitle={subtitle} badge={badge} badgeTone={badgeTone} />
+        </div>
       ) : null}
-      <div className="flex min-w-0 flex-col gap-6 empty:hidden">{children}</div>
-      {footer ? <div className="text-footnote text-muted">{footer}</div> : null}
+      <VisualSurfaceLayer>
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-4 empty:hidden",
+            isNested ? PAD_CLASSES[resolvedPad] : padding ? PAD_CLASSES[padding] : undefined,
+          )}
+        >
+          {children}
+        </div>
+      </VisualSurfaceLayer>
+      {footer ? (
+        <div
+          className={cn(
+            "text-caption text-muted",
+            isNested ? "border-t border-hairline px-4 py-2.5" : "border-t border-hairline pt-3",
+          )}
+        >
+          {footer}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -154,18 +241,20 @@ export function VisualStack({
           : "justify-start"
 
   return (
-    <div
-      className={cn(
-        "flex min-w-0",
-        direction === "horizontal" ? "flex-row" : "flex-col",
-        GAP_CLASSES[gap],
-        alignCls,
-        justifyCls,
-        wrap && "flex-wrap",
-      )}
-    >
-      {children}
-    </div>
+    <VisualSurfaceLayer>
+      <div
+        className={cn(
+          "flex min-w-0",
+          direction === "horizontal" ? "flex-row" : "flex-col",
+          GAP_CLASSES[gap],
+          alignCls,
+          justifyCls,
+          wrap && "flex-wrap",
+        )}
+      >
+        {children}
+      </div>
+    </VisualSurfaceLayer>
   )
 }
 
@@ -179,21 +268,27 @@ export function VisualGrid({
   readonly children?: ReactNode
 }) {
   const count = Math.max(1, Math.min(6, Math.round(Number(columns) || 2)))
-  // Fit the available chat column, including nested grids and narrow split panes.
-  const tracks = columns === "auto" ? "repeat(auto-fit, minmax(min(100%, 10rem), 1fr))"
-    : `repeat(auto-fill, minmax(min(100%, max(6.25rem, (100% - ${count - 1} * var(--viz-gap)) / ${count})), 1fr))`
+  const tracks =
+    columns === "auto"
+      ? "repeat(auto-fit, minmax(min(100%, 10rem), 1fr))"
+      : `repeat(auto-fill, minmax(min(100%, max(7.5rem, (100% - ${count - 1} * var(--viz-gap)) / ${count})), 1fr))`
   return (
-    <div
-      className={cn("grid min-w-0 gap-[var(--viz-gap)] [&>*]:min-w-0", {
-        xs: "[--viz-gap:0.375rem]",
-        sm: "[--viz-gap:0.625rem]",
-        md: "[--viz-gap:0.875rem] @md:[--viz-gap:1.25rem]",
-        lg: "[--viz-gap:1rem] @md:[--viz-gap:1.75rem]",
-      }[gap])}
-      style={{ gridTemplateColumns: tracks }}
-    >
-      {children}
-    </div>
+    <VisualSurfaceLayer>
+      <div
+        className={cn(
+          "grid min-w-0 gap-[var(--viz-gap)] [&>*]:min-w-0",
+          {
+            xs: "[--viz-gap:0.5rem]",
+            sm: "[--viz-gap:0.625rem]",
+            md: "[--viz-gap:0.75rem] @md:[--viz-gap:0.875rem]",
+            lg: "[--viz-gap:0.875rem] @md:[--viz-gap:1rem]",
+          }[gap],
+        )}
+        style={{ gridTemplateColumns: tracks }}
+      >
+        {children}
+      </div>
+    </VisualSurfaceLayer>
   )
 }
 
@@ -226,9 +321,6 @@ export function VisualTabs({
     ""
   const [localTab, setLocalTab] = useState(fallbackFirst)
 
-  // Derive the fallback active tab on every render so switching the `tabs`
-  // prop (e.g. tabs streamed in after mount) never leaves a stale selection
-  // pointing at a tab that no longer exists.
   const derivedLocal =
     localTab && safeTabs.some((t) => t.id === localTab) ? localTab : fallbackFirst
   const activeTab =
@@ -249,60 +341,64 @@ export function VisualTabs({
 
   return (
     <TabsContext value={{ activeTab }}>
-      <div className="flex min-w-0 flex-col gap-3">
-        <div
-          role="tablist"
-          className={cn(
-            "flex flex-wrap items-center gap-1",
-            variant === "pill"
-              ? "w-fit rounded-pill bg-field p-0.5"
-              : "gap-x-5",
-          )}
-        >
-          {safeTabs.map((tab) => {
-            const selected = tab.id === activeTab
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => selectTab(tab.id)}
-                className={cn(
-                  "relative inline-flex cursor-pointer items-center gap-1.5 text-body transition-colors duration-fast",
-                  variant === "pill" ? "rounded-pill px-3 py-1" : "pb-1.5",
-                  selected ? "text-primary" : "text-secondary hover:text-primary",
-                )}
-              >
-                {selected ? (
-                  <motion.span
-                    layoutId={`visual-tab-${uid}`}
-                    transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                    className={cn(
-                      "absolute inset-0 rounded-md",
-                      variant === "pill"
-                        ? "bg-control"
-                        : "top-auto h-[1.5px] bg-[var(--yk-text-primary)]",
-                    )}
-                  />
-                ) : null}
-                <span className="relative z-10">{tab.label}</span>
-                {tab.badge ? (
-                  <span className="relative z-10 text-footnote text-muted">
-                    {tab.badge}
-                  </span>
-                ) : null}
-              </button>
-            )
-          })}
-        </div>
+      <VisualSurfaceLayer>
+        <div className="flex min-w-0 flex-col gap-3.5">
+          <div
+            role="tablist"
+            className={cn(
+              "flex flex-wrap items-center",
+              variant === "pill"
+                ? "w-fit gap-0.5 rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] p-0.5"
+                : "gap-x-5 border-b border-hairline",
+            )}
+          >
+            {safeTabs.map((tab) => {
+              const selected = tab.id === activeTab
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => selectTab(tab.id)}
+                  className={cn(
+                    "relative inline-flex cursor-pointer items-center gap-1.5 text-footnote font-medium transition-colors duration-fast",
+                    variant === "pill"
+                      ? "rounded-[6px] px-3 py-1.5"
+                      : "-mb-px pb-2.5 pt-0.5",
+                    selected ? "text-primary" : "text-secondary hover:text-primary",
+                  )}
+                >
+                  {selected ? (
+                    <motion.span
+                      layoutId={`visual-tab-${uid}`}
+                      transition={{ type: "spring", stiffness: 440, damping: 34 }}
+                      className={cn(
+                        "absolute inset-0",
+                        variant === "pill"
+                          ? "rounded-[6px] bg-raised shadow-[var(--yk-edge-top)]"
+                          : "top-auto h-[2px] rounded-full bg-[var(--yk-a-300)]",
+                      )}
+                    />
+                  ) : null}
+                  <span className="relative z-10">{tab.label}</span>
+                  {tab.badge ? (
+                    <span className="relative z-10 rounded-full bg-control px-1.5 py-px text-3xs font-medium text-secondary">
+                      {tab.badge}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
 
-        <div role="tabpanel" className="min-w-0 viz-panel" key={activeTab}>
-          {childList.length > 0 ? (
-            <TabChildrenAdapter activeIdx={activeIdx}>{children}</TabChildrenAdapter>
-          ) : null}
+          <div role="tabpanel" className="min-w-0 viz-panel" key={activeTab}>
+            {childList.length > 0 ? (
+              <TabChildrenAdapter activeIdx={activeIdx}>{children}</TabChildrenAdapter>
+            ) : null}
+          </div>
         </div>
-      </div>
+      </VisualSurfaceLayer>
     </TabsContext>
   )
 }
@@ -311,8 +407,6 @@ function openUINodeTypeName(element: ReactElement, depth = 0): string | undefine
   if (depth > 4) return undefined
   const props = element.props as Record<string, unknown> | null
   if (props && typeof props === "object") {
-    // OpenUI's RenderNode carries the AST node as its `node` prop, whose
-    // `typeName` names the component (e.g. "TabPanel").
     for (const key of ["node", "el", "element"] as const) {
       const candidate = props[key] as { typeName?: unknown; type?: unknown } | null | undefined
       if (candidate && typeof candidate === "object") {
@@ -321,8 +415,6 @@ function openUINodeTypeName(element: ReactElement, depth = 0): string | undefine
       }
     }
   }
-  // Registry children are wrapped in <Fragment>{renderNode(child)}</Fragment>;
-  // unwrap Fragments (recursively) to reach the RenderNode inside.
   if (element.type === Fragment && props && "children" in props) {
     for (const nested of Children.toArray(props.children as ReactNode)) {
       if (isValidElement(nested)) {
@@ -341,8 +433,6 @@ function TabChildrenAdapter({
   readonly activeIdx: number
   readonly children: ReactNode
 }) {
-  // If children contain TabPanel elements, render all so TabPanel filters by TabsContext;
-  // otherwise match child positionally by active tab index.
   const array = Children.toArray(children)
   const hasExplicitPanels = array.some(
     (child) => isValidElement(child) && openUINodeTypeName(child) === "TabPanel",
@@ -360,7 +450,11 @@ export function VisualTabPanel({
 }) {
   const ctx = useContext(TabsContext)
   if (!ctx || ctx.activeTab !== tabId) return null
-  return <div className="flex min-w-0 flex-col gap-3">{children}</div>
+  return (
+    <VisualSurfaceLayer>
+      <div className="flex min-w-0 flex-col gap-3.5">{children}</div>
+    </VisualSurfaceLayer>
+  )
 }
 
 export function VisualAccordion({
@@ -379,26 +473,28 @@ export function VisualAccordion({
   const [open, setOpen] = useState(defaultOpen)
   const reduced = useReducedMotion()
   return (
-    <div className="viz-accordion border-y border-hairline">
+    <div className="viz-block overflow-hidden">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full cursor-pointer items-center gap-2.5 py-2.5 text-left hover:text-primary"
+        className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors duration-fast hover:bg-hover"
       >
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-body text-primary">{title}</span>
+            <span className="text-body font-medium text-primary">{title}</span>
             {badge ? (
-              <span className="text-footnote text-muted">{badge}</span>
+              <span className="rounded-full border border-hairline bg-control px-2 py-0.5 text-3xs font-medium text-secondary">
+                {badge}
+              </span>
             ) : null}
           </div>
-          {subtitle ? <div className="text-body text-secondary">{subtitle}</div> : null}
+          {subtitle ? <div className="mt-0.5 text-footnote text-secondary">{subtitle}</div> : null}
         </div>
         <motion.span
-          animate={{ rotate: open ? 0 : -90 }}
-          transition={{ duration: 0.18 }}
-          className="order-first shrink-0 text-muted"
+          animate={{ rotate: open ? 180 : 0 }}
+          transition={{ duration: reduced ? 0 : 0.18 }}
+          className="shrink-0 text-muted"
         >
           <AppIcon icon={ArrowDown01Icon} className="size-4" />
         </motion.span>
@@ -412,7 +508,11 @@ export function VisualAccordion({
             transition={{ duration: reduced ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <div className="flex flex-col gap-3 pb-3 pl-6 text-secondary">{children}</div>
+            <VisualSurfaceLayer>
+              <div className="flex flex-col gap-3 border-t border-hairline px-3.5 py-3 text-secondary">
+                {children}
+              </div>
+            </VisualSurfaceLayer>
           </motion.div>
         ) : null}
       </AnimatePresence>
@@ -439,7 +539,13 @@ export function VisualSplit({
           : ratio === "30/70"
             ? "@md:grid-cols-[3fr_7fr]"
             : "@md:grid-cols-2"
-  return <div className={cn("grid min-w-0 grid-cols-1", cols, GAP_CLASSES[gap])}>{children}</div>
+  return (
+    <VisualSurfaceLayer>
+      <div className={cn("grid min-w-0 grid-cols-1 [&>*]:min-w-0", cols, GAP_CLASSES[gap])}>
+        {children}
+      </div>
+    </VisualSurfaceLayer>
+  )
 }
 
 export function VisualSectionHeader({
@@ -456,19 +562,19 @@ export function VisualSectionHeader({
   readonly badgeTone?: VisualTone
 }) {
   return (
-    <div className="flex items-baseline justify-between gap-2.5">
+    <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
         {eyebrow ? (
-          <div className="text-footnote text-muted">{eyebrow}</div>
+          <div className="mb-0.5 text-caption font-medium text-muted">{eyebrow}</div>
         ) : null}
-        <div className="text-base font-medium text-primary">{title}</div>
-        {subtitle ? <div className="text-body text-secondary">{subtitle}</div> : null}
+        <div className="text-heading font-medium text-primary">{title}</div>
+        {subtitle ? <div className="mt-0.5 text-footnote text-secondary">{subtitle}</div> : null}
       </div>
       {badge ? (
         <span
           className={cn(
-            "max-w-[45%] text-footnote",
-            toneBadgeClasses(badgeTone),
+            "shrink-0 rounded-full border px-2.5 py-0.5 text-caption font-medium",
+            tonePillClasses(badgeTone),
           )}
         >
           {badge}
@@ -490,7 +596,7 @@ export function VisualDivider({
   return (
     <div className={cn("flex items-center gap-2.5", my)}>
       <span className="h-px flex-1 bg-hairline" />
-      <span className="text-footnote text-muted">{label}</span>
+      <span className="text-caption font-medium text-muted">{label}</span>
       <span className="h-px flex-1 bg-hairline" />
     </div>
   )

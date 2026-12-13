@@ -1,6 +1,10 @@
 import { buttonClass } from "~/components/ui/button"
 import { prefersReducedMotion } from "~/lib/motion"
-import { toneBadgeClasses } from "./layout"
+import {
+  VisualSurfaceLayer,
+  tonePillClasses,
+  useVisualSurfaceDepth,
+} from "./layout"
 import { ArrowLeft01Icon, ArrowRight01Icon, ArrowUpRight01Icon, Tick02Icon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
 import {
@@ -82,38 +86,44 @@ export function VisualCarousel({
         : "[&>*]:w-64 [&>*]:shrink-0"
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        {title ? <div className="text-base font-medium text-primary">{title}</div> : <span />}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="Previous items"
-            onClick={() => slide(-1)}
-            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-pill text-secondary transition-colors hover:bg-fill-ghost-selected hover:text-primary"
-          >
-            <AppIcon icon={ArrowLeft01Icon} className="size-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label="Next items"
-            onClick={() => slide(1)}
-            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-pill text-secondary transition-colors hover:bg-fill-ghost-selected hover:text-primary"
-          >
-            <AppIcon icon={ArrowRight01Icon} className="size-3.5" />
-          </button>
+    <VisualSurfaceLayer>
+      <div className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-2">
+          {title ? (
+            <div className="text-heading font-medium text-primary">{title}</div>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Previous items"
+              onClick={() => slide(-1)}
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-block)] text-secondary transition-colors duration-fast hover:border-line hover:bg-raised hover:text-primary"
+            >
+              <AppIcon icon={ArrowLeft01Icon} className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next items"
+              onClick={() => slide(1)}
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-block)] text-secondary transition-colors duration-fast hover:border-line hover:bg-raised hover:text-primary"
+            >
+              <AppIcon icon={ArrowRight01Icon} className="size-3.5" />
+            </button>
+          </div>
+        </div>
+        <div
+          ref={scrollerRef}
+          className={cn(
+            "flex snap-x snap-mandatory gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&>*]:max-w-full [&>*]:snap-start",
+            widthClass,
+          )}
+        >
+          {children}
         </div>
       </div>
-      <div
-        ref={scrollerRef}
-        className={cn(
-          "flex snap-x snap-mandatory gap-7 overflow-x-auto pb-1.5 [scrollbar-width:none] [&>*]:max-w-full [&>*]:snap-start",
-          widthClass,
-        )}
-      >
-        {children}
-      </div>
-    </div>
+    </VisualSurfaceLayer>
   )
 }
 
@@ -141,8 +151,12 @@ export function VisualListBlock({
   const triggerAction = useTriggerAction()
   const safeItems = Array.isArray(items) ? items : []
   return (
-    <div className="flex flex-col gap-1.5">
-      {title ? <div className="text-base font-medium text-primary">{title}</div> : null}
+    <div className="viz-block flex flex-col overflow-hidden">
+      {title ? (
+        <div className="border-b border-hairline px-3.5 py-2.5 text-heading font-medium text-primary">
+          {title}
+        </div>
+      ) : null}
       <div className="divide-y divide-hairline">
         {safeItems.map((item, idx) => {
           const displayTitle = item.title ?? item.name ?? item.label ?? ""
@@ -156,10 +170,15 @@ export function VisualListBlock({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   {displayTitle ? (
-                    <span className="text-body text-primary">{displayTitle}</span>
+                    <span className="text-body font-medium text-primary">{displayTitle}</span>
                   ) : null}
                   {displayBadge ? (
-                    <span className={cn("text-footnote", toneBadgeClasses(item.tone))}>
+                    <span
+                      className={cn(
+                        "rounded-full border px-2 py-0.5 text-2xs font-medium",
+                        tonePillClasses(item.tone),
+                      )}
+                    >
                       {displayBadge}
                     </span>
                   ) : null}
@@ -169,15 +188,15 @@ export function VisualListBlock({
                 ) : null}
               </div>
               {item.meta ? (
-                <span className="shrink-0 text-footnote tabular-nums text-muted">{item.meta}</span>
+                <span className="shrink-0 text-caption tabular-nums text-muted">{item.meta}</span>
               ) : null}
               {item.url ? <AppIcon icon={ArrowUpRight01Icon} className="size-3.5 shrink-0 text-muted" /> : null}
             </>
           )
           const rowClass = cn(
-            "flex w-full items-center gap-3 text-left transition-colors",
-            compact ? "py-1.5" : "py-2.5",
-            clickable && "cursor-pointer hover:bg-fill-ghost-hover",
+            "flex w-full items-center gap-3 px-3.5 text-left transition-colors duration-fast",
+            compact ? "py-2" : "py-2.5",
+            clickable && "cursor-pointer hover:bg-hover",
           )
           if (item.url && !item.action) {
             return (
@@ -186,7 +205,7 @@ export function VisualListBlock({
                 href={item.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className={rowClass}
+                className={cn(rowClass, "no-underline")}
               >
                 {content}
               </a>
@@ -235,15 +254,17 @@ export function VisualImageCard({
           ? "aspect-square"
           : ""
   return (
-    <figure className="m-0">
+    <figure className="viz-block m-0 overflow-hidden">
       <img
         src={src}
         alt={alt}
         loading="lazy"
-        className={cn("block w-full rounded-panel bg-field object-cover", aspectClass || "max-h-80")}
+        className={cn("block w-full bg-field object-cover", aspectClass || "max-h-80")}
       />
       {caption ? (
-        <figcaption className="pt-2 text-footnote text-muted">{caption}</figcaption>
+        <figcaption className="border-t border-hairline px-3.5 py-2 text-caption text-secondary">
+          {caption}
+        </figcaption>
       ) : null}
     </figure>
   )
@@ -267,6 +288,8 @@ export function VisualForm({
   const validation = useCreateFormValidation()
   const triggerAction = useTriggerAction()
   const isStreaming = useIsStreaming()
+  const depth = useVisualSurfaceDepth()
+  const isNested = depth > 0
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -278,29 +301,35 @@ export function VisualForm({
   return (
     <FormNameContext.Provider value={name}>
       <FormValidationContext.Provider value={validation}>
-        <form
-          onSubmit={handleSubmit}
-          className="flex flex-col gap-4"
-        >
-          {title || description ? (
-            <div>
-              {title ? <div className="text-base font-medium text-primary">{title}</div> : null}
-              {description ? (
-                <div className="mt-0.5 text-footnote text-secondary">{description}</div>
-              ) : null}
+        <VisualSurfaceLayer>
+          <form
+            onSubmit={handleSubmit}
+            className={cn("flex flex-col gap-4", isNested && "viz-block p-4")}
+          >
+            {title || description ? (
+              <div className="border-b border-hairline pb-3">
+                {title ? (
+                  <div className="text-heading font-medium text-primary">
+                    {title}
+                  </div>
+                ) : null}
+                {description ? (
+                  <div className="mt-0.5 text-footnote text-secondary">{description}</div>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="flex flex-col gap-3.5">{children}</div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="submit"
+                disabled={isStreaming}
+                className={buttonClass("primary", "md", "rounded-[var(--viz-radius-control,8px)]")}
+              >
+                {submitLabel}
+              </button>
             </div>
-          ) : null}
-          <div className="flex flex-col gap-4">{children}</div>
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={isStreaming}
-              className={buttonClass("primary", "md")}
-            >
-              {submitLabel}
-            </button>
-          </div>
-        </form>
+          </form>
+        </VisualSurfaceLayer>
       </FormValidationContext.Provider>
     </FormNameContext.Provider>
   )
@@ -320,16 +349,16 @@ export function VisualFormControl({
   const validation = useFormValidation()
   const fieldError = validation?.getFieldError(label)
   return (
-    <div className="flex flex-col gap-1">
-      <label className="text-footnote font-medium text-primary">
+    <div className="flex flex-col gap-1.5">
+      <label className="text-caption font-medium text-secondary">
         {label}
-        {required ? <span className="ms-0.5 text-danger">*</span> : null}
+        {required ? <span className="ms-0.5 text-[var(--yk-a-300)]">*</span> : null}
       </label>
       {children}
       {fieldError ? (
-        <span className="text-footnote text-danger">{fieldError}</span>
+        <span className="text-caption text-tint-orange">{fieldError}</span>
       ) : hint ? (
-        <span className="text-footnote text-muted">{hint}</span>
+        <span className="text-caption text-muted">{hint}</span>
       ) : null}
     </div>
   )
@@ -370,8 +399,12 @@ export function VisualTextArea({
   }
 
   return (
-    <div className="flex flex-col gap-1">
-      {label ? <label htmlFor={id} className="text-footnote text-secondary">{label}</label> : null}
+    <div className="flex flex-col gap-1.5">
+      {label ? (
+        <label htmlFor={id} className="text-caption font-medium text-secondary">
+          {label}
+        </label>
+      ) : null}
       <textarea
         id={id}
         rows={rows}
@@ -421,23 +454,20 @@ export function VisualDatePicker({
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      {label ? <label htmlFor={id} className="text-footnote text-secondary">{label}</label> : null}
-      <div className="group/date relative">
-        <input
-          id={id}
-          type="date"
-          value={current}
-          min={min}
-          max={max}
-          onChange={(e) => handleChange(e.target.value)}
-          className="viz-field h-9 w-full"
-        />
-        {current && Number.isFinite(Date.parse(current)) ? (
-          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-2 right-9 flex items-center bg-field pl-1 group-focus-within/date:hidden">
-            {new Date(current).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}
-          </span>
-        ) : null}
-      </div>
+      {label ? (
+        <label htmlFor={id} className="text-caption font-medium text-secondary">
+          {label}
+        </label>
+      ) : null}
+      <input
+        id={id}
+        type="date"
+        value={current}
+        min={min}
+        max={max}
+        onChange={(e) => handleChange(e.target.value)}
+        className="viz-field h-9 w-full"
+      />
     </div>
   )
 }
@@ -476,8 +506,8 @@ export function VisualRadioGroup({
 
   return (
     <div role="radiogroup" aria-label={label} className="flex flex-col gap-1.5">
-      {label ? <span className="text-footnote text-secondary">{label}</span> : null}
-      <div className="flex flex-col gap-1.5">
+      {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
+      <div className="flex flex-col gap-1">
         {safeOptions.map((opt) => {
           const checked = current === opt.value
           return (
@@ -487,20 +517,27 @@ export function VisualRadioGroup({
               role="radio"
               aria-checked={checked}
               onClick={() => select(opt.value)}
-              className="flex w-full cursor-pointer items-start gap-2.5 py-1 text-left"
+              className={cn(
+                "flex w-full cursor-pointer items-start gap-2.5 rounded-[var(--viz-radius-control,8px)] border px-3 py-2 text-left transition-colors duration-fast",
+                checked
+                  ? "border-[color-mix(in_srgb,var(--yk-a-300)_42%,transparent)] bg-[var(--yk-accent-faint)]"
+                  : "border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] hover:border-line",
+              )}
             >
               <span
                 className={cn(
-                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border",
-                  checked ? "border-[var(--yk-text-primary)] bg-[var(--yk-text-primary)]" : "border-[var(--yk-n-8)]",
+                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors duration-fast",
+                  checked
+                    ? "border-[var(--yk-a-300)] bg-[var(--yk-a-400)]"
+                    : "border-strong bg-transparent",
                 )}
               >
-                {checked ? <span className="size-1.5 rounded-full bg-canvas" /> : null}
+                {checked ? <span className="size-1.5 rounded-full bg-white" /> : null}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-body text-primary">{opt.label}</span>
+                <span className="block text-body font-medium text-primary">{opt.label}</span>
                 {opt.description ? (
-                  <span className="block text-footnote text-secondary">{opt.description}</span>
+                  <span className="mt-0.5 block text-caption text-secondary">{opt.description}</span>
                 ) : null}
               </span>
             </button>
@@ -547,8 +584,8 @@ export function VisualCheckBoxGroup({
 
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-1.5">
-      {label ? <span className="text-footnote text-secondary">{label}</span> : null}
-      <div className="flex flex-col gap-1.5">
+      {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
+      <div className="flex flex-col gap-1">
         {safeOptions.map((opt) => {
           const checked = current.includes(opt.value)
           return (
@@ -558,20 +595,27 @@ export function VisualCheckBoxGroup({
               role="checkbox"
               aria-checked={checked}
               onClick={() => toggle(opt.value)}
-              className="flex w-full cursor-pointer items-start gap-2.5 py-1 text-left"
+              className={cn(
+                "flex w-full cursor-pointer items-start gap-2.5 rounded-[var(--viz-radius-control,8px)] border px-3 py-2 text-left transition-colors duration-fast",
+                checked
+                  ? "border-[color-mix(in_srgb,var(--yk-a-300)_42%,transparent)] bg-[var(--yk-accent-faint)]"
+                  : "border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] hover:border-line",
+              )}
             >
               <span
                 className={cn(
-                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-sm border",
-                  checked ? "border-transparent bg-[var(--yk-text-primary)] text-[var(--yk-bg-canvas)]" : "border-[var(--yk-n-8)]",
+                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-fast",
+                  checked
+                    ? "border-transparent bg-[var(--yk-a-400)] text-white"
+                    : "border-strong bg-transparent",
                 )}
               >
-                {checked ? <AppIcon icon={Tick02Icon} className="size-3" /> : null}
+                {checked ? <AppIcon icon={Tick02Icon} className="size-3 stroke-[2.6]" /> : null}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-body text-primary">{opt.label}</span>
+                <span className="block text-body font-medium text-primary">{opt.label}</span>
                 {opt.description ? (
-                  <span className="block text-footnote text-secondary">{opt.description}</span>
+                  <span className="mt-0.5 block text-caption text-secondary">{opt.description}</span>
                 ) : null}
               </span>
             </button>
@@ -595,9 +639,9 @@ export function VisualFollowUpBlock({
   if (safeItems.length === 0) return null
 
   return (
-    <div className="flex flex-col gap-1.5 pt-1">
-      {title ? <div className="text-footnote font-medium text-muted">{title}</div> : null}
-      <div className="flex flex-col items-start">
+    <div className="flex flex-col gap-2 border-t border-hairline pt-3">
+      {title ? <div className="text-caption font-medium text-muted">{title}</div> : null}
+      <div className="flex flex-wrap items-center gap-2">
         {safeItems.map((raw, idx) => {
           const label = typeof raw === "string" ? raw : raw.label
           const prompt = typeof raw === "string" ? raw : (raw.prompt ?? raw.label)
@@ -609,10 +653,14 @@ export function VisualFollowUpBlock({
               onClick={() =>
                 void triggerAction(prompt, undefined, { type: "continue_conversation" })
               }
-              className="group/follow inline-flex cursor-pointer items-center gap-2.5 py-1.5 text-left text-body text-secondary transition-colors hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+              className="group/follow inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] px-3 py-1.5 text-left text-footnote font-medium text-secondary transition-all duration-fast hover:border-line hover:bg-raised hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <AppIcon icon={ArrowRight01Icon} className="size-4 shrink-0 text-muted transition-transform group-hover/follow:translate-x-0.5" aria-hidden="true" />
               <span>{label}</span>
+              <AppIcon
+                icon={ArrowRight01Icon}
+                className="size-3.5 shrink-0 text-muted transition-transform duration-fast group-hover/follow:translate-x-0.5 group-hover/follow:text-primary"
+                aria-hidden="true"
+              />
             </button>
           )
         })}
