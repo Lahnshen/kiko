@@ -692,34 +692,37 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   }
 }
 
-/* The airy edge of a reply being written. Its last lines dissolve into the bubble's open bottom edge (--tk-air), so
-   text never runs hard into it, and each unit surfaces through that edge as it sweeps down over the new lines
-   (--tk-reveal, animated by openBubble) and comes into focus as the reply grows past it. When the reply ends the edge
-   firms up (useAirEdge keeps "off" for the transition) instead of snapping. */
+/* The airy edge of a reply being written. The bubble keeps its solid, rounded shape; only its text breathes: the
+   last lines fade softly toward the bottom (--tk-air), so text never runs hard into the bubble's edge, and each unit
+   surfaces through that fade as the bubble's edge sweeps down over it (--tk-reveal, animated by openBubble), coming
+   into focus as the reply grows past it. When the reply ends the fade firms up (useAirEdge keeps "off" for the
+   transition) instead of snapping. */
 @property --tk-air {
   syntax: "<length>";
-  inherits: false;
+  inherits: true;
   initial-value: 0px;
 }
 @property --tk-reveal {
   syntax: "<length>";
-  inherits: false;
+  inherits: true;
   initial-value: 0px;
 }
 [data-air] {
-  --tk-air-edge: calc(100% - var(--tk-reveal));
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(var(--tk-air-edge) - var(--tk-air)), rgb(0 0 0 / 0.14) var(--tk-air-edge), transparent var(--tk-air-edge));
-  mask-image: linear-gradient(to bottom, #000 calc(var(--tk-air-edge) - var(--tk-air)), rgb(0 0 0 / 0.14) var(--tk-air-edge), transparent var(--tk-air-edge));
   transition: --tk-air 520ms cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 [data-air="on"] {
-  --tk-air: 2.6em;
+  --tk-air: 1.7em;
 }
 [data-air="off"] {
   --tk-air: 0px;
 }
+[data-air] .chat-markdown {
+  --tk-air-edge: calc(100% - var(--tk-reveal));
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(var(--tk-air-edge) - var(--tk-air)), rgb(0 0 0 / 0.4) var(--tk-air-edge), transparent calc(var(--tk-air-edge) + 1px));
+  mask-image: linear-gradient(to bottom, #000 calc(var(--tk-air-edge) - var(--tk-air)), rgb(0 0 0 / 0.4) var(--tk-air-edge), transparent calc(var(--tk-air-edge) + 1px));
+}
 @media (prefers-reduced-motion: reduce) {
-  [data-air] {
+  [data-air] .chat-markdown {
     -webkit-mask-image: none;
     mask-image: none;
   }

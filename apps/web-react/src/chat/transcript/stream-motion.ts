@@ -43,15 +43,22 @@ function hiddenNow(element: HTMLElement): number {
 
 /**
  * Opens `bubble` from `fromHeight` (what showed before this unit) to its laid-out height: the bubble is already its new
- * size, and a soft edge (index.css [data-air]) sweeps down over the added lines, so new text surfaces through the
- * airy bottom of the bubble instead of being cut by a hard line.
+ * size, and its edge sweeps down over the added lines. The bubble itself keeps a crisp rounded edge (the clip); its text
+ * fades out above that edge (index.css [data-air] .chat-markdown follows --tk-reveal), so new words surface softly and
+ * never get cut by a hard line.
  */
-export function openBubble(bubble: HTMLElement, fromHeight: number, _radius: string): void {
+export function openBubble(bubble: HTMLElement, fromHeight: number, radius: string): void {
   const height = bubble.offsetHeight
   if (still() || fromHeight <= 0 || height <= fromHeight) return
   const hidden = height - fromHeight + hiddenNow(bubble)
   for (const running of bubble.getAnimations()) if (running.id === "tk-open") running.cancel()
-  bubble.animate([{ "--tk-reveal": `${hidden}px` }, { "--tk-reveal": "0px" }], { id: "tk-open", duration: ADD.duration, easing: ADD.easing })
+  bubble.animate(
+    [
+      { clipPath: `inset(0px 0px ${hidden}px 0px round ${radius})`, "--tk-reveal": `${hidden}px` },
+      { clipPath: `inset(0px 0px 0px 0px round ${radius})`, "--tk-reveal": "0px" },
+    ],
+    { id: "tk-open", duration: ADD.duration, easing: ADD.easing },
+  )
 }
 
 /** The first unit: the bubble grows from its top left corner. */
