@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.8",
+    releasedAt: "2026-12-13",
+    headline: "Inline MCP connections and a bulletproof artifact runtime",
+    summary: "Yuki can now connect MCP tools right inside chat with inline OAuth cards and full backend access, alongside cleaner CORS/CSP/chart handling in Tock Artifacts.",
+    unwrappedTitle: "What’s new in 0.3.8",
+    highlights: [
+      { title: "Inline MCP & OAuth cards", detail: "Ask Yuki to connect a service and complete OAuth or API-key setup inline without leaving the thread", icon: "sparkles" },
+      { title: "Full backend RPC bridge", detail: "Expanded agent capabilities with policy-checked backend access and work-log visibility", icon: "flash" },
+      { title: "Artifact runtime & chart fixes", detail: "Eliminated duplicate CORS headers, aligned srcdoc CSP on artifacts.kiko.works, fixed chart sizing, and bumped runtime cache to r=3", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.7",
     releasedAt: "2026-12-13",
     headline: "Cleaner diagrams, steadier streaming, native Excalidraw",
