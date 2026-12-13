@@ -63,7 +63,7 @@ import { kikoToolsDeps, type KikoContext } from "./context.js";
 import { DoRpc } from "./rpc-server.js";
 import { RunState } from "./RunState.js";
 import { requestedModel, SessionOps } from "./SessionOps.js";
-import { heartbeatSessionId } from "./session-meta.js";
+import { heartbeatSessionId, persistAppOrigin, persistedAppOrigin } from "./session-meta.js";
 import { SessionList } from "./SessionList.js";
 import { StreamHub } from "./StreamHub.js";
 import { makeDoRuntime, type DoRuntime, type DoServices } from "./runtime.js";
@@ -285,7 +285,7 @@ export class TockDO extends DurableObject<Env> {
       stream: this.stream, runState: this.runState, runningSessions: this.runningSessions,
       backgroundSessions: this.backgroundSessions, syncedModels: this.syncedModels, naming: this.naming,
       getOwner: () => this.owner,
-      getAppOrigin: () => this.appOrigin,
+      getAppOrigin: () => this.getAppOrigin(),
       rpc: this.rpc,
       conversations: this.conversations,
       startLifecycle: () => this.lifecycle.start(),
@@ -358,13 +358,13 @@ export class TockDO extends DurableObject<Env> {
     return Effect.gen({ self: this }, function* () {
         yield* resetSlice;
         const browserOrigin = allowedOrigin(request, this.env);
-        if (browserOrigin) {
-          this.appOrigin = browserOrigin;
-        } else if (this.env.ASSETS) {
-          const reqOrigin = originOfUrl(request.url);
-          if (reqOrigin) this.appOrigin = reqOrigin;
-        } else if (!this.appOrigin) {
-          this.appOrigin = defaultAppOrigin(this.env);
+        const nextOrigin =
+          browserOrigin ||
+          (this.env.ASSETS ? originOfUrl(request.url) : "") ||
+          (!this.appOrigin ? defaultAppOrigin(this.env) : "");
+        if (nextOrigin && nextOrigin !== this.appOrigin) {
+          this.appOrigin = nextOrigin;
+          persistAppOrigin(this.ctx.storage.sql, nextOrigin);
         }
         if (yield* this.mcp.isOAuthCallback(request)) {
           const callbackState = new URL(request.url).searchParams.get("state") ?? "";
@@ -458,6 +458,13 @@ export class TockDO extends DurableObject<Env> {
     if (ws.readyState === 1 || ws.readyState === 2) {
       try { ws.close(1011); } catch (cause) { this.warn("ws:error-close", "webSocketError close failed", cause); }
     }
+  }
+
+  private getAppOrigin(): string {
+    if (this.appOrigin) return this.appOrigin;
+    const persisted = persistedAppOrigin(this.ctx.storage.sql);
+    if (persisted) this.appOrigin = persisted;
+    return this.appOrigin;
   }
 
   private warn(key: string, message: string, cause: unknown): void {

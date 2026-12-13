@@ -53,7 +53,7 @@ const threadTimelineOf = (s: AppStoreState, id: string): KikoTimelineInput => {
     placed: committed.placed,
     parting: live?.parting ?? null,
     subagentsByCallId: subagentsByCallIdOf(s.subagentsByParent[id] ?? NO_SUBAGENTS),
-    pendingOAuth: session?.needsData ?? null,
+    pendingOAuth: s.pendingOAuthByThread[id] ?? session?.needsData ?? null,
   })
 }
 

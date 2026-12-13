@@ -15,6 +15,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
+import { normalizeAgentRpcPayload } from "../../lib/api-key.js";
 import { decodeJsonOr, encodeJson } from "../../platform/Json.js";
 import { spillToolResult } from "../spillover.js";
 import {
@@ -195,7 +196,11 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
       }
 
       const tag = method as UnaryTag;
-      const candidatePayload = withImplicitCallbackHost(deps, tag, rawPayload);
+      const candidatePayload = withImplicitCallbackHost(
+        deps,
+        tag,
+        normalizeAgentRpcPayload(tag, rawPayload),
+      );
       const decoded = await runEffect(
         deps,
         Effect.exit(decodeAgentRpcPayload(tag, candidatePayload)),
@@ -279,7 +284,20 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
             return okJson({ ok: true, method, ...spilled.envelope });
           }
           const decoded = decodeUnknownJson(spilled.text);
-          return okJson({ ok: true, method, result: decoded !== undefined ? decoded : spilled.text });
+          const vaultHandle =
+            (tag === "vault.set" || tag === "vault.update") &&
+            decoded &&
+            typeof decoded === "object" &&
+            "name" in decoded &&
+            typeof (decoded as { name?: unknown }).name === "string"
+              ? `{{secret:${(decoded as { name: string }).name}}}`
+              : undefined;
+          return okJson({
+            ok: true,
+            method,
+            result: decoded !== undefined ? decoded : spilled.text,
+            ...(vaultHandle ? { handle: vaultHandle } : {}),
+          });
         }),
         context.abortSignal,
       );

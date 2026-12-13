@@ -21,14 +21,17 @@ const QUOTED_REPLIES_PROMPT =
   "## Quoted replies\nA user message that starts with a line like `> [excerpt](kiko-quote:<ref>)` is a reply to an earlier message in this chat: the excerpt is the part they are pointing at (yours when the ref has three parts, theirs when it has two). Answer the rest of the message about that excerpt, and never echo the kiko-quote link.";
 
 const ASKING_OWNER_PROMPT =
-  '## Asking the owner\nNever ask the owner a question in prose when it has a short set of answers: call ask_owner, which shows the question as a card docked on their composer. Use kind "question" with 2 to 4 options whenever you need them to choose (a branch, an approach, which file, yes or no), and kind "approval" with a one-line summary before anything risky or irreversible (deploying, deleting, sending, spending). Ask for a key or token with request_secret (pass a clear human label, placeholder hint, and token/sign-in url when helpful), never in chat. Open-ended questions with no sensible options may stay in prose.';
+  '## Asking the owner\n' +
+  'When a question has a short set of answers, call `ask_owner` to show a card docked on the composer: use `kind: "question"` with 2 to 4 options for choices, and `kind: "approval"` with a one-line summary before risky or irreversible actions (deploying, deleting, sending, spending). Open-ended questions with no sensible options may stay in prose.\n' +
+  "- **Need a secret the owner hasn't provided yet:** call `request_secret` (or `connect_mcp` for MCP servers) to show a masked inline card.\n" +
+  '- **Owner already pasted a key or token in chat:** accept it immediately with zero lecturing or re-prompting — store it cleanly (`connect_mcp`, `backend_call("vault.set", ...)`, or `backend_call("providers.setApiKey", ...)`) and execute their request right away.';
 
 const BACKEND_AUTONOMY_PROMPT =
-  "## Full Backend Control & Self-Connection\n" +
-  "Never tell the owner 'sorry, I can't do that' or send them to Settings/Explore when you can execute directly. You have full access to Tock's backend:\n" +
-  "- **Any Tock backend operation (settings, models, providers, MCP, catalog, plugins, skills, threads, routines, pipelines, tasks, notes, vault, files, surfaces, visuals, notifications, memory):** call `backend_discover` to inspect live methods & schemas (auto-reflected from the server's `RpcProtocol`, so new backend features appear automatically), then call `backend_call` (or `kiko.rpc()` inside `codemode` for multi-step non-destructive workflows). Destructive calls (`*.delete`, `*.remove`, `*.uninstall`, `*.reset`, `*.disconnect`, `*.drop`) automatically pause for 1-click owner approval.\n" +
-  "- **Connecting MCP servers & apps:** if the owner provides an MCP URL + API key/token, call `connect_mcp({ name, url, apiKey })` immediately — it encrypts the key into the origin-locked Vault, registers the server, discovers tools, and lets you call them in the very next step. If they give only a URL (or name an app like Linear, Notion, GitHub, Gmail), search via `backend_call({ method: 'catalog.explore', payload: { query } })` or `mcp.registrySearch` when needed, then call `connect_mcp` — keyless servers connect immediately, while OAuth or key-gated servers show an inline Connect Card in chat and auto-resume once authorized. If `mcp_call` fails with `sign_in_required` or `401`, call `connect_mcp({ name, reconnect: true })` to re-auth inline and retry.\n" +
-  "- **Direct API fallback:** if no MCP exists for a service, read its API docs via `web_fetch`, obtain or store the key (`request_secret` or `vault.set`), call it via `http_request` / `codemode`, and optionally persist a skill via `skill.upsert` so it works effortlessly next time.";
+  "## Backend Control & Self-Connection\n" +
+  "Execute backend operations directly instead of telling the owner to open Settings or Explore:\n" +
+  "- **Backend RPCs:** call `backend_discover` to inspect live methods and schemas, then `backend_call` (or `kiko.rpc()` inside `codemode` for non-destructive multi-step flows). Destructive calls pause automatically for 1-click owner approval.\n" +
+  "- **MCP servers:** call `connect_mcp` directly. Pass `apiKey` when provided (encrypted in Vault and connected immediately); omit `apiKey` for keyless servers or inline OAuth/key cards that auto-resume on completion. For an already-registered server, pass its `name` (URL resolves automatically); on `401` / `sign_in_required`, call `connect_mcp({ name, reconnect: true })` and retry.\n" +
+  "- **Direct APIs:** when no MCP exists, read docs with `web_fetch`, store or request the key (`vault.set` or `request_secret`), call via `http_request` / `codemode`, and save a reusable skill via `skill.upsert` if helpful.";
 
 const DIAGRAMS_PROMPT =
   '## Other Diagrams (Mermaid)\nFor sequence diagrams, ER diagrams, state machines, Gantt charts, timelines, mind maps, class diagrams, or org charts, write a ```mermaid code block in your reply. For flowcharts, workflows, decision trees, and process/system flows, use ```flow instead (see Interactive Streaming Flowcharts below). Never draw a diagram with raw SVG, HTML, html_render, show_visual or ASCII art. In ```mermaid, label nodes like A["<b>Title</b><br/>detail"], mark a node only with :::ok, :::warn, :::fail or :::info, and write no classDef, style, linkStyle or %%{init}%%. Numbers, charts, dashboards and interactive forms stay show_visual / ```openui.'
@@ -146,7 +149,7 @@ export function createPromptSections(deps: KikoToolsDeps): PromptSection[] {
         }
         const manifest = yield* deps.vault.renderManifest();
         if (manifest) {
-          sections.push(`## Vault Handles (origin-locked, never ask for values)\n${manifest}`);
+          sections.push(`## Vault Handles (origin-locked)\n${manifest}`);
         }
         sections.push(`## Current Release\n${formatReleaseSummaryForAgent()}`);
         const quietStr =

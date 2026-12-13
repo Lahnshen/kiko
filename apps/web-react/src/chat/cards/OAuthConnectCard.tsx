@@ -88,6 +88,28 @@ function OAuthReceipt({
   )
 }
 
+function normalizePastedKey(raw: string, headerPrefix: string): string {
+  let value = raw.trim()
+  while (value.length >= 2) {
+    const first = value[0]
+    const last = value[value.length - 1]
+    if ((first === '"' || first === "'" || first === "`") && last === first) {
+      value = value.slice(1, -1).trim()
+    } else {
+      break
+    }
+  }
+  const trimmedPrefix = headerPrefix.trim()
+  if (trimmedPrefix) {
+    const escaped = trimmedPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const pattern = /\s$/.test(headerPrefix)
+      ? new RegExp(`^${escaped}\\s+`, "i")
+      : new RegExp(`^${escaped}(?:\\s+)?`, "i")
+    value = value.replace(pattern, "").trim()
+  }
+  return value
+}
+
 function PendingOAuthCard({
   sessionId,
   item,
@@ -97,20 +119,27 @@ function PendingOAuthCard({
 }) {
   const inputId = useId()
   const errorId = useId()
-  const [mode, setMode] = useState<"oauth" | "key" | "composio">(item.authMode)
+  const [modeOverride, setModeOverride] = useState<"oauth" | "key" | "composio" | null>(null)
+  const mode = modeOverride ?? item.authMode
+  const [resolvedAuthUrl, setResolvedAuthUrl] = useState<string | null>(null)
   const [launched, setLaunched] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [apiKey, setApiKey] = useState("")
   const [revealed, setRevealed] = useState(false)
-  const [headerName, setHeaderName] = useState(item.headerName ?? "Authorization")
-  const [headerPrefix, setHeaderPrefix] = useState(item.headerPrefix ?? "Bearer ")
+  const [headerNameOverride, setHeaderNameOverride] = useState<string | null>(null)
+  const [headerPrefixOverride, setHeaderPrefixOverride] = useState<string | null>(null)
+  const headerName = headerNameOverride ?? item.headerName ?? "Authorization"
+  const headerPrefix = headerPrefixOverride ?? item.headerPrefix ?? "Bearer "
   const [showHeaderOpts, setShowHeaderOpts] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const inFlightRef = useRef(false)
   const fieldRef = useRef<HTMLInputElement | null>(null)
 
   const serverLink = useMemo(() => parseSafeHttpUrl(item.serverUrl), [item.serverUrl])
-  const authLink = useMemo(() => parseSafeHttpUrl(item.authUrl), [item.authUrl])
+  const activeAuthLink = useMemo(
+    () => parseSafeHttpUrl(item.authUrl ?? resolvedAuthUrl ?? undefined),
+    [item.authUrl, resolvedAuthUrl],
+  )
 
   const decline = useCallback(() => {
     if (inFlightRef.current) return
@@ -150,16 +179,42 @@ function PendingOAuthCard({
     }
   }, [item.toolkitSlug, mode, sessionId])
 
-  // Auto-detect Composio OAuth completion when the user switches back from the OAuth tab.
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to external window focus events after opening the Composio OAuth popup so authorization auto-completes on return
+  // Auto-detect OAuth completion when the user returns to this tab after signing in.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to external window focus events after opening the OAuth tab so authorization auto-completes on return
   useEffect(() => {
-    if (!launched || mode !== "composio" || !item.toolkitSlug) return
-    const slug = item.toolkitSlug
+    if (!launched) return
+    if (mode === "composio") {
+      if (!item.toolkitSlug) return
+      const slug = item.toolkitSlug
+      const onFocus = () => {
+        if (inFlightRef.current) return
+        void callBackend("mcp.composioToolkit", { slug, action: "status" })
+          .then((res) => {
+            if (res.connected && !inFlightRef.current) {
+              inFlightRef.current = true
+              return answerAsk(sessionId, "connected").finally(() => {
+                inFlightRef.current = false
+              })
+            }
+            return undefined
+          })
+          .catch(() => undefined)
+      }
+      window.addEventListener("focus", onFocus)
+      return () => window.removeEventListener("focus", onFocus)
+    }
+    if (mode !== "oauth") return
     const onFocus = () => {
       if (inFlightRef.current) return
-      void callBackend("mcp.composioToolkit", { slug, action: "status" })
-        .then((res) => {
-          if (res.connected && !inFlightRef.current) {
+      void callBackend("mcp.list", {})
+        .then((servers) => {
+          const matched = servers.find(
+            (s) =>
+              (item.serverId && s.id === item.serverId) ||
+              s.name === item.serverName ||
+              (item.serverUrl && s.url === item.serverUrl),
+          )
+          if (matched?.connectionState === "connected" && !inFlightRef.current) {
             inFlightRef.current = true
             return answerAsk(sessionId, "connected").finally(() => {
               inFlightRef.current = false
@@ -171,13 +226,13 @@ function PendingOAuthCard({
     }
     window.addEventListener("focus", onFocus)
     return () => window.removeEventListener("focus", onFocus)
-  }, [item.toolkitSlug, launched, mode, sessionId])
+  }, [item.serverId, item.serverName, item.serverUrl, item.toolkitSlug, launched, mode, sessionId])
 
   const startOAuth = async () => {
     if (inFlightRef.current) return
     setError(null)
-    if (authLink) {
-      window.open(authLink.href, "_blank", "noopener,noreferrer")
+    if (activeAuthLink) {
+      window.open(activeAuthLink.href, "_blank", "noopener,noreferrer")
       setLaunched(true)
       return
     }
@@ -199,6 +254,7 @@ function PendingOAuthCard({
         }
         const link = parseSafeHttpUrl(res.redirectUrl ?? res.manageUrl)
         if (link) {
+          setResolvedAuthUrl(link.href)
           window.open(link.href, "_blank", "noopener,noreferrer")
           setLaunched(true)
         } else {
@@ -226,13 +282,14 @@ function PendingOAuthCard({
       })) as { readonly authUrl?: string; readonly state?: string } | null
       const url = parseSafeHttpUrl(res?.authUrl)
       if (url) {
+        setResolvedAuthUrl(url.href)
         window.open(url.href, "_blank", "noopener,noreferrer")
         setLaunched(true)
       } else if (res?.state === "connected") {
         await answerAsk(sessionId, "connected")
       } else {
         setError("Server did not return an OAuth sign-in URL. Try pasting an API key instead.")
-        setMode("key")
+        setModeOverride("key")
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "OAuth sign-in failed. Try using an API key.")
@@ -243,7 +300,7 @@ function PendingOAuthCard({
   }
 
   const saveApiKey = async () => {
-    const typed = apiKey.trim()
+    const typed = normalizePastedKey(apiKey, headerPrefix)
     if (inFlightRef.current || !typed) return
     inFlightRef.current = true
     setSubmitting(true)
@@ -355,7 +412,7 @@ function PendingOAuthCard({
               <input
                 type="text"
                 value={headerName}
-                onChange={(e) => setHeaderName(e.currentTarget.value)}
+                onChange={(e) => setHeaderNameOverride(e.currentTarget.value)}
                 placeholder="Authorization"
                 aria-label="Header name"
                 className="h-7 rounded-md bg-line-strong px-2 font-mono text-caption text-primary outline-none"
@@ -363,7 +420,7 @@ function PendingOAuthCard({
               <input
                 type="text"
                 value={headerPrefix}
-                onChange={(e) => setHeaderPrefix(e.currentTarget.value)}
+                onChange={(e) => setHeaderPrefixOverride(e.currentTarget.value)}
                 placeholder="Bearer "
                 aria-label="Header prefix"
                 className="h-7 rounded-md bg-line-strong px-2 font-mono text-caption text-primary outline-none"
@@ -392,7 +449,7 @@ function PendingOAuthCard({
                 <button
                   type="button"
                   onClick={() => {
-                    setMode("oauth")
+                    setModeOverride("oauth")
                     setError(null)
                   }}
                   className="cursor-pointer underline underline-offset-2 hover:text-primary"
@@ -409,16 +466,36 @@ function PendingOAuthCard({
       ) : (
         <div className="flex min-w-0 flex-col gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" disabled={submitting} onClick={() => void startOAuth()}>
-              {submitting
-                ? "Starting…"
-                : launched
-                  ? "Re-open authorization"
+            {activeAuthLink ? (
+              <a
+                href={activeAuthLink.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  setError(null)
+                  setLaunched(true)
+                }}
+                className={buttonClass("primary", "default")}
+              >
+                {launched
+                  ? "Open sign-in page"
                   : mode === "composio"
                     ? `Authorize ${item.serverName}`
-                    : `Authorize & Connect`}
-              <AppIcon icon={LinkSquare02Icon} className="size-3.5" aria-hidden="true" />
-            </Button>
+                    : "Authorize & Connect"}
+                <AppIcon icon={LinkSquare02Icon} className="size-3.5" aria-hidden="true" />
+              </a>
+            ) : (
+              <Button type="button" disabled={submitting} onClick={() => void startOAuth()}>
+                {submitting
+                  ? "Starting…"
+                  : launched
+                    ? "Open sign-in page"
+                    : mode === "composio"
+                      ? `Authorize ${item.serverName}`
+                      : "Authorize & Connect"}
+                <AppIcon icon={LinkSquare02Icon} className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
             {launched ? (
               <Button
                 type="button"
@@ -427,14 +504,14 @@ function PendingOAuthCard({
                 disabled={submitting}
                 onClick={() => void confirmConnected()}
               >
-                {submitting ? "Checking…" : "I’ve authorized"}
+                {submitting ? "Checking…" : "I’ve signed in"}
               </Button>
             ) : null}
           </div>
 
           {launched ? (
             <p className="text-caption text-secondary">
-              Finish sign-in in the opened tab — this chat will resume automatically as soon as authorization completes.
+              Finish sign-in in the opened tab — this chat will resume automatically once authorization completes.
             </p>
           ) : null}
 
@@ -443,7 +520,7 @@ function PendingOAuthCard({
               <button
                 type="button"
                 onClick={() => {
-                  setMode("key")
+                  setModeOverride("key")
                   setError(null)
                 }}
                 className="cursor-pointer underline underline-offset-2 hover:text-primary"

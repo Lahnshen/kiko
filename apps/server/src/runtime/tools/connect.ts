@@ -4,7 +4,18 @@ import { bool, map, obj, opt, str } from "@earendil-works/pi-schema";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { oneLineDescription } from "../../mcp/policy.js";
+import { isAuthShapedError, normalizeApiKey } from "../../lib/api-key.js";
+import {
+  buildKeyHeaderCandidates,
+  defaultHeaderPrefix,
+  deriveServerName,
+  findExistingServer,
+  httpsOriginOf,
+  mcpSecretKeyName,
+  parseStoredHeaders,
+  summarizeDiscoveredTools,
+  trimTrailingSlashes,
+} from "./connect-helpers.js";
 import {
   errJson,
   okJson,
@@ -13,6 +24,8 @@ import {
   strEnum,
   type KikoToolsDeps,
 } from "./helpers.js";
+
+export { mcpSecretKeyName };
 
 const ConnectMcpParams = obj({
   name: opt(str({ minLength: 1 })),
@@ -26,68 +39,6 @@ const ConnectMcpParams = obj({
   reconnect: opt(bool()),
   purpose: opt(str()),
 });
-
-function shortHashHex(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0").slice(0, 6).toUpperCase();
-}
-
-export function mcpSecretKeyName(serverName: string, endpointUrl = ""): string {
-  const trimmedName = serverName.trim();
-  const trimmedUrl = endpointUrl.trim();
-  const slug = trimmedName
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "_")
-    .replace(/^_|_$/g, "")
-    .slice(0, 60);
-  const suffix = shortHashHex(`${trimmedName}\0${trimmedUrl}`);
-  return `MCP_${slug || "CUSTOM"}_${suffix}_API_KEY`;
-}
-
-function deriveServerName(name: string | undefined, url: string | undefined): string {
-  const explicit = name?.trim();
-  if (explicit) return explicit;
-  if (!url) return "mcp-server";
-  try {
-    const host = new URL(url).hostname.replace(/^(?:www|mcp|api)\./i, "");
-    const base = host.split(".")[0]?.trim();
-    return base || host || "mcp-server";
-  } catch {
-    return "mcp-server";
-  }
-}
-
-function httpsOriginOf(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === "https:" ? parsed.origin : "";
-  } catch {
-    return "";
-  }
-}
-
-function defaultHeaderPrefix(headerName: string, explicitPrefix: string | undefined): string {
-  if (explicitPrefix !== undefined) return explicitPrefix;
-  return headerName.trim().toLowerCase() === "authorization" ? "Bearer " : "";
-}
-
-function summarizeDiscoveredTools(
-  tools: ReadonlyArray<{
-    readonly name: string;
-    readonly description: string;
-    readonly readOnly: boolean;
-  }>,
-) {
-  return tools.slice(0, 20).map((t) => ({
-    name: t.name,
-    description: oneLineDescription(t.description),
-    readOnly: t.readOnly,
-  }));
-}
 
 function errorMessageOf(cause: Cause.Cause<unknown>): string {
   const err = Cause.squash(cause);
@@ -110,8 +61,9 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
     async execute(args, api, context) {
       const sessionId = String(api.conversationId);
       const rawUrl = args.url?.trim();
+      const rawName = args.name?.trim();
       const toolkitSlug = args.composioToolkit?.trim();
-      const serverName = deriveServerName(args.name, rawUrl);
+      const fallbackServerName = deriveServerName(rawName, rawUrl);
       const headerName = args.headerName?.trim() || "Authorization";
       const headerPrefix = defaultHeaderPrefix(headerName, args.headerPrefix);
 
@@ -130,7 +82,7 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
             ok: false,
             connected: false,
             interactive: true,
-            server: toolkitSlug ?? serverName,
+            server: toolkitSlug ?? fallbackServerName,
             reason: answer,
           });
         }
@@ -139,7 +91,7 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
             ok: false,
             connected: false,
             interactive: true,
-            server: toolkitSlug ?? serverName,
+            server: toolkitSlug ?? fallbackServerName,
             error: answer.slice("failed:".length).trim() || "oauth_failed",
           });
         }
@@ -177,14 +129,8 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
           deps,
           Effect.gen(function* () {
             const servers = yield* deps.mcp.listServers();
-            const matched = servers.find(
-              (s) =>
-                s.name === serverName ||
-                s.id === serverName ||
-                s.managerServerId === serverName ||
-                (rawUrl ? s.url === rawUrl : false),
-            );
-            const canonicalName = matched?.name ?? serverName;
+            const matched = findExistingServer(servers, rawName ?? fallbackServerName, rawUrl);
+            const canonicalName = matched?.name ?? fallbackServerName;
             const resolvedUrl = rawUrl ?? matched?.url;
             yield* announceMcpChanged(deps, "refresh", canonicalName);
             const discovered = yield* Effect.exit(deps.mcp.discoverTools(canonicalName, true));
@@ -230,6 +176,30 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
         );
         return { kind: "sleep" as const, signals: [OwnerAnswer.key("answer")] };
       };
+      const pauseMcpCard = (opts: {
+        readonly serverName: string;
+        readonly serverUrl: string;
+        readonly authMode: "oauth" | "key";
+        readonly authUrl: string | null;
+        readonly serverId?: string;
+        readonly reason: string;
+        readonly question?: string;
+      }) =>
+        pauseWithCard(
+          {
+            kind: "oauth",
+            ...(opts.serverId ? { serverId: opts.serverId } : {}),
+            serverName: opts.serverName,
+            serverUrl: opts.serverUrl,
+            authMode: opts.authMode,
+            authUrl: opts.authUrl,
+            headerName,
+            headerPrefix,
+            vaultName: mcpSecretKeyName(opts.serverName, opts.serverUrl),
+            reason: args.purpose?.trim() || opts.reason,
+          },
+          opts.question ?? `Connect ${opts.serverName}`,
+        );
 
       // 2. Composio managed toolkit flow (250+ OAuth SaaS apps via Composio hub).
       if (toolkitSlug) {
@@ -294,24 +264,18 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
         );
       }
 
-      // 3. Reconnect an existing MCP server (e.g. after mid-turn 401 / sign_in_required).
+      // 3. Always look up any already-registered server first so callers can connect/reconnect
+      //    or supply an API key by name alone, and URL-only calls reuse the canonical server name.
+      const registeredServers = await runEffect(deps, deps.mcp.listServers(), context.abortSignal);
+      const existing = findExistingServer(registeredServers, rawName, rawUrl);
+      const resolvedUrl = rawUrl || existing?.url;
+      const serverName = existing?.name ?? deriveServerName(rawName, resolvedUrl);
+      const callbackHost = deps.getAppOrigin?.().trim() ?? "";
+
+      // 4. Explicit reconnect of an existing MCP server (e.g. after mid-turn 401 / sign_in_required).
       if (args.reconnect && !rawUrl && !args.apiKey) {
-        if (!args.name?.trim()) {
-          return errJson("name_required_for_reconnect");
-        }
-        const callbackHost = deps.getAppOrigin?.().trim() ?? "";
-        const existing = await runEffect(
-          deps,
-          Effect.map(deps.mcp.listServers(), (list) =>
-            list.find(
-              (s) => s.name === args.name!.trim() || s.id === args.name!.trim(),
-            ),
-          ),
-          context.abortSignal,
-        );
-        if (!existing) {
-          return errJson("mcp_server_not_found", { name: args.name });
-        }
+        if (!rawName) return errJson("name_required_for_reconnect");
+        if (!existing) return errJson("mcp_server_not_found", { name: args.name });
         if (existing.authMode === "oauth") {
           if (callbackHost) {
             const signIn = await runEffect(
@@ -333,47 +297,29 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
                   server: existing.name,
                   url: existing.url,
                   toolCount: Exit.isSuccess(tools) ? tools.value.length : 0,
-                  ...(Exit.isSuccess(tools)
-                    ? { tools: summarizeDiscoveredTools(tools.value) }
-                    : {}),
+                  ...(Exit.isSuccess(tools) ? { tools: summarizeDiscoveredTools(tools.value) } : {}),
                 });
               }
-              return await pauseWithCard(
-                {
-                  kind: "oauth",
-                  serverId: signIn.value.id,
-                  serverName: existing.name,
-                  serverUrl: existing.url,
-                  authMode: "oauth",
-                  authUrl: signIn.value.authUrl,
-                  headerName,
-                  headerPrefix,
-                  vaultName: mcpSecretKeyName(existing.name, existing.url),
-                  reason:
-                    args.purpose?.trim() ||
-                    `Re-authorize ${existing.name} so Tock can continue.`,
-                },
-                `Reconnect ${existing.name}`,
-              );
+              return await pauseMcpCard({
+                serverId: signIn.value.id,
+                serverName: existing.name,
+                serverUrl: existing.url,
+                authMode: "oauth",
+                authUrl: signIn.value.authUrl,
+                reason: `Re-authorize ${existing.name} so Tock can continue.`,
+                question: `Reconnect ${existing.name}`,
+              });
             }
           }
-          return await pauseWithCard(
-            {
-              kind: "oauth",
-              serverId: existing.managerServerId ?? existing.id,
-              serverName: existing.name,
-              serverUrl: existing.url,
-              authMode: "oauth",
-              authUrl: null,
-              headerName,
-              headerPrefix,
-              vaultName: mcpSecretKeyName(existing.name, existing.url),
-              reason:
-                args.purpose?.trim() ||
-                `Re-authorize ${existing.name} so Tock can continue.`,
-            },
-            `Reconnect ${existing.name}`,
-          );
+          return await pauseMcpCard({
+            serverId: existing.managerServerId ?? existing.id,
+            serverName: existing.name,
+            serverUrl: existing.url,
+            authMode: "oauth",
+            authUrl: null,
+            reason: `Re-authorize ${existing.name} so Tock can continue.`,
+            question: `Reconnect ${existing.name}`,
+          });
         }
 
         return await runEffect(
@@ -399,173 +345,199 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
         );
       }
 
-      if (!rawUrl) {
+      if (!resolvedUrl) {
         return errJson("url_or_composio_toolkit_required", {
           hint: "Pass url (https://...) or composioToolkit (e.g. 'gmail', 'linear'). Use backend_call({ method: 'catalog.explore', payload: { query } }) or backend_call({ method: 'mcp.registrySearch', payload: { query } }) to find an MCP URL first.",
         });
       }
 
-      // 4. Direct API key (or explicit custom headers / no-auth) -> connect immediately without pausing!
-      const rawKey = args.apiKey?.trim();
+      // 5. Direct API key (or explicit custom headers / no-auth) -> connect immediately without pausing!
+      const rawKey = args.apiKey !== undefined ? normalizeApiKey(args.apiKey, headerPrefix) : "";
+      const explicitHeader = args.headerName !== undefined || args.headerPrefix !== undefined;
       const extraHeaders = args.headers ?? {};
       const requestedMode = args.authMode ?? "auto";
+
+      if (args.apiKey !== undefined && !rawKey) {
+        return errJson("api_key_empty", { server: serverName, url: resolvedUrl });
+      }
 
       if (rawKey || requestedMode === "none" || requestedMode === "sse" || Object.keys(extraHeaders).length > 0) {
         return await runEffect(
           deps,
           Effect.gen(function* () {
-            const headers: Record<string, string> = { ...extraHeaders };
             let vaultKey: string | undefined;
             if (rawKey) {
-              vaultKey = mcpSecretKeyName(serverName, rawUrl);
-              const origin = httpsOriginOf(rawUrl);
+              vaultKey = mcpSecretKeyName(serverName, resolvedUrl);
+              const origin = httpsOriginOf(resolvedUrl);
               const stored = yield* Effect.exit(
-                deps.vault.set(
-                  vaultKey,
-                  rawKey,
-                  `API key for MCP server ${serverName}`,
-                  "",
-                  origin,
-                ),
+                deps.vault.set(vaultKey, rawKey, `API key for MCP server ${serverName}`, "", origin),
               );
               if (Exit.isFailure(stored)) {
-                return errJson(errorMessageOf(stored.cause), { server: serverName, url: rawUrl });
+                return errJson(errorMessageOf(stored.cause), { server: serverName, url: resolvedUrl });
               }
               yield* deps.mcp.invalidateSecret(vaultKey);
-              headers[headerName] = `${headerPrefix}{{secret:${vaultKey}}}`;
             }
 
             const mode = requestedMode === "sse" ? "sse" : "headers";
-            const saved = yield* Effect.exit(
-              deps.mcp.upsertServer(serverName, rawUrl, headers, mode),
-            );
-            if (Exit.isFailure(saved)) {
-              return errJson(errorMessageOf(saved.cause), { server: serverName, url: rawUrl });
-            }
-            yield* announceMcpChanged(deps, "upsert", saved.value.name);
-
-            const discovered = yield* Effect.exit(deps.mcp.discoverTools(saved.value.name, true));
-            if (Exit.isFailure(discovered)) {
-              const rawErr = errorMessageOf(discovered.cause);
-              const safeErr = yield* deps.vault
-                .redact(rawErr)
-                .pipe(Effect.orElseSucceed(() => rawErr));
-              return okJson({
-                ok: false,
-                connected: false,
-                authFlow: mode,
-                server: saved.value.name,
-                url: saved.value.url,
-                ...(vaultKey ? { vaultKey } : {}),
-                error: safeErr,
-                hint: "MCP server was registered and key encrypted in Vault, but connecting failed. Check headerName/headerPrefix or the endpoint URL.",
-              });
-            }
-            yield* announceMcpChanged(deps, "refresh", saved.value.name);
-            return okJson({
-              ok: true,
-              connected: true,
-              authFlow: rawKey ? "headers" : mode,
-              server: saved.value.name,
-              url: saved.value.url,
-              ...(vaultKey ? { vaultKey } : {}),
-              toolCount: discovered.value.length,
-              tools: summarizeDiscoveredTools(discovered.value),
-            });
-          }),
-          context.abortSignal,
-        );
-      }
-
-      // 5. Explicit API-key mode with no key provided -> show inline API-key card right away.
-      if (requestedMode === "headers") {
-        return await pauseWithCard(
-          {
-            kind: "oauth",
-            serverName,
-            serverUrl: rawUrl,
-            authMode: "key",
-            authUrl: null,
-            headerName,
-            headerPrefix,
-            vaultName: mcpSecretKeyName(serverName, rawUrl),
-            reason:
-              args.purpose?.trim() ||
-              `Enter your ${serverName} API key to connect and unlock its tools.`,
-          },
-          `Connect ${serverName}`,
-        );
-      }
-
-      // 6. Auto / OAuth mode (user gave URL without a key):
-      //    First protect any existing header-based connector with saved credentials so we never
-      //    overwrite working headers with an empty OAuth upsert during a URL-only probe.
-      if (requestedMode === "auto") {
-        const existingCreds = await runEffect(
-          deps,
-          Effect.gen(function* () {
-            const existing = (yield* deps.mcp.listServers()).find(
-              (s) => s.name === serverName && s.authMode !== "oauth",
-            );
-            if (!existing) return null;
-            const hasHeaders = Boolean(existing.headersJson && existing.headersJson.trim() !== "{}");
-            if (!hasHeaders || existing.url !== rawUrl) return null;
-            const discovered = yield* Effect.exit(deps.mcp.discoverTools(existing.name, true));
-            return {
-              existing,
-              discovered: Exit.isSuccess(discovered) ? discovered.value : null,
-            };
-          }),
-          context.abortSignal,
-        );
-        if (existingCreds) {
-          if (existingCreds.discovered) {
-            return okJson({
-              ok: true,
-              connected: true,
-              authFlow: "headers",
-              server: existingCreds.existing.name,
-              url: existingCreds.existing.url,
-              toolCount: existingCreds.discovered.length,
-              tools: summarizeDiscoveredTools(existingCreds.discovered),
-            });
-          }
-          // Saved credentials exist but failed — prompt for updated API key without wiping existing row.
-          return await pauseWithCard(
-            {
-              kind: "oauth",
-              serverId: existingCreds.existing.managerServerId ?? existingCreds.existing.id,
-              serverName: existingCreds.existing.name,
-              serverUrl: rawUrl,
-              authMode: "key",
-              authUrl: null,
+            const previousHeaders = existing ? parseStoredHeaders(existing.headersJson) : {};
+            const hasPreviousHeaders = Object.keys(previousHeaders).length > 0;
+            const candidates = buildKeyHeaderCandidates({
+              rawKey,
+              vaultKey,
+              explicitHeader,
               headerName,
               headerPrefix,
-              vaultName: mcpSecretKeyName(existingCreds.existing.name, rawUrl),
-              reason:
-                args.purpose?.trim() ||
-                `${existingCreds.existing.name} already has saved credentials that could not connect — update the API key or switch to OAuth.`,
-            },
-            `Connect ${existingCreds.existing.name}`,
-          );
+              extraHeaders,
+              previousHeaders,
+            });
+
+            let lastServerName = serverName;
+            let lastServerUrl = resolvedUrl;
+            let lastRawErr = "";
+
+            for (let i = 0; i < candidates.length; i += 1) {
+              const candidate = candidates[i]!;
+              const headers: Record<string, string> =
+                candidate.kind === "existing"
+                  ? candidate.headers
+                  : {
+                      ...extraHeaders,
+                      ...(candidate.kind === "strategy" && vaultKey
+                        ? { [candidate.name]: `${candidate.prefix}{{secret:${vaultKey}}}` }
+                        : {}),
+                    };
+              const saved = yield* Effect.exit(
+                deps.mcp.upsertServer(serverName, resolvedUrl, headers, mode),
+              );
+              if (Exit.isFailure(saved)) {
+                return errJson(errorMessageOf(saved.cause), { server: serverName, url: resolvedUrl });
+              }
+              lastServerName = saved.value.name;
+              lastServerUrl = saved.value.url;
+              const discovered = yield* Effect.exit(deps.mcp.discoverTools(saved.value.name, true));
+              if (Exit.isSuccess(discovered)) {
+                yield* announceMcpChanged(deps, "upsert", saved.value.name);
+                yield* announceMcpChanged(deps, "refresh", saved.value.name);
+                const matchedHeader =
+                  candidate.kind === "strategy"
+                    ? candidate.name
+                    : candidate.kind === "existing"
+                      ? candidate.headerName
+                      : undefined;
+                return okJson({
+                  ok: true,
+                  connected: true,
+                  authFlow: rawKey ? "headers" : mode,
+                  server: saved.value.name,
+                  url: saved.value.url,
+                  ...(vaultKey ? { vaultKey } : {}),
+                  ...(matchedHeader ? { headerName: matchedHeader } : {}),
+                  toolCount: discovered.value.length,
+                  tools: summarizeDiscoveredTools(discovered.value),
+                });
+              }
+              lastRawErr = errorMessageOf(discovered.cause);
+              const hasMore = i + 1 < candidates.length;
+              if (!hasMore || !isAuthShapedError(lastRawErr)) break;
+            }
+
+            // If rotating credentials on an already-configured server failed all probes, restore its previous config.
+            if (existing && hasPreviousHeaders) {
+              yield* Effect.exit(
+                deps.mcp.upsertServer(existing.name, existing.url, previousHeaders, existing.authMode),
+              );
+            }
+
+            yield* announceMcpChanged(deps, "upsert", lastServerName);
+            const safeErr = yield* deps.vault
+              .redact(lastRawErr)
+              .pipe(Effect.orElseSucceed(() => lastRawErr));
+            return okJson({
+              ok: false,
+              connected: false,
+              authFlow: mode,
+              server: lastServerName,
+              url: lastServerUrl,
+              ...(vaultKey ? { vaultKey } : {}),
+              error: safeErr,
+              hint: "MCP server was registered and key encrypted in Vault, but connecting failed. Check headerName/headerPrefix or the endpoint URL.",
+            });
+          }),
+          context.abortSignal,
+        );
+      }
+
+      // 6. Explicit API-key mode with no key provided -> show inline API-key card right away.
+      if (requestedMode === "headers") {
+        return await pauseMcpCard({
+          serverName,
+          serverUrl: resolvedUrl,
+          authMode: "key",
+          authUrl: null,
+          reason: `Enter your ${serverName} API key to connect and unlock its tools.`,
+        });
+      }
+
+      // 7. Auto / OAuth mode (no key supplied):
+      //    First protect any existing header-based connector with saved credentials so we never
+      //    overwrite working headers with an empty OAuth upsert during a URL-only probe.
+      if (
+        requestedMode === "auto" &&
+        existing &&
+        existing.authMode !== "oauth" &&
+        Boolean(existing.headersJson && existing.headersJson.trim() !== "{}") &&
+        trimTrailingSlashes(existing.url) === trimTrailingSlashes(resolvedUrl)
+      ) {
+        const discovered = await runEffect(
+          deps,
+          Effect.exit(deps.mcp.discoverTools(existing.name, true)),
+          context.abortSignal,
+        );
+        if (Exit.isSuccess(discovered)) {
+          return okJson({
+            ok: true,
+            connected: true,
+            authFlow: "headers",
+            server: existing.name,
+            url: existing.url,
+            toolCount: discovered.value.length,
+            tools: summarizeDiscoveredTools(discovered.value),
+          });
         }
+        return await pauseMcpCard({
+          serverId: existing.managerServerId ?? existing.id,
+          serverName: existing.name,
+          serverUrl: resolvedUrl,
+          authMode: "key",
+          authUrl: null,
+          reason: `${existing.name} already has saved credentials that could not connect — update the API key or switch to OAuth.`,
+        });
       }
 
       //    Try OAuth connect (which also succeeds immediately for keyless / already-authorized servers!).
       //    If OAuth returns authenticating -> pause with inline OAuth card.
       //    If OAuth fails on an API-key-only server -> fall back cleanly to inline API-key card!
-      const callbackHost = deps.getAppOrigin?.().trim() ?? "";
       if (callbackHost) {
         const oauthAttempt = await runEffect(
           deps,
           Effect.gen(function* () {
-            const res = yield* Effect.exit(deps.mcp.connectOAuth(serverName, rawUrl, callbackHost));
+            const res = yield* Effect.exit(deps.mcp.connectOAuth(serverName, resolvedUrl, callbackHost));
             if (Exit.isFailure(res)) {
               return { kind: "failed" as const, error: errorMessageOf(res.cause) };
             }
             yield* announceMcpChanged(deps, "upsert", serverName);
             if (res.value.state === "connected") {
               const tools = yield* Effect.exit(deps.mcp.discoverTools(serverName, true));
+              if (Exit.isFailure(tools) && isAuthShapedError(errorMessageOf(tools.cause))) {
+                const fresh = yield* Effect.exit(deps.mcp.freshSignIn(serverName, callbackHost));
+                if (Exit.isSuccess(fresh) && fresh.value.state === "authenticating" && fresh.value.authUrl) {
+                  return {
+                    kind: "authenticating" as const,
+                    id: fresh.value.id,
+                    authUrl: fresh.value.authUrl,
+                  };
+                }
+              }
               yield* announceMcpChanged(deps, "refresh", serverName);
               return {
                 kind: "connected" as const,
@@ -595,76 +567,48 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
             connected: true,
             authFlow: "oauth",
             server: serverName,
-            url: rawUrl,
+            url: resolvedUrl,
             toolCount: oauthAttempt.tools.length,
             tools: summarizeDiscoveredTools(oauthAttempt.tools),
           });
         }
 
         if (oauthAttempt.kind === "authenticating") {
-          return await pauseWithCard(
-            {
-              kind: "oauth",
-              serverId: oauthAttempt.id,
-              serverName,
-              serverUrl: rawUrl,
-              authMode: "oauth",
-              authUrl: oauthAttempt.authUrl,
-              headerName,
-              headerPrefix,
-              vaultName: mcpSecretKeyName(serverName, rawUrl),
-              reason:
-                args.purpose?.trim() ||
-                `Authorize ${serverName} via OAuth (or enter an API key) to unlock its tools.`,
-            },
-            `Connect ${serverName}`,
-          );
+          return await pauseMcpCard({
+            serverId: oauthAttempt.id,
+            serverName,
+            serverUrl: resolvedUrl,
+            authMode: "oauth",
+            authUrl: oauthAttempt.authUrl,
+            reason: `Authorize ${serverName} via OAuth (or enter an API key) to unlock its tools.`,
+          });
         }
 
-        // If the server explicitly rejected with invalid URL, fail cleanly instead of showing a card.
         if (oauthAttempt.kind === "failed" && /invalid_url|disallowed|https/i.test(oauthAttempt.error)) {
-          return errJson(oauthAttempt.error, { server: serverName, url: rawUrl });
+          return errJson(oauthAttempt.error, { server: serverName, url: resolvedUrl });
         }
 
-        // Otherwise (401 without OAuth metadata / DCR unsupported): fall back to inline API-key card.
         if (requestedMode === "auto") {
-          return await pauseWithCard(
-            {
-              kind: "oauth",
-              serverName,
-              serverUrl: rawUrl,
-              authMode: "key",
-              authUrl: null,
-              headerName,
-              headerPrefix,
-              vaultName: mcpSecretKeyName(serverName, rawUrl),
-              reason:
-                args.purpose?.trim() ||
-                `${serverName} did not advertise OAuth — paste an API key or switch to OAuth to connect.`,
-            },
-            `Connect ${serverName}`,
-          );
+          return await pauseMcpCard({
+            serverName,
+            serverUrl: resolvedUrl,
+            authMode: "key",
+            authUrl: null,
+            reason: `${serverName} did not advertise OAuth — paste an API key or switch to OAuth to connect.`,
+          });
         }
       }
 
       // No callbackHost known yet (or explicit oauth mode fallback): show OAuth card so the browser
       // can initiate connectOAuth with window.location.origin or accept an API key directly.
-      return await pauseWithCard(
-        {
-          kind: "oauth",
-          serverName,
-          serverUrl: rawUrl,
-          authMode: "oauth",
-          authUrl: null,
-          headerName,
-          headerPrefix,
-          vaultName: mcpSecretKeyName(serverName, rawUrl),
-          reason:
-            args.purpose?.trim() ||
-            `Authorize ${serverName} via OAuth (or paste an API key) to connect.`,
-        },
-        `Connect ${serverName}`,
-      );
+      return await pauseMcpCard({
+        ...(existing ? { serverId: existing.managerServerId ?? existing.id } : {}),
+        serverName,
+        serverUrl: resolvedUrl,
+        authMode: "oauth",
+        authUrl: null,
+        reason: `Authorize ${serverName} via OAuth (or paste an API key) to connect.`,
+      });
     },
   });
 

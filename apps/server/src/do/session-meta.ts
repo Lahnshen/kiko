@@ -1,5 +1,6 @@
 /** Values the Durable Object keeps per session in `tock_meta`: the heartbeat's real conversation and settled-turn markers. */
 export const HEARTBEAT_SESSION_META_KEY = "heartbeat_session_id";
+export const APP_ORIGIN_META_KEY = "app_origin";
 
 const metaValue = (sql: SqlStorage, key: string): string | undefined =>
   sql.exec<{ value: string }>(`SELECT value FROM tock_meta WHERE key = ?`, key).toArray()[0]?.value;
@@ -11,6 +12,12 @@ export const setMetaValue = (sql: SqlStorage, key: string, value: string): void 
     value,
   );
 };
+
+/** Last observed HTTP origin of the DO, persisted across hibernation so OAuth callbacks survive cold wakes. */
+export const persistedAppOrigin = (sql: SqlStorage): string => metaValue(sql, APP_ORIGIN_META_KEY) ?? "";
+
+export const persistAppOrigin = (sql: SqlStorage, origin: string): void =>
+  setMetaValue(sql, APP_ORIGIN_META_KEY, origin);
 
 /** The real pi conversation id behind the heartbeat triage placeholder, if one was ever created. */
 export const heartbeatSessionId = (sql: SqlStorage): string | undefined => metaValue(sql, HEARTBEAT_SESSION_META_KEY);

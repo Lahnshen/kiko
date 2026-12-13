@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import type { EntryRecord } from "@kiko/protocol"
+import { MAIN_THREAD_ID, type EntryRecord } from "@kiko/protocol"
 import type { OrchestrationV2TurnItem, RunId } from "@kiko/client/contracts/index"
 import { authorOf, parseQuote, withQuote } from "~/chat/quote"
 import { QUICK_REACTIONS, reactionKey, toggleMessageReaction, useReactionStore } from "~/chat/reactions"
@@ -21,6 +21,7 @@ import {
   EMPTY_LIVE,
   extractLiveMessageText,
   extractLiveReasoningText,
+  handleAppEvent,
   plainText,
   useAppStore,
 } from "~/state/app-store"
@@ -711,6 +712,9 @@ describe("zero-leak plainText & T3 Code interactive cards", () => {
     )
     expect(oauthPendingHtml).toContain("Connect Linear")
     expect(oauthPendingHtml).toContain("Authorize &amp; Connect")
+    expect(oauthPendingHtml).toContain("<a ")
+    expect(oauthPendingHtml).toContain('href="https://linear.app/oauth/authorize?client_id=test"')
+    expect(oauthPendingHtml).toContain('target="_blank"')
     expect(oauthPendingHtml).toContain("Use API key instead")
     expect(oauthPendingHtml).toContain("mcp.linear.app")
 
@@ -1069,5 +1073,47 @@ describe("MessageBubble collage grid, mobile MuseActionBar, assistant-meta & blo
     } finally {
       URL.revokeObjectURL = originalRevoke
     }
+  })
+
+  test("handleAppEvent tracks and clears pendingOAuthByThread for MAIN_THREAD_ID even when sessions is empty", () => {
+    useAppStore.setState({ sessions: [], pendingOAuthByThread: {} })
+
+    handleAppEvent({
+      seq: 1,
+      event: "session.needs",
+      payload: {
+        sessionId: MAIN_THREAD_ID,
+        needs: "Connect Composio",
+        needsKind: "oauth",
+        needsData: {
+          kind: "oauth",
+          serverId: "conn_composio",
+          serverName: "composio-mcp",
+          serverUrl: "https://connect.composio.dev/mcp",
+          authMode: "oauth",
+          authUrl: "https://connect.composio.dev/oauth?state=abc.conn_composio",
+        },
+      },
+    })
+
+    expect(useAppStore.getState().pendingOAuthByThread[MAIN_THREAD_ID]).toMatchObject({
+      kind: "oauth",
+      serverId: "conn_composio",
+      serverName: "composio-mcp",
+      authMode: "oauth",
+      authUrl: "https://connect.composio.dev/oauth?state=abc.conn_composio",
+    })
+
+    handleAppEvent({
+      seq: 2,
+      event: "session.needs",
+      payload: {
+        sessionId: MAIN_THREAD_ID,
+        needs: null,
+        needsKind: null,
+      },
+    })
+
+    expect(useAppStore.getState().pendingOAuthByThread[MAIN_THREAD_ID]).toBeUndefined()
   })
 })

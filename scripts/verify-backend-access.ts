@@ -14,6 +14,12 @@ import {
   rpcDomainOf,
   type UnaryTag,
 } from "../packages/protocol/src/index"
+import {
+  isAuthShapedError,
+  normalizeAgentRpcPayload,
+  normalizeApiKey,
+  sanitizeSecretName,
+} from "../apps/server/src/lib/api-key"
 
 interface StepResult {
   readonly name: string
@@ -104,11 +110,68 @@ function runCommandStep(name: string, cmd: string[], cwd?: string): StepResult {
   return { name, ok: proc.exitCode === 0, ms, detail: summaryLine }
 }
 
+function verifyKeyNormalization(): StepResult {
+  const started = performance.now()
+  const checks: Array<[string, boolean]> = [
+    [
+      "normalizeApiKey strips quotes + duplicate Bearer",
+      normalizeApiKey('  "Bearer sk-live-123" \n', "Bearer ") === "sk-live-123",
+    ],
+    [
+      "normalizeApiKey preserves token starting with Bearer without space",
+      normalizeApiKey("BearerToken999", "Bearer ") === "BearerToken999",
+    ],
+    [
+      "sanitizeSecretName converts spaces to UPPER_SNAKE",
+      sanitizeSecretName("Composio API Key") === "COMPOSIO_API_KEY",
+    ],
+    [
+      "sanitizeSecretName preserves valid secret names",
+      sanitizeSecretName("my-service.key_1") === "my-service.key_1",
+    ],
+    [
+      "normalizeAgentRpcPayload normalizes vault.set",
+      (() => {
+        const out = normalizeAgentRpcPayload("vault.set", {
+          name: "My Service Key",
+          value: "'sk-123'",
+          origin: "api.example.com",
+        })
+        return out.name === "MY_SERVICE_KEY" && out.value === "sk-123"
+      })(),
+    ],
+    [
+      "normalizeAgentRpcPayload normalizes providers.setApiKey",
+      normalizeAgentRpcPayload("providers.setApiKey", {
+        providerId: "OpenAI",
+        apiKey: '"Bearer sk-openai-1"',
+      }).apiKey === "sk-openai-1",
+    ],
+    [
+      "isAuthShapedError detects 401/unauthorized/missing header",
+      isAuthShapedError("401 Unauthorized: missing x-api-key header") &&
+        !isAuthShapedError("500 Internal Server Error"),
+    ],
+  ]
+  const failures = checks.filter(([, ok]) => !ok).map(([label]) => label)
+  const ms = Math.round(performance.now() - started)
+  return {
+    name: "API key & Vault payload normalization",
+    ok: failures.length === 0,
+    ms,
+    detail:
+      failures.length === 0
+        ? `${checks.length}/${checks.length} normalization & auth-error checks passed`
+        : failures.join("; "),
+  }
+}
+
 results.push(verifyProtocolReflection())
+results.push(verifyKeyNormalization())
 results.push(
   runCommandStep(
     "Server DO + DoRpc + Vault + OAuth + codemode E2E",
-    ["bunx", "vitest", "run", "test/backend-access-connect-mcp.test.ts"],
+    ["bunx", "vitest", "run", "test/backend-access-connect-mcp.test.ts", "test/vault.test.ts"],
     "apps/server",
   ),
 )

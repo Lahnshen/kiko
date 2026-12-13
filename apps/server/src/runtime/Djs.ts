@@ -1,4 +1,5 @@
 import { classifyAgentRpc, decodeAgentRpcPayload, isAgentBlockedRpc, type UnaryTag } from "@kiko/protocol";
+import { normalizeAgentRpcPayload } from "../lib/api-key.js";
 import { auditHtmlRender } from "@kiko/protocol/html-render";
 import { sha256Hex } from "../lib/crypto.js";
 import * as Context from "effect/Context";
@@ -503,7 +504,9 @@ const make = Effect.gen(function* () {
             : {};
         let validatedPayload: Record<string, unknown>;
         try {
-          validatedPayload = await run(decodeAgentRpcPayload(tag as UnaryTag, rawPayload));
+          validatedPayload = await run(
+            decodeAgentRpcPayload(tag as UnaryTag, normalizeAgentRpcPayload(tag, rawPayload)),
+          );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           throw new Error(`invalid_rpc_payload:${tag}:${msg}`);

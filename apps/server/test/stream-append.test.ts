@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { DomainEvents } from "../src/platform/DomainEvents.js";
+import { DoStorage } from "../src/platform/DoStorage.js";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "vitest";
 import type { AssistantMessage, ChatEvent } from "@kiko/protocol";
@@ -86,6 +87,7 @@ describe("streaming append deltas", () => {
     let seq = 0;
     const fakes = Layer.mergeAll(
       Layer.succeed(DomainEvents, { listen: () => Effect.void } as never),
+      Layer.succeed(DoStorage, { sql: { exec: () => ({ toArray: () => [] }) } } as never),
       Layer.succeed(DoInstance, DoInstance.of({ ctx: { getWebSockets: () => [ws] } as unknown as DurableObjectState, harness: {} as never, lifecycle: { start: async () => undefined }, owner: () => "owner@test" })),
       Layer.succeed(
         DoState,
