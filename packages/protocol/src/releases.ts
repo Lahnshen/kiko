@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.6",
+    releasedAt: "2026-12-13",
+    headline: "Full-page artifacts and lighter, self-healing visuals",
+    summary: "Standalone artifact links open cleanly full-page with reliable runtime loading and isolated sharing on artifacts.kiko.works, while OpenUI visuals get layered Lighter surfaces and automatic syntax repair.",
+    unwrappedTitle: "What’s new in 0.3.6",
+    highlights: [
+      { title: "Reliable full-page artifacts", detail: "Fixed sandbox bootstrap mounting, cache-busted the artifact runtime, and isolated artifacts.kiko.works strictly to public shares", icon: "sparkles" },
+      { title: "Lighter visuals & auto-repair", detail: "Crisper layered visual cards, Dusk controls, luminous loading sweep, and deterministic OpenUI repair before rendering", icon: "flash" },
+      { title: "Unified Lighter theme", detail: "Standardized on Lighter + Dusk across chat, controls, and embedded HTML frames", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.5",
     releasedAt: "2026-12-13",
     headline: "Living artifacts, streaming flowcharts, sharper charts",
