@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
 import { Requests, StreamTags, type RequestTag, type UnaryTag } from "./requests"
 
 /**
@@ -26,7 +28,41 @@ const DESTRUCTIVE_SEGMENT_RE =
 const READ_ONLY_SEGMENT_RE =
   /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test)$/
 
+/** RPCs whose names end in `.read` but actually mutate unread state on the server. */
+const MUTATING_READ_NAMED_RPCS: ReadonlySet<string> = new Set([
+  "notes.read",
+  "thread.read",
+])
+
 export type AgentRpcAccess = "blocked" | "read" | "write" | "destructive"
+
+const payloadDecoderCache = new Map<
+  UnaryTag,
+  (input: unknown) => Effect.Effect<Record<string, unknown>, Schema.SchemaError>
+>()
+
+/** Validates and decodes an agent-supplied RPC payload with the exact same schema the WebSocket RPC server uses. */
+export function decodeAgentRpcPayload(
+  method: UnaryTag,
+  rawPayload: unknown,
+): Effect.Effect<Record<string, unknown>, Schema.SchemaError> {
+  let decode = payloadDecoderCache.get(method)
+  if (!decode) {
+    const schema = Schema.Struct(Requests[method]) as unknown as Schema.Codec<
+      Record<string, unknown>,
+      Record<string, unknown>,
+      never,
+      never
+    >
+    decode = Schema.decodeUnknownEffect(schema)
+    payloadDecoderCache.set(method, decode)
+  }
+  const input: unknown =
+    rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object" && !Array.isArray(rawPayload)
+      ? rawPayload
+      : {}
+  return decode(input)
+}
 
 export function isUnaryRpcTag(method: string): method is UnaryTag {
   return Object.prototype.hasOwnProperty.call(Requests, method) && !STREAM_TAG_SET.has(method)
@@ -40,10 +76,21 @@ export function isDestructiveRpc(method: string, payload?: Readonly<Record<strin
   if (method === "mcp.composioToolkit") {
     return payload?.action === "disconnect"
   }
+  if (method === "thread.configure") {
+    const patch =
+      payload?.patch && typeof payload.patch === "object" && !Array.isArray(payload.patch)
+        ? (payload.patch as Record<string, unknown>)
+        : undefined
+    // Changing channel MCP/skill allowlists can relax owner-configured security boundaries, so require approval.
+    return patch !== undefined && (patch.allowedMcp !== undefined || patch.allowedSkills !== undefined)
+  }
   return DESTRUCTIVE_SEGMENT_RE.test(method)
 }
 
 export function isReadOnlyRpc(method: string, payload?: Readonly<Record<string, unknown>>): boolean {
+  if (MUTATING_READ_NAMED_RPCS.has(method)) {
+    return false
+  }
   if (method === "mcp.composioToolkit") {
     return payload?.action === "status"
   }

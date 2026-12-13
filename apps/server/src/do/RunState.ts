@@ -77,8 +77,8 @@ export class RunState extends Context.Service<
     readonly listPendingAsks: Effect.Effect<Map<string, PendingAskRecord>>;
     readonly trackAsk: (sessionId: string, taskId: TaskId, ask: OwnerAsk | null) => Effect.Effect<void>;
     readonly answerAsk: (sessionId: string, answer: string) => Effect.Effect<{ answered: boolean }, NoPendingAsk | PiError>;
-    /** Wakes any session sleeping on an inline OAuth card for `serverId` when `/mcp/oauth/callback` completes. */
-    readonly resumeOAuthWaiters: (serverId: string, answer: string) => Effect.Effect<number>;
+    /** Wakes any session sleeping on an inline OAuth card for `serverId` or `serverName` when `/mcp/oauth/callback` completes. */
+    readonly resumeOAuthWaiters: (serverId: string, answer: string, serverName?: string) => Effect.Effect<number>;
     /** Ends wedged answered runs, reminds the owner at four hours and expires an ask at a day; re-arms while asks wait. */
     readonly sweepStuck: Effect.Effect<void>;
   }
@@ -178,14 +178,20 @@ export const layer = (scheduler: AskScheduler) =>
         return { answered };
       });
 
-      const resumeOAuthWaiters = Effect.fn("RunState.resumeOAuthWaiters")(function* (serverId: string, answer: string) {
-        if (!serverId) return 0;
+      const resumeOAuthWaiters = Effect.fn("RunState.resumeOAuthWaiters")(function* (
+        serverId: string,
+        answer: string,
+        serverName?: string,
+      ) {
+        if (!serverId && !serverName) return 0;
         let resumed = 0;
         for (const [sessionId, pending] of yield* listPendingAsks) {
           if (pending.answered || pending.ask.kind !== "oauth") continue;
           const oauth = pending.ask.oauth;
           if (!oauth) continue;
-          if (oauth.serverId !== serverId && oauth.serverName !== serverId) continue;
+          const matchesId = Boolean(serverId && (oauth.serverId === serverId || oauth.serverName === serverId));
+          const matchesName = Boolean(serverName && oauth.serverName === serverName);
+          if (!matchesId && !matchesName) continue;
           yield* logged(answerAsk(sessionId, answer), `resumeOAuthWaiters(${sessionId}, ${serverId})`);
           resumed += 1;
         }

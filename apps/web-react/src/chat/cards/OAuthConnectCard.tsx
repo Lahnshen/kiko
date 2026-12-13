@@ -181,6 +181,37 @@ function PendingOAuthCard({
       setLaunched(true)
       return
     }
+    if (mode === "composio") {
+      if (!item.toolkitSlug) {
+        setError("Missing Composio toolkit identifier.")
+        return
+      }
+      inFlightRef.current = true
+      setSubmitting(true)
+      try {
+        const res = await callBackend("mcp.composioToolkit", {
+          slug: item.toolkitSlug,
+          action: "connect",
+        })
+        if (res.connected) {
+          await answerAsk(sessionId, "connected")
+          return
+        }
+        const link = parseSafeHttpUrl(res.redirectUrl ?? res.manageUrl)
+        if (link) {
+          window.open(link.href, "_blank", "noopener,noreferrer")
+          setLaunched(true)
+        } else {
+          setError(res.message ?? "Composio did not provide an authorization URL.")
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to start Composio authorization.")
+      } finally {
+        inFlightRef.current = false
+        setSubmitting(false)
+      }
+      return
+    }
     if (!item.serverUrl) {
       setError("Missing server URL for OAuth.")
       return

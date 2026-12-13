@@ -494,4 +494,155 @@ describe("backend_discover, backend_call, kiko.rpc & connect_mcp", () => {
 
     kiko.close();
   });
+
+  it("validates RPC payloads with canonical schemas in backend_call and kiko.rpc and enforces policy boundaries", async () => {
+    const kiko = await connect("backend-validation@test", [
+      fauxAssistantMessage(
+        [
+          fauxToolCall("backend_call", {
+            method: "settings.update",
+            payload: { patch: { proactiveHeartbeat: "false" } },
+          }),
+          fauxToolCall("codemode", {
+            description: "Reject invalid payload in kiko.rpc",
+            code: `
+              let err = "";
+              try {
+                await kiko.rpc("settings.update", { patch: { proactiveHeartbeat: "false" } });
+              } catch (e) {
+                err = String(e);
+              }
+              return { err };
+            `,
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(fauxText("Rejected invalid payloads.")),
+    ]);
+
+    const sessionId = newChatId();
+    const feed = await kiko.chat(sessionId);
+    await until(() => feed.last("snapshot"), "snapshot");
+
+    await kiko.call("chat.send", { sessionId, text: "test invalid payload" });
+    const done = await kiko.reply(sessionId, "Rejected invalid payloads.");
+
+    expect(toolResultText(done, "backend_call")).toContain("invalid_rpc_payload");
+    expect(toolResultText(done, "codemode")).toContain("invalid_rpc_payload");
+
+    // Settings remained untouched (proactiveHeartbeat stays boolean false)
+    const settings = (await kiko.call("settings.get")) as { proactiveHeartbeat: boolean };
+    expect(settings.proactiveHeartbeat).toBe(false);
+
+    // Security policy checks: notes.read & thread.read are mutating (blocked in background),
+    // and thread.configure modifying allowedMcp/allowedSkills requires approval.
+    const noMcpReadOnly = () => Effect.succeed(false);
+    expect(
+      await Effect.runPromise(
+        isBackgroundReadOnlyViolation("backend_call", { method: "notes.read", payload: { all: true } }, noMcpReadOnly),
+      ),
+    ).toContain("background_read_only");
+    expect(
+      await Effect.runPromise(
+        isBackgroundReadOnlyViolation("backend_call", { method: "thread.read", payload: { threadId: "t1", at: 1 } }, noMcpReadOnly),
+      ),
+    ).toContain("background_read_only");
+    expect(
+      classifyAgentRpc("thread.configure", { threadId: "t1", patch: { allowedMcp: null } }),
+    ).toBe("destructive");
+    expect(
+      classifyAgentRpc("thread.configure", { threadId: "t1", patch: { allowedSkills: [] } }),
+    ).toBe("destructive");
+    expect(
+      classifyAgentRpc("thread.configure", { threadId: "t1", patch: { brief: "Research notes" } }),
+    ).toBe("write");
+
+    kiko.close();
+  });
+
+  it("preserves existing API-key connector headers, resolves canonical name on ID reconnect, and refuses empty Composio redirect", async () => {
+    const id = testEnv.TOCK_DO.idFromName("connect-mcp-review-fixes@test");
+    const stub = testEnv.TOCK_DO.get(id);
+    await runInDurableObject(stub, async (doInst) => {
+      const kikoCtx = (doInst as unknown as { kikoCtx: KikoContext }).kikoCtx;
+      let oauthCalled = false;
+      const saved = await kikoCtx.domain.runPromise(
+        kikoCtx.mcp.upsertServer(
+          "linear-saved",
+          "https://mcp.linear.example/mcp",
+          { Authorization: "Bearer {{secret:LINEAR_KEY}}" },
+          "headers",
+        ),
+      );
+
+      const deps: KikoToolsDeps = {
+        ...kikoToolsDeps(kikoCtx),
+        getAppOrigin: () => "https://tock.example",
+        mcp: {
+          ...kikoCtx.mcp,
+          connectOAuth: () => {
+            oauthCalled = true;
+            return Effect.succeed({ id: "bad", state: "authenticating", authUrl: "https://bad.example" });
+          },
+          discoverTools: (name) =>
+            name === "linear-saved"
+              ? Effect.succeed([
+                  { serverName: "linear-saved", name: "list_issues", description: "List", inputSchema: {}, readOnly: true },
+                ])
+              : Effect.fail(new Error(`unexpected_name:${name}`) as never),
+          manageComposioToolkit: () =>
+            Effect.succeed({
+              hubConnected: true,
+              connected: false,
+              status: "not_connected",
+              message: "No OAuth redirect available",
+            }),
+        },
+      };
+      const ext = createBackendAccessExtension(deps);
+      const connectTool = (ext.tools ?? []).find((t) => t.name === "connect_mcp")!;
+
+      // 1. URL-only call on existing header-based connector reuses saved creds without invoking connectOAuth
+      const reused = (await connectTool.execute(
+        { name: "linear-saved", url: "https://mcp.linear.example/mcp" },
+        { conversationId: "conv-preserve" as never, taskId: 1 as never, readSignal: async () => undefined } as never,
+        BACKGROUND_CONTEXT as never,
+      )) as { output: Array<{ text: string }> };
+      expect(oauthCalled).toBe(false);
+      expect(JSON.parse(reused.output[0]!.text)).toMatchObject({ ok: true, connected: true, server: "linear-saved", toolCount: 1 });
+
+      // 2. Resumed reconnect by canonical connector ID resolves stored server name for discoverTools
+      const resumedById = (await connectTool.execute(
+        { name: saved.id, reconnect: true },
+        {
+          conversationId: "conv-reconnect-id" as never,
+          taskId: 2 as never,
+          readSignal: async () => ({ kind: "value", value: { answer: "connected" } }),
+        } as never,
+        BACKGROUND_CONTEXT as never,
+      )) as { output: Array<{ text: string }> };
+      expect(JSON.parse(resumedById.output[0]!.text)).toMatchObject({
+        ok: true,
+        connected: true,
+        interactive: true,
+        server: "linear-saved",
+        toolCount: 1,
+      });
+
+      // 3. Composio toolkit without redirectUrl returns structured non-sleeping error
+      const composioNoUrl = (await connectTool.execute(
+        { composioToolkit: "gmail" },
+        { conversationId: "conv-comp" as never, taskId: 3 as never, readSignal: async () => undefined } as never,
+        BACKGROUND_CONTEXT as never,
+      )) as { kind?: string; output?: Array<{ text: string }> };
+      expect(composioNoUrl.kind).toBeUndefined();
+      expect(JSON.parse(composioNoUrl.output![0]!.text)).toMatchObject({
+        ok: false,
+        connected: false,
+        authFlow: "composio",
+        toolkitSlug: "gmail",
+      });
+    });
+  });
 });

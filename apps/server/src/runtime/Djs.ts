@@ -1,4 +1,4 @@
-import { classifyAgentRpc, type UnaryTag } from "@kiko/protocol";
+import { classifyAgentRpc, decodeAgentRpcPayload, isAgentBlockedRpc, type UnaryTag } from "@kiko/protocol";
 import { auditHtmlRender } from "@kiko/protocol/html-render";
 import { sha256Hex } from "../lib/crypto.js";
 import * as Context from "effect/Context";
@@ -478,14 +478,21 @@ const make = Effect.gen(function* () {
       },
       "kiko.rpc": async (method: unknown, payload?: unknown) => {
         const tag = String(method ?? "").trim();
-        const rpcPayload =
+        if (isAgentBlockedRpc(tag)) {
+          throw new Error(`backend_rpc_not_allowed:${tag}`);
+        }
+        const rawPayload =
           payload && typeof payload === "object" && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
             : {};
-        const access = classifyAgentRpc(tag, rpcPayload);
-        if (access === "blocked") {
-          throw new Error(`backend_rpc_not_allowed:${tag}`);
+        let validatedPayload: Record<string, unknown>;
+        try {
+          validatedPayload = await run(decodeAgentRpcPayload(tag as UnaryTag, rawPayload));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`invalid_rpc_payload:${tag}:${msg}`);
         }
+        const access = classifyAgentRpc(tag, validatedPayload);
         if (access === "destructive") {
           throw new Error(
             `approval_required:${tag} is destructive; call the backend_call tool directly so the owner can approve it`,
@@ -499,7 +506,7 @@ const make = Effect.gen(function* () {
         if (!opts?.callBackendRpc) {
           throw new Error("backend_rpc_unavailable");
         }
-        const res = await run(opts.callBackendRpc(tag as UnaryTag, rpcPayload));
+        const res = await run(opts.callBackendRpc(tag as UnaryTag, validatedPayload));
         const serialized = typeof res === "string" ? res : (JSON.stringify(res) ?? "null");
         const safe = await run(vault.redact(serialized));
         try {

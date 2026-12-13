@@ -1,7 +1,9 @@
 import {
   AGENT_EXPOSED_RPCS,
   classifyAgentRpc,
+  decodeAgentRpcPayload,
   describeDestructiveRpc,
+  isAgentBlockedRpc,
   isReadOnlyRpc,
   Requests,
   rpcDomainOf,
@@ -184,26 +186,44 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
         args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
           ? (args.payload as Record<string, unknown>)
           : {};
-      const access = classifyAgentRpc(method, rawPayload);
-      if (access === "blocked") {
+      if (isAgentBlockedRpc(method)) {
         return errJson("backend_rpc_not_allowed", {
           method,
           hint: "Call backend_discover to inspect available backend RPC methods.",
         });
       }
 
+      const tag = method as UnaryTag;
+      const candidatePayload = withImplicitCallbackHost(deps, tag, rawPayload);
+      const decoded = await runEffect(
+        deps,
+        Effect.exit(decodeAgentRpcPayload(tag, candidatePayload)),
+        context.abortSignal,
+      );
+      if (Exit.isFailure(decoded)) {
+        const rawErr = Cause.squash(decoded.cause);
+        const detail = rawErr instanceof Error ? rawErr.message : String(rawErr);
+        return errJson("invalid_rpc_payload", {
+          method: tag,
+          detail,
+          hint: `Call backend_discover({ method: "${tag}" }) to inspect the exact parameter schema.`,
+        });
+      }
+      const validatedPayload = decoded.value;
+      const access = classifyAgentRpc(tag, validatedPayload);
+
       const sessionId = String(api.conversationId);
-      if (deps.isBackgroundSession(sessionId) && !isReadOnlyRpc(method, rawPayload)) {
+      if (deps.isBackgroundSession(sessionId) && !isReadOnlyRpc(tag, validatedPayload)) {
         return errJson("background_read_only", {
-          method,
-          detail: `backend_call "${method}" is blocked during background turns`,
+          method: tag,
+          detail: `backend_call "${tag}" is blocked during background turns`,
         });
       }
 
       if (access === "destructive") {
         const state = await api.readSignal(OwnerAnswer, "answer", context);
         if (state?.kind !== "value") {
-          const { question, summary } = describeDestructiveRpc(method, rawPayload);
+          const { question, summary } = describeDestructiveRpc(tag, validatedPayload);
           await runEffect(
             deps,
             deps.onAsk(sessionId, api.taskId, {
@@ -220,23 +240,20 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
           return okJson({
             ok: false,
             approved: false,
-            method,
+            method: tag,
             reason: state.value.answer === "Deny" ? "owner_denied" : state.value.answer,
           });
         }
       }
 
       if (!deps.callBackendRpc) {
-        return errJson("backend_rpc_unavailable", { method });
+        return errJson("backend_rpc_unavailable", { method: tag });
       }
 
-      const effectivePayload = withImplicitCallbackHost(deps, method, rawPayload);
       return await runEffect(
         deps,
         Effect.gen(function* () {
-          const res = yield* Effect.exit(
-            deps.callBackendRpc!(method as UnaryTag, effectivePayload),
-          );
+          const res = yield* Effect.exit(deps.callBackendRpc!(tag, validatedPayload));
           if (Exit.isFailure(res)) {
             const rawErr = Cause.squash(res.cause);
             const message = rawErr instanceof Error ? rawErr.message : String(rawErr);

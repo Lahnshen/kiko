@@ -368,7 +368,6 @@ export class TockDO extends DurableObject<Env> {
             const location = response.headers.get("location") ?? "";
             const contentType = response.headers.get("content-type") ?? "";
             let succeeded = response.status === 302 && location.includes("mcp=connected");
-            let errText = "oauth_failed";
             if (contentType.includes("application/json")) {
               const parsed = yield* Effect.promise(() =>
                 response
@@ -377,18 +376,17 @@ export class TockDO extends DurableObject<Env> {
                   .catch(() => null),
               );
               if (parsed && typeof parsed === "object" && "ok" in parsed) {
-                const record = parsed as Record<string, unknown>;
-                succeeded = record.ok === true;
-                if (!succeeded && typeof record.error === "string") {
-                  errText = record.error;
-                }
+                succeeded = (parsed as Record<string, unknown>).ok === true;
               }
-            } else if (!succeeded) {
-              const errMatch = /[?&]error=([^&]+)/.exec(location);
-              if (errMatch) errText = decodeURIComponent(errMatch[1]!);
             }
-            const answer = succeeded ? "connected" : `failed:${errText}`;
-            yield* this.runState.resumeOAuthWaiters(callbackServerId, answer);
+            // Only wake waiting chats on a verified successful callback so an unauthenticated caller
+            // with a guessed connector ID cannot cancel or disrupt an in-flight OAuth sign-in.
+            if (succeeded) {
+              const matched = (yield* this.mcp.listServers()).find(
+                (s) => (s.managerServerId ?? s.id) === callbackServerId || s.id === callbackServerId,
+              );
+              yield* this.runState.resumeOAuthWaiters(callbackServerId, "connected", matched?.name);
+            }
           }
           return response;
         }

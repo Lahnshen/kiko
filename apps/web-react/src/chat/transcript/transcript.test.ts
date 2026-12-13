@@ -33,7 +33,7 @@ import { SkillInstallCard } from "~/chat/cards/SkillInstallCard"
 import { revokeExpandedImagePreview } from "~/chat/composer/ExpandedImagePreview"
 import { MessageBubble } from "./MessageBubble"
 import { renderTimelineAssistantMeta, resolveMessageAttachments } from "./renderers"
-import { createTimelineProjector, toggleSetItem } from "./projection"
+import { createTimelineProjector, toggleSetItem, useTimelineProjection } from "./projection"
 
 function makeRowCtx(overrides: Partial<TimelineRowContextValue> = {}): TimelineRowContextValue {
   return {
@@ -754,6 +754,54 @@ describe("zero-leak plainText & T3 Code interactive cards", () => {
     )
     expect(oauthSettledHtml).toContain("Linear")
     expect(oauthSettledHtml).toContain("Connected · 12 tools")
+
+    // Verify useTimelineProjection forwards pendingOAuth into the projected oauth_request row
+    let projectedTypes: string[] = []
+    function ProjectionProbe() {
+      const result = useTimelineProjection({
+        sessionId: "s-oauth",
+        entries: [
+          {
+            id: "u1",
+            kind: "message",
+            model: [{ role: "user", content: "connect notion", timestamp: 1000 }],
+          },
+          {
+            id: "a1",
+            kind: "message",
+            model: [
+              {
+                role: "assistant",
+                content: [{ type: "toolCall", id: "call-1", name: "connect_mcp", arguments: { name: "Notion", url: "https://mcp.notion.example/mcp" } }],
+                stopReason: "toolUse",
+                timestamp: 1001,
+              },
+            ],
+          },
+        ] as unknown as Parameters<typeof useTimelineProjection>[0]["entries"],
+        live: { run: { id: "r1", startedAt: 1000 }, tools: [{ callId: "call-1", name: "connect_mcp", status: "running" }], message: null } as unknown as Parameters<typeof useTimelineProjection>[0]["live"],
+        steps: {},
+        placed: {},
+        parting: null,
+        pendingOAuth: {
+          kind: "oauth",
+          serverId: "conn_notion",
+          serverName: "Notion",
+          serverUrl: "https://mcp.notion.example/mcp",
+          authMode: "oauth",
+          authUrl: "https://auth.notion.example/authorize",
+        },
+        pending: [],
+        online: true,
+        expandedWorkGroupIds: new Set(),
+        expandedRunIds: new Set(),
+        expandedAttemptIds: new Set(),
+      })
+      projectedTypes = result.input.visibleTurnItems.map((entry) => entry.item.type)
+      return null
+    }
+    renderToStaticMarkup(createElement(ProjectionProbe))
+    expect(projectedTypes).toContain("oauth_request")
 
     const planHtml = renderToStaticMarkup(
       createElement(ProposedPlanCard, {
