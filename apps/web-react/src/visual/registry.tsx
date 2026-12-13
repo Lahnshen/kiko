@@ -196,18 +196,16 @@ const components = [
   makeComponent("Split", ({ props, renderNode }) => (
     <VisualSplit
       ratio={
-        props.ratio === "1:2"
+        props.ratio === "1:2" || props.ratio === "40/60"
           ? "40/60"
-          : props.ratio === "2:1"
+          : props.ratio === "2:1" || props.ratio === "60/40"
             ? "60/40"
-            : props.ratio === "1:3"
+            : props.ratio === "1:3" || props.ratio === "30/70"
               ? "30/70"
-              : props.ratio === "3:1"
+              : props.ratio === "3:1" || props.ratio === "70/30"
                 ? "70/30"
-                : props.ratio === "1:1"
+                : props.ratio === "1:1" || props.ratio === "50/50"
                   ? "50/50"
-                  : props.ratio
-                  ? undefined
                   : undefined
       }
       gap={props.gap}
@@ -338,8 +336,8 @@ const components = [
   )),
   makeComponent("KeyValueList", ({ props }) => (
     <VisualKeyValueList
-      columns={props.columns}
-      layout={props.columns === "2" ? "grid" : "inline"}
+      columns={props.columns !== undefined ? (String(props.columns) === "2" ? "2" : "1") : undefined}
+      layout={String(props.columns) === "2" ? "grid" : "inline"}
       items={(Array.isArray(props.items) ? props.items : []).map((item) => ({
         label: item.key,
         key: item.key,
@@ -425,7 +423,7 @@ const components = [
   )),
   makeComponent("FormControl", ({ props, renderNode }) => (
     <VisualFormControl label={props.label} hint={props.hint} required={props.required}>
-      {renderNode(props.child)}
+      {Array.isArray(props.child) ? renderChildren(props.child, renderNode) : renderNode(props.child)}
     </VisualFormControl>
   )),
   makeComponent("TextInput", ({ props }) => {

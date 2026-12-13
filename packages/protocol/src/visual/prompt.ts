@@ -62,7 +62,9 @@ export function describeVisualCatalog(): string {
     examples: STATIC_EXAMPLES,
     toolExamples: TOOL_EXAMPLES,
     additionalRules: [
-      "Prefer inline ```openui fenced blocks for normal in-chat visualizations so the user sees elements stream progressively.",
+      "Prefer inline ```openui fenced blocks for normal in-chat visualizations so the user sees elements stream progressively. Use show_visual / update_visual when you will patch a live card across multiple tool steps.",
+      "Always wrap children arguments in brackets `[...]` (e.g. `ActionBar([btn])`, `Card([body], \"Title\")`, `Stack([a, b])`). Only `FormControl(label, child)` takes a single child.",
+      "Use exact positional argument order from the signatures: `Card(children, title?, subtitle?)`, `Accordion(title, children, subtitle?)`, `Form(name, children, title?)`, `TabPanel(tabId, children)`.",
       "Use $variables with reactive controls (Tabs, SegmentedControl, Select, Slider, Switch, TextInput, RadioGroup, CheckBoxGroup) and built-ins (@Filter, @Sort, @Count, @Sum, @Avg, @Percent) so interactions update instantaneously on the client.",
       "Use Query(toolName, args, defaultValue) for live workspace dashboards, and Mutation + @Run(ref) on Button actions for explicit user-triggered mutations.",
       "Use @ToAssistant(\"message\") on Button or FollowUpBlock for follow-up actions, @OpenFile(path) to open workspace files, and @Copy(text) to copy.",

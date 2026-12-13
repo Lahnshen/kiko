@@ -270,7 +270,7 @@ export function htmlRenderPrompt(): string {
     "Use `html_preview` + `html_render` for bespoke interactive HTML, Canvas, SVG illustrations, historical timelines, maps, WebGL/Three.js, D3 force graphs, simulations, or custom UI mockups.",
     "Workflow (1:1 with t3code): for non-trivial pages, write the file to `/workspace/<name>.html` using `file_write` (or `codemode`), check it privately in the Worker with `html_preview` (pass `path` or inline `html`) until `ok: true` with zero problems, then publish the finished page ONCE with `html_render` (pass `title`, `height`, and either `path` or `html`).",
     "Rough.js (`window.rough` / `rough.svg(svg)` / `rough.canvas(canvas)`) is pre-bundled locally whenever your script uses `rough.`; no external CDN script tag is needed. When drawing text inside rough shapes, keep fills soft (`fillWeight: 0.6, hachureGap: 9`, translucent color) or give `<text>` a `paint-order: stroke` halo so labels stay crisp.",
-    "Never use `show_surface` as a probe or scratchpad. Legacy `show_visual` was removed and replaced by `html_preview` + `html_render`.",
+    "Never use `show_surface` as a probe or scratchpad. Use OpenUI (` ```openui ` or `show_visual`) for standard dashboards, charts, tables, and forms; use `html_preview` + `html_render` for bespoke HTML/Canvas/SVG visuals.",
     HTML_RENDER_LAYOUT_GUIDE,
     HTML_RENDER_THEME_GUIDE,
   ].join("\n")

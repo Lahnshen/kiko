@@ -14,6 +14,7 @@ import { fileUrl, isImage, isVideo, splitFiles } from "~/chat/composer/attachmen
 import { cn } from "~/lib/utils"
 import { plainText, useLiveMessageText } from "~/state/app-store"
 import { useWholeUnits } from "~/chat/markdown/useWholeUnits"
+import { VisualPending } from "~/visual/VisualPending"
 import { MessageBubble } from "./MessageBubble"
 
 /** html_render visuals are rare in a thread: their sandboxed frame loads with the first one. */
@@ -429,7 +430,14 @@ export function renderTimelineHtmlRender(row: Row<"html-render">): ReactNode {
   const version = streaming ? 0 : match ? Number(match[2]) : 1
   return (
     <div className="min-w-0 px-1">
-      <Suspense fallback={<div aria-hidden="true" style={{ height: ref.height ?? 160 }} />}>
+      <Suspense
+        fallback={
+          <VisualPending
+            framed
+            label={ref.title && ref.title !== "Visual" ? `Drawing ${ref.title}…` : "Drawing visual…"}
+          />
+        }
+      >
         <LazyHtmlRenderFrame
           id={id}
           title={ref.title || "Visual"}

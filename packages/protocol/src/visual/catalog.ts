@@ -16,12 +16,48 @@ function reactiveProp<T extends z.ZodType>(schema: T): T {
   return schema
 }
 
-const ToneSchema = z.enum(["neutral", "accent", "good", "warn", "bad", "info"])
-const StatusSchema = z.enum(["idle", "running", "success", "warning", "error", "queued", "paused"])
+const ToneSchema = z.enum([
+  "neutral",
+  "accent",
+  "good",
+  "warn",
+  "bad",
+  "info",
+  "success",
+  "warning",
+  "danger",
+  "error",
+])
+const DeltaToneSchema = z.enum(["good", "bad", "neutral", "up", "down"])
+const StatusSchema = z.enum([
+  "idle",
+  "running",
+  "syncing",
+  "waiting",
+  "success",
+  "warning",
+  "error",
+  "queued",
+  "paused",
+  "done",
+  "ok",
+  "active",
+  "failed",
+])
+const StepStatusSchema = z.enum([
+  "pending",
+  "running",
+  "completed",
+  "failed",
+  "skipped",
+  "done",
+  "active",
+  "error",
+])
 const GapSchema = z.enum(["xs", "sm", "md", "lg"])
 const PaddingSchema = z.enum(["none", "sm", "md", "lg"])
 const ChildNodeSchema = z.any()
-const ChildrenSchema = z.array(ChildNodeSchema)
+const ChildrenSchema = z.union([z.array(ChildNodeSchema), ChildNodeSchema])
 const ActionPropSchema = action()
 
 const DataRowSchema = z.record(z.string(), z.unknown())
@@ -92,7 +128,7 @@ export const KIKO_COMPONENT_SCHEMAS = {
   }),
   Split: z.object({
     children: ChildrenSchema.optional(),
-    ratio: z.enum(["1:1", "1:2", "2:1", "1:3", "3:1"]).optional(),
+    ratio: z.enum(["1:1", "1:2", "2:1", "1:3", "3:1", "50/50", "40/60", "60/40", "30/70", "70/30"]).optional(),
     gap: GapSchema.optional(),
   }),
   Carousel: z.object({
@@ -146,7 +182,7 @@ export const KIKO_COMPONENT_SCHEMAS = {
         id: z.string().optional(),
         label: z.string(),
         detail: z.string().optional(),
-        status: z.enum(["pending", "running", "completed", "failed", "skipped"]),
+        status: StepStatusSchema,
         duration: z.string().optional(),
       }),
     ),
@@ -168,7 +204,7 @@ export const KIKO_COMPONENT_SCHEMAS = {
     prefix: z.string().optional(),
     suffix: z.string().optional(),
     delta: z.string().optional(),
-    deltaTone: z.enum(["good", "bad", "neutral"]).optional(),
+    deltaTone: DeltaToneSchema.optional(),
     hint: z.string().optional(),
     sparkline: z.array(z.number()).optional(),
   }),
@@ -180,7 +216,7 @@ export const KIKO_COMPONENT_SCHEMAS = {
         prefix: z.string().optional(),
         suffix: z.string().optional(),
         delta: z.string().optional(),
-        deltaTone: z.enum(["good", "bad", "neutral"]).optional(),
+        deltaTone: DeltaToneSchema.optional(),
         hint: z.string().optional(),
       }),
     ),
@@ -244,7 +280,7 @@ export const KIKO_COMPONENT_SCHEMAS = {
         tone: ToneSchema.optional(),
       }),
     ),
-    columns: z.enum(["1", "2"]).optional(),
+    columns: z.union([z.enum(["1", "2"]), z.number().int().min(1).max(2)]).optional(),
   }),
   Callout: z.object({
     title: z.string().optional(),
@@ -597,7 +633,7 @@ export type VisualComponentName = keyof typeof KIKO_COMPONENT_SCHEMAS
 export const VISUAL_COMPONENT_NAMES = Object.keys(KIKO_COMPONENT_SCHEMAS) as VisualComponentName[]
 
 export const KIKO_COMPONENT_DESCRIPTIONS: Record<VisualComponentName, string> = {
-  Card: "Elevated Moss surface container with optional title, subtitle, badge, and child components.",
+  Card: "Elevated Lighter surface container with optional title, subtitle, badge, and child components.",
   CardHeader: "Clean title + subtitle + optional badge header row inside a card or stack.",
   Stack: "Flex layout container (vertical or horizontal) with configurable gap, alignment, and wrapping.",
   Grid: "Responsive multi-column CSS grid (1–6 columns or auto-fit).",

@@ -2,7 +2,7 @@ import { buttonClass } from "~/components/ui/button"
 import { Loading03Icon, Tick02Icon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { motion } from "motion/react"
-import { useId, useRef, useState, type ReactNode } from "react"
+import { useId, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { cn } from "~/lib/utils"
 import { useFormFieldRegistration } from "./openui-extras"
 
@@ -33,11 +33,11 @@ export function VisualSegmentedControl({
 
   return (
     <div className="flex flex-col gap-1.5">
-      {label ? <span className="text-footnote text-secondary">{label}</span> : null}
+      {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
       <div
         role="radiogroup"
         aria-label={label ?? "Segmented control"}
-        className="inline-flex w-fit flex-wrap items-center gap-0.5 rounded-pill bg-field p-0.5"
+        className="inline-flex w-fit flex-wrap items-center gap-0.5 rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] p-0.5"
       >
         {options.map((opt) => {
           const selected = opt.value === active
@@ -49,8 +49,8 @@ export function VisualSegmentedControl({
               aria-checked={selected}
               onClick={() => select(opt.value)}
               className={cn(
-                "relative inline-flex cursor-pointer items-center gap-1.5 rounded-md font-medium transition-colors duration-fast",
-                size === "md" ? "px-3 py-1.5 text-footnote" : "px-3 py-1 text-body",
+                "relative inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] font-medium transition-colors duration-fast",
+                size === "md" ? "px-3 py-1.5 text-footnote" : "px-2.5 py-1 text-footnote",
                 selected ? "text-primary" : "text-secondary hover:text-primary",
               )}
             >
@@ -58,12 +58,12 @@ export function VisualSegmentedControl({
                 <motion.span
                   layoutId={`seg-${uid}`}
                   transition={{ type: "spring", stiffness: 450, damping: 34 }}
-                  className="absolute inset-0 rounded-pill bg-control"
+                  className="absolute inset-0 rounded-[6px] bg-raised shadow-[var(--yk-edge-top)]"
                 />
               ) : null}
               <span className="relative z-10">{opt.label}</span>
               {opt.badge ? (
-                <span className="relative z-10 rounded-full bg-fill-control px-1.5 text-3xs text-secondary">
+                <span className="relative z-10 rounded-full bg-control px-1.5 text-3xs text-secondary">
                   {opt.badge}
                 </span>
               ) : null}
@@ -102,7 +102,7 @@ export function VisualSelect({
 
   return (
     <label className="flex flex-col gap-1.5">
-      {label ? <span className="text-footnote text-secondary">{label}</span> : null}
+      {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
       <select
         value={current}
         onChange={(e) => {
@@ -150,14 +150,16 @@ export function VisualSlider({
 }) {
   const [localValue, setLocalValue] = useState(value ?? min)
   const current = value !== undefined ? value : localValue
+  const span = max - min
+  const pct = span > 0 ? Math.max(0, Math.min(100, ((current - min) / span) * 100)) : 0
 
   return (
     <div className="flex flex-col gap-1.5">
       {label || showValue ? (
-        <div className="flex items-center justify-between gap-2 text-footnote">
+        <div className="flex items-center justify-between gap-2 text-caption">
           <span className="font-medium text-secondary">{label ?? ""}</span>
           {showValue ? (
-            <span className="tabular-nums text-primary">
+            <span className="rounded-md bg-field px-1.5 py-0.5 font-medium tabular-nums text-primary">
               {unit && ["$", "€", "£", "¥"].includes(unit)
                 ? unit + current.toLocaleString()
                 : current.toLocaleString() + (unit === "%" ? unit : unit ? " " + unit : "")}
@@ -172,13 +174,14 @@ export function VisualSlider({
         step={step}
         value={current}
         aria-label={label ?? "Slider"}
+        style={{ "--viz-range-pct": `${pct}%` } as CSSProperties}
         onChange={(e) => {
           const next = Number(e.target.value)
           setLocalValue(next)
           onValueChange?.(next)
           onChange?.()
         }}
-        className="h-5 w-full cursor-pointer accent-[var(--yk-text-primary)]"
+        className="viz-range"
       />
     </div>
   )
@@ -213,19 +216,26 @@ export function VisualSwitch({
       role="switch"
       aria-checked={isOn}
       onClick={toggle}
-      className="flex w-full cursor-pointer items-center justify-between gap-3 py-1 text-left"
+      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--viz-radius-control,8px)] px-2 py-1.5 -mx-2 text-left transition-colors duration-fast hover:bg-hover"
     >
       <div className="min-w-0">
-        <div className="text-body text-primary">{label}</div>
+        <div className="text-body font-medium text-primary">{label}</div>
         {description ? <div className="text-footnote text-secondary">{description}</div> : null}
       </div>
       <span
-        className={cn(
-          "relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full p-0.5 transition-colors duration-fast",
-          isOn ? "bg-[var(--yk-text-primary)]" : "bg-control",
-        )}
+        className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-all duration-fast"
+        style={{
+          background: isOn ? "var(--yk-switch-on)" : "var(--yk-switch-off)",
+        }}
       >
-        <span className={cn("size-3.5 rounded-full transition-transform duration-base ease-snap", isOn ? "translate-x-3.5 bg-canvas" : "bg-[var(--yk-text-secondary)]")} />
+        <span
+          className={cn(
+            "size-4 rounded-full shadow-xs transition-transform duration-base ease-snap",
+            isOn
+              ? "translate-x-4 bg-[var(--yk-switch-knob-on)]"
+              : "translate-x-0 bg-[var(--yk-switch-knob-off)]",
+          )}
+        />
       </span>
     </button>
   )
@@ -269,7 +279,10 @@ export function VisualChecklist({
     const nextIds = list
       .filter((item) => (item.id === id ? !isItemChecked(item) : isItemChecked(item)))
       .map((item) => item.id)
-    setLocalChecked((prev) => ({ ...prev, [id]: !isItemChecked(list.find((i) => i.id === id) ?? { id, label: "" }) }))
+    setLocalChecked((prev) => ({
+      ...prev,
+      [id]: !isItemChecked(list.find((i) => i.id === id) ?? { id, label: "" }),
+    }))
     onValueChange?.(nextIds)
     onChange?.()
   }
@@ -277,19 +290,21 @@ export function VisualChecklist({
   const doneCount = list.filter(isItemChecked).length
 
   return (
-    <div className="flex flex-col gap-2" data-visual-checklist="">
+    <div className="viz-block flex flex-col gap-2 p-3.5" data-visual-checklist="">
       {title || showProgress ? (
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-base font-medium text-primary">{title ?? "Checklist"}</span>
+        <div className="flex items-center justify-between gap-2 pb-1">
+          <span className="text-heading font-medium text-primary">
+            {title ?? "Checklist"}
+          </span>
           {showProgress ? (
-            <span className="text-footnote tabular-nums text-secondary">
-              {doneCount} of {list.length}
+            <span className="rounded-full border border-hairline bg-control px-2 py-0.5 text-2xs font-medium tabular-nums text-secondary">
+              {doneCount} / {list.length}
             </span>
           ) : null}
         </div>
       ) : null}
 
-      <div className="flex flex-col">
+      <div className="flex flex-col divide-y divide-hairline">
         {list.map((item) => {
           const checked = isItemChecked(item)
           return (
@@ -299,14 +314,14 @@ export function VisualChecklist({
               role="checkbox"
               aria-checked={checked}
               onClick={() => toggleItem(item.id)}
-              className="flex w-full cursor-pointer items-start gap-2.5 py-2 text-left first:pt-1 last:pb-0"
+              className="flex w-full cursor-pointer items-start gap-2.5 py-2.5 text-left transition-colors duration-fast first:pt-1.5 last:pb-0.5 hover:text-primary"
             >
               <span
                 className={cn(
-                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors duration-fast",
+                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-fast",
                   checked
-                    ? "border-transparent bg-control text-secondary"
-                    : "border-[var(--yk-n-8)]",
+                    ? "border-transparent bg-[var(--yk-a-400)] text-white"
+                    : "border-strong bg-field",
                 )}
               >
                 {checked ? (
@@ -324,18 +339,20 @@ export function VisualChecklist({
                   <span
                     className={cn(
                       "text-body transition-colors duration-fast",
-                      checked ? "text-muted" : "text-primary",
+                      checked ? "text-muted line-through decoration-strong" : "text-primary",
                     )}
                   >
                     {item.label}
                   </span>
                   {item.tag ? (
-                    <span className="text-footnote text-secondary">
+                    <span className="rounded-full border border-hairline bg-control px-2 py-px text-3xs font-medium text-secondary">
                       {item.tag}
                     </span>
                   ) : null}
                 </div>
-                {item.detail || item.note ? <div className="text-footnote text-secondary">{item.detail ?? item.note}</div> : null}
+                {item.detail || item.note ? (
+                  <div className="mt-0.5 text-footnote text-secondary">{item.detail ?? item.note}</div>
+                ) : null}
               </div>
             </button>
           )
@@ -380,7 +397,7 @@ export function VisualTextInput({
 
   return (
     <label className="flex flex-col gap-1.5">
-      {label ? <span className="text-footnote text-secondary">{label}</span> : null}
+      {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
       {multiline ? (
         <textarea
           rows={3}
@@ -412,7 +429,7 @@ export function VisualActionBar({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center gap-2",
+        "flex flex-wrap items-center gap-2 pt-1",
         align === "end" ? "justify-end" : align === "between" ? "justify-between" : "justify-start",
       )}
     >
@@ -442,8 +459,15 @@ export function VisualButton({
       disabled={disabled || loading}
       onClick={onPress}
       whileTap={{ scale: 0.97 }}
-      className={buttonClass(variant === "ghost" ? "quiet" : variant, size === "md" ? "md" : "default",
-        cn("whitespace-normal", variant === "danger" && "text-tint-orange"))}
+      className={buttonClass(
+        variant === "ghost" ? "quiet" : variant,
+        size === "md" ? "md" : "default",
+        cn(
+          "rounded-[var(--viz-radius-control,8px)] whitespace-normal",
+          variant === "secondary" && "border border-hairline shadow-[var(--yk-edge-top)]",
+          variant === "danger" && "bg-[var(--yk-tint-orange-soft)] text-tint-orange hover:bg-[color-mix(in_srgb,var(--yk-tint-orange)_22%,transparent)]",
+        ),
+      )}
     >
       {loading ? <AppIcon icon={Loading03Icon} className="size-3.5 animate-spin" aria-hidden="true" /> : null}
       <span>{label}</span>

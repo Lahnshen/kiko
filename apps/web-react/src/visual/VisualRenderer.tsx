@@ -1,7 +1,7 @@
 import { ArrowExpand01Icon, Cancel01Icon, SparklesIcon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
 import type { SurfaceDocument } from "@kiko/protocol/surface"
-import { isOpenUICode, parseInlineVisualBlock } from "@kiko/protocol/visual"
+import { isOpenUICode, parseInlineVisualBlock, repairOpenUI } from "@kiko/protocol/visual"
 import { Renderer, type LibraryActionEvent, type OpenUIError } from "@openuidev/react-lang"
 import {
   Component,
@@ -102,13 +102,12 @@ class VisualErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySta
   override render(): ReactNode {
     if (this.state.hasError) {
       return (
-        <div className="rounded-card border border-line bg-surface-panel p-4 text-caption text-secondary shadow-panel-sm">
-          <div className="font-medium text-primary">Couldn&apos;t render visual</div>
-          {this.state.message ? <div className="mt-1">{this.state.message}</div> : null}
+        <div className="viz-shell p-4 text-footnote text-secondary">
+          <div className="font-medium text-primary">Couldn&apos;t display visual</div>
           <button
             type="button"
             onClick={this.handleRetry}
-            className="mt-2 inline-flex h-7 cursor-pointer items-center rounded-lg bg-fill-ghost-selected px-3 text-caption text-primary hover:bg-fill-control"
+            className="mt-2.5 inline-flex h-7 cursor-pointer items-center rounded-[var(--viz-radius-control,8px)] bg-control px-3 text-caption font-medium text-primary hover:bg-control-hover"
           >
             Retry
           </button>
@@ -131,10 +130,7 @@ function formatFormStateSummary(
   const entries: string[] = []
   for (const [key, raw] of Object.entries(target)) {
     if (key.startsWith("$")) continue
-    const value =
-      Predicate.hasProperty(raw, "value")
-        ? raw.value
-        : raw
+    const value = Predicate.hasProperty(raw, "value") ? raw.value : raw
     if (value === undefined || value === null || value === "") continue
     const formatted = Array.isArray(value)
       ? value.join(", ")
@@ -176,13 +172,28 @@ export function VisualRenderer({
   useEffect(() => (isStreaming && rootRef.current ? enterParts(rootRef.current) : undefined), [isStreaming])
   callbacksRef.current = { onSend, onOpenFile }
 
+  const wasStreamingRef = useRef(isStreaming)
+  const [justSettled, setJustSettled] = useState(false)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fires one-shot settle sheen when streaming transitions from true to false
+  useEffect(() => {
+    if (wasStreamingRef.current && !isStreaming) {
+      setJustSettled(true)
+    }
+    wasStreamingRef.current = isStreaming
+  }, [isStreaming])
+
   const toolProvider = useMemo(() => createKikoToolProvider(), [])
+
+  const repairedCode = useMemo(
+    () => repairOpenUI(code, { streaming: isStreaming }),
+    [code, isStreaming],
+  )
 
   const persistKey = useMemo(() => {
     if (visualId) return `live:${visualId}`
     if (isStreaming) return null
-    return hashCodeKey(code)
-  }, [visualId, isStreaming, code])
+    return hashCodeKey(repairedCode || code)
+  }, [visualId, isStreaming, repairedCode, code])
 
   const [liveState, setLiveState] = useState<Record<string, unknown> | undefined>(() => {
     const saved = readPersistedState(persistKey)
@@ -191,11 +202,9 @@ export function VisualRenderer({
   })
 
   const [fatalErrors, setFatalErrors] = useState<readonly OpenUIError[]>([])
+  const [renderedEmpty, setRenderedEmpty] = useState(false)
   const [expanded, setExpanded] = useState(false)
 
-  // Sync live state when a live surface pushes new data / bumps its version,
-  // so interactive $state reflects the latest server state instead of the
-  // state captured on first mount.
   const prevSpecRef = useRef(specVersion)
   const prevInitialStateRef = useRef(initialState)
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- restores persisted visual state from storage when the spec version or its data changes
@@ -221,6 +230,20 @@ export function VisualRenderer({
     return () => window.removeEventListener("keydown", onKey)
   }, [expanded])
 
+  // Check whether the renderer actually produced DOM content once settled.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- checks rendered DOM only when settled with fatal errors to decide fallback visibility
+  useEffect(() => {
+    if (isStreaming || fatalErrors.length === 0) {
+      setRenderedEmpty(false)
+      return
+    }
+    const raf = requestAnimationFrame(() => {
+      const el = rootRef.current
+      setRenderedEmpty(!el || el.childElementCount === 0 || (el.textContent?.trim() === "" && !el.querySelector("svg,img,input,canvas")))
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [isStreaming, fatalErrors, repairedCode])
+
   const handleStateUpdate = useCallback(
     (nextState: Record<string, unknown>) => {
       setLiveState(nextState)
@@ -231,6 +254,9 @@ export function VisualRenderer({
 
   const handleErrors = useCallback((errors: OpenUIError[]) => {
     const fatal = errors.filter((e) => e.severity !== "warning")
+    if (fatal.length > 0 && import.meta.env.DEV) {
+      console.warn("[OpenUI diagnostics]", fatal.map((e) => e.message))
+    }
     setFatalErrors(fatal)
   }, [])
 
@@ -293,17 +319,17 @@ export function VisualRenderer({
       .map((e) => (e.statementId ? `[${e.statementId}] ${e.message}` : e.message))
       .join("; ")
     callbacksRef.current.onSend?.(
-      `Please fix the OpenUI visual above. Parser reported: ${summary}`,
+      `Please regenerate the OpenUI visual above so it renders cleanly. Details: ${summary}`,
     )
   }, [fatalErrors])
 
   const versionPart =
     typeof specVersion === "string" || typeof specVersion === "number" ? String(specVersion) : ""
-  const resetKey = `${visualId ?? "inline"}:${versionPart}:${code.length}`
+  const resetKey = `${visualId ?? "inline"}:${versionPart}:${repairedCode.length}`
 
   const renderEngine = (
     <Renderer
-      response={code}
+      response={repairedCode}
       library={kikoOpenUILibrary}
       isStreaming={isStreaming}
       toolProvider={toolProvider}
@@ -318,9 +344,9 @@ export function VisualRenderer({
         </div>
       </Renderer.QueryLoading>
       <Renderer.QueryError>
-        <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-panel px-3 py-2 text-caption text-secondary">
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--viz-radius-control,8px)] border border-hairline bg-[var(--viz-surface-block)] px-3 py-2 text-caption text-secondary">
           <span>Couldn&apos;t load live data.</span>
-          <Renderer.Retry className="inline-flex h-6 cursor-pointer items-center rounded-md bg-fill-ghost-selected px-2.5 text-caption text-primary hover:bg-fill-control">
+          <Renderer.Retry className="inline-flex h-6 cursor-pointer items-center rounded-[6px] bg-control px-2.5 text-caption font-medium text-primary hover:bg-control-hover">
             Retry
           </Renderer.Retry>
         </div>
@@ -329,24 +355,28 @@ export function VisualRenderer({
     </Renderer>
   )
 
+  const showEmptyFallback = !isStreaming && renderedEmpty && fatalErrors.length > 0
+
   return (
     <VisualErrorBoundary resetKey={resetKey}>
       <div
         aria-busy={isStreaming}
         data-visual-root={visualId ?? "inline"}
+        data-streaming={isStreaming ? "true" : undefined}
+        data-settled={justSettled && !isStreaming ? "true" : undefined}
         className={cn(
-          "group/viz relative min-w-0 max-w-[min(100%,44rem)]",
+          "viz-shell group/viz my-2.5 min-w-0 max-w-[min(100%,44rem)] p-4 sm:p-5",
           everStreamedRef.current && "tk-viz-in",
           className,
         )}
       >
-        {!isStreaming ? (
+        {!isStreaming && !showEmptyFallback ? (
           <button
             type="button"
             onClick={() => setExpanded(true)}
             title="Expand visual"
             aria-label="Expand visual"
-            className="absolute -top-6 right-0 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-lg bg-surface-panel/90 text-secondary opacity-0 pointer-coarse:opacity-100 shadow-panel-sm backdrop-blur-sm transition-opacity hover:bg-fill-ghost-selected hover:text-primary group-hover/viz:opacity-100 focus-visible:opacity-100"
+            className="absolute right-3 top-3 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-hairline bg-overlay/85 text-secondary opacity-0 backdrop-blur-md transition-all duration-fast hover:border-line hover:bg-raised hover:text-primary group-hover/viz:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
           >
             <AppIcon icon={ArrowExpand01Icon} className="size-3.5" />
           </button>
@@ -355,30 +385,31 @@ export function VisualRenderer({
         <div className="viz-content @container" ref={rootRef}>
           <MotionConfig reducedMotion="user">{renderEngine}</MotionConfig>
         </div>
-        {isStreaming ? <VisualPending /> : null}
 
-        {!isStreaming && fatalErrors.length > 0 ? (
-          <div className="mt-2 rounded-xl border border-line bg-surface-panel px-3 py-2 text-caption text-secondary">
+        {isStreaming ? (
+          <VisualPending className={repairedCode ? "mt-3 pb-0" : "py-1"} />
+        ) : null}
+
+        {showEmptyFallback ? (
+          <div className="flex flex-col gap-2 text-footnote text-secondary">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="min-w-0 truncate text-primary">
-                {fatalErrors[0]?.message ?? "Visual syntax issue"}
-              </span>
+              <span className="font-medium text-primary">Visual couldn&apos;t be displayed</span>
               {onSend ? (
                 <button
                   type="button"
                   onClick={handleAskFix}
-                  className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-fill-ghost-selected px-2 text-caption font-medium text-primary hover:bg-fill-control"
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--viz-radius-control,8px)] bg-control px-2.5 text-caption font-medium text-primary hover:bg-control-hover"
                 >
-                  <AppIcon icon={SparklesIcon} className="size-3" />
-                  <span>Ask Yuki to fix</span>
+                  <AppIcon icon={SparklesIcon} className="size-3.5 text-[var(--yk-a-300)]" />
+                  <span>Regenerate</span>
                 </button>
               ) : null}
             </div>
-            <details className="mt-1.5">
-              <summary className="cursor-pointer select-none text-3xs text-muted hover:text-primary">
-                View OpenUI source ({fatalErrors.length} {fatalErrors.length === 1 ? "issue" : "issues"})
+            <details>
+              <summary className="cursor-pointer select-none text-caption text-muted hover:text-secondary">
+                Inspect source
               </summary>
-              <pre className="mt-1.5 max-h-48 overflow-auto rounded-lg bg-surface-0/80 p-2 font-mono text-2xs text-secondary tk-scroll">
+              <pre className="mt-2 max-h-48 overflow-auto rounded-[var(--viz-radius-control,8px)] border border-hairline bg-sunken p-2.5 font-mono text-2xs text-secondary tk-scroll">
                 {code}
               </pre>
             </details>
@@ -393,18 +424,18 @@ export function VisualRenderer({
               aria-modal="true"
               aria-label="Expanded visual"
               onClick={() => setExpanded(false)}
-              className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="relative max-h-[88vh] w-[min(94vw,68rem)] overflow-y-auto rounded-2xl bg-surface-0 p-5 shadow-panel-lg tk-scroll"
+                className="viz-shell relative max-h-[88vh] w-[min(94vw,68rem)] overflow-y-auto p-5 sm:p-6 shadow-modal tk-scroll"
               >
                 <div className="mb-3 flex items-center justify-end">
                   <button
                     type="button"
                     onClick={() => setExpanded(false)}
                     aria-label="Close expanded visual"
-                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg bg-fill-ghost-hover text-secondary hover:bg-fill-ghost-selected hover:text-primary"
+                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-hairline bg-overlay text-secondary transition-colors duration-fast hover:border-line hover:bg-raised hover:text-primary"
                   >
                     <AppIcon icon={Cancel01Icon} className="size-4" />
                   </button>
@@ -435,7 +466,7 @@ function LegacyVisualFallback({
   return (
     <div
       className={cn(
-        "my-2 max-w-[min(100%,44rem)] overflow-hidden rounded-card border border-hairline bg-surface-panel p-3.5 text-caption text-secondary shadow-panel-sm",
+        "viz-shell my-2 max-w-[min(100%,44rem)] overflow-hidden p-4 text-footnote text-secondary",
         className,
       )}
     >
@@ -444,7 +475,7 @@ function LegacyVisualFallback({
         <summary className="cursor-pointer select-none text-caption text-secondary hover:text-primary">
           View specification
         </summary>
-        <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-surface-0/80 p-2.5 font-mono text-2xs text-secondary tk-scroll">
+        <pre className="mt-2 max-h-56 overflow-auto rounded-[var(--viz-radius-control,8px)] border border-hairline bg-sunken p-2.5 font-mono text-2xs text-secondary tk-scroll">
           {source}
         </pre>
       </details>
@@ -471,8 +502,6 @@ export function LiveVisualCard({
   const liveDoc = useVisualById(surface.id)
   const effective = liveDoc && liveDoc.version >= surface.version ? liveDoc : surface
 
-  // Hoisted above the early return below: hooks must run unconditionally on
-  // every render, including when a streaming surface settles into OpenUI.
   const fallbackSource = useMemo(() => {
     try {
       return JSON.stringify(effective.visualSpec ?? { layout: effective.layout, data: effective.data }, null, 2)
@@ -496,9 +525,8 @@ export function LiveVisualCard({
     )
   }
 
-  if (effective.streaming) return <VisualPending />
+  if (effective.streaming) return <VisualPending framed label={effective.title ? `Building ${effective.title}…` : undefined} />
 
-  // Graceful read-only fallback for pre-OpenUI historical visualSpec / surface documents
   return (
     <LegacyVisualFallback
       title={effective.title}
@@ -530,8 +558,6 @@ export function InlineVisualBlock({
   const trimmed = code.trim()
   const looksLikeLegacyJson = trimmed.startsWith("{")
 
-  // Hoisted above all early returns: hooks must run unconditionally on every
-  // render, including while streaming settles into parseable OpenUI.
   const parsed = useMemo(() => {
     try {
       if (isStreaming) return {}
@@ -552,7 +578,7 @@ export function InlineVisualBlock({
     )
   }
 
-  if (isStreaming) return <VisualPending />
+  if (isStreaming) return <VisualPending framed />
 
   if (parsed.openui) {
     return (
@@ -573,4 +599,3 @@ export function InlineVisualBlock({
     />
   )
 }
-

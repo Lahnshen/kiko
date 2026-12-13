@@ -58,16 +58,23 @@ export function ChartFrame({
   const [active, setActive] = useState<number | null>(null)
   const beside = side && legend?.length
   return (
-    <figure data-visual-chart="" className="@container/chart flex min-w-0 flex-col gap-3">
+    <figure
+      data-visual-chart=""
+      className="viz-block @container/chart flex min-w-0 flex-col gap-3 p-3.5 sm:p-4"
+    >
       {title || subtitle || summary ? (
         <figcaption>
-          {title && <div className="text-base font-medium text-primary">{title}</div>}
-          {subtitle && <div className="text-body text-secondary">{subtitle}</div>}
-          {summary && <span className="sr-only">{summary}</span>}
+          {title ? (
+            <div className="text-heading font-medium text-primary">{title}</div>
+          ) : null}
+          {subtitle ? <div className="mt-0.5 text-footnote text-secondary">{subtitle}</div> : null}
+          {summary ? <span className="sr-only">{summary}</span> : null}
         </figcaption>
       ) : null}
       <div
-        className={beside ? "grid min-w-0 items-center gap-3 @md/chart:grid-cols-2" : "flex min-w-0 flex-col gap-2"}
+        className={
+          beside ? "grid min-w-0 items-center gap-3 @md/chart:grid-cols-2" : "flex min-w-0 flex-col gap-2.5"
+        }
       >
         {legend?.length ? (
           <Legend
@@ -76,16 +83,16 @@ export function ChartFrame({
             onHoverChange={onHoverChange ?? setActive}
             className={
               side
-                ? "order-last flex-row flex-wrap justify-center gap-x-3 gap-y-1 @md/chart:flex-col"
+                ? "order-last flex-row flex-wrap justify-center gap-x-3 gap-y-1.5 @md/chart:flex-col"
                 : "flex-row flex-wrap gap-x-3 gap-y-1"
             }
           >
-            <LegendItem className="flex min-w-0 cursor-default items-center gap-2 px-1 py-0.5">
+            <LegendItem className="flex min-w-0 cursor-default items-center gap-2 rounded-md px-1.5 py-0.5">
               <LegendMarker className="size-2 shrink-0" />
-              <LegendLabel className="text-footnote" />
+              <LegendLabel className="text-caption" />
               {side && (
                 <LegendValue
-                  className="ml-auto text-footnote"
+                  className="ml-auto text-caption tabular-nums"
                   formatValue={(value) => formatChartValue(value, unit)}
                 />
               )}
@@ -97,7 +104,9 @@ export function ChartFrame({
             <ChartLegendHoverProvider hoveredIndex={active} onHoverChange={setActive}>
               {children}
             </ChartLegendHoverProvider>
-          ) : children}
+          ) : (
+            children
+          )}
         </div>
       </div>
     </figure>
@@ -105,5 +114,5 @@ export function ChartFrame({
 }
 
 export function ChartEmpty() {
-  return <div className="py-4 text-center text-footnote text-muted">No data</div>
+  return <div className="py-6 text-center text-caption text-muted">No data</div>
 }

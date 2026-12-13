@@ -174,7 +174,7 @@ export interface SidebarPeekProps {
 }
 
 /**
- * The hover peek beside a channel row or under a pin: a Moss frosted card with the channel's glyph,
+ * The hover peek beside a channel row or under a pin: a frosted card with the channel's glyph,
  * title, working status / relative time, its last three committed messages as mini bubbles, and a
  * `Click to open` foot. The rows drive it through the module-level controller above, and Base UI's
  * Popover positions it against the row element without a rendered trigger.

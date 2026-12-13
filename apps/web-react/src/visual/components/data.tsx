@@ -1,14 +1,31 @@
 import ReactMarkdown from "react-markdown"
 import { MarkdownCodeBlock } from "~/chat/markdown/MarkdownCodeBlock"
 import { resolveChartColor } from "../charts/colors"
-import { Alert02Icon, ArrowUpDownIcon, CancelCircleIcon, CheckmarkCircle02Icon, Copy01Icon, InformationCircleIcon, LinkSquare02Icon, Search01Icon, Tick02Icon } from "@hugeicons/core-free-icons"
+import {
+  Alert02Icon,
+  ArrowUpDownIcon,
+  CancelCircleIcon,
+  CheckmarkCircle02Icon,
+  Copy01Icon,
+  InformationCircleIcon,
+  LinkSquare02Icon,
+  Search01Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons"
 import { useFlash } from "~/hooks/useFlash"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { useMemo, useState } from "react"
 import { safeHref } from "~/lib/safe-href"
 import { cn } from "~/lib/utils"
 import { LazySparkline } from "../charts/lazy"
-import { normalizeVisualTone, toneBadgeClasses, toneDotColor, type VisualTone } from "./layout"
+import {
+  normalizeVisualTone,
+  toneBadgeClasses,
+  toneDotColor,
+  tonePillClasses,
+  toneSurfaceClasses,
+  type VisualTone,
+} from "./layout"
 import { NO_ITEMS } from "~/lib/no-items"
 
 function copyToClipboard(text: string): void {
@@ -47,7 +64,6 @@ export function VisualDataTable({
   readonly searchable?: boolean
   readonly copyCsv?: boolean
   readonly maxRows?: number
-  /** Schema-conformant alias for maxRows. */
   readonly pageSize?: number
   readonly sortable?: boolean
   readonly compact?: boolean
@@ -104,10 +120,10 @@ export function VisualDataTable({
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    <div className="viz-block flex min-w-0 flex-col overflow-hidden">
       {title || searchable || copyCsv ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {title ? <div className="text-base font-medium text-primary">{title}</div> : <span />}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-3.5 py-2.5">
+          {title ? <div className="text-heading font-medium text-primary">{title}</div> : <span />}
           <div className="flex min-w-0 items-center gap-2">
             {searchable ? (
               <label className="relative flex min-w-0 items-center">
@@ -116,8 +132,9 @@ export function VisualDataTable({
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  aria-label="Filter rows" placeholder="Filter rows…"
-                  className="h-7 w-44 min-w-0 rounded-pill bg-field pl-8 pr-2.5 text-footnote text-primary placeholder:text-muted"
+                  aria-label="Filter rows"
+                  placeholder="Filter rows…"
+                  className="viz-field h-7 w-44 pl-8 pr-2.5 text-caption"
                 />
               </label>
             ) : null}
@@ -125,10 +142,14 @@ export function VisualDataTable({
               <button
                 type="button"
                 onClick={handleCopyCsv}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 shrink-0 text-footnote text-secondary transition-colors duration-fast hover:text-primary"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--viz-radius-control,8px)] px-2 text-caption font-medium text-secondary transition-colors duration-fast hover:bg-hover hover:text-primary"
               >
-                {copied ? <AppIcon icon={Tick02Icon} className="size-3 text-success" /> : <AppIcon icon={Copy01Icon} className="size-3" />}
-                <span>{copied ? "Copied CSV" : "Copy CSV"}</span>
+                {copied ? (
+                  <AppIcon icon={Tick02Icon} className="size-3 text-success" />
+                ) : (
+                  <AppIcon icon={Copy01Icon} className="size-3" />
+                )}
+                <span>{copied ? "Copied" : "CSV"}</span>
               </button>
             ) : null}
           </div>
@@ -138,7 +159,7 @@ export function VisualDataTable({
       <div className="overflow-x-auto tk-scroll">
         <table className="w-full border-collapse text-left text-body [overflow-wrap:normal]">
           <thead>
-            <tr className="border-b border-hairline">
+            <tr className="border-b border-hairline bg-band">
               {columns.map((col) => {
                 const sortable =
                   sortableDefault && col.sortable !== false && col.format !== "sparkline"
@@ -146,24 +167,33 @@ export function VisualDataTable({
                   <th
                     key={col.key}
                     className={cn(
-                      "whitespace-nowrap pb-2 pl-4 text-footnote font-normal text-secondary first:pl-0",
+                      "whitespace-nowrap px-3.5 py-2 text-caption font-medium text-secondary",
                       columnAlign(col),
                     )}
-                    aria-sort={sortCol === col.key ? sortDir === "asc" ? "ascending" : "descending" : undefined}
+                    aria-sort={
+                      sortCol === col.key ? (sortDir === "asc" ? "ascending" : "descending") : undefined
+                    }
                   >
                     {sortable ? (
                       <button
                         type="button"
                         onClick={() => handleSort(col.key)}
                         className={cn(
-                          "group/sort inline-flex cursor-pointer items-center gap-1 hover:text-primary",
+                          "group/sort inline-flex cursor-pointer items-center gap-1 transition-colors hover:text-primary",
                           columnAlign(col) === "text-right" && "flex-row-reverse",
                         )}
                       >
                         <span>{col.label}</span>
                         {sortCol === col.key ? (
-                          <span aria-hidden="true">{sortDir === "asc" ? "↑" : "↓"}</span>
-                        ) : <AppIcon icon={ArrowUpDownIcon} className="size-3 opacity-0 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100" />}
+                          <span aria-hidden="true" className="text-[var(--yk-a-300)]">
+                            {sortDir === "asc" ? "↑" : "↓"}
+                          </span>
+                        ) : (
+                          <AppIcon
+                            icon={ArrowUpDownIcon}
+                            className="size-3 opacity-0 transition-opacity group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"
+                          />
+                        )}
                       </button>
                     ) : (
                       col.label
@@ -176,21 +206,24 @@ export function VisualDataTable({
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={columns.length} className="px-3 py-4 text-center text-caption text-muted">
+                <td colSpan={columns.length} className="px-3.5 py-6 text-center text-caption text-muted">
                   No matching rows
                 </td>
               </tr>
             ) : (
               filtered.map((row, rIdx) => (
-                <tr key={rIdx} className="border-b border-hairline last:border-b-0 hover:bg-fill-ghost-hover/40">
+                <tr
+                  key={rIdx}
+                  className="border-b border-hairline transition-colors duration-fast last:border-b-0 hover:bg-hover"
+                >
                   {columns.map((col) => {
                     const val = row[col.key]
                     return (
                       <td
                         key={col.key}
                         className={cn(
-                          "pl-4 first:pl-0 text-primary",
-                          compact ? "py-1.5" : "py-2.5",
+                          "px-3.5 text-primary",
+                          compact ? "py-1.5 text-footnote" : "py-2.5 text-body",
                           columnAlign(col),
                         )}
                       >
@@ -220,13 +253,18 @@ function renderTableCell(val: unknown, format: DataTableColumn["format"]) {
     const tone: VisualTone =
       /\b(ok|pass|passed|done|active|live|healthy|success|up|growing)\b/.test(lower)
         ? "success"
-        : /warn|pending|slow|waiting|degraded|watch/.test(lower)
+        : /warn|pending|slow|waiting|degraded|watch|paused/.test(lower)
           ? "warning"
           : /fail|err|down|critical|bad/.test(lower)
             ? "danger"
             : "neutral"
     return (
-      <span className={toneBadgeClasses(tone)}>
+      <span
+        className={cn(
+          "inline-flex items-center rounded-full border px-2 py-0.5 text-2xs font-medium",
+          tonePillClasses(tone),
+        )}
+      >
         {text}
       </span>
     )
@@ -241,11 +279,8 @@ function renderTableCell(val: unknown, format: DataTableColumn["format"]) {
 
 export interface ComparisonRow {
   readonly label: string
-  /** Schema form: per-column values aligned with `columns`. */
   readonly values?: readonly (string | number | boolean)[]
-  /** Schema form: index into values/columns to highlight. */
   readonly highlight?: number
-  /** Legacy two-column form. */
   readonly left?: string | number
   readonly right?: string | number
   readonly winner?: "left" | "right" | "tie"
@@ -255,7 +290,6 @@ export interface ComparisonRow {
 export function VisualComparisonCard(props: {
   readonly title?: string
   readonly subtitle?: string
-  /** Schema form: column headers (2–5). */
   readonly columns?: readonly string[]
   readonly leftLabel?: string
   readonly rightLabel?: string
@@ -276,9 +310,7 @@ export function VisualComparisonCard(props: {
     columns.length > 2 ? { gridTemplateColumns: `1.2fr repeat(${columns.length}, minmax(0, 1fr))` } : undefined
 
   const rowValues = (row: ComparisonRow): readonly (string | number | boolean)[] =>
-    Array.isArray(row.values)
-      ? row.values
-      : [row.left ?? "", row.right ?? ""]
+    Array.isArray(row.values) ? row.values : [row.left ?? "", row.right ?? ""]
   const highlightedIdx = (row: ComparisonRow): number => {
     if (typeof row.highlight === "number") return row.highlight
     if (row.winner === "left") return 0
@@ -287,16 +319,16 @@ export function VisualComparisonCard(props: {
   }
 
   return (
-    <div className="flex min-w-0 flex-col">
+    <div className="viz-block flex min-w-0 flex-col overflow-hidden">
       {title || subtitle ? (
-        <div className="pb-3">
-          {title ? <div className="text-base font-medium text-primary">{title}</div> : null}
-          {subtitle ? <div className="text-footnote text-secondary">{subtitle}</div> : null}
+        <div className="border-b border-hairline px-4 py-3">
+          {title ? <div className="text-heading font-medium text-primary">{title}</div> : null}
+          {subtitle ? <div className="mt-0.5 text-footnote text-secondary">{subtitle}</div> : null}
         </div>
       ) : null}
       <div
         className={cn(
-          "grid gap-2 border-b border-hairline pb-2 text-footnote text-secondary",
+          "grid gap-2 border-b border-hairline bg-band px-4 py-2 text-caption font-medium text-secondary",
           columns.length <= 2 && gridCols,
         )}
         style={gridStyle}
@@ -313,30 +345,37 @@ export function VisualComparisonCard(props: {
           <div
             key={idx}
             className={cn(
-              "grid items-center gap-2 py-2.5 text-body",
+              "grid items-center gap-2 px-4 py-2.5 text-body transition-colors duration-fast hover:bg-hover",
               columns.length <= 2 && gridCols,
             )}
             style={gridStyle}
           >
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex min-w-0 items-center gap-1.5">
               <span className="truncate text-secondary">{row.label}</span>
               {row.delta ? (
-                <span className="text-footnote tabular-nums text-muted">
-                  {row.delta}
-                </span>
+                <span className="text-caption tabular-nums text-muted">{row.delta}</span>
               ) : null}
             </div>
-            {rowValues(row).map((value, vIdx) => (
-              <span
-                key={vIdx}
-                className={cn(
-                  "text-right tabular-nums",
-                  highlightedIdx(row) === vIdx ? "font-medium text-primary" : "text-secondary",
-                )}
-              >
-                {String(value)}
-              </span>
-            ))}
+            {rowValues(row).map((value, vIdx) => {
+              const isWin = highlightedIdx(row) === vIdx
+              return (
+                <span
+                  key={vIdx}
+                  className={cn(
+                    "text-right tabular-nums",
+                    isWin ? "font-medium text-primary" : "text-secondary",
+                  )}
+                >
+                  {isWin ? (
+                    <span className="inline-block rounded-md bg-[var(--yk-accent-faint)] px-1.5 py-0.5 text-[var(--yk-a-100)]">
+                      {String(value)}
+                    </span>
+                  ) : (
+                    String(value)
+                  )}
+                </span>
+              )
+            })}
           </div>
         ))}
       </div>
@@ -352,11 +391,9 @@ export function VisualKeyValueList({
 }: {
   readonly title?: string
   readonly layout?: "stacked" | "inline" | "grid"
-  /** Schema form: "1" | "2" columns (maps to inline/grid layout). */
   readonly columns?: "1" | "2"
   readonly items: readonly {
     readonly label?: string
-    /** Schema form: `key` instead of `label`. */
     readonly key?: string
     readonly value: string | number | boolean
     readonly copyable?: boolean
@@ -380,11 +417,12 @@ export function VisualKeyValueList({
 
   return (
     <div className="flex flex-col gap-2">
-      {title ? <div className="text-base font-medium text-primary">{title}</div> : null}
+      {title ? <div className="text-heading font-medium text-primary">{title}</div> : null}
       <div
         className={cn(
-          "grid gap-x-7",
-          layout === "grid" ? "grid-cols-2 gap-y-3.5" : "gap-y-2",
+          layout === "grid"
+            ? "grid grid-cols-1 gap-2.5 @sm:grid-cols-2"
+            : "viz-block divide-y divide-hairline px-3.5",
         )}
       >
         {items.map((item, idx) => {
@@ -395,14 +433,14 @@ export function VisualKeyValueList({
               key={idx}
               className={cn(
                 layout === "grid"
-                  ? "flex flex-col gap-0.5"
+                  ? "viz-tile flex flex-col gap-1 px-3.5 py-2.5"
                   : layout === "stacked"
-                    ? "flex flex-col gap-0.5"
-                    : "flex items-baseline justify-between gap-3",
+                    ? "flex flex-col gap-0.5 py-2.5"
+                    : "flex items-baseline justify-between gap-4 py-2.5",
               )}
             >
-              <span className="text-footnote text-secondary">{item.label}</span>
-              <div className="flex min-w-0 items-center gap-1.5">
+              <span className="text-caption font-medium text-secondary">{item.label}</span>
+              <div className="flex min-w-0 items-center gap-1.5 text-body text-primary">
                 {href ? (
                   <a
                     href={href}
@@ -418,12 +456,21 @@ export function VisualKeyValueList({
                     type="button"
                     aria-label={`Copy ${item.label}: ${text}`}
                     onClick={() => doCopy(idx, text)}
-                    className={cn("cursor-pointer border-b border-dashed border-strong text-left hover:border-current", item.tone && toneBadgeClasses(item.tone))}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 border-b border-dashed border-strong text-left transition-colors hover:border-current",
+                      item.tone && toneBadgeClasses(item.tone),
+                    )}
                   >
-                    {copiedIdx === idx ? "Copied" : text}
+                    <span>{copiedIdx === idx ? "Copied" : text}</span>
+                    <AppIcon
+                      icon={copiedIdx === idx ? Tick02Icon : Copy01Icon}
+                      className={cn("size-3 shrink-0", copiedIdx === idx ? "text-success" : "text-muted")}
+                    />
                   </button>
                 ) : (
-                  <span className={item.tone && toneBadgeClasses(item.tone)}>{text}</span>
+                  <span className={cn("font-medium", item.tone && toneBadgeClasses(item.tone))}>
+                    {text}
+                  </span>
                 )}
               </div>
             </div>
@@ -442,7 +489,6 @@ export function VisualCallout({
 }: {
   readonly title?: string
   readonly text?: string
-  /** Schema form: `body` instead of `text`. */
   readonly body?: string
   readonly tone?: "info" | "success" | "warning" | "danger" | "neutral" | string
 }) {
@@ -474,11 +520,16 @@ export function VisualCallout({
   const iconCls = toneBadgeClasses(tone)
 
   return (
-    <div className="flex items-start gap-2.5 text-body">
+    <div
+      className={cn(
+        "flex items-start gap-2.5 rounded-[var(--viz-radius-block,10px)] border px-3.5 py-3 shadow-[var(--yk-edge-top)]",
+        toneSurfaceClasses(tone),
+      )}
+    >
       <AppIcon icon={Icon} className={cn("mt-0.5 size-4 shrink-0", iconCls)} />
-      <div className="min-w-0">
-        {title ? <div className="font-medium text-primary">{title}</div> : null}
-        <div className="text-secondary">{text}</div>
+      <div className="min-w-0 flex-1">
+        {title ? <div className="text-body font-medium text-primary">{title}</div> : null}
+        {text ? <div className={cn("text-footnote text-secondary", title && "mt-0.5")}>{text}</div> : null}
       </div>
     </div>
   )
@@ -500,16 +551,13 @@ export function VisualEntityCard({
   href,
 }: {
   readonly name?: string
-  /** Schema form: `title` instead of `name`. */
   readonly title?: string
   readonly subtitle?: string
   readonly description?: string
   readonly avatar?: string
   readonly initials?: string
   readonly status?: string
-  /** Schema form: `badge` instead of `status`. */
   readonly badge?: string
-  /** Schema form: `tone` for the badge. */
   readonly tone?: string
   readonly statusTone?: VisualTone | string
   readonly tags?: readonly string[]
@@ -522,13 +570,13 @@ export function VisualEntityCard({
   const safeAvatar = avatar ? safeHref(avatar) : undefined
   const safeLink = href ? safeHref(href) : undefined
   return (
-    <div className="flex flex-col gap-2">
+    <div className="viz-block flex flex-col gap-2.5 p-3.5">
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           {safeAvatar ? (
             <img src={safeAvatar} alt={name} className="size-9 shrink-0 rounded-full object-cover" />
           ) : initials ? (
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-fill-control text-caption font-semibold text-primary">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-hairline bg-field text-caption font-semibold text-primary">
               {initials}
             </div>
           ) : null}
@@ -539,27 +587,32 @@ export function VisualEntityCard({
                   href={safeLink}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-base font-medium text-primary hover:text-accent hover:underline"
+                  className="text-heading font-medium text-primary hover:text-accent hover:underline"
                 >
                   {name}
                 </a>
               ) : (
-                <span className="text-base font-medium text-primary">{name}</span>
+                <span className="text-heading font-medium text-primary">{name}</span>
               )}
             </div>
-            {subtitle ? <div className="truncate text-footnote text-secondary">{subtitle}</div> : null}
+            {subtitle ? <div className="truncate text-caption text-secondary">{subtitle}</div> : null}
           </div>
         </div>
         {status ? (
-          <span className={cn("text-footnote", toneBadgeClasses(statusTone))}>
+          <span
+            className={cn(
+              "shrink-0 rounded-full border px-2 py-0.5 text-2xs font-medium",
+              tonePillClasses(statusTone),
+            )}
+          >
             {status}
           </span>
         ) : null}
       </div>
-      {description ? <p className="text-body text-secondary">{description}</p> : null}
+      {description ? <p className="text-footnote text-secondary">{description}</p> : null}
       {tags && tags.length > 0 ? <VisualTagList items={tags} /> : null}
       {Array.isArray(meta) && meta.length > 0 ? (
-        <div className="flex flex-wrap gap-x-5 gap-y-1 text-footnote">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-hairline pt-2 text-caption">
           {meta.map((m, idx) => (
             <span key={idx} className="text-secondary">
               <span className="text-muted">{m.label}: </span>
@@ -583,7 +636,6 @@ export function VisualLinkCard({
   readonly title: string
   readonly url: string
   readonly description?: string
-  /** Schema form: `subtitle` instead of `description`. */
   readonly subtitle?: string
   readonly domain?: string
   readonly badge?: string
@@ -601,23 +653,29 @@ export function VisualLinkCard({
     })()
 
   const inner = (
-    <div className="flex items-start justify-between gap-3 group/link">
+    <div className="viz-block group/link flex items-start justify-between gap-3 px-3.5 py-3 transition-colors duration-fast hover:border-line hover:bg-raised">
       <div className="min-w-0">
-        <div className="text-footnote text-muted">{resolvedDomain}</div>
-        <div className="flex items-center gap-2">
-          <span className="truncate text-base font-medium text-primary">{title}</span>
+        <div className="text-caption text-muted">{resolvedDomain}</div>
+        <div className="mt-0.5 flex items-center gap-2">
+          <span className="truncate text-body font-medium text-primary">{title}</span>
           {badge ? (
-            <span className="text-footnote text-secondary">{badge}</span>
+            <span className="rounded-full border border-hairline bg-control px-2 py-0.5 text-3xs font-medium text-secondary">
+              {badge}
+            </span>
           ) : null}
         </div>
         {description ? <div className="mt-0.5 line-clamp-2 text-footnote text-secondary">{description}</div> : null}
       </div>
-      <AppIcon icon={LinkSquare02Icon} className="mt-0.5 size-4 shrink-0 text-muted transition-transform group-hover/link:translate-x-0.5 group-hover/link:-translate-y-0.5" aria-hidden="true" />
+      <AppIcon
+        icon={LinkSquare02Icon}
+        className="mt-0.5 size-4 shrink-0 text-muted transition-transform duration-fast group-hover/link:translate-x-0.5 group-hover/link:-translate-y-0.5 group-hover/link:text-primary"
+        aria-hidden="true"
+      />
     </div>
   )
 
   return safe ? (
-    <a href={safe} target="_blank" rel="noopener noreferrer" className="block">
+    <a href={safe} target="_blank" rel="noopener noreferrer" className="block no-underline">
       {inner}
     </a>
   ) : (
@@ -663,7 +721,7 @@ export function VisualAvatarGroup({
             title={item.name}
             style={{ backgroundColor: resolveChartColor(item.color, [1, 5, 3, 4][idx % 4]!) }}
             className={cn(
-              "relative inline-flex items-center justify-center rounded-full ring-2 ring-[var(--yk-bg-canvas)] font-semibold text-[var(--yk-bg-canvas)]",
+              "relative inline-flex items-center justify-center rounded-full ring-2 ring-[var(--viz-surface-shell,var(--yk-bg-subtle))] font-semibold text-[var(--yk-bg-canvas)]",
               dim,
             )}
           >
@@ -674,7 +732,7 @@ export function VisualAvatarGroup({
             )}
             {item.status ? (
               <span
-                className="absolute right-0 bottom-0 size-2 rounded-full ring-1 ring-[var(--cds-surface-panel)]"
+                className="absolute right-0 bottom-0 size-2 rounded-full ring-1 ring-[var(--viz-surface-shell,var(--yk-bg-subtle))]"
                 style={{
                   backgroundColor:
                     item.status === "online"
@@ -688,7 +746,7 @@ export function VisualAvatarGroup({
           </div>
         )
       })}
-      {overflow > 0 ? <span className="pl-5 text-footnote text-secondary">and {overflow} more</span> : null}
+      {overflow > 0 ? <span className="pl-4 text-caption text-secondary">+{overflow} more</span> : null}
     </div>
   )
 }
@@ -698,17 +756,25 @@ export function VisualTagList({
   tags,
 }: {
   readonly items?: readonly (string | { readonly label: string; readonly tone?: VisualTone | string })[]
-  /** Schema form: `tags` instead of `items`. */
   readonly tags?: readonly (string | { readonly label: string; readonly tone?: VisualTone | string })[]
 }) {
   const items = Array.isArray(itemsProp) ? itemsProp : Array.isArray(tags) ? tags : NO_ITEMS
   return (
-    <div className="flex flex-wrap items-center gap-x-1 text-secondary">
+    <div className="flex flex-wrap items-center gap-1.5">
       {items.map((item, idx) => {
         const label = typeof item === "string" ? item : (item.label ?? "")
-        const tone =
-          typeof item === "string" ? "neutral" : normalizeVisualTone(item.tone)
-        return <span key={idx} className={toneBadgeClasses(tone)}>{label}{idx < items.length - 1 ? "," : ""}</span>
+        const tone = typeof item === "string" ? "neutral" : normalizeVisualTone(item.tone)
+        return (
+          <span
+            key={idx}
+            className={cn(
+              "inline-flex items-center rounded-full border px-2.5 py-0.5 text-caption font-medium",
+              tonePillClasses(tone),
+            )}
+          >
+            {label}
+          </span>
+        )
       })}
     </div>
   )
@@ -729,8 +795,8 @@ export function VisualBadge({
   return (
     <span
       className={cn(
-        "inline-flex w-fit items-center gap-1.5",
-        toneBadgeClasses(tone),
+        "inline-flex w-fit items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-caption font-medium",
+        tonePillClasses(tone),
       )}
     >
       {dot ? (
@@ -752,7 +818,11 @@ export function VisualBadge({
   )
 }
 
-export function VisualCodeSnippet({ code, language, title }: {
+export function VisualCodeSnippet({
+  code,
+  language,
+  title,
+}: {
   readonly code: string
   readonly language?: string
   readonly title?: string
@@ -770,7 +840,6 @@ export function VisualDiffView({
 }: {
   readonly title?: string
   readonly filename?: string
-  /** Schema form: before/after column labels. */
   readonly beforeLabel?: string
   readonly afterLabel?: string
   readonly before: string
@@ -793,27 +862,34 @@ export function VisualDiffView({
     return (
       <div key={i} className="min-h-5 whitespace-pre-wrap">
         {a.slice(0, start).join("")}
-        {removed && <del className="rounded-sm bg-tint-orange px-0.5 text-muted decoration-[var(--yk-tint-orange)]">{removed}</del>}
+        {removed && (
+          <del className="rounded-sm bg-tint-orange px-1 text-muted decoration-[var(--yk-tint-orange)]">
+            {removed}
+          </del>
+        )}
         {removed && added ? " " : null}
-        {added && <ins className="rounded-sm bg-success px-0.5 no-underline">{added}</ins>}
+        {added && <ins className="rounded-sm bg-success px-1 text-primary no-underline">{added}</ins>}
         {a.slice(a.length - end).join("")}
       </div>
     )
   })
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="viz-block flex flex-col overflow-hidden">
       {title || filename || beforeLabel || afterLabel ? (
-        <div className="flex items-center justify-between text-footnote text-secondary">
+        <div className="flex items-center justify-between border-b border-hairline bg-band px-3.5 py-2 text-caption text-secondary">
           <span className="font-medium text-primary">{title ?? filename ?? ""}</span>
-          <span className="flex items-center gap-2">
-            {beforeLabel ? <span className="font-mono text-muted">{beforeLabel}</span> : null}
-            {afterLabel ? <span className="font-mono text-muted">{afterLabel}</span> : null}
-            {title && filename ? <span className="font-mono text-muted">{filename}</span> : null}
+          <span className="flex items-center gap-2 font-mono text-2xs text-muted">
+            {beforeLabel ? <span>{beforeLabel}</span> : null}
+            {beforeLabel && afterLabel ? <span>→</span> : null}
+            {afterLabel ? <span>{afterLabel}</span> : null}
+            {title && filename ? <span>{filename}</span> : null}
           </span>
         </div>
       ) : null}
-      <div className="max-h-64 space-y-1 overflow-auto tk-scroll">{lines}</div>
+      <div className="max-h-64 space-y-1 overflow-auto p-3.5 font-mono text-code text-secondary tk-scroll">
+        {lines}
+      </div>
     </div>
   )
 }
@@ -849,7 +925,7 @@ export function VisualText({
     variant === "title"
       ? "font-title text-title"
       : variant === "heading"
-        ? "font-title text-title"
+        ? "text-heading font-medium"
         : variant === "lead"
           ? "text-base"
           : variant === "caption"
@@ -864,17 +940,19 @@ export function VisualText({
       ? "text-secondary"
       : tone === "muted"
         ? "text-muted"
-        : tone === "info" ? "text-info" : tone === "accent"
-          ? "text-accent"
-          : tone === "success"
-            ? "text-success"
-            : tone === "warning"
-              ? "text-warning"
-              : tone === "danger"
-                ? "text-danger"
-                : variant === "muted"
-                  ? "text-secondary"
-                  : "text-primary"
+        : tone === "info"
+          ? "text-info"
+          : tone === "accent"
+            ? "text-[var(--yk-a-200)]"
+            : tone === "success"
+              ? "text-success"
+              : tone === "warning"
+                ? "text-warning"
+                : tone === "danger"
+                  ? "text-tint-orange"
+                  : variant === "muted"
+                    ? "text-secondary"
+                    : "text-primary"
   const weightCls =
     weight === "semibold" ? "font-semibold" : weight === "medium" ? "font-medium" : undefined
   return <p className={cn("m-0 break-words", variantCls, toneCls, weightCls)}>{text}</p>
@@ -882,15 +960,31 @@ export function VisualText({
 
 export function VisualMarkdownText({ content }: { readonly content: string }) {
   return (
-    <div className="flex flex-col gap-1.5 text-body [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5">
+    <div className="flex flex-col gap-1.5 text-body text-primary [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5">
       <ReactMarkdown
         allowedElements={["p", "strong", "em", "code", "a", "ul", "ol", "li", "br"]}
         unwrapDisallowed
         components={{
           a: ({ href, children }) => {
             const safe = safeHref(href)
-            return safe ? <a href={safe} target="_blank" rel="noopener noreferrer" className="underline decoration-[var(--yk-n-8)] underline-offset-3">{children}</a> : <>{children}</>
+            return safe ? (
+              <a
+                href={safe}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-accent underline decoration-strong underline-offset-3 hover:decoration-accent"
+              >
+                {children}
+              </a>
+            ) : (
+              <>{children}</>
+            )
           },
+          code: ({ children }) => (
+            <code className="rounded bg-control px-1.5 py-0.5 font-mono text-code text-primary">
+              {children}
+            </code>
+          ),
         }}
       >
         {typeof content === "string" ? content : ""}

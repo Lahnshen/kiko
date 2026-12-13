@@ -30,7 +30,7 @@ import {
   startCloudflareOAuth,
 } from "~/lib/cloudflare-onboarding"
 import { clearQueries } from "~/state/query-atoms"
-import { applyTheme, getStoredTheme, type YukiTheme } from "~/lib/theme"
+import { applyBubbleStrength, getStoredBubbleStrength, type YukiBubbleStrength } from "~/lib/theme"
 import { cn } from "~/lib/utils"
 import {
   useProviderDisconnectMutation,
@@ -65,7 +65,7 @@ const NAV_ITEMS: readonly NavItem[] = [
     id: "general",
     label: "General",
     icon: Settings02Icon,
-    keywords: "theme appearance lighter moss density quiet hours morning brief timezone heartbeat memory composer",
+    keywords: "appearance lighter bubbles density quiet hours morning brief timezone heartbeat memory composer",
   },
   {
     id: "models",
@@ -131,7 +131,7 @@ export function SettingsDialog() {
   } = useKikoAuth()
 
   const [navSearch, setNavSearch] = useState("")
-  const [theme, setThemeState] = useState<YukiTheme>(() => getStoredTheme())
+  const [bubbleStrength, setBubbleStrength] = useState<YukiBubbleStrength>(() => getStoredBubbleStrength())
 
   // Models & Providers tab state
   const [modelsTab, setModelsTab] = useState<"providers" | "defaults" | "picker">("providers")
@@ -274,9 +274,9 @@ export function SettingsDialog() {
   const displayUser = userName || (authEnabled ? "Account" : "Local workspace")
   const userInitial = displayUser.charAt(0).toUpperCase()
 
-  const handleSelectTheme = (next: YukiTheme) => {
-    setThemeState(next)
-    applyTheme(next)
+  const handleSelectBubbleStrength = (next: YukiBubbleStrength) => {
+    setBubbleStrength(next)
+    applyBubbleStrength(next)
   }
 
   const handleSaveProviderKey = async (providerId: string) => {
@@ -604,64 +604,34 @@ export function SettingsDialog() {
                   </h3>
                   <div className="flex items-center gap-8 py-3.5">
                     <div className="min-w-0 flex-1">
-                      <span className="block text-body font-medium text-primary">Theme</span>
+                      <span className="block text-body font-medium text-primary">Bubble tint</span>
                       <p className="mt-0.5 mb-0 text-footnote text-secondary">
-                        Lighter is the default. Moss is the original green-grey.
+                        How strongly channel colors tint message bubbles on Lighter.
                       </p>
                     </div>
                   </div>
-                  <div className="mt-1 mb-2 grid grid-cols-2 gap-4 sm:flex sm:flex-wrap">
+                  <div className="mt-1 mb-2 inline-flex rounded-[var(--yk-radius-panel)] bg-sunken p-1">
                     {(
                       [
-                        { id: "lighter" as const, label: "Lighter", bg: "#141414", btn: "#6C6098" },
-                        { id: "moss" as const, label: "Moss", bg: "#1B1C1A", btn: "#C0607A" },
+                        { id: "soft", label: "Soft" },
+                        { id: "medium", label: "Medium" },
+                        { id: "deep", label: "Deep" },
                       ] as const
-                    ).map((t) => {
-                      const on = theme === t.id
+                    ).map((opt) => {
+                      const on = bubbleStrength === opt.id
                       return (
                         <button
-                          key={t.id}
+                          key={opt.id}
                           type="button"
-                          onClick={() => handleSelectTheme(t.id)}
+                          onClick={() => handleSelectBubbleStrength(opt.id)}
                           className={cn(
-                            "flex w-full cursor-pointer flex-col gap-2 rounded-[var(--yk-radius-modal)] border-0 p-2 text-left transition-colors duration-base sm:w-auto",
+                            "cursor-pointer rounded-[var(--yk-radius-modal)] border-0 px-3 py-1.5 text-footnote font-medium transition-colors duration-base",
                             on
-                              ? "bg-selected [box-shadow:var(--yk-edge-top)]"
-                              : "bg-transparent hover:bg-hover",
+                              ? "bg-selected text-primary [box-shadow:var(--yk-edge-top)]"
+                              : "bg-transparent text-secondary hover:bg-hover hover:text-primary",
                           )}
                         >
-                          <span
-                            className="flex h-[116px] w-full overflow-hidden rounded-[var(--yk-radius-card)] sm:w-[196px]"
-                            style={{ background: t.bg }}
-                          >
-                            <span
-                              className="flex w-14 flex-col gap-1.5 px-1.5 py-2.5 brightness-110"
-                              style={{ background: t.bg }}
-                            >
-                              <span className="h-1.5 rounded-[2px] bg-white/12" />
-                              <span className="h-1.5 rounded-[2px] bg-white/12" />
-                              <span className="h-1.5 rounded-[2px] bg-white/12" />
-                            </span>
-                            <span className="flex flex-1 flex-col gap-1.5 px-3 py-3.5">
-                              <span className="h-1.5 w-4/5 rounded-[2px] bg-white/14" />
-                              <span className="h-1.5 w-3/5 rounded-[2px] bg-white/14" />
-                              <span
-                                className="mt-auto h-3.5 w-11 self-end rounded-[2px]"
-                                style={{ background: t.btn }}
-                              />
-                            </span>
-                          </span>
-                          <span className="flex items-center justify-between px-0.5 text-footnote font-medium text-primary">
-                            {t.label}
-                            {on && (
-                              <AppIcon
-                                icon={Tick02Icon}
-                                size={14}
-                                strokeWidth={1.5}
-                                className="text-[var(--yk-a-300)]"
-                              />
-                            )}
-                          </span>
+                          {opt.label}
                         </button>
                       )
                     })}
