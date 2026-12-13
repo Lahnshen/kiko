@@ -1,6 +1,7 @@
 import { createParser, type ParseResult } from "@openuidev/lang-core"
 import { getKikoProtocolLibrary } from "./catalog"
 import { isVisualSpec, type VisualSpec } from "./patch"
+import { repairOpenUI } from "./repair"
 
 export interface VisualProblem {
   readonly path: string
@@ -40,7 +41,13 @@ export function validateOpenUI(raw: unknown): OpenUIValidationResult {
     }
   }
 
-  const code = raw.trim()
+  const code = repairOpenUI(raw)
+  if (!code) {
+    return {
+      ok: false,
+      problems: [{ path: "/code", message: "OpenUI program must be a non-empty string." }],
+    }
+  }
   const parsed = getParser().parse(code)
   const errors = parsed.meta.errors ?? []
   const fatal = errors.filter((e) => e.severity !== "warning")
@@ -134,3 +141,4 @@ export {
   type VisualSpecPatch,
   type VisualStatePatch,
 } from "./patch"
+export { repairOpenUI, type RepairOpenUIOptions } from "./repair"
