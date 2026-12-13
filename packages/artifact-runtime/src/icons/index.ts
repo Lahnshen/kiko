@@ -2,6 +2,7 @@
  * @tock/icons — Curated tree-shaken Hugeicons (@hugeicons/core-free-icons) matching Tock's icon vocabulary.
  * Lazy-loaded on demand; non-icon artifacts pay 0 KB.
  */
+export { Icon, type IconProps } from "../ui/icon.js"
 export {
   Add01Icon,
   Airplane01Icon,

@@ -34,6 +34,10 @@ describe("Control-plane artifact publications resolver", () => {
     expect(shell.status).toBe(200);
     expect(shell.headers.get("referrer-policy")).toBe("no-referrer");
     expect(shell.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    const csp = shell.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("script-src 'unsafe-inline' blob: https://artifacts.kiko.works");
+    expect(csp).toContain("style-src 'unsafe-inline' https://artifacts.kiko.works");
+    expect(csp).toContain("font-src https://artifacts.kiko.works data:");
     const html = await shell.text();
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).toContain("history.replaceState");

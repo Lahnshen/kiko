@@ -47,10 +47,10 @@ describe("packages/artifact-runtime Phase 0 spike", () => {
       },
     )
 
-    expect(linked.entryUrl).toBe("blob:test/2")
+    expect(linked.entryUrl).toBe("blob:test/3")
     expect(linked.cssBlocks).toHaveLength(1)
     expect(linked.cssBlocks[0]?.path).toBe("styles.css")
-    expect(blobs.size).toBe(2)
+    expect(blobs.size).toBe(3)
 
     linked.dispose()
     expect(blobs.size).toBe(0)
