@@ -246,11 +246,14 @@ export function renderViewerShell(handle: string, origin: string): Response {
   </script>
 </body>
 </html>`;
+  const safeOrigin = runtimeOrigin.replace(/[\r\n;]/g, "");
   return new Response(html, {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      // An <iframe srcdoc> inherits its parent document's HTTP CSP (intersected with its own <meta> CSP).
+      // Allow the pinned runtime origin + blob: modules/styles/fonts/images here while the inner sandbox <meta> CSP locks connect-src to 'none'.
+      "content-security-policy": `default-src 'none'; script-src 'unsafe-inline' blob: ${safeOrigin}; style-src 'unsafe-inline' ${safeOrigin}; font-src ${safeOrigin} data:; img-src data: blob:; connect-src 'self'; frame-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       ...PUBLIC_HEADERS,
       "x-artifact-handle": escapeHtmlAttr(handle),
     },

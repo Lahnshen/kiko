@@ -12,7 +12,7 @@ export interface SandboxDocumentOptions {
 }
 
 /** Cache-busting revision query for unhashed runtime entrypoints in /artifact-runtime/v1/. */
-export const ARTIFACT_RUNTIME_REV = "2"
+export const ARTIFACT_RUNTIME_REV = "3"
 
 export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly imports: Record<string, string> } {
   const base = runtimeBaseUrl.replace(/\/$/, "")

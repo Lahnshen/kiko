@@ -93,8 +93,15 @@ export function linkArtifactModules(
       const target = resolveRelativePath(path, spec, files)
       if (!target) {
         if (spec.endsWith(".css")) {
-          // CSS files are injected directly into the document head by the bootstrap.
-          return `${prefix}${quote}data:text/javascript,export default undefined${quote}`
+          // CSS files are injected directly into the document head by the bootstrap;
+          // use a blob: URL (never data:) so strict sandbox CSP script-src allows it.
+          let stubUrl = urls.get("__css_stub__")
+          if (!stubUrl) {
+            stubUrl = createUrl(new Blob(["export default undefined"], { type: "text/javascript;charset=utf-8" }))
+            urls.set("__css_stub__", stubUrl)
+            createdUrls.push(stubUrl)
+          }
+          return `${prefix}${quote}${stubUrl}${quote}`
         }
         throw new Error(`Unresolved relative import "${spec}" in ${path}`)
       }

@@ -83,7 +83,7 @@ results.push(
 results.push(
   await bundleSingle({
     name: "preact-compat",
-    stdin: `export * from "preact/compat"; export { default } from "preact/compat"`,
+    stdin: `export * from "preact/hooks"; export * from "preact/compat"; export { default } from "preact/compat"`,
     exactExternal: ["preact", "preact/hooks"],
   }),
 )
@@ -120,6 +120,7 @@ results.push(
   await bundleSingle({
     name: "tock-icons",
     entryPoint: join(PKG_DIR, "src/icons/index.ts"),
+    exactExternal: ["preact"],
   }),
 )
 results.push(
