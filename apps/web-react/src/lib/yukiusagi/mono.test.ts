@@ -28,7 +28,7 @@ describe("agentHue", () => {
 })
 
 describe("WORKING_FACE_COLOR", () => {
-  it("is the Moss text-secondary grey", () => {
+  it("is the Lighter text-secondary grey", () => {
     expect(WORKING_FACE_COLOR).toContain("var(--cds-text-secondary")
     expect(WORKING_FACE_COLOR).toContain("#8B8D87")
   })

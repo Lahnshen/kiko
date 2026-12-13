@@ -607,21 +607,21 @@ const commandPalette: Scenario = {
   name: "command-palette",
   covers: "A5: Base UI command palette",
   run: async ({ open }) => {
-    const session = await open({ host: "https://kiko.test", setup: seedLocalStorage({ "kiko.onboarding.done.v1": "1", "kiko.theme.v1": "lighter" }) })
+    const session = await open({ host: "https://kiko.test", setup: seedLocalStorage({ "kiko.onboarding.done.v1": "1", "kiko.bubbles.v1": "medium" }) })
     const { page } = session
     await page.locator("aside").first().waitFor({ timeout: 10_000 })
     await page.keyboard.press("ControlOrMeta+k")
     const input = page.getByRole("combobox", { name: "Search or run a command" })
     await input.waitFor({ timeout: 3_000 })
-    await input.fill("theme")
+    await input.fill("bubble")
     assert(!(await page.getByRole("option", { name: /New chat/ }).isVisible()), "the query did not filter the list")
     await input.fill("zzz-no-such-command")
     await expectText({ ...session, startedAt: Date.now() }, "No matches", 2_000)
-    await input.fill("theme")
+    await input.fill("bubble")
     await page.keyboard.press("ArrowDown")
     await page.keyboard.press("ArrowUp")
     await page.keyboard.press("Enter")
-    await page.waitForFunction(() => document.documentElement.dataset.theme === "moss", null, { timeout: 3_000 })
+    await page.waitForFunction(() => document.documentElement.dataset.bubbles === "deep", null, { timeout: 3_000 })
   },
 }
 

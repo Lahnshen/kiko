@@ -13,7 +13,7 @@ export const AGENT_HUES = [
   "#818CF8", // 7 Indigo
 ] as const
 
-/** `text-secondary` on Moss. Working faces stay grey until the agent settles. */
+/** `text-secondary` on Lighter. Working faces stay grey until the agent settles. */
 export const WORKING_FACE_COLOR = "var(--cds-text-secondary, #8B8D87)"
 
 /** An agent's colour: launch order within its parent chat, round the list. Persisted on the agent. */

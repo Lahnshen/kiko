@@ -15,12 +15,8 @@
         location.replace("https://" + location.host + location.pathname + location.search + location.hash);
       }
       try {
-        var theme = localStorage.getItem("kiko.theme.v1");
-        if (theme === "lighter" || theme === "moss") {
-          document.documentElement.setAttribute("data-theme", theme);
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", theme === "moss" ? "#1B1C1A" : "#141414");
-        }
+        localStorage.removeItem("kiko.theme.v1");
+        document.documentElement.setAttribute("data-theme", "lighter");
         var bubbles = localStorage.getItem("kiko.bubbles.v1");
         if (bubbles === "soft" || bubbles === "medium" || bubbles === "deep") {
           document.documentElement.setAttribute("data-bubbles", bubbles);

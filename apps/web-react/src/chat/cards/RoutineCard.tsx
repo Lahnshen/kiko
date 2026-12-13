@@ -230,7 +230,7 @@ export interface RoutineCardProps {
 }
 
 /**
- * Compact clickable inline routine card matching the Claude/Moss `.rcc` design.
+ * Compact clickable inline routine card matching the Lighter `.rcc` design.
  */
 export const RoutineCard = memo(function RoutineCard({
   routineId,

@@ -48,7 +48,6 @@ import { stackedThreadToast, toastManager } from "~/components/ui/toast"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { behavior } from "~/lib/behavior"
 import { MAIN_CHAT_NAME, getChatDisplayTitle, isEmptyDraftChat } from "~/lib/chat-identity"
-import { applyTheme, getStoredTheme, type YukiTheme } from "~/lib/theme"
 import { dirOf } from "~/lib/dir"
 import { lockAxis, rubberBand } from "~/lib/gesture"
 import { glyphOf } from "~/lib/glyph"
@@ -1069,12 +1068,6 @@ function SettingsMenu({
 }) {
   const displayName = owner?.name || "Owner"
   const { signOut } = useKikoAuth()
-  const [theme, setTheme] = useState<YukiTheme>(() => getStoredTheme())
-
-  const handleSelectTheme = (next: YukiTheme) => {
-    setTheme(next)
-    applyTheme(next)
-  }
 
   return (
     <Menu>
@@ -1098,29 +1091,6 @@ function SettingsMenu({
             {owner?.email && (
               <div className="truncate text-caption text-secondary">{owner.email}</div>
             )}
-          </div>
-        </div>
-        <MenuSeparator />
-        <div className="flex flex-col gap-2 px-2.5 py-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-caption text-secondary">Theme</span>
-            <div className="inline-flex rounded-[var(--yk-radius-card)] bg-sunken p-0.5">
-              {(["lighter", "moss"] as const).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => handleSelectTheme(t)}
-                  className={cn(
-                    "cursor-pointer rounded-[var(--yk-radius-card)] px-2 py-0.5 text-caption capitalize transition-colors duration-fast",
-                    theme === t
-                      ? "bg-selected [box-shadow:var(--yk-edge-top)] text-primary font-medium"
-                      : "text-secondary hover:bg-hover hover:text-primary active:bg-pressed",
-                  )}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
           </div>
         </div>
         <MenuSeparator />

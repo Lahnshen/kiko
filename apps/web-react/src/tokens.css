@@ -10,7 +10,7 @@
  *                plus thin --cds-* / shadcn aliases so every legacy consumer rethemes automatically.
  *   3. Tailwind  maps Yuki v3 utilities and existing utilities onto the semantic layer.
  *
- * Dark only. Switch with data-theme="lighter|moss", data-accent="dusk", data-bubbles="soft|medium|deep".
+ * Dark only (Lighter + Dusk). Switch bubble tint strength with data-bubbles="soft|medium|deep".
  * This is the only file that may hold a literal colour, duration, or easing.
  */
 
@@ -33,22 +33,6 @@
   --yk-n-10: #9A9A9A;
   --yk-n-11: #B0B0B0;
   --yk-n-12: #F3F3F3;
-}
-
-[data-theme="moss"] {
-  --yk-n-0: #151614;
-  --yk-n-1: #1b1c1a;
-  --yk-n-2: #1f201e;
-  --yk-n-3: #222320;
-  --yk-n-4: #262724;
-  --yk-n-5: #2d2e2b;
-  --yk-n-6: #393b37;
-  --yk-n-7: #4c4e49;
-  --yk-n-8: #686a65;
-  --yk-n-9: #8b8d87;
-  --yk-n-10: #b2b5ae;
-  --yk-n-11: #ededeb;
-  --yk-n-12: #ffffff;
 }
 
 :root,

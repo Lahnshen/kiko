@@ -8,7 +8,7 @@ import { MAIN_CHAT_NAME, getChatDisplayTitle, isEmptyDraftChat } from "~/lib/cha
 import { dirOf } from "~/lib/dir"
 import { glyphOf } from "~/lib/glyph"
 import { shortTime } from "~/lib/time"
-import { applyBubbleStrength, applyTheme, getStoredBubbleStrength, getStoredTheme } from "~/lib/theme"
+import { applyBubbleStrength, getStoredBubbleStrength } from "~/lib/theme"
 import {
   createChannel,
   openThread,
@@ -171,38 +171,6 @@ export function CommandPalette({ onNavigateThread }: CommandPaletteProps) {
               </span>
             </span>
             <CommandShortcut keys="Mod+N" />
-          </CommandItem>
-
-          <CommandItem
-            value="action:theme:moss Theme: Moss"
-            keywords={["theme", "moss", "dark", "appearance", "color", "palette"]}
-            onSelect={() => runAndClose(() => applyTheme("moss"))}
-          >
-            <span className="flex h-5 shrink-0 items-center self-start pt-0.5">
-              <AppIcon icon={PaintBoardIcon} className="size-4" />
-            </span>
-            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-body text-primary">
-              <span className="truncate">Theme: Moss</span>
-            </span>
-            {getStoredTheme() === "moss" ? (
-              <span className="text-caption text-accent">Active</span>
-            ) : null}
-          </CommandItem>
-
-          <CommandItem
-            value="action:theme:lighter Theme: Lighter"
-            keywords={["theme", "lighter", "dusk", "dark", "appearance", "color", "palette"]}
-            onSelect={() => runAndClose(() => applyTheme("lighter"))}
-          >
-            <span className="flex h-5 shrink-0 items-center self-start pt-0.5">
-              <AppIcon icon={PaintBoardIcon} className="size-4" />
-            </span>
-            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-body text-primary">
-              <span className="truncate">Theme: Lighter</span>
-            </span>
-            {getStoredTheme() === "lighter" ? (
-              <span className="text-caption text-accent">Active</span>
-            ) : null}
           </CommandItem>
 
           <CommandItem
