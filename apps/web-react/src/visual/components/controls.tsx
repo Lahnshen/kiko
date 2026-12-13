@@ -1,3 +1,4 @@
+import { buttonClass } from "~/components/ui/button"
 import { Loading03Icon, Tick02Icon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { motion } from "motion/react"
@@ -32,11 +33,11 @@ export function VisualSegmentedControl({
 
   return (
     <div className="flex flex-col gap-1.5">
-      {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
+      {label ? <span className="text-footnote text-secondary">{label}</span> : null}
       <div
         role="radiogroup"
         aria-label={label ?? "Segmented control"}
-        className="inline-flex w-fit flex-wrap items-center gap-0.5 rounded-lg border border-hairline bg-surface-1 p-0.5"
+        className="inline-flex w-fit flex-wrap items-center gap-0.5 rounded-pill bg-field p-0.5"
       >
         {options.map((opt) => {
           const selected = opt.value === active
@@ -49,7 +50,7 @@ export function VisualSegmentedControl({
               onClick={() => select(opt.value)}
               className={cn(
                 "relative inline-flex cursor-pointer items-center gap-1.5 rounded-md font-medium transition-colors duration-fast",
-                size === "md" ? "px-3 py-1.5 text-footnote" : "px-2.5 py-1 text-caption",
+                size === "md" ? "px-3 py-1.5 text-footnote" : "px-3 py-1 text-body",
                 selected ? "text-primary" : "text-secondary hover:text-primary",
               )}
             >
@@ -57,7 +58,7 @@ export function VisualSegmentedControl({
                 <motion.span
                   layoutId={`seg-${uid}`}
                   transition={{ type: "spring", stiffness: 450, damping: 34 }}
-                  className="absolute inset-0 rounded-md bg-surface-panel shadow-sm ring-1 ring-line"
+                  className="absolute inset-0 rounded-pill bg-control"
                 />
               ) : null}
               <span className="relative z-10">{opt.label}</span>
@@ -101,7 +102,7 @@ export function VisualSelect({
 
   return (
     <label className="flex flex-col gap-1.5">
-      {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
+      {label ? <span className="text-footnote text-secondary">{label}</span> : null}
       <select
         value={current}
         onChange={(e) => {
@@ -109,7 +110,7 @@ export function VisualSelect({
           onValueChange?.(e.target.value)
           onChange?.()
         }}
-        className="h-8 rounded-lg border border-line bg-fill-field px-2.5 text-footnote text-primary focus:outline-none focus-visible:shadow-focus"
+        className="viz-field h-9"
       >
         {!current ? (
           <option value="" disabled>
@@ -153,12 +154,13 @@ export function VisualSlider({
   return (
     <div className="flex flex-col gap-1.5">
       {label || showValue ? (
-        <div className="flex items-center justify-between gap-2 text-caption">
+        <div className="flex items-center justify-between gap-2 text-footnote">
           <span className="font-medium text-secondary">{label ?? ""}</span>
           {showValue ? (
-            <span className="font-mono font-medium tabular-nums text-primary">
-              {current}
-              {unit ? ` ${unit}` : ""}
+            <span className="tabular-nums text-primary">
+              {unit && ["$", "€", "£", "¥"].includes(unit)
+                ? unit + current.toLocaleString()
+                : current.toLocaleString() + (unit === "%" ? unit : unit ? " " + unit : "")}
             </span>
           ) : null}
         </div>
@@ -176,7 +178,7 @@ export function VisualSlider({
           onValueChange?.(next)
           onChange?.()
         }}
-        className="h-1.5 w-full cursor-pointer accent-[var(--cds-fill-accent)]"
+        className="h-5 w-full cursor-pointer accent-[var(--yk-text-primary)]"
       />
     </div>
   )
@@ -211,23 +213,19 @@ export function VisualSwitch({
       role="switch"
       aria-checked={isOn}
       onClick={toggle}
-      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-hairline bg-surface-1/50 px-3 py-2 text-left transition-colors duration-fast hover:bg-fill-ghost-hover"
+      className="flex w-full cursor-pointer items-center justify-between gap-3 py-1 text-left"
     >
       <div className="min-w-0">
-        <div className="text-footnote font-medium text-primary">{label}</div>
-        {description ? <div className="text-caption text-secondary">{description}</div> : null}
+        <div className="text-body text-primary">{label}</div>
+        {description ? <div className="text-footnote text-secondary">{description}</div> : null}
       </div>
       <span
         className={cn(
-          "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors duration-fast",
-          isOn ? "bg-fill-accent" : "bg-fill-control",
+          "relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full p-0.5 transition-colors duration-fast",
+          isOn ? "bg-[var(--yk-text-primary)]" : "bg-control",
         )}
       >
-        <motion.span
-          layout
-          transition={{ type: "spring", stiffness: 520, damping: 32 }}
-          className={cn("size-4 rounded-full bg-surface-panel shadow-sm", isOn ? "ml-auto" : "mr-auto")}
-        />
+        <span className={cn("size-3.5 rounded-full transition-transform duration-base ease-snap", isOn ? "translate-x-3.5 bg-canvas" : "bg-[var(--yk-text-secondary)]")} />
       </span>
     </button>
   )
@@ -237,6 +235,7 @@ export interface ChecklistItem {
   readonly id: string
   readonly label: string
   readonly detail?: string
+  readonly note?: string
   readonly checked?: boolean
   readonly tag?: string
 }
@@ -276,33 +275,21 @@ export function VisualChecklist({
   }
 
   const doneCount = list.filter(isItemChecked).length
-  const pct = list.length > 0 ? (doneCount / list.length) * 100 : 0
 
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-hairline bg-surface-1/60 p-3.5" data-visual-checklist="">
+    <div className="flex flex-col gap-2" data-visual-checklist="">
       {title || showProgress ? (
         <div className="flex items-center justify-between gap-2">
-          <span className="text-footnote font-semibold text-primary">{title ?? "Checklist"}</span>
+          <span className="text-base font-medium text-primary">{title ?? "Checklist"}</span>
           {showProgress ? (
-            <span className="font-mono text-3xs tabular-nums text-secondary">
-              {doneCount}/{list.length} done
+            <span className="text-footnote tabular-nums text-secondary">
+              {doneCount} of {list.length}
             </span>
           ) : null}
         </div>
       ) : null}
 
-      {showProgress ? (
-        <div className="h-1 w-full overflow-hidden rounded-full bg-fill-control">
-          <motion.div
-            className="h-full rounded-full bg-fill-success"
-            initial={false}
-            animate={{ width: `${pct}%` }}
-            transition={{ type: "spring", stiffness: 280, damping: 28 }}
-          />
-        </div>
-      ) : null}
-
-      <div className="flex flex-col divide-y divide-hairline">
+      <div className="flex flex-col">
         {list.map((item) => {
           const checked = isItemChecked(item)
           return (
@@ -318,8 +305,8 @@ export function VisualChecklist({
                 className={cn(
                   "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors duration-fast",
                   checked
-                    ? "border-success bg-fill-success text-on-primary"
-                    : "border-strong bg-surface-panel",
+                    ? "border-transparent bg-control text-secondary"
+                    : "border-[var(--yk-n-8)]",
                 )}
               >
                 {checked ? (
@@ -336,19 +323,19 @@ export function VisualChecklist({
                 <div className="flex items-center gap-2">
                   <span
                     className={cn(
-                      "text-footnote transition-colors duration-fast",
-                      checked ? "text-muted line-through" : "font-medium text-primary",
+                      "text-body transition-colors duration-fast",
+                      checked ? "text-muted" : "text-primary",
                     )}
                   >
                     {item.label}
                   </span>
                   {item.tag ? (
-                    <span className="rounded-full bg-fill-control px-1.5 py-0.25 text-3xs text-secondary">
+                    <span className="text-footnote text-secondary">
                       {item.tag}
                     </span>
                   ) : null}
                 </div>
-                {item.detail ? <div className="text-caption text-secondary">{item.detail}</div> : null}
+                {item.detail || item.note ? <div className="text-footnote text-secondary">{item.detail ?? item.note}</div> : null}
               </div>
             </button>
           )
@@ -393,14 +380,14 @@ export function VisualTextInput({
 
   return (
     <label className="flex flex-col gap-1.5">
-      {label ? <span className="text-caption font-medium text-secondary">{label}</span> : null}
+      {label ? <span className="text-footnote text-secondary">{label}</span> : null}
       {multiline ? (
         <textarea
           rows={3}
           value={current}
           placeholder={placeholder}
           onChange={(e) => handleChange(e.target.value)}
-          className="rounded-lg border border-line bg-fill-field px-3 py-2 text-footnote text-primary placeholder:text-muted focus:outline-none focus-visible:shadow-focus"
+          className="viz-field py-2"
         />
       ) : (
         <input
@@ -408,7 +395,7 @@ export function VisualTextInput({
           value={current}
           placeholder={placeholder}
           onChange={(e) => handleChange(e.target.value)}
-          className="h-8 rounded-lg border border-line bg-fill-field px-3 text-footnote text-primary placeholder:text-muted focus:outline-none focus-visible:shadow-focus"
+          className="viz-field h-9"
         />
       )}
     </label>
@@ -416,7 +403,7 @@ export function VisualTextInput({
 }
 
 export function VisualActionBar({
-  align = "start",
+  align = "end",
   children,
 }: {
   readonly align?: "start" | "end" | "between"
@@ -449,26 +436,14 @@ export function VisualButton({
   readonly loading?: boolean
   readonly onPress?: () => void
 }) {
-  const variantCls =
-    variant === "primary"
-      ? "bg-fill-accent text-on-accent hover:bg-fill-accent-hover border-transparent"
-      : variant === "danger"
-        ? "bg-danger text-danger border-danger/35 hover:bg-danger/80"
-        : variant === "ghost"
-          ? "bg-transparent text-secondary border-transparent hover:bg-fill-ghost-hover hover:text-primary"
-          : "bg-fill-control text-primary border-line hover:bg-fill-control-hover"
-
   return (
     <motion.button
       type="button"
       disabled={disabled || loading}
       onClick={onPress}
       whileTap={{ scale: 0.97 }}
-      className={cn(
-        "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border font-medium transition-colors duration-fast disabled:cursor-not-allowed disabled:opacity-50",
-        size === "md" ? "h-8 px-3.5 text-footnote" : "h-7 px-2.5 text-caption",
-        variantCls,
-      )}
+      className={buttonClass(variant === "ghost" ? "quiet" : variant, size === "md" ? "md" : "default",
+        cn("whitespace-normal", variant === "danger" && "text-tint-orange"))}
     >
       {loading ? <AppIcon icon={Loading03Icon} className="size-3.5 animate-spin" aria-hidden="true" /> : null}
       <span>{label}</span>

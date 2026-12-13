@@ -85,13 +85,17 @@ export function growBubble(bubble: HTMLElement, radius: string): void {
 export function enterParts(root: HTMLElement): () => void {
   const observer = new MutationObserver((records) => {
     if (still()) return
+    let count = 0
     for (const record of records) {
       for (const node of record.addedNodes) {
-        if (!(node instanceof HTMLElement) || node.closest("svg")) continue
-        node.animate([{ opacity: 0.35, transform: "translateY(6px)" }, { opacity: 1, transform: "translateY(0px)" }], {
-          duration: ADD.duration,
-          easing: ADD.easing,
-          composite: "add",
+        // One arrival per part. Leave chart internals, transient menus and large table batches alone.
+        if (!(node instanceof HTMLElement) || !root.contains(node) || node.closest("svg, [data-visual-chart] *")) continue
+        if (count >= 12) return
+        node.animate([{ opacity: 0.2, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0px)" }], {
+          duration: GROW.duration,
+          delay: Math.min(count++, 4) * 28,
+          fill: "backwards",
+          easing: GROW.easing,
         })
       }
     }

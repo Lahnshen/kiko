@@ -32,6 +32,7 @@ import {
 } from "./data"
 
 type ChatListener = (event: ChatEvent) => void
+type StreamingFeed = ReadonlyArray<readonly [delay: number | Promise<void>, end: number]>
 
 /** With window.__kikoFixtureOmit set, snapshots leave tool result bodies out as a bounded C4 window does. */
 const omitToolBodies = (entry: EntryRecord): EntryRecord =>
@@ -365,17 +366,18 @@ class FixtureRpcTransport {
   }
 
   /**
-   * Streams a reply the way a network delivers it: `feed` is [delay ms, text length after it] pairs, so a bench can
-   * replay a smooth, bursty or stalling arrival exactly.
+   * Each step waits for a delay in milliseconds or a test signal before sending the next prefix.
+   * A signal lets browser tests inspect a stalled reply without changing the animation clock.
    */
-  async emitStreamingFeed(sessionId: string, fullText: string, feed: ReadonlyArray<readonly [number, number]>): Promise<{ readonly deltas: number }> {
+  async emitStreamingFeed(sessionId: string, fullText: string, feed: StreamingFeed): Promise<{ readonly deltas: number }> {
     const startSeq = (this.seq.get(sessionId) ?? 1) + 1
     this.seq.set(sessionId, startSeq)
     this.emitChatEvent(sessionId, { type: "update", seq: startSeq, entries: [], live: { run: { taskId: `fx-feed-${Date.now()}`, turns: 1 } } })
     const msgTimestamp = Date.now()
     let rev = 0
     for (const [delay, end] of feed) {
-      await new Promise((resolve) => setTimeout(resolve, delay))
+      if (typeof delay === "number") await new Promise((resolve) => setTimeout(resolve, delay))
+      else await delay
       rev += 1
       this.emitChatEvent(sessionId, {
         type: "streaming",
@@ -440,7 +442,7 @@ export interface LiveVisualPatchPayload {
 }
 
 export interface KikoVerifyHandle {
-  emitStreamingFeed: (sessionId: string, fullText: string, feed: ReadonlyArray<readonly [number, number]>) => Promise<{ readonly deltas: number }>
+  emitStreamingFeed: (sessionId: string, fullText: string, feed: StreamingFeed) => Promise<{ readonly deltas: number }>
   emitStreamingTurn: (
     sessionId: string,
     fullText: string,

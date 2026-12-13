@@ -1458,7 +1458,7 @@ export function ChatMarkdown({
             if (segment.kind === "visual") {
               const visualIndex = visualCount++
               return (
-                <div key={`visual-${visualIndex}`} className="tk-viz-in my-2">
+                <div key={`visual-${visualIndex}`} className="my-2">
                   {renderVisual ? (
                     renderVisual(segment.code, segment.open, visualIndex, segment.lang)
                   ) : (
@@ -1471,7 +1471,7 @@ export function ChatMarkdown({
             if (segment.kind === "openui") {
               const openUIIndex = openUICount++
               return (
-                <div key={`openui-${openUIIndex}`} className="tk-viz-in my-2">
+                <div key={`openui-${openUIIndex}`} className="my-2">
                   {renderOpenUI ? (
                     renderOpenUI(segment.code, segment.open, openUIIndex)
                   ) : renderVisual ? (

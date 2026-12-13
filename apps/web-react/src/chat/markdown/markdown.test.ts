@@ -88,6 +88,18 @@ describe("splitOpenUISegments", () => {
     ])
   })
 
+  it("uses the opening marker and length for a streaming tilde visual", () => {
+    expect(splitPendingMarker("Intro\n~~~openui-l")).toEqual({ visible: "Intro\n", held: "~~~openui-l" })
+    const chart = "~~~~OPENUI-LANG\nroot = Card([a])\n"
+    expect(splitOpenUISegments(chart + "~~~", true)).toEqual([{ kind: "openui", code: "root = Card([a])", open: true }])
+    expect(splitOpenUISegments(chart + "~~~~~\nDone.", true)).toEqual([
+      { kind: "openui", code: "root = Card([a])", open: false },
+      { kind: "prose", text: "Done." },
+    ])
+    const example = "~~~markdown\n```openui\nroot = Card([])\n```\n~~~"
+    expect(splitOpenUISegments(example, false)).toEqual([{ kind: "prose", text: example }])
+  })
+
   it("marks an unclosed openui block as open while streaming and closed once settled", () => {
     const raw = "```openui\nroot = Card([h])"
     expect(splitOpenUISegments(raw, true)).toEqual([{ kind: "openui", code: "root = Card([h])", open: true }])

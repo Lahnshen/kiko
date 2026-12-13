@@ -19,7 +19,9 @@ import {
   LiveLineChart,
   ScatterChart,
 } from "./charts/cartesian"
-import { FunnelChart, GanttChart, HeatmapChart, SankeyChart, Sparkline } from "./charts/flow"
+import { resolveChartColor, seriesColors } from "./charts/colors"
+import { Sparkline } from "./charts/sparkline"
+import { FunnelChart, GanttChart, HeatmapChart, SankeyChart } from "./charts/flow"
 import {
   DonutChart,
   Gauge,
@@ -29,6 +31,9 @@ import {
   RingChart,
   SunburstChart,
 } from "./charts/radial"
+import { VisualAnimatedMetric, VisualProgressBar } from "./components/status"
+import { VisualDataTable, VisualDiffView, VisualMarkdownText } from "./components/data"
+import { VisualSlider } from "./components/controls"
 import { kikoOpenUILibrary } from "./registry"
 import { createKikoToolProvider } from "./tool-provider"
 import { receiveVisualUpdate, useVisualStore } from "./visual-store"
@@ -587,5 +592,79 @@ describe("SSR rendering of every registered OpenUI component", () => {
         expect(html).not.toContain("NaN")
       }
     }
+  })
+})
+
+describe("OpenUI presentation", () => {
+  it("keeps reported precision and formats currency before slider values", () => {
+    const metric = renderToString(createElement(VisualAnimatedMetric, {
+      label: "Revenue", prefix: "$", value: 2.41, suffix: "M",
+    }))
+    expect(metric).toContain((2.41).toLocaleString())
+    const slider = renderToString(createElement(VisualSlider, { value: 1800, min: 500, max: 4500, unit: "$" }))
+    expect(slider).toContain("$" + (1800).toLocaleString())
+  })
+
+  it("does not announce completion while progress is unknown", () => {
+    const waiting = renderToString(createElement(VisualProgressBar, { value: 100, indeterminate: true }))
+    expect(waiting).toContain('role="progressbar"')
+    expect(waiting).not.toContain("aria-valuenow")
+    expect(waiting).not.toContain("100%")
+    const known = renderToString(createElement(VisualProgressBar, { value: 42 }))
+    expect(known).toContain('aria-valuenow="42"')
+  })
+
+  it("aligns numeric headers with their data and respects the 0–100 percent scale", () => {
+    const table = renderToString(createElement(VisualDataTable, {
+      columns: [{ key: "share", label: "Share", format: "percent" }],
+      rows: [{ share: 12 }],
+    }))
+    expect(table).toMatch(/<th [^>]*text-right/)
+    expect(table).toMatch(/<td [^>]*text-right/)
+    expect(table).toContain("12%")
+  })
+
+  it("marks only changed words and keeps markdown links within the URL allowlist", () => {
+    const diff = renderToString(createElement(VisualDiffView, { before: "Plan costs $12 monthly", after: "Plan costs $10 monthly" }))
+    expect(diff).toMatch(/Plan costs <del [^>]+>\$12<\/del> <ins [^>]+>\$10<\/ins> monthly/)
+    const links = renderToString(createElement(VisualMarkdownText, {
+      content: "[Report](https://example.com) and [Unsafe](javascript:evil)",
+    }))
+    expect(links).toContain('href="https://example.com"')
+    expect(links).not.toContain("javascript:")
+    expect(links.match(/<a /g)).toHaveLength(1)
+  })
+})
+
+describe("Bklit chart adapters", () => {
+  it("keeps categorical colors stable across series order and separates collisions", () => {
+    const items = ["active", "prev", "mobile", "desktop", "web", "other"].map((label) => ({ label }))
+    const colors = seriesColors(items)
+    expect(seriesColors(items.toReversed())).toEqual(colors.toReversed())
+    expect(new Set(colors).size).toBe(items.length)
+    expect(seriesColors([{ label: "ACTIVE" }])).toEqual(seriesColors([{ label: "active" }]))
+    expect(new Set(seriesColors([{ label: "a" }, { label: "g" }])).size).toBe(2)
+    expect(seriesColors([{ label: "a", color: "blue" }, { label: "b", color: "orange" }]))
+      .toEqual(["var(--chart-1)", "var(--chart-2)"])
+    expect(seriesColors([{ label: "Error" }])).toEqual(["var(--cds-chart-status-critical)"])
+    expect(resolveChartColor("bad", 0)).toBe("var(--cds-chart-status-critical)")
+    expect(resolveChartColor("good", 1)).toBe("var(--cds-chart-status-good)")
+    expect(resolveChartColor("#ABCDEF", 2)).toBe("#ABCDEF")
+  })
+
+  it("retains category labels, values and units before browser measurement", () => {
+    const html = renderToString(createElement(LineChart, {
+      data: [{ day: "Fri", revenue: 471 }, { day: "Sun", revenue: 713 }],
+      xKey: "day", series: [{ key: "revenue", label: "Revenue" }], unit: "$",
+    }))
+    expect(html).toContain("Fri — Revenue $471. Sun — Revenue $713")
+    expect(html).not.toContain("Jan 5")
+  })
+
+  it("defers incomplete input and accepts null placeholders from positional OpenUI", () => {
+    const Donut = kikoOpenUILibrary.components.DonutChart!.component
+    const render = (props: Record<string, unknown>) => renderToString(createElement(Donut as never, { props }))
+    expect(render({ data: [{ label: "Desktop" }] })).toBe("")
+    expect(render({ data: [{ label: "Desktop", value: 32 }], subtitle: null, height: 180 })).not.toBe("")
   })
 })

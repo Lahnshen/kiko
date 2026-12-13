@@ -14,7 +14,7 @@ import {
   useTriggerAction,
   type ComponentRenderer,
 } from "@openuidev/react-lang"
-import { Fragment, type ReactNode } from "react"
+import { Fragment, type ComponentType, type ReactNode } from "react"
 import type { z } from "zod/v4"
 import type { $ZodObject } from "zod/v4/core"
 import {
@@ -127,6 +127,20 @@ const componentsOf =
     defineComponent<M[N]>({ name, props: schemas[name], description: descriptions[name], component })
 
 const makeComponent = componentsOf(KIKO_COMPONENT_SCHEMAS, KIKO_COMPONENT_DESCRIPTIONS)
+
+// Streaming statements can reach the renderer before all series and rows arrive.
+function makeChart<N extends keyof typeof KIKO_COMPONENT_SCHEMAS>(
+  name: N,
+  Chart: ComponentType<z.infer<(typeof KIKO_COMPONENT_SCHEMAS)[N]>>,
+) {
+  return makeComponent(name, ({ props }) => {
+    // Positional OpenUI calls use null to skip an optional argument.
+    const input = Object.fromEntries(Object.entries(props).filter(([, value]) => value != null))
+    const result = KIKO_COMPONENT_SCHEMAS[name].safeParse(input)
+    if (!result.success) return null
+    return <Chart key={name} {...result.data as typeof props} />
+  })
+}
 
 const components = [
   // ── 1. Layout & Structure ──────────────────────────────────────────────────
@@ -366,6 +380,7 @@ const components = [
       max={props.max}
       items={(Array.isArray(props.items) ? props.items : []).map((item) => ({
         name: item.name,
+        color: item.color,
       }))}
     />
   )),
@@ -570,213 +585,26 @@ const components = [
   )),
   makeComponent("FollowUpBlock", ({ props }) => <VisualFollowUpBlock {...props} />),
 
-  // ── 5. Charts (Lazy D3 + Motion) ───────────────────────────────────────────
-  makeComponent("LineChart", ({ props }) => (
-    <LazyLineChart
-      title={props.title}
-      subtitle={props.subtitle}
-      data={Array.isArray(props.data) ? props.data : []}
-      xKey={props.xKey}
-      series={Array.isArray(props.series) ? props.series : []}
-      height={props.height}
-      unit={props.unit}
-      curved={props.curved}
-      curve={props.curved === false ? "linear" : "monotone"}
-      showGrid={props.showGrid}
-      showLegend={props.showLegend}
-    />
-  )),
-  makeComponent("AreaChart", ({ props }) => (
-    <LazyAreaChart
-      title={props.title}
-      subtitle={props.subtitle}
-      data={Array.isArray(props.data) ? props.data : []}
-      xKey={props.xKey}
-      series={Array.isArray(props.series) ? props.series : []}
-      stacked={props.stacked}
-      height={props.height}
-      unit={props.unit}
-      showGrid={props.showGrid}
-      showLegend={props.showLegend}
-    />
-  )),
-  makeComponent("BarChart", ({ props }) => (
-    <LazyBarChart
-      title={props.title}
-      subtitle={props.subtitle}
-      data={Array.isArray(props.data) ? props.data : []}
-      xKey={props.xKey}
-      series={Array.isArray(props.series) ? props.series : []}
-      orientation={props.orientation}
-      stacked={props.stacked}
-      height={props.height}
-      unit={props.unit}
-      showGrid={props.showGrid}
-      showLegend={props.showLegend}
-    />
-  )),
-  makeComponent("ComposedChart", ({ props }) => {
-    const allSeries = Array.isArray(props.series) ? props.series : []
-    return (
-      <LazyComposedChart
-        title={props.title}
-        subtitle={props.subtitle}
-        data={Array.isArray(props.data) ? props.data : []}
-        xKey={props.xKey}
-        bars={allSeries.filter((s) => s.type === "bar")}
-        lines={allSeries.filter((s) => s.type !== "bar")}
-        series={allSeries}
-        height={props.height}
-        unit={props.unit}
-        showGrid={props.showGrid}
-        showLegend={props.showLegend}
-      />
-    )
-  }),
-  makeComponent("ScatterChart", ({ props }) => (
-    <LazyScatterChart
-      title={props.title}
-      subtitle={props.subtitle}
-      data={(Array.isArray(props.data) ? props.data : []).map((p) => ({
-        x: p.x,
-        y: p.y,
-        size: p.size,
-        r: p.size,
-        label: p.label,
-        group: p.group,
-      }))}
-      xLabel={props.xLabel}
-      yLabel={props.yLabel}
-      height={props.height}
-    />
-  )),
-  makeComponent("CandlestickChart", ({ props }) => (
-    <LazyCandlestickChart
-      title={props.title}
-      subtitle={props.subtitle}
-      data={Array.isArray(props.data) ? props.data : []}
-      height={props.height}
-      unit={props.unit}
-      showVolume={(props.data ?? []).some((d) => typeof d.volume === "number")}
-    />
-  )),
-  makeComponent("LiveLineChart", ({ props }) => (
-    <LazyLiveLineChart
-      title={props.title}
-      subtitle={props.subtitle}
-      points={Array.isArray(props.points) ? props.points : []}
-      data={(Array.isArray(props.points) ? props.points : []).map((p) => ({
-        label: String(p.t),
-        value: p.value,
-      }))}
-      tone={props.tone}
-      color={props.tone}
-      height={props.height}
-      unit={props.unit}
-    />
-  )),
-  makeComponent("PieChart", ({ props }) => <LazyPieChart {...props} />),
-  makeComponent("DonutChart", ({ props }) => <LazyDonutChart {...props} />),
-  makeComponent("RadarChart", ({ props }) => (
-    <LazyRadarChart
-      title={props.title}
-      subtitle={props.subtitle}
-      axes={Array.isArray(props.axes) ? props.axes : []}
-      series={(Array.isArray(props.series) ? props.series : []).map((s) => ({
-        name: s.label,
-        label: s.label,
-        values: s.values,
-        color: s.color,
-      }))}
-      maxValue={props.max}
-      max={props.max}
-      height={props.height}
-    />
-  )),
-  makeComponent("RadialChart", ({ props }) => <LazyRadialChart {...props} />),
-  makeComponent("RingChart", ({ props }) => (
-    <LazyRingChart
-      title={props.title}
-      subtitle={props.subtitle}
-      data={Array.isArray(props.rings) ? props.rings : []}
-      rings={Array.isArray(props.rings) ? props.rings : []}
-      size={props.size}
-      height={props.size}
-    />
-  )),
-  makeComponent("Gauge", ({ props }) => (
-    <LazyGauge
-      title={props.title}
-      value={props.value}
-      min={props.min}
-      max={props.max}
-      label={props.label}
-      unit={props.unit}
-      thresholds={(props.thresholds ?? []).map((t) => ({
-        value: t.value,
-        tone:
-          t.tone === "good"
-            ? ("good" as const)
-            : t.tone === "warn"
-              ? ("warn" as const)
-              : t.tone === "bad"
-                ? ("bad" as const)
-                : undefined,
-      }))}
-    />
-  )),
-  makeComponent("SunburstChart", ({ props }) => <LazySunburstChart {...props} />),
-  makeComponent("FunnelChart", ({ props }) => (
-    <LazyFunnelChart
-      title={props.title}
-      subtitle={props.subtitle}
-      stages={Array.isArray(props.stages) ? props.stages : []}
-      data={Array.isArray(props.stages) ? props.stages : []}
-      unit={props.unit}
-    />
-  )),
-  makeComponent("HeatmapChart", ({ props }) => (
-    <LazyHeatmapChart
-      title={props.title}
-      subtitle={props.subtitle}
-      rows={Array.isArray(props.rows) ? props.rows : []}
-      cols={Array.isArray(props.cols) ? props.cols : []}
-      yLabels={Array.isArray(props.rows) ? props.rows : []}
-      xLabels={Array.isArray(props.cols) ? props.cols : []}
-      values={Array.isArray(props.values) ? props.values : []}
-      cells={(Array.isArray(props.values) ? props.values : []).map((v) => ({
-        x: v.col,
-        y: v.row,
-        value: v.value,
-      }))}
-      unit={props.unit}
-    />
-  )),
-  makeComponent("SankeyChart", ({ props }) => <LazySankeyChart {...props} />),
-  makeComponent("GanttChart", ({ props }) => (
-    <LazyGanttChart
-      title={props.title}
-      subtitle={props.subtitle}
-      tasks={(Array.isArray(props.tasks) ? props.tasks : []).map((t) => ({
-        id: t.id,
-        label: t.label,
-        start: t.start,
-        end: t.end,
-        progress: t.progress,
-        group: t.group,
-        tone: t.tone,
-      }))}
-    />
-  )),
-  makeComponent("Sparkline", ({ props }) => (
-    <LazySparkline
-      data={Array.isArray(props.values) ? props.values : []}
-      values={Array.isArray(props.values) ? props.values : []}
-      tone={props.tone}
-      color={props.tone}
-      height={props.height}
-    />
-  )),
+  // Charts use the same schema for the OpenUI boundary and Bklit adapters.
+  makeChart("LineChart", LazyLineChart),
+  makeChart("AreaChart", LazyAreaChart),
+  makeChart("BarChart", LazyBarChart),
+  makeChart("ComposedChart", LazyComposedChart),
+  makeChart("ScatterChart", LazyScatterChart),
+  makeChart("CandlestickChart", LazyCandlestickChart),
+  makeChart("LiveLineChart", LazyLiveLineChart),
+  makeChart("PieChart", LazyPieChart),
+  makeChart("DonutChart", LazyDonutChart),
+  makeChart("RadarChart", LazyRadarChart),
+  makeChart("RadialChart", LazyRadialChart),
+  makeChart("RingChart", LazyRingChart),
+  makeChart("Gauge", LazyGauge),
+  makeChart("SunburstChart", LazySunburstChart),
+  makeChart("FunnelChart", LazyFunnelChart),
+  makeChart("HeatmapChart", LazyHeatmapChart),
+  makeChart("SankeyChart", LazySankeyChart),
+  makeChart("GanttChart", LazyGanttChart),
+  makeChart("Sparkline", LazySparkline),
 ]
 
 export const kikoOpenUILibrary = createLibrary({

@@ -5,8 +5,21 @@ export type OpenUISegment =
 
 export type AssistantSegment = OpenUISegment
 
-const OPENUI_LANG_PREFIX =
-  /^`{3,}[ \t]*(?:o(?:p(?:e(?:n(?:u(?:i(?:-(?:l(?:a(?:n(?:g)?)?)?)?)?)?)?)?)?)?|v(?:i(?:s(?:u(?:a(?:l)?)?)?)?)?|j(?:s(?:o(?:n(?:-(?:r(?:e(?:n(?:d(?:e(?:r)?)?)?)?)?)?)?)?)?)?)?$/i
+const VISUAL_LANGUAGES = ["openui", "openui-lang", "visual", "json-render"]
+const FENCE_HEADER = /^[ \t]*(`{3,}|~{3,})[ \t]*([\w-]*)[ \t]*$/i
+const FENCE_CLOSE = /^[ \t]*(`+|~+)[ \t]*$/
+
+function pendingVisualFence(line: string): boolean {
+  const match = FENCE_HEADER.exec(line)
+  return !!match && VISUAL_LANGUAGES.some((lang) => lang.startsWith(match[2]!.toLowerCase()))
+}
+
+export function visualFenceHeader(line: string) {
+  const match = FENCE_HEADER.exec(line)
+  if (!match) return null
+  const lang = match[2]!.toLowerCase()
+  return VISUAL_LANGUAGES.includes(lang) ? { marker: match[1]!, lang } : null
+}
 
 export function splitPendingMarker(text: string): { readonly visible: string; readonly held: string } {
   const lastNl = text.lastIndexOf("\n")
@@ -15,7 +28,7 @@ export function splitPendingMarker(text: string): { readonly visible: string; re
   const trimmed = tailLine.trim()
   if (!trimmed) return { visible: text, held: "" }
 
-  if (OPENUI_LANG_PREFIX.test(trimmed)) {
+  if (pendingVisualFence(trimmed)) {
     return { visible: text.slice(0, lineStart), held: tailLine }
   }
 
@@ -59,7 +72,6 @@ export function splitPendingMarker(text: string): { readonly visible: string; re
   return { visible: text, held: "" }
 }
 
-const OPENUI_FENCE_OPEN = /^[ \t]*(`{3,})[ \t]*(openui(?:-lang)?|visual|json-render)[ \t]*$/i
 const ANY_FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})[^`~]*$/
 
 export function splitOpenUISegments(raw: string, streaming: boolean): readonly OpenUISegment[] {
@@ -68,16 +80,15 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
   const lines = raw.split(/\r?\n/)
   const segments: OpenUISegment[] = []
   let proseLines: string[] = []
-  let inOtherFence: { readonly char: string; readonly len: number } | null = null
-  let inBlock: { readonly len: number; readonly lang: string; readonly lines: string[] } | null = null
+  let inOtherFence: string | null = null
+  let inBlock: { readonly marker: string; readonly lang: string; readonly lines: string[] } | null = null
 
   const pushBlock = (block: { readonly lang: string; readonly lines: string[] }, open: boolean) => {
     const code = block.lines.join("\n")
-    const lower = block.lang.toLowerCase()
-    if (lower.startsWith("openui")) {
+    if (block.lang.startsWith("openui")) {
       segments.push({ kind: "openui", code, open })
     } else {
-      segments.push({ kind: "visual", code, open, lang: lower })
+      segments.push({ kind: "visual", code, open, lang: block.lang })
     }
   }
 
@@ -96,13 +107,11 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
     const isLast = i === lines.length - 1
 
     if (inBlock) {
-      const closeRe = new RegExp(`^[ \\t]*\`{${inBlock.len},}[ \\t]*$`)
-      if (closeRe.test(line)) {
+      const closing = FENCE_CLOSE.exec(line)?.[1]
+      if (closing?.startsWith(inBlock.marker)) {
         pushBlock(inBlock, false)
         inBlock = null
-      } else if (streaming && isLast && /^[ \t]*`+[ \t]*$/.test(line)) {
-        continue
-      } else {
+      } else if (!(streaming && isLast && closing && inBlock.marker.startsWith(closing))) {
         inBlock.lines.push(line)
       }
       continue
@@ -110,26 +119,24 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
 
     if (inOtherFence) {
       proseLines.push(line)
-      const closeRe = new RegExp(`^[ \\t]*${inOtherFence.char}{${inOtherFence.len},}[ \\t]*$`)
-      if (closeRe.test(line)) inOtherFence = null
+      if (FENCE_CLOSE.exec(line)?.[1]?.startsWith(inOtherFence)) inOtherFence = null
       continue
     }
 
-    if (streaming && isLast && OPENUI_LANG_PREFIX.test(line.trim())) {
+    if (streaming && isLast && pendingVisualFence(line)) {
       continue
     }
 
-    const openMatch = OPENUI_FENCE_OPEN.exec(line)
+    const openMatch = visualFenceHeader(line)
     if (openMatch && (!streaming || !isLast)) {
       flushProse(false)
-      inBlock = { len: openMatch[1]!.length, lang: openMatch[2]!, lines: [] }
+      inBlock = { ...openMatch, lines: [] }
       continue
     }
 
     const otherMatch = ANY_FENCE_OPEN.exec(line)
     if (otherMatch && !openMatch) {
-      const marker = otherMatch[1]!
-      inOtherFence = { char: marker[0]!, len: marker.length }
+      inOtherFence = otherMatch[1]!
     }
 
     proseLines.push(line)
