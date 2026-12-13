@@ -1479,6 +1479,36 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
     tk-viz-fade var(--cds-dur-sheet) var(--cds-ease-out),
     tk-viz-rise var(--cds-dur-sheet) var(--cds-ease-out);
 }
+/* Editorial 1px hairline rule shared by flowchart, Mermaid, and Excalidraw figures; glides a crisp
+   neutral luminance trace along the rule while streaming, then settles to a static 1px hairline. */
+.tk-diagram-rule {
+  position: relative;
+  height: 1px;
+  width: 100%;
+  overflow: hidden;
+  background: var(--yk-line-subtle);
+}
+.tk-diagram-rule[data-streaming="true"]::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 28%;
+  background: linear-gradient(90deg, transparent, var(--yk-n-9), var(--yk-text-primary), var(--yk-n-9), transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-still]) .tk-diagram-rule[data-streaming="true"]::after {
+    animation: tk-diagram-trace var(--yk-dur-skeleton-sweep) var(--yk-ease-out) infinite;
+  }
+}
+@keyframes tk-diagram-trace {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(370%);
+  }
+}
 @keyframes tk-viz-fade {
   from {
     opacity: 0;

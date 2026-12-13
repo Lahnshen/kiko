@@ -2,7 +2,7 @@ export type OpenUISegment =
   | { readonly kind: "prose"; readonly text: string }
   | { readonly kind: "openui"; readonly code: string; readonly open: boolean }
   | { readonly kind: "visual"; readonly code: string; readonly open: boolean; readonly lang: string }
-  | { readonly kind: "flowchart"; readonly code: string; readonly open: boolean }
+  | { readonly kind: "flowchart"; readonly code: string; readonly open: boolean; readonly meta?: string }
   | { readonly kind: "mermaid"; readonly code: string; readonly open: boolean; readonly meta?: string }
   | { readonly kind: "excalidraw"; readonly code: string; readonly open: boolean; readonly meta?: string }
 
@@ -28,7 +28,9 @@ export function serializeBreakoutSegment(segment: BreakoutSegment): string {
     segment.kind === "visual"
       ? segment.lang
       : segment.kind === "flowchart"
-        ? "flow"
+        ? segment.meta
+          ? `flow ${segment.meta}`
+          : "flow"
         : segment.kind === "mermaid"
           ? segment.meta
             ? `mermaid ${segment.meta}`
@@ -42,8 +44,8 @@ export function serializeBreakoutSegment(segment: BreakoutSegment): string {
 }
 
 const VISUAL_LANGUAGES = ["openui", "openui-lang", "visual", "json-render"]
-const BREAKOUT_NO_META_LANGUAGES = [...VISUAL_LANGUAGES, "flow", "flowchart"]
-const BREAKOUT_META_LANGUAGES = ["mermaid", "excalidraw"]
+const BREAKOUT_NO_META_LANGUAGES = VISUAL_LANGUAGES
+const BREAKOUT_META_LANGUAGES = ["flow", "flowchart", "mermaid", "excalidraw"]
 const ALL_BREAKOUT_LANGUAGES = [...BREAKOUT_NO_META_LANGUAGES, ...BREAKOUT_META_LANGUAGES]
 const FENCE_HEADER = /^ {0,3}(`{3,}|~{3,})[ \t]*([\w-]*)(?:[ \t]+([^\r\n]*?))?[ \t]*$/i
 const FENCE_CLOSE = /^ {0,3}(`+|~+)[ \t]*$/
@@ -147,7 +149,7 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
     const code = block.lines.join("\n")
     const lower = block.lang.toLowerCase()
     if (lower === "flow" || lower === "flowchart") {
-      segments.push({ kind: "flowchart", code, open })
+      segments.push(block.meta ? { kind: "flowchart", code, open, meta: block.meta } : { kind: "flowchart", code, open })
     } else if (lower === "mermaid") {
       segments.push(block.meta ? { kind: "mermaid", code, open, meta: block.meta } : { kind: "mermaid", code, open })
     } else if (lower === "excalidraw") {
@@ -178,7 +180,12 @@ export function splitOpenUISegments(raw: string, streaming: boolean): readonly O
       if (closing?.startsWith(inBlock.marker)) {
         pushBlock(inBlock, false)
         inBlock = null
-      } else if (!(streaming && isLast && closing && inBlock.marker.startsWith(closing))) {
+      } else if (streaming && isLast && closing && inBlock.marker.startsWith(closing)) {
+        const lower = inBlock.lang.toLowerCase()
+        if (lower === "flow" || lower === "flowchart") {
+          inBlock.lines.push("")
+        }
+      } else {
         inBlock.lines.push(line)
       }
       continue

@@ -52,7 +52,7 @@ export function serializeStandaloneSvg(svg: SVGSVGElement): string {
   clone.setAttribute("width", String(Math.ceil(w)))
   clone.setAttribute("height", String(Math.ceil(h)))
 
-  const bg = getComputedStyle(document.documentElement).getPropertyValue("--yk-bg-subtle").trim() || "#1A1A1A"
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--yk-bg-canvas").trim() || "#141414"
   const backdrop = document.createElementNS("http://www.w3.org/2000/svg", "rect")
   backdrop.setAttribute("x", String(vb.x || 0))
   backdrop.setAttribute("y", String(vb.y || 0))
@@ -65,15 +65,14 @@ export function serializeStandaloneSvg(svg: SVGSVGElement): string {
   return new XMLSerializer().serializeToString(clone)
 }
 
-export function downloadSvgFile(svg: SVGSVGElement, title = "flowchart"): void {
+let expandedFlowUrl: string | null = null
+
+/** Produces a standalone SVG blob URL for Kiko's shared Lightbox zoom/pan viewer. */
+export function flowchartImageUrl(svg: SVGSVGElement): string {
   const xml = serializeStandaloneSvg(svg)
-  const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = `${slugify(title)}.svg`
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  if (expandedFlowUrl) URL.revokeObjectURL(expandedFlowUrl)
+  expandedFlowUrl = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml;charset=utf-8" }))
+  return expandedFlowUrl
 }
 
 export async function downloadPngFile(svg: SVGSVGElement, title = "flowchart", scale = 2): Promise<void> {

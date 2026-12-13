@@ -1490,6 +1490,7 @@ export function ChatMarkdown({
           {segments.map((segment, index) => {
             if (segment.kind === "flowchart") {
               const flowIndex = flowchartCount++
+              const fenceTitle = extractFenceTitle(segment.meta)
               return (
                 <BreakoutSlot key={`flowchart-${flowIndex}`} streaming={segment.open} single={isSingleBreakout}>
                   {renderFlowchart ? (
@@ -1497,11 +1498,14 @@ export function ChatMarkdown({
                   ) : (
                     <Suspense
                       fallback={
-                        <div className="h-28 animate-skeleton rounded-card border border-line bg-surface-panel" />
+                        <div className="py-3">
+                          <div className="tk-diagram-rule" data-streaming="true" />
+                        </div>
                       }
                     >
                       <LazyStreamingFlowchart
                         code={segment.code}
+                        fenceTitle={fenceTitle}
                         isStreaming={segment.open}
                         onSend={onSend}
                         onOpenFile={onOpenFile}
@@ -1551,7 +1555,9 @@ export function ChatMarkdown({
                 <BreakoutSlot key={`excalidraw-${sceneIndex}`} streaming={segment.open} single={isSingleBreakout}>
                   <Suspense
                     fallback={
-                      <div className="h-32 animate-skeleton rounded-card border border-line bg-surface-panel" />
+                      <div className="py-3">
+                        <div className="tk-diagram-rule" data-streaming="true" />
+                      </div>
                     }
                   >
                     <LazyInlineExcalidrawBlock
