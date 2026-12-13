@@ -263,12 +263,21 @@ const OMIT_SKELETON = new Set(["width", "height", "circle"])
 export function Skeleton(props: SkeletonProps): UIElement {
   const { width, height, circle } = props
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_SKELETON)
+  const sizeStyleParts: string[] = []
   const sizeStyle: Record<string, string | number> = {}
-  if (width !== undefined) sizeStyle["width"] = typeof width === "number" ? `${width}px` : width
-  if (height !== undefined) sizeStyle["height"] = typeof height === "number" ? `${height}px` : height
+  if (width !== undefined) {
+    const w = typeof width === "number" ? `${width}px` : width
+    sizeStyle["width"] = w
+    sizeStyleParts.push(`width:${w}`)
+  }
+  if (height !== undefined) {
+    const hVal = typeof height === "number" ? `${height}px` : height
+    sizeStyle["height"] = hVal
+    sizeStyleParts.push(`height:${hVal}`)
+  }
   const mergedStyle =
     typeof props.style === "string"
-      ? props.style
+      ? [sizeStyleParts.join(";"), props.style].filter(Boolean).join(";")
       : Object.keys(sizeStyle).length > 0
         ? { ...sizeStyle, ...props.style }
         : props.style
@@ -313,9 +322,13 @@ export type ToasterPosition =
   | "top-start"
   | "top-center"
   | "top-end"
+  | "top-left"
+  | "top-right"
   | "bottom-start"
   | "bottom-center"
   | "bottom-end"
+  | "bottom-left"
+  | "bottom-right"
 
 export interface ToasterProps extends BaseProps {
   readonly position?: ToasterPosition
@@ -418,8 +431,21 @@ function renderTockToast(toastItem: ToastRenderItem, el: HTMLElement): void {
   }
 }
 
+function parseToasterPosition(pos: ToasterPosition): { readonly side: "top" | "bottom"; readonly align: "start" | "center" | "end" } {
+  const [rawSide, rawAlign] = pos.split("-")
+  const side = rawSide === "top" ? "top" : "bottom"
+  const align =
+    rawAlign === "start" || rawAlign === "left"
+      ? "start"
+      : rawAlign === "center"
+        ? "center"
+        : "end"
+  return { side, align }
+}
+
 export function Toaster(props: ToasterProps): UIElement {
   const { position = "bottom-end", limit, duration, toaster } = props
+  const { side, align } = parseToasterPosition(position)
   const ref = useRef<HTMLElement | null>(null)
   useSyncElementProp(ref, "toaster", toaster)
   useLayoutEffect(() => {
@@ -433,8 +459,9 @@ export function Toaster(props: ToasterProps): UIElement {
     "ui-toast-region",
     {
       ref,
-      position,
-      limit: limit !== undefined ? String(limit) : undefined,
+      side,
+      align,
+      "max-visible": limit !== undefined ? String(limit) : undefined,
       duration: duration !== undefined ? String(duration) : undefined,
       "data-slot": "toast-region",
       ...domProps,

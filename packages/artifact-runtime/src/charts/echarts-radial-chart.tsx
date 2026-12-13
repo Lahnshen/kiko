@@ -1,9 +1,8 @@
 import {
   resolveTooltipPosition,
-  roundnessClass,
   tooltipIndicatorHtml,
   tooltipRow,
-  tooltipVariantClass,
+  tooltipShell,
   type TooltipPosition,
   type TooltipRoundness,
   type TooltipVariant,
@@ -12,6 +11,9 @@ import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
+  normalizeChartConfig,
   resolveColors,
   withAlpha,
   type ChartConfig,
@@ -27,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FC,
   type ReactNode,
 } from "preact/compat";
@@ -140,10 +143,13 @@ export type RadialVariant = "full" | "semi";
 // imported + re-exported at the top of this file.
 
 export interface EChartsRadialChartProps<TData extends Record<string, unknown>> {
-  data: TData[]; // rows rendered by the chart — one bar (ring) per row
-  config: ChartConfig; // bar colors + labels, keyed by each bar's name
-  nameKey: keyof TData & string; // data key holding each bar's name
+  data?: TData[]; // rows rendered by the chart — one bar (ring) per row
+  config?: ChartConfig; // bar colors + labels, keyed by each bar's name (auto-inferred if omitted)
+  nameKey?: keyof TData & string; // data key holding each bar's name
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   variant?: RadialVariant; // arc shape — full circle or half circle
   // Value a full sweep represents. Without it the scale is derived from the data,
@@ -791,9 +797,11 @@ function buildTooltipOption(ctx: OptionBuildContext): TooltipComponentOption {
       dimmed: "",
     });
 
-    return `<div class="grid min-w-32 items-start gap-1.5 border border-border/50 px-2.5 py-1.5 text-xs shadow-xl ${roundnessClass[tooltipSlot.roundness]} ${tooltipVariantClass[tooltipSlot.variant]}">
-      <div class="grid gap-1.5">${row}</div>
-    </div>`;
+    return tooltipShell({
+      body: row,
+      roundness: tooltipSlot.roundness,
+      variant: tooltipSlot.variant,
+    });
   };
 
   return {
@@ -882,10 +890,13 @@ type LiveState = {
  * self-contained: its only dependencies are `react`, `echarts`, and `motion`.
  */
 export function EChartsRadialChart<TData extends Record<string, unknown>>({
-  data,
-  config,
-  nameKey,
+  data: rawData,
+  config: rawConfig,
+  nameKey: rawNameKey,
   className,
+  class: cls,
+  height,
+  style,
   renderer = DEFAULT_ECHARTS_RENDERER,
   variant = "full",
   max,
@@ -930,14 +941,23 @@ export function EChartsRadialChart<TData extends Record<string, unknown>>({
 
   const [selectedBar, setSelectedBar] = useState<string | null>(defaultSelectedDataKey);
 
+  const data = useMemo(
+    () => (Array.isArray(rawData) ? rawData.filter((row): row is TData => row !== null && typeof row === "object") : ([] as TData[])),
+    [rawData],
+  );
+  const sampleRow = data[0] && typeof data[0] === "object" ? data[0] : null;
+  const nameKey = (rawNameKey ?? (sampleRow ? Object.keys(sampleRow).find((k) => typeof sampleRow[k] === "string") : undefined) ?? "name") as keyof TData & string;
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const { radialBar, tooltip: tooltipSlot, legend: legendSlot } = collected;
 
-  const configKeys = useMemo(() => Object.keys(config), [config]);
-
   // Bar names + values, in data order (index 0 → innermost ring).
   const categories = useMemo(() => data.map((row) => String(row[nameKey])), [data, nameKey]);
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, undefined, { fallbackKeys: categories }),
+    [rawConfig, categories],
+  );
+  const configKeys = useMemo(() => Object.keys(config), [config]);
   const values = useMemo(
     () => data.map((row) => Number(row[radialBar.dataKey]) || 0),
     [data, radialBar.dataKey],
@@ -1056,7 +1076,7 @@ export function EChartsRadialChart<TData extends Record<string, unknown>>({
     const themeObserver = new MutationObserver(() => live.repush());
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     chart.on("click", (params) => {
@@ -1242,7 +1262,8 @@ export function EChartsRadialChart<TData extends Record<string, unknown>>({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 

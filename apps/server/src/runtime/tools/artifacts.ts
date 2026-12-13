@@ -1,106 +1,25 @@
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { arr, bool, lit, map, num, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
-import { ARTIFACT_RUNTIME_CATALOG } from "@kiko/artifact-runtime/catalog";
+import { ARTIFACT_RUNTIME_CATALOG, TOCK_ICON_NAMES } from "@kiko/artifact-runtime/catalog";
 import {
   ARTIFACT_RUNTIME_VERSION,
+  normalizeArtifactPath,
   type ArtifactDatasetProjection,
   type ArtifactLifecycle,
   type ArtifactPatchOp,
   type ArtifactRefreshMode,
   type ArtifactStateScope,
 } from "@kiko/protocol/artifacts";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import { errText, okJson, runEffect, strEnum, type KikoToolsDeps } from "./helpers.js";
-
-const PatchOpSchema = union([
-  obj({ kind: lit("create"), path: str({ minLength: 1 }), content: str() }),
-  obj({ kind: lit("replace"), path: str({ minLength: 1 }), content: str() }),
-  obj({
-    kind: lit("patch"),
-    path: str({ minLength: 1 }),
-    find: str({ minLength: 1 }),
-    replace: str(),
-    all: opt(bool()),
-  }),
-  obj({ kind: lit("delete"), path: str({ minLength: 1 }) }),
-  obj({ kind: lit("rename"), from: str({ minLength: 1 }), to: str({ minLength: 1 }) }),
-]);
-
-const ProjectionSchema = obj({
-  slot: str({ minLength: 1 }),
-  allowedFields: arr(str()),
-});
-
-const ArtifactToolParams = obj({
-  action: strEnum([
-    "discover", "create", "read", "patch", "restore", "list", "list_revisions",
-    "set_lifecycle", "pin", "state_get", "state_patch", "dataset_read", "dataset_update",
-    "bind_dataset", "list_bindings", "set_binding_enabled", "publish", "list_publications",
-    "rotate_publication", "revoke_publication", "invoke_action", "fork", "promote",
-  ]),
-  artifactId: opt(str({ minLength: 1 })),
-  id: opt(str()),
-  title: opt(str({ minLength: 1 })),
-  description: opt(str()),
-  entry: opt(str()),
-  layout: opt(union([lit("inline"), lit("split"), lit("full"), lit("auto")])),
-  files: opt(map(str())),
-  datasets: opt(arr(str())),
-  actions: opt(arr(str())),
-  stateScopes: opt(arr(union([lit("personal"), lit("shared"), lit("draft")]))),
-  revisionId: opt(str()),
-  targetRevisionId: opt(str()),
-  expectedRevisionNumber: opt(num()),
-  ops: opt(arr(PatchOpSchema)),
-  file: opt(str()),
-  startLine: opt(num()),
-  endLine: opt(num()),
-  filter: opt(str()),
-  query: opt(str()),
-  lifecycle: opt(union([lit("active"), lit("archived"), lit("deleted"), lit("all")])),
-  limit: opt(num()),
-  reason: opt(str()),
-  pinned: opt(bool()),
-  pinOrder: opt(num()),
-  scope: opt(union([lit("personal"), lit("shared"), lit("draft")])),
-  value: opt(unknown()),
-  expectedVersion: opt(num()),
-  slot: opt(str()),
-  datasetSlot: opt(str()),
-  snapshot: opt(unknown()),
-  cursor: opt(str()),
-  sourceEventId: opt(str()),
-  freshnessMs: opt(num()),
-  bindingId: opt(str()),
-  pausedReason: opt(str()),
-  triggerKind: opt(union([lit("routine"), lit("webhook"), lit("manual")])),
-  triggerRef: opt(str()),
-  selectedFields: opt(arr(str())),
-  transformScript: opt(str()),
-  enabled: opt(bool()),
-  publicationId: opt(str()),
-  refreshMode: opt(union([lit("frozen"), lit("live"), lit("follow_releases")])),
-  projections: opt(arr(ProjectionSchema)),
-  allowRemix: opt(bool()),
-  allowDownload: opt(bool()),
-  expiresAt: opt(num()),
-  actionName: opt(str()),
-  requestId: opt(str()),
-  actionArgs: opt(map(unknown())),
-  workspacePaths: opt(arr(str())),
-});
-
-const formatArtifactUrl = (deps: KikoToolsDeps, path: string): string => {
-  const origin = deps.getAppOrigin?.().trim().replace(/\/$/, "");
-  return origin ? `${origin}${path}` : path;
-};
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { bytesToHex } from "../../lib/crypto.js";
+import { ArtifactToolParams, emitRevisionEvent, formatArtifactUrl, inlineWsSnapshot } from "./artifacts-schema.js";
+import { errText, okJson, runEffect, type KikoToolsDeps } from "./helpers.js";
 
 export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
   return defineTool({
     name: "artifact",
     description:
-      "Full backend access to create, edit, inspect, update, bind, fork, promote, and publish living Tock Artifacts built with Preact, @preact/signals, htm, @tock/ui (full Yuki-themed UI library on @ui-sdk/web), raw @ui-sdk/web custom elements, @tock/charts (EvilCharts ECharts: AreaChart, LineChart, BarChart, ComposedChart, PieChart, RadialChart, RadarChart, SankeyChart, HeatmapChart), @tock/icons (Hugeicons), CSS transitions, and motion/mini. Fonts are Yuki defaults (Allo UI, Faculty Glyphic headings/titles, Paper Mono strictly for code/diffs). Always share the returned standalone `url` as a clickable Markdown link in your reply (opens full-page without the Tock sidebar — never inline artifact HTML/JS in chat). Actions: discover, create, read, patch, restore, list, list_revisions, set_lifecycle, pin, state_get, state_patch, dataset_read, dataset_update, bind_dataset, list_bindings, set_binding_enabled, publish, list_publications, rotate_publication, revoke_publication, invoke_action, fork, promote.",
+      "Create, edit, inspect, update, bind, fork, promote, and publish living Tock Artifacts. Runtime executes plain ES2022 .js/.mjs directly in the browser (NO JSX, NO TypeScript — use html`...` tagged templates, signal/computed/useState/useEffect from @tock/runtime, @tock/ui components, raw @ui-sdk/web custom elements, @tock/charts EvilCharts ECharts, @tock/icons Hugeicons, CSS transitions, and motion/mini). Yuki Lighter theme + Allo UI / Faculty Glyphic headings / Paper Mono code-only are pre-loaded. Always share the returned standalone `url` as a clickable Markdown link (opens full-page without Tock chrome). Call `discover` (with optional `filter`) to search components, charts, or icons. Actions: discover, create, read, patch, restore, list, list_revisions, set_lifecycle, pin, state_get, state_patch, dataset_read, dataset_update, bind_dataset, list_bindings, set_binding_enabled, publish, list_publications, rotate_publication, revoke_publication, invoke_action, fork, promote.",
     parameters: ArtifactToolParams,
     execute: (args, api) =>
       runEffect(
@@ -120,11 +39,15 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               const chartComponents = q
                 ? ARTIFACT_RUNTIME_CATALOG.chartComponents.filter((name) => name.toLowerCase().includes(q))
                 : ARTIFACT_RUNTIME_CATALOG.chartComponents;
+              const matchingIcons = q
+                ? TOCK_ICON_NAMES.filter((name) => name.toLowerCase().includes(q))
+                : ARTIFACT_RUNTIME_CATALOG.iconLibrary.sampleIcons;
               return okJson({
                 ...ARTIFACT_RUNTIME_CATALOG,
                 uiSdkElements: elements,
                 uiComponents,
                 chartComponents,
+                iconLibrary: { ...ARTIFACT_RUNTIME_CATALOG.iconLibrary, sampleIcons: matchingIcons },
               });
             }
 
@@ -151,7 +74,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   layout: args.layout ?? "auto",
                   datasets: datasets.map((slot) => ({ slot })),
                   actions: actions.map((name) => ({ name })),
-                  permissions: { stateScopes, datasets, actions },
+                  permissions: { stateScopes, datasets, actions, export: true, navigate: true },
                 },
                 files: args.files,
                 author: "agent",
@@ -165,20 +88,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   issues: result.issues ?? [],
                 });
               }
-              yield* deps.onArtifactEvent({
-                artifactId: result.artifact.id,
-                seq: result.eventSeq,
-                causeId: null,
-                createdAt: result.revision.createdAt,
-                payload: {
-                  kind: "revision",
-                  revisionId: result.revision.id,
-                  revisionNumber: result.revision.revisionNumber,
-                  title: result.artifact.title,
-                  author: result.revision.author,
-                  reason: result.revision.reason,
-                },
-              });
+              yield* emitRevisionEvent(deps, result);
               return okJson({
                 ok: true,
                 artifactId: result.artifact.id,
@@ -198,7 +108,8 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               const rev = yield* deps.artifacts.getRevision(targetId, args.revisionId);
               if (!rev) return errText(`Revision not found for artifact ${targetId}`);
               if (args.file) {
-                const content = rev.files[args.file];
+                const filePath = normalizeArtifactPath(args.file) ?? args.file;
+                const content = rev.files[filePath];
                 if (content === undefined) {
                   return errText(`File "${args.file}" not found. Available: ${Object.keys(rev.files).join(", ")}`);
                 }
@@ -209,7 +120,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   artifactId: artifact.id,
                   revisionId: rev.id,
                   revisionNumber: rev.revisionNumber,
-                  file: args.file,
+                  file: filePath,
                   totalLines: lines.length,
                   startLine: start,
                   endLine: end,
@@ -246,6 +157,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               if (!current) return errText(`Artifact not found: ${targetId}`);
               const nextDatasets = args.datasets ?? current.manifest.permissions.datasets;
               const nextActions = args.actions ?? current.manifest.permissions.actions;
+              const nextScopes = args.stateScopes ?? current.manifest.permissions.stateScopes;
               const result = yield* deps.artifacts.patch({
                 artifactId: targetId,
                 expectedRevisionNumber: args.expectedRevisionNumber,
@@ -253,10 +165,13 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 manifestPatch: {
                   ...(args.title ? { title: args.title } : {}),
                   ...(args.description !== undefined ? { description: args.description } : {}),
+                  ...(args.entry ? { entry: args.entry } : {}),
+                  ...(args.layout ? { layout: args.layout } : {}),
                   ...(args.datasets ? { datasets: args.datasets.map((slot) => ({ slot })) } : {}),
                   ...(args.actions ? { actions: args.actions.map((name) => ({ name })) } : {}),
                   permissions: {
                     ...current.manifest.permissions,
+                    stateScopes: nextScopes,
                     datasets: nextDatasets,
                     actions: nextActions,
                   },
@@ -273,24 +188,11 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   currentRevisionNumber: result.currentRevisionNumber,
                 });
               }
-              yield* deps.onArtifactEvent({
-                artifactId: result.artifact.id,
-                seq: result.eventSeq,
-                causeId: null,
-                createdAt: result.revision.createdAt,
-                payload: {
-                  kind: "revision",
-                  revisionId: result.revision.id,
-                  revisionNumber: result.revision.revisionNumber,
-                  title: result.artifact.title,
-                  author: result.revision.author,
-                  reason: result.revision.reason,
-                },
-              });
+              yield* emitRevisionEvent(deps, result);
               return okJson({
                 ok: true,
                 artifactId: result.artifact.id,
-                url: `/a/${result.artifact.id}`,
+                url: formatArtifactUrl(deps, `/a/${result.artifact.id}`),
                 revisionId: result.revision.id,
                 revisionNumber: result.revision.revisionNumber,
                 fileCount: result.revision.fileCount,
@@ -308,20 +210,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 reason: args.reason,
               });
               if (!result.ok) return errText(result.message);
-              yield* deps.onArtifactEvent({
-                artifactId: result.artifact.id,
-                seq: result.eventSeq,
-                causeId: null,
-                createdAt: result.revision.createdAt,
-                payload: {
-                  kind: "revision",
-                  revisionId: result.revision.id,
-                  revisionNumber: result.revision.revisionNumber,
-                  title: result.artifact.title,
-                  author: result.revision.author,
-                  reason: result.revision.reason,
-                },
-              });
+              yield* emitRevisionEvent(deps, result);
               return okJson({
                 ok: true,
                 artifactId: result.artifact.id,
@@ -389,10 +278,9 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   version: res.version,
                   value: res.value,
                 };
-                const seq = yield* deps.artifactLive.appendEvent(targetId, "state", statePayload, null, res.updatedAt);
                 yield* deps.onArtifactEvent({
                   artifactId: targetId,
-                  seq,
+                  seq: res.eventSeq ?? 0,
                   causeId: null,
                   createdAt: res.updatedAt,
                   payload: statePayload,
@@ -430,7 +318,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                     kind: "dataset",
                     slot,
                     datasetSequence: result.dataset.sequence,
-                    snapshot: result.dataset.snapshot,
+                    snapshot: inlineWsSnapshot(result.dataset.snapshot),
                     updatedAt: result.dataset.updatedAt,
                   },
                 });
@@ -484,20 +372,29 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
 
             case "publish": {
               if (!targetId) return errText('action "publish" requires artifactId.');
+              const projections = (args.projections as readonly ArtifactDatasetProjection[] | undefined) ?? [];
               const res = yield* deps.artifactLive.createPublication({
                 artifactId: targetId,
                 revisionId: args.revisionId,
                 title: args.title,
                 refreshMode: (args.refreshMode as ArtifactRefreshMode | undefined) ?? "frozen",
-                projections: (args.projections as readonly ArtifactDatasetProjection[] | undefined) ?? [],
+                projections,
                 allowRemix: args.allowRemix ?? false,
                 allowDownload: args.allowDownload ?? false,
                 expiresAt: args.expiresAt ?? null,
               });
               if (!res.ok) return okJson(res);
+              const rev = yield* deps.artifacts.getRevision(targetId, args.revisionId);
+              const declaredDatasets = rev?.manifest.permissions.datasets ?? [];
               const owner = deps.getOwner?.().trim() || "local";
               const shareUrl = formatArtifactUrl(deps, `/a/s/${encodeURIComponent(owner)}/${encodeURIComponent(res.publication.id)}#secret=${encodeURIComponent(res.secret)}`);
-              return okJson({ ...res, shareUrl });
+              return okJson({
+                ...res,
+                shareUrl,
+                ...(declaredDatasets.length > 0 && projections.length === 0
+                  ? { warning: `Artifact uses datasets [${declaredDatasets.join(", ")}] but projections was empty — pass projections to expose selected fields publicly.` }
+                  : {}),
+              });
             }
 
             case "list_publications": {
@@ -527,8 +424,16 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               }
               const rev = yield* deps.artifacts.getRevision(targetId);
               if (!rev) return errText(`Artifact not found: ${targetId}`);
-              const now = yield* Clock.currentTimeMillis;
-              const requestId = args.requestId ?? `agent-${now}`;
+              const requestId =
+                args.requestId ?? `agent-${bytesToHex(yield* (yield* SecureRandom.SecureRandom).randomBytes(8))}`;
+              const existingReceipt = yield* deps.artifactLive.getActionReceipt(targetId, requestId);
+              if (existingReceipt) {
+                return okJson({
+                  ok: existingReceipt.status === "completed",
+                  ...(existingReceipt.error ? { error: existingReceipt.error } : {}),
+                  receipt: existingReceipt,
+                });
+              }
               if (!rev.manifest.permissions.actions.includes(args.actionName)) {
                 const receipt = yield* deps.artifactLive.recordActionReceipt({
                   artifactId: targetId,
@@ -538,6 +443,18 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   error: "action_not_permitted",
                 });
                 return okJson({ ok: false, error: "action_not_permitted", receipt });
+              }
+              const actionSpec = rev.manifest.actions?.find((a) => a.name === args.actionName);
+              if (actionSpec?.requiresApproval) {
+                const receipt = yield* deps.artifactLive.recordActionReceipt({
+                  artifactId: targetId,
+                  actionName: args.actionName,
+                  requestId,
+                  status: "pending_approval",
+                  result: { args: args.actionArgs ?? {} },
+                  error: "approval_required",
+                });
+                return okJson({ ok: false, error: "approval_required", receipt });
               }
               const receipt = yield* deps.artifactLive.recordActionReceipt({
                 artifactId: targetId,
@@ -575,20 +492,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               if (!created.ok) {
                 return okJson({ ok: false, error: created.error, message: created.message, issues: created.issues });
               }
-              yield* deps.onArtifactEvent({
-                artifactId: created.artifact.id,
-                seq: created.eventSeq,
-                causeId: null,
-                createdAt: created.revision.createdAt,
-                payload: {
-                  kind: "revision",
-                  revisionId: created.revision.id,
-                  revisionNumber: created.revision.revisionNumber,
-                  title: created.artifact.title,
-                  author: created.revision.author,
-                  reason: created.revision.reason,
-                },
-              });
+              yield* emitRevisionEvent(deps, created);
               return okJson({
                 ok: true,
                 artifactId: created.artifact.id,
@@ -628,6 +532,8 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   title: args.title,
                   description: args.description ?? `Promoted from workspace: ${paths.join(", ")}`,
                   layout: args.layout ?? "auto",
+                  datasets: (args.datasets ?? []).map((slot) => ({ slot })),
+                  actions: (args.actions ?? []).map((name) => ({ name })),
                   permissions: {
                     stateScopes: args.stateScopes ?? ["personal"],
                     datasets: args.datasets ?? [],
@@ -644,20 +550,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               if (!created.ok) {
                 return okJson({ ok: false, error: created.error, message: created.message, issues: created.issues });
               }
-              yield* deps.onArtifactEvent({
-                artifactId: created.artifact.id,
-                seq: created.eventSeq,
-                causeId: null,
-                createdAt: created.revision.createdAt,
-                payload: {
-                  kind: "revision",
-                  revisionId: created.revision.id,
-                  revisionNumber: created.revision.revisionNumber,
-                  title: created.artifact.title,
-                  author: created.revision.author,
-                  reason: created.revision.reason,
-                },
-              });
+              yield* emitRevisionEvent(deps, created);
               return okJson({
                 ok: true,
                 artifactId: created.artifact.id,

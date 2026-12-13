@@ -1,7 +1,11 @@
 import {
   DEFAULT_ECHARTS_RENDERER,
   buildChartCss,
+  cssKey,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
+  normalizeChartConfig,
   resolveColors,
   withAlpha,
   type ChartConfig,
@@ -25,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FC,
   type ReactNode,
 } from "preact/compat";
@@ -157,10 +162,13 @@ export type HeatmapAnimationType = "none" | "default";
 export type HeatmapSelection = { date: string; value: number };
 
 export interface EChartsHeatmapChartProps {
-  data: HeatmapDatum[]; // one entry per day that has a value
-  config: ChartConfig; // the series key's label + color ramp (one color per intensity level)
-  children: ReactNode; // composed parts — <Cell>, <MonthLabel>, <DayLabel>, <Tooltip>, <Legend>
+  data?: HeatmapDatum[]; // one entry per day that has a value
+  config?: ChartConfig; // the series key's label + color ramp (auto-inferred if omitted)
+  children?: ReactNode; // composed parts — <Cell>, <MonthLabel>, <DayLabel>, <Tooltip>, <Legend>
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   renderer?: EChartsRenderer; // rendering engine — canvas by default, or SVG
   range?: HeatmapRange; // calendar window; defaults to the trailing year
   weekStart?: WeekStart; // which day starts each column
@@ -735,11 +743,11 @@ function createTooltipFormatter(ctx: OptionBuildContext) {
   // whole ramp, which is what the shared indicator would paint.
   const swatchFor = (item: GridCell) => {
     if (item.level === 0) {
-      return `<div class="bg-foreground/10 h-2.5 w-2.5 shrink-0 rounded-[2px]"></div>`;
+      return `<div class="yk-chart-tooltip-dot" style="background:var(--yk-bg-hover, rgba(255,255,255,0.1))"></div>`;
     }
     const slotIndex = Math.max(0, slots.indexOf(rampColor(slots, item.level, grid.levels)));
     const index = Math.min(colorsCount - 1, slotIndex);
-    return `<div class="h-2.5 w-2.5 shrink-0 rounded-[2px]" style="background:var(--color-${cell.dataKey}-${index})"></div>`;
+    return `<div class="yk-chart-tooltip-dot" style="background:var(--color-${cssKey(cell.dataKey)}-${index})"></div>`;
   };
 
   return (params: unknown): string => {
@@ -860,10 +868,13 @@ type LiveState = {
  * its only dependencies are `react`, `echarts`, and `motion`.
  */
 export function EChartsHeatmapChart({
-  data,
-  config,
+  data: rawData,
+  config: rawConfig,
   children,
   className,
+  class: cls,
+  height,
+  style,
   renderer = DEFAULT_ECHARTS_RENDERER,
   range,
   weekStart = "sunday",
@@ -903,10 +914,15 @@ export function EChartsHeatmapChart({
 
   const [selectedDate, setSelectedDate] = useState<string | null>(defaultSelectedDate);
 
+  const data = useMemo<HeatmapDatum[]>(() => (Array.isArray(rawData) ? rawData : []), [rawData]);
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const { cell, monthLabel, dayLabel, tooltip: tooltipSlot, legend } = collected;
 
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, undefined, { fallbackKeys: cell.dataKey ? [cell.dataKey] : ["value"] }),
+    [rawConfig, cell.dataKey],
+  );
   const css = useMemo(() => buildChartCss(chartId, config), [chartId, config]);
 
   // The ramp has as many levels as the config has colors for the cell's key.
@@ -1023,7 +1039,7 @@ export function EChartsHeatmapChart({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     // Clicking a cell toggles its selection, only when <Cell isClickable> is set.
@@ -1175,7 +1191,8 @@ export function EChartsHeatmapChart({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 
@@ -1195,7 +1212,7 @@ export function EChartsHeatmapChart({
             <span
               key={index}
               className="yk-chart-heatmap-swatch"
-              style={{ ...legendSwatchStyle, background: `var(--color-${cell.dataKey}-${index})` }}
+              style={{ ...legendSwatchStyle, background: `var(--color-${cssKey(cell.dataKey)}-${index})` }}
             />
           ))}
           <span className="ml-0.5">{legend.moreLabel}</span>

@@ -1,4 +1,5 @@
 import {
+  ARTIFACT_LIMITS,
   ARTIFACT_RUNTIME_VERSION,
   normalizeArtifactPath,
   type ArtifactFileMap,
@@ -342,10 +343,25 @@ const make = Effect.gen(function* () {
         now,
       );
     } else {
+      const latestRow = sql
+        .exec<{ revision_number: number }>(
+          `SELECT revision_number FROM tock_artifacts WHERE id = ?`,
+          input.artifact.id,
+        )
+        .toArray()[0];
+      if (!latestRow || Number(latestRow.revision_number) !== input.artifact.revisionNumber) {
+        const conflict: ArtifactCommitResult = {
+          ok: false,
+          error: "conflict",
+          message: `Revision conflict: concurrent update moved revision from ${input.artifact.revisionNumber} to ${latestRow ? Number(latestRow.revision_number) : "unknown"}.`,
+          currentRevisionNumber: latestRow ? Number(latestRow.revision_number) : input.artifact.revisionNumber,
+        };
+        return conflict;
+      }
       sql.exec(
         `UPDATE tock_artifacts
          SET title = ?, description = ?, draft_revision_id = ?, active_revision_id = ?,
-             revision_number = ?, runtime_version = ?, layout = ?, updated_at = ?
+             revision_number = ?, lifecycle = 'active', runtime_version = ?, layout = ?, updated_at = ?
          WHERE id = ? AND revision_number = ?`,
         input.manifest.title,
         input.manifest.description ?? "",
@@ -389,6 +405,13 @@ const make = Effect.gen(function* () {
       revEventJson,
       now,
     );
+    if (seq > ARTIFACT_LIMITS.maxEventWindow) {
+      sql.exec(
+        `DELETE FROM tock_artifact_events WHERE artifact_id = ? AND seq <= ?`,
+        input.artifact.id,
+        seq - ARTIFACT_LIMITS.maxEventWindow,
+      );
+    }
 
     const updatedArtifact: ArtifactRecord = {
       ...input.artifact,
@@ -397,6 +420,7 @@ const make = Effect.gen(function* () {
       draftRevisionId: revId,
       activeRevisionId: revId,
       revisionNumber: nextRevNumber,
+      lifecycle: "active",
       runtimeVersion: input.manifest.runtimeVersion,
       layout: input.manifest.layout ?? input.artifact.layout,
       createdAt: input.isNewArtifact ? now : input.artifact.createdAt,
@@ -442,6 +466,19 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
 
     const entry = input.entry ?? input.manifest?.entry ?? "app.js";
+    const rawPerms = input.manifest?.permissions;
+    const mergedDatasets = Array.from(
+      new Set([
+        ...(Array.isArray(rawPerms?.datasets) ? rawPerms.datasets : []),
+        ...(input.manifest?.datasets?.map((d) => d.slot) ?? []),
+      ]),
+    );
+    const mergedActions = Array.from(
+      new Set([
+        ...(Array.isArray(rawPerms?.actions) ? rawPerms.actions : []),
+        ...(input.manifest?.actions?.map((a) => a.name) ?? []),
+      ]),
+    );
     const manifest: ArtifactManifest = {
       entry,
       runtimeVersion: input.manifest?.runtimeVersion ?? ARTIFACT_RUNTIME_VERSION,
@@ -450,10 +487,13 @@ const make = Effect.gen(function* () {
       layout: input.layout ?? input.manifest?.layout ?? "auto",
       datasets: input.manifest?.datasets,
       actions: input.manifest?.actions,
-      permissions: input.manifest?.permissions ?? {
-        stateScopes: ["personal"],
-        datasets: input.manifest?.datasets?.map((d) => d.slot) ?? [],
-        actions: input.manifest?.actions?.map((a) => a.name) ?? [],
+      permissions: {
+        stateScopes: Array.isArray(rawPerms?.stateScopes) ? rawPerms.stateScopes : ["personal"],
+        datasets: mergedDatasets,
+        actions: mergedActions,
+        ...(rawPerms?.filesPick !== undefined ? { filesPick: rawPerms.filesPick } : {}),
+        ...(rawPerms?.export !== undefined ? { export: rawPerms.export } : {}),
+        ...(rawPerms?.navigate !== undefined ? { navigate: rawPerms.navigate } : {}),
       },
     };
 
@@ -575,6 +615,13 @@ const make = Effect.gen(function* () {
       lifeEventJson,
       now,
     );
+    if (seq > ARTIFACT_LIMITS.maxEventWindow) {
+      sql.exec(
+        `DELETE FROM tock_artifact_events WHERE artifact_id = ? AND seq <= ?`,
+        artifactId,
+        seq - ARTIFACT_LIMITS.maxEventWindow,
+      );
+    }
     return { ...artifact, lifecycle, updatedAt: now };
   });
 

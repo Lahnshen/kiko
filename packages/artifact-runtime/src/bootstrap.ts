@@ -60,8 +60,10 @@ export function startArtifactSandbox(): void {
   let activeStyles: HTMLStyleElement[] = []
   let resizeObserver: ResizeObserver | null = null
   let lastHeight = 0
+  let mountGen = 0
 
   const cleanupMounted = (): void => {
+    mountGen += 1
     render(null, rootEl)
     for (const style of activeStyles) style.remove()
     activeStyles = []
@@ -76,7 +78,7 @@ export function startArtifactSandbox(): void {
   }
 
   const reportHeight = (): void => {
-    const nextHeight = Math.ceil(Math.max(rootEl.scrollHeight, document.body.scrollHeight))
+    const nextHeight = Math.ceil(document.documentElement.getBoundingClientRect().height)
     if (nextHeight > 0 && nextHeight !== lastHeight) {
       lastHeight = nextHeight
       defaultBridge.host.resize(nextHeight)
@@ -85,19 +87,22 @@ export function startArtifactSandbox(): void {
 
   const mountArtifact = async (init: Extract<HostToSandboxMessage, { readonly kind: "init" }>): Promise<void> => {
     cleanupMounted()
+    const gen = ++mountGen
     applyThemeAttributes(init.context.theme, init.context.surface, init.context.reducedMotion)
 
+    let localLinked: LinkedArtifactModules | null = null
     try {
       // Auto-register only the @ui-sdk/web custom elements referenced by this artifact before mounting.
       const neededSubpaths = detectUiSdkSubpaths(init.files)
       if (neededSubpaths.length > 0) {
         await Promise.all(neededSubpaths.map((sub) => import(/* @vite-ignore */ `@ui-sdk/web/${sub}`)))
       }
+      if (gen !== mountGen) return
 
-      const linked = linkArtifactModules(init.entry, init.files)
-      activeLinked = linked
+      localLinked = linkArtifactModules(init.entry, init.files)
+      activeLinked = localLinked
 
-      for (const block of linked.cssBlocks) {
+      for (const block of localLinked.cssBlocks) {
         const styleEl = document.createElement("style")
         styleEl.dataset.artifactCss = block.path
         styleEl.textContent = block.css
@@ -105,17 +110,21 @@ export function startArtifactSandbox(): void {
         activeStyles.push(styleEl)
       }
 
-      const mod = (await import(/* @vite-ignore */ linked.entryUrl)) as { default?: ComponentType<Record<string, never>> }
+      const mod = (await import(/* @vite-ignore */ localLinked.entryUrl)) as { default?: ComponentType<Record<string, never>> }
+      if (gen !== mountGen) return
+
       const App = mod.default
       if (typeof App !== "function") {
         throw new Error(`Artifact entry "${init.entry}" must export a default function component`)
       }
 
+      let renderFailed = false
       render(
         h(
           ArtifactErrorBoundary,
           {
             onError: (err) => {
+              renderFailed = true
               defaultBridge.host.reportError(err.message || "Render error", "render", err.stack)
             },
           },
@@ -124,32 +133,35 @@ export function startArtifactSandbox(): void {
         rootEl,
       )
 
-      if (typeof ResizeObserver !== "undefined") {
-        resizeObserver = new ResizeObserver(() => reportHeight())
-        resizeObserver.observe(rootEl)
+      if (renderFailed) return
+
+      // Standalone artifacts own full-viewport scrolling (height: 100dvh); skip auto-resize feedback loops.
+      if (init.context.surface !== "standalone") {
+        if (typeof ResizeObserver !== "undefined") {
+          resizeObserver = new ResizeObserver(() => reportHeight())
+          resizeObserver.observe(document.body)
+        }
+        void document.fonts?.ready.then(() => {
+          if (gen === mountGen) reportHeight()
+        })
+        const initialHeight = Math.ceil(Math.max(document.documentElement.getBoundingClientRect().height, rootEl.scrollHeight))
+        lastHeight = initialHeight
+        defaultBridge.host.ready(initialHeight)
+      } else {
+        defaultBridge.host.ready()
       }
-      const initialHeight = Math.ceil(Math.max(rootEl.scrollHeight, document.body.scrollHeight))
-      lastHeight = initialHeight
-      defaultBridge.host.ready(initialHeight)
     } catch (error) {
+      if (gen !== mountGen) {
+        localLinked?.dispose()
+        return
+      }
       const err = error instanceof Error ? error : new Error(String(error))
       render(
         h(
           "div",
-          {
-            role: "alert",
-            class: "tock-artifact-error",
-            style: "padding:24px;font-family:var(--yk-font-sans,system-ui,sans-serif);color:var(--yk-fg-primary,#f3f3f3);",
-          },
+          { role: "alert", class: "tock-artifact-error" },
           h("strong", null, "Artifact failed to load"),
-          h(
-            "pre",
-            {
-              style:
-                "margin-top:8px;white-space:pre-wrap;font-family:var(--yk-font-mono,monospace);font-size:12px;color:var(--yk-fg-secondary,#a0a0a0);",
-            },
-            err.message,
-          ),
+          h("pre", null, err.message),
         ),
         rootEl,
       )
@@ -166,7 +178,7 @@ export function startArtifactSandbox(): void {
   })
 
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
-    if (handshakeComplete) return
+    if (handshakeComplete || !expectedNonce || !expectedFrameId) return
     const data = event.data as Partial<ArtifactHandshakeEnvelope> | null
     if (
       !data ||
@@ -181,16 +193,20 @@ export function startArtifactSandbox(): void {
     if (!port) return
     handshakeComplete = true
 
-    defaultBridge._attachPort(port, (msg) => {
-      if (!msg || msg.protocol !== ARTIFACT_BRIDGE_PROTOCOL) return
-      if (msg.kind === "init") {
-        void mountArtifact(msg)
-      } else if (msg.kind === "theme_update") {
-        applyThemeAttributes(msg.theme, msg.surface, msg.reducedMotion)
-      } else if (msg.kind === "dispose") {
+    defaultBridge._attachPort(
+      port,
+      (msg) => {
+        if (!msg || msg.protocol !== ARTIFACT_BRIDGE_PROTOCOL) return
+        if (msg.kind === "init") {
+          void mountArtifact(msg)
+        } else if (msg.kind === "theme_update") {
+          applyThemeAttributes(msg.theme, msg.surface, msg.reducedMotion)
+        }
+      },
+      () => {
         cleanupMounted()
-      }
-    })
+      },
+    )
   })
 }
 

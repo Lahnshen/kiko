@@ -1,4 +1,4 @@
-import { h, type ComponentChildren, type JSX, type Ref } from "preact"
+import { h, isValidElement, toChildArray, type ComponentChildren, type JSX, type Ref } from "preact"
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks"
 
 export type { ComponentChildren, JSX, Ref }
@@ -81,6 +81,34 @@ export function ce(
   ...children: ComponentChildren[]
 ): UIElement {
   return h(tag, props, ...children)
+}
+
+/**
+ * Prevents invalid nested `<button><button>` markup when callers pass `<Button>` or a
+ * native `<button>`/`<a>` inside a `*Trigger` or `*Close` wrapper (or pass `asChild`).
+ */
+export function renderTriggerChild(
+  children: ComponentChildren,
+  fallbackAttrs: Record<string, unknown>,
+  asChild?: boolean,
+): ComponentChildren {
+  const items = toChildArray(children).filter((c) => c !== "")
+  if (items.length === 1) {
+    const only = items[0]
+    if (isValidElement(only)) {
+      const t = only.type
+      const isInteractive =
+        t === "button" ||
+        t === "a" ||
+        t === "ui-button" ||
+        (typeof t === "function" &&
+          ((t as { name?: string }).name === "Button" || (t as { displayName?: string }).displayName === "Button"))
+      if (asChild || isInteractive) {
+        return only
+      }
+    }
+  }
+  return h("button", fallbackAttrs, children)
 }
 
 export function toStringList(value: string | readonly string[] | undefined): readonly string[] | undefined {
@@ -189,6 +217,7 @@ export function pickDomProps(
   props: Record<string, unknown>,
   omit: ReadonlySet<string>,
 ): Record<string, unknown> {
+  if (!props || typeof props !== "object") return {}
   const out: Record<string, unknown> = {}
   for (const [key, val] of Object.entries(props)) {
     if (val === undefined || omit.has(key) || key === "children" || key === "className" || key === "class") {

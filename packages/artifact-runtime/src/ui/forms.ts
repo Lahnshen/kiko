@@ -117,14 +117,6 @@ export function Input(props: InputProps): UIElement {
   } = props
   const ref = useRef<HTMLElement | null>(null)
   useSyncElementProp(ref, "value", value)
-  useElementEvents(ref, {
-    valuechange: onValueChange
-      ? (e) => {
-          const detail = readEventDetail(e)
-          if (typeof detail["value"] === "string") onValueChange(detail["value"])
-        }
-      : undefined,
-  })
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_INPUT)
 
   return ce(
@@ -224,14 +216,6 @@ export function Textarea(props: TextareaProps): UIElement {
   } = props
   const ref = useRef<HTMLElement | null>(null)
   useSyncElementProp(ref, "value", value)
-  useElementEvents(ref, {
-    valuechange: onValueChange
-      ? (e) => {
-          const detail = readEventDetail(e)
-          if (typeof detail["value"] === "string") onValueChange(detail["value"])
-        }
-      : undefined,
-  })
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_TEXTAREA)
 
   return ce(
@@ -357,7 +341,7 @@ export function InputOTP(props: InputOTPProps): UIElement {
             }
           }
         : undefined,
-    complete: onComplete
+    valuecommit: onComplete
       ? (e) => {
           const detail = readEventDetail(e)
           if (typeof detail["value"] === "string") onComplete(detail["value"])
@@ -370,7 +354,7 @@ export function InputOTP(props: InputOTPProps): UIElement {
     "ui-otp-input",
     {
       ref,
-      length: String(count),
+      "max-length": String(count),
       value,
       "default-value": defaultValue,
       disabled: boolAttr(disabled),
@@ -460,7 +444,6 @@ export function Checkbox(props: CheckboxProps): UIElement {
       ref,
       name,
       value,
-      checked: checked === true ? "" : undefined,
       indeterminate: checked === "indeterminate" ? "" : undefined,
       "default-checked": boolAttr(defaultChecked),
       disabled: boolAttr(disabled),
@@ -554,7 +537,6 @@ export function RadioGroup(props: RadioGroupProps): UIElement {
       value,
       "default-value": defaultValue,
       disabled: boolAttr(disabled),
-      orientation,
       "data-slot": "radio-group",
       "data-orientation": orientation,
       ...domProps,
@@ -840,7 +822,7 @@ export function Attachment(props: AttachmentProps): UIElement {
   const { accept, multiple, disabled, maxFiles, maxSize, onFilesChange } = props
   const ref = useRef<HTMLElement | null>(null)
   useElementEvents(ref, {
-    fileschange: onFilesChange
+    valuechange: onFilesChange
       ? (e) => {
           const detail = readEventDetail(e)
           const raw = detail["value"] ?? detail["files"]
@@ -903,9 +885,9 @@ export function Field(props: FieldProps): UIElement {
     {
       invalid: boolAttr(props.invalid),
       disabled: boolAttr(props.disabled),
-      required: boolAttr(props.required),
       "data-slot": "field",
       "data-invalid": dataAttr(props.invalid),
+      "data-required": dataAttr(props.required),
       "data-orientation": props.orientation ?? "vertical",
       ...domProps,
       class: mergeClass(props),
@@ -1008,7 +990,9 @@ export interface FormStore<TValues extends Record<string, unknown>> {
 }
 
 export function createForm<TValues extends Record<string, unknown>>(options: FormOptions<TValues>): FormStore<TValues> {
-  let initial: TValues = { ...options.defaultValues }
+  let initial: TValues = (options?.defaultValues && typeof options.defaultValues === "object"
+    ? { ...options.defaultValues }
+    : {}) as TValues
   const values = signal<TValues>({ ...initial })
   const errors = signal<Partial<Record<keyof TValues, string>>>({})
   const touched = signal<Partial<Record<keyof TValues, boolean>>>({})
@@ -1131,14 +1115,30 @@ export function createForm<TValues extends Record<string, unknown>>(options: For
 export function useForm<TValues extends Record<string, unknown>>(options: FormOptions<TValues>): FormStore<TValues> {
   const optionsRef = useRef(options)
   optionsRef.current = options
+  const validatorsProxy = useMemo(
+    () =>
+      new Proxy({} as FormValidators<TValues>, {
+        get(_target, prop) {
+          return optionsRef.current.validators?.[prop as keyof TValues]
+        },
+        ownKeys() {
+          return optionsRef.current.validators ? Reflect.ownKeys(optionsRef.current.validators) : []
+        },
+        getOwnPropertyDescriptor(_target, prop) {
+          if (!optionsRef.current.validators || !(prop in optionsRef.current.validators)) return undefined
+          return { configurable: true, enumerable: true, value: optionsRef.current.validators[prop as keyof TValues] }
+        },
+      }),
+    [],
+  )
   return useMemo(
     () =>
       createForm<TValues>({
         defaultValues: optionsRef.current.defaultValues,
-        validators: optionsRef.current.validators,
+        validators: validatorsProxy,
         onSubmit: (vals) => optionsRef.current.onSubmit?.(vals),
       }),
-    [],
+    [validatorsProxy],
   )
 }
 
@@ -1165,7 +1165,12 @@ export function Form<TValues extends Record<string, unknown>>(props: FormProps<T
           event.preventDefault()
           if (props.onSubmit) {
             if (props.form.validateAll()) {
-              await props.onSubmit(props.form.values.value)
+              props.form.submitting.value = true
+              try {
+                await props.onSubmit(props.form.values.value)
+              } finally {
+                props.form.submitting.value = false
+              }
             }
           } else {
             await props.form.handleSubmit(event)

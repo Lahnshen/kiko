@@ -8,6 +8,7 @@ import {
   pickDomProps,
   readEventBool,
   readEventDetail,
+  renderTriggerChild,
   useElementEvents,
   useSyncElementProp,
   type BaseProps,
@@ -20,9 +21,10 @@ import type { ButtonSize, ButtonVariant } from "./actions.js"
 export interface OverlayButtonProps extends BaseProps {
   readonly variant?: ButtonVariant
   readonly size?: ButtonSize
+  readonly asChild?: boolean
 }
 
-const OMIT_OVERLAY_BTN = new Set(["variant", "size"])
+const OMIT_OVERLAY_BTN = new Set(["variant", "size", "asChild"])
 
 // ── Dialog (ui-dialog) ────────────────────────────────────────────────────────
 
@@ -64,8 +66,8 @@ export function DialogTrigger(props: OverlayButtonProps): UIElement {
   return ce(
     "ui-dialog-trigger",
     null,
-    h(
-      "button",
+    renderTriggerChild(
+      props.children,
       {
         type: "button",
         "data-slot": "dialog-trigger",
@@ -74,7 +76,7 @@ export function DialogTrigger(props: OverlayButtonProps): UIElement {
         ...domProps,
         class: mergeClass(props),
       },
-      props.children,
+      props.asChild,
     ),
   )
 }
@@ -114,8 +116,8 @@ export function DialogClose(props: OverlayButtonProps): UIElement {
   return ce(
     "ui-dialog-close",
     null,
-    h(
-      "button",
+    renderTriggerChild(
+      props.children,
       {
         type: "button",
         "data-slot": "dialog-close",
@@ -124,7 +126,7 @@ export function DialogClose(props: OverlayButtonProps): UIElement {
         ...domProps,
         class: mergeClass(props),
       },
-      props.children,
+      props.asChild,
     ),
   )
 }
@@ -167,8 +169,8 @@ export function AlertDialogTrigger(props: OverlayButtonProps): UIElement {
   return ce(
     "ui-alert-dialog-trigger",
     null,
-    h(
-      "button",
+    renderTriggerChild(
+      props.children,
       {
         type: "button",
         "data-slot": "alert-dialog-trigger",
@@ -177,7 +179,7 @@ export function AlertDialogTrigger(props: OverlayButtonProps): UIElement {
         ...domProps,
         class: mergeClass(props),
       },
-      props.children,
+      props.asChild,
     ),
   )
 }
@@ -307,8 +309,8 @@ export function DrawerTrigger(props: OverlayButtonProps): UIElement {
   return ce(
     "ui-drawer-trigger",
     null,
-    h(
-      "button",
+    renderTriggerChild(
+      props.children,
       {
         type: "button",
         "data-slot": "drawer-trigger",
@@ -317,7 +319,7 @@ export function DrawerTrigger(props: OverlayButtonProps): UIElement {
         ...domProps,
         class: mergeClass(props),
       },
-      props.children,
+      props.asChild,
     ),
   )
 }
@@ -335,14 +337,18 @@ export function DrawerContent(props: DrawerContentProps): UIElement {
     null,
     ce("ui-drawer-backdrop", { "data-slot": "drawer-backdrop" }),
     ce(
-      "ui-drawer-content",
-      {
-        "data-slot": "drawer-content",
-        "data-side": props.side,
-        ...domProps,
-        class: mergeClass(props),
-      },
-      props.children,
+      "ui-drawer-viewport",
+      { "data-slot": "drawer-viewport" },
+      ce(
+        "ui-drawer-content",
+        {
+          "data-slot": "drawer-content",
+          "data-side": props.side,
+          ...domProps,
+          class: mergeClass(props),
+        },
+        props.children,
+      ),
     ),
   )
 }
@@ -372,8 +378,8 @@ export function DrawerClose(props: OverlayButtonProps): UIElement {
   return ce(
     "ui-drawer-close",
     null,
-    h(
-      "button",
+    renderTriggerChild(
+      props.children,
       {
         type: "button",
         "data-slot": "drawer-close",
@@ -382,7 +388,7 @@ export function DrawerClose(props: OverlayButtonProps): UIElement {
         ...domProps,
         class: mergeClass(props),
       },
-      props.children,
+      props.asChild,
     ),
   )
 }
@@ -397,7 +403,7 @@ export function SheetTrigger(props: OverlayButtonProps): UIElement {
 }
 
 export function SheetContent(props: DrawerContentProps): UIElement {
-  return DrawerContent({ side: props.side ?? "right", ...props })
+  return DrawerContent(props)
 }
 
 export function SheetHeader(props: BaseProps): UIElement {
@@ -409,8 +415,7 @@ export function SheetFooter(props: BaseProps): UIElement {
 }
 
 export function SheetTitle(props: BaseProps): UIElement {
-  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set())
-  return ce("ui-drawer-title", { "data-slot": "sheet-title", ...domProps, class: mergeClass(props) }, props.children)
+  return DrawerTitle(props)
 }
 
 export function SheetDescription(props: BaseProps): UIElement {
@@ -454,12 +459,23 @@ export function Popover(props: PopoverProps): UIElement {
   )
 }
 
-export function PopoverTrigger(props: BaseProps): UIElement {
-  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set())
+export function PopoverTrigger(props: OverlayButtonProps): UIElement {
+  const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_OVERLAY_BTN)
   return ce(
     "ui-popover-trigger",
     null,
-    h("button", { type: "button", "data-slot": "popover-trigger", ...domProps, class: mergeClass(props) }, props.children),
+    renderTriggerChild(
+      props.children,
+      {
+        type: "button",
+        "data-slot": "popover-trigger",
+        "data-variant": props.variant,
+        "data-size": props.size,
+        ...domProps,
+        class: mergeClass(props),
+      },
+      props.asChild,
+    ),
   )
 }
 
@@ -495,12 +511,23 @@ export function PopoverDescription(props: BaseProps): UIElement {
   return ce("ui-popover-description", { "data-slot": "popover-description", ...domProps, class: mergeClass(props) }, props.children)
 }
 
-export function PopoverClose(props: BaseProps): UIElement {
-  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set())
+export function PopoverClose(props: OverlayButtonProps): UIElement {
+  const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_OVERLAY_BTN)
   return ce(
     "ui-popover-close",
     null,
-    h("button", { type: "button", "data-slot": "popover-close", ...domProps, class: mergeClass(props) }, props.children),
+    renderTriggerChild(
+      props.children,
+      {
+        type: "button",
+        "data-slot": "popover-close",
+        "data-variant": props.variant,
+        "data-size": props.size,
+        ...domProps,
+        class: mergeClass(props),
+      },
+      props.asChild,
+    ),
   )
 }
 
@@ -531,7 +558,7 @@ export function HoverCard(props: HoverCardProps): UIElement {
       ref,
       open: boolAttr(open),
       "default-open": boolAttr(defaultOpen),
-      "open-delay": openDelay !== undefined ? String(openDelay) : undefined,
+      delay: openDelay !== undefined ? String(openDelay) : undefined,
       "close-delay": closeDelay !== undefined ? String(closeDelay) : undefined,
       "data-slot": "hover-card",
       ...domProps,
@@ -595,12 +622,23 @@ export function Tooltip(props: TooltipProps): UIElement {
   )
 }
 
-export function TooltipTrigger(props: BaseProps): UIElement {
-  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set())
+export function TooltipTrigger(props: OverlayButtonProps): UIElement {
+  const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_OVERLAY_BTN)
   return ce(
     "ui-tooltip-trigger",
     null,
-    h("button", { type: "button", "data-slot": "tooltip-trigger", ...domProps, class: mergeClass(props) }, props.children),
+    renderTriggerChild(
+      props.children,
+      {
+        type: "button",
+        "data-slot": "tooltip-trigger",
+        "data-variant": props.variant,
+        "data-size": props.size,
+        ...domProps,
+        class: mergeClass(props),
+      },
+      props.asChild,
+    ),
   )
 }
 
@@ -657,12 +695,23 @@ export function DropdownMenu(props: MenuProps): UIElement {
   )
 }
 
-export function DropdownMenuTrigger(props: BaseProps): UIElement {
-  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set())
+export function DropdownMenuTrigger(props: OverlayButtonProps): UIElement {
+  const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_OVERLAY_BTN)
   return ce(
     "ui-menu-trigger",
     null,
-    h("button", { type: "button", "data-slot": "menu-trigger", ...domProps, class: mergeClass(props) }, props.children),
+    renderTriggerChild(
+      props.children,
+      {
+        type: "button",
+        "data-slot": "menu-trigger",
+        "data-variant": props.variant,
+        "data-size": props.size,
+        ...domProps,
+        class: mergeClass(props),
+      },
+      props.asChild,
+    ),
   )
 }
 
@@ -821,12 +870,12 @@ export function DropdownMenuSub(props: BaseProps): UIElement {
 
 export function DropdownMenuSubTrigger(props: BaseProps): UIElement {
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set())
-  return ce("ui-menu-sub-trigger", { "data-slot": "menu-sub-trigger", ...domProps, class: mergeClass(props) }, props.children)
+  return ce("ui-menu-sub-trigger", { "data-slot": "menu-item", ...domProps, class: mergeClass(props) }, props.children)
 }
 
 export function DropdownMenuSubContent(props: BaseProps): UIElement {
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set())
-  return ce("ui-menu-sub-content", { "data-slot": "menu-sub-content", ...domProps, class: mergeClass(props) }, props.children)
+  return ce("ui-menu-sub-content", { "data-slot": "menu-content", ...domProps, class: mergeClass(props) }, props.children)
 }
 
 // ContextMenu shares ui-menu with ui-menu-context-trigger

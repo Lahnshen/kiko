@@ -143,7 +143,7 @@ function AppRootLayout() {
         <AnchoredToastProvider>
           {!needsOnboarding && (
             isArtifactRoute ? (
-              <div className="min-h-dvh w-full">
+              <div className="h-dvh w-full overflow-hidden">
                 <PageSuspense>
                   <LazyArtifactPage pathname={pathname} />
                 </PageSuspense>

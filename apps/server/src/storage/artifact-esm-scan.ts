@@ -1,0 +1,370 @@
+export interface ScannedImport {
+  readonly kind: "static" | "dynamic"
+  readonly specifier: string
+  readonly offset: number
+  readonly hasDefault: boolean
+  readonly named: readonly string[]
+  readonly isTypeOnly: boolean
+}
+
+export interface SyntaxScanResult {
+  readonly codeOnly: string
+  readonly imports: readonly ScannedImport[]
+  readonly dynamicInvalid: ReadonlyArray<{ readonly raw: string; readonly offset: number }>
+  readonly tsSyntaxOffset: number | null
+  readonly jsxSyntaxOffset: number | null
+}
+
+/**
+ * Strips comments, string literals, and template literal text (preserving `${...}`
+ * expressions and newline positions) so downstream scanners never match inside
+ * comments, strings, or `html\`...\`` templates.
+ */
+export function maskNonCodePreserveLines(source: string): string {
+  const out: string[] = []
+  let quote: '"' | "'" | "`" | null = null
+  const templateBraceDepths: number[] = []
+  let braceDepth = 0
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]!
+    const next = source[i + 1]
+
+    if (quote) {
+      if (ch === "\\") {
+        out.push(" ")
+        if (i + 1 < source.length) {
+          out.push(source[i + 1] === "\n" ? "\n" : " ")
+          i += 1
+        }
+        continue
+      }
+      if (quote === "`" && ch === "$" && next === "{") {
+        templateBraceDepths.push(braceDepth)
+        braceDepth += 1
+        out.push(" ", "{")
+        quote = null
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+        out.push(ch)
+        continue
+      }
+      out.push(ch === "\n" ? "\n" : " ")
+      continue
+    }
+
+    if (ch === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") {
+        out.push(" ")
+        i += 1
+      }
+      if (i < source.length && source[i] === "\n") out.push("\n")
+      continue
+    }
+
+    if (ch === "/" && next === "*") {
+      out.push(" ", " ")
+      i += 2
+      while (i < source.length) {
+        if (source[i] === "*" && source[i + 1] === "/") {
+          out.push(" ", " ")
+          i += 1
+          break
+        }
+        out.push(source[i] === "\n" ? "\n" : " ")
+        i += 1
+      }
+      continue
+    }
+
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch
+      out.push(ch)
+      continue
+    }
+
+    if (ch === "{") {
+      braceDepth += 1
+      out.push(ch)
+      continue
+    }
+    if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1)
+      if (templateBraceDepths.length > 0 && templateBraceDepths[templateBraceDepths.length - 1] === braceDepth) {
+        templateBraceDepths.pop()
+        quote = "`"
+        out.push("}")
+        continue
+      }
+      out.push(ch)
+      continue
+    }
+
+    out.push(ch)
+  }
+
+  return out.join("")
+}
+
+function isIdentPart(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_$]/.test(ch)
+}
+
+function skipWs(source: string, i: number): number {
+  while (i < source.length) {
+    const ch = source[i]!
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1
+      continue
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2
+      while (i < source.length && source[i] !== "\n") i += 1
+      continue
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i += 1
+      i += 2
+      continue
+    }
+    break
+  }
+  return i
+}
+
+function readQuoted(source: string, i: number): { readonly value: string; readonly end: number } | null {
+  const q = source[i]
+  if (q !== '"' && q !== "'") return null
+  let j = i + 1
+  let val = ""
+  while (j < source.length) {
+    const ch = source[j]!
+    if (ch === "\\") {
+      val += source[j + 1] ?? ""
+      j += 2
+      continue
+    }
+    if (ch === q) return { value: val, end: j + 1 }
+    val += ch
+    j += 1
+  }
+  return null
+}
+
+function parseImportClause(clause: string): {
+  readonly hasDefault: boolean
+  readonly named: readonly string[]
+  readonly isTypeOnly: boolean
+} {
+  let trimmed = clause.trim()
+  let isTypeOnly = false
+  if (/^type(?:\s+|\{)/.test(trimmed) && !/^type\s*,/.test(trimmed)) {
+    isTypeOnly = true
+    trimmed = trimmed.slice(4).trim()
+  }
+  if (!trimmed || trimmed.startsWith("*")) {
+    return { hasDefault: false, named: [], isTypeOnly }
+  }
+  let hasDefault = false
+  const named: string[] = []
+  const braceStart = trimmed.indexOf("{")
+  const braceEnd = trimmed.lastIndexOf("}")
+
+  const beforeBrace = (braceStart >= 0 ? trimmed.slice(0, braceStart) : trimmed).replace(/,\s*$/, "").trim()
+  if (beforeBrace && !beforeBrace.startsWith("*")) {
+    hasDefault = true
+  }
+  if (braceStart >= 0 && braceEnd > braceStart) {
+    const inner = trimmed.slice(braceStart + 1, braceEnd)
+    for (const part of inner.split(",")) {
+      const cleaned = part.trim().replace(/^type\s+/, "")
+      if (!cleaned) continue
+      const imported = cleaned.split(/\s+as\s+/)[0]?.trim()
+      if (imported) named.push(imported)
+    }
+  }
+  return { hasDefault, named, isTypeOnly }
+}
+
+function prevNonWsChar(source: string, pos: number): string {
+  let k = pos - 1
+  while (k >= 0 && /\s/.test(source[k]!)) k -= 1
+  return k >= 0 ? source[k]! : ""
+}
+
+/**
+ * Scans an ES module's imports, re-exports, dynamic imports, TypeScript-only syntax,
+ * and raw JSX (outside comments, strings, and template literals).
+ */
+export function scanArtifactJs(source: string): SyntaxScanResult {
+  const codeOnly = maskNonCodePreserveLines(source)
+  const imports: ScannedImport[] = []
+  const dynamicInvalid: Array<{ readonly raw: string; readonly offset: number }> = []
+
+  const len = codeOnly.length
+  let i = 0
+  while (i < len) {
+    const prev = i > 0 ? codeOnly[i - 1] : undefined
+    const isImport =
+      codeOnly.startsWith("import", i) && !isIdentPart(prev) && !isIdentPart(codeOnly[i + 6])
+    const isExport =
+      !isImport && codeOnly.startsWith("export", i) && !isIdentPart(prev) && !isIdentPart(codeOnly[i + 6])
+
+    if (isImport || isExport) {
+      const kwStart = i
+      const beforeKw = prevNonWsChar(codeOnly, kwStart)
+      if (beforeKw === ".") {
+        i += 6
+        continue
+      }
+      const afterKw = skipWs(source, kwStart + 6)
+
+      // Dynamic import(...)
+      if (isImport && source[afterKw] === "(") {
+        let depth = 1
+        let j = afterKw + 1
+        while (j < len && depth > 0) {
+          const ch = codeOnly[j]!
+          if (ch === "(") depth += 1
+          else if (ch === ")") depth -= 1
+          j += 1
+        }
+        const rawInner = source.slice(afterKw + 1, j - 1).trim()
+        const firstArg = rawInner.split(",")[0]?.trim() ?? ""
+        const lit = readQuoted(firstArg, 0)
+        if (lit && lit.end === firstArg.length) {
+          imports.push({
+            kind: "dynamic",
+            specifier: lit.value,
+            offset: kwStart,
+            hasDefault: false,
+            named: [],
+            isTypeOnly: false,
+          })
+        } else {
+          dynamicInvalid.push({ raw: rawInner, offset: kwStart })
+        }
+        i = j
+        continue
+      }
+
+      // import.meta
+      if (isImport && source[afterKw] === ".") {
+        i = afterKw + 1
+        continue
+      }
+
+      // Side-effect import "spec"
+      if (isImport && (source[afterKw] === '"' || source[afterKw] === "'")) {
+        const lit = readQuoted(source, afterKw)
+        if (lit) {
+          imports.push({
+            kind: "static",
+            specifier: lit.value,
+            offset: kwStart,
+            hasDefault: false,
+            named: [],
+            isTypeOnly: false,
+          })
+          i = lit.end
+          continue
+        }
+      }
+
+      // Static import ... from "spec" / export ... from "spec"
+      if (isImport || (isExport && (source[afterKw] === "{" || source[afterKw] === "*" || source.startsWith("type", afterKw)))) {
+        let j = afterKw
+        let depth = 0
+        let foundFrom = -1
+        while (j < len) {
+          const ch = codeOnly[j]!
+          if (ch === "{") depth += 1
+          else if (ch === "}") depth = Math.max(0, depth - 1)
+          else if (depth === 0 && ch === ";") break
+          else if (
+            depth === 0 &&
+            codeOnly.startsWith("from", j) &&
+            !isIdentPart(codeOnly[j - 1]) &&
+            !isIdentPart(codeOnly[j + 4])
+          ) {
+            foundFrom = j
+            break
+          }
+          j += 1
+        }
+        if (foundFrom >= 0) {
+          const specStart = skipWs(source, foundFrom + 4)
+          const lit = readQuoted(source, specStart)
+          if (lit) {
+            const clause = source.slice(afterKw, foundFrom)
+            const parsed = isImport ? parseImportClause(clause) : { hasDefault: false, named: [], isTypeOnly: /^type\b/.test(clause.trim()) }
+            imports.push({
+              kind: "static",
+              specifier: lit.value,
+              offset: kwStart,
+              hasDefault: parsed.hasDefault,
+              named: parsed.named,
+              isTypeOnly: parsed.isTypeOnly,
+            })
+            i = lit.end
+            continue
+          }
+        }
+      }
+    }
+    i += 1
+  }
+
+  // Detect TypeScript-only syntax (outside strings/templates/comments)
+  let tsSyntaxOffset: number | null = null
+  const tsMatch =
+    /(?:^|[;\n\r])\s*(?:export\s+)?(?:interface\s+[A-Za-z_$][\w$]*\s*(?:extends\s+[^{]+)?\{|type\s+[A-Za-z_$][\w$]*\s*(?:<[^>]+>)?\s*=|enum\s+[A-Za-z_$][\w$]*\s*\{)/m.exec(
+      codeOnly,
+    ) ?? /\b(?:import|export)\s+type\s+(?:\{|[A-Za-z_$])/.exec(codeOnly)
+  if (tsMatch) {
+    tsSyntaxOffset = tsMatch.index
+  }
+
+  // Detect raw JSX tags/fragments outside html`...` template literals
+  let jsxSyntaxOffset: number | null = null
+  const jsxRe =
+    /(?:^|[=(?:,[!&|]|\breturn\b|\bcase\b|=>)\s*(?:<>|<[A-Z][A-Za-z0-9_.]*(?:\s+[a-zA-Z_$][\w$-]*\s*=|\s*\/?>)|<(?:div|span|section|main|header|footer|nav|article|aside|p|h[1-6]|ul|ol|li|button|input|form|label|table|thead|tbody|tr|td|th|svg|a|img|ui-[a-z][a-z0-9-]*)(?:\s+[a-zA-Z_$][\w$-]*\s*=|\s*\/?>))/m
+  const jsxMatch = jsxRe.exec(codeOnly)
+  if (jsxMatch) {
+    jsxSyntaxOffset = jsxMatch.index
+  }
+
+  return { codeOnly, imports, dynamicInvalid, tsSyntaxOffset, jsxSyntaxOffset }
+}
+
+/** Simple Levenshtein-based closest match finder for actionable export suggestions. */
+export function findClosestMatches(target: string, candidates: readonly string[], limit = 3): readonly string[] {
+  const lower = target.toLowerCase()
+  const scored = candidates.map((cand) => {
+    const cl = cand.toLowerCase()
+    if (cl.includes(lower) || lower.includes(cl)) return { cand, score: 1 }
+    const m = lower.length
+    const n = cl.length
+    if (Math.abs(m - n) > 6) return { cand, score: 99 }
+    const dp = Array.from({ length: n + 1 }, (_, j) => j)
+    for (let i = 1; i <= m; i += 1) {
+      let prev = dp[0]!
+      dp[0] = i
+      for (let j = 1; j <= n; j += 1) {
+        const tmp = dp[j]!
+        dp[j] = lower[i - 1] === cl[j - 1] ? prev : 1 + Math.min(prev, dp[j]!, dp[j - 1]!)
+        prev = tmp
+      }
+    }
+    return { cand, score: dp[n]! }
+  })
+  return scored
+    .filter((entry) => entry.score <= Math.max(3, Math.floor(target.length / 2)))
+    .sort((a, b) => a.score - b.score || a.cand.localeCompare(b.cand))
+    .slice(0, limit)
+    .map((entry) => entry.cand)
+}

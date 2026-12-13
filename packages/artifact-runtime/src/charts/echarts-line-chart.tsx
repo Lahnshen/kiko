@@ -3,10 +3,14 @@ import {
   buildChartCss,
   flattenColor,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
+  normalizeChartConfig,
   resolveColors,
   seriesPaint,
   withAlpha,
   type ChartConfig,
+  type ChartSeriesShorthand,
   type EChartsRenderer,
   type ResolvedColors,
 } from "./echarts-chart.js";
@@ -184,11 +188,16 @@ export type CurveType =
 // re-exported at the top of this file.
 
 export interface EChartsLineChartProps<TData extends Record<string, unknown>> {
-  data: TData[]; // rows rendered by the chart
-  config: ChartConfig; // series colors + labels
+  data?: TData[]; // rows rendered by the chart
+  config?: ChartConfig; // series colors + labels (auto-inferred from data/series if omitted)
   renderer?: EChartsRenderer; // rendering engine — defaults to canvas
   xDataKey?: keyof TData & string; // x category key — falls back to the <XAxis> dataKey / first free column
+  xKey?: keyof TData & string; // shorthand alias for xDataKey
+  series?: readonly ChartSeriesShorthand[]; // shorthand series list when not using <LineChart.Line> children
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   curveType?: CurveType; // default curve interpolation each <Line> inherits
   animation?: boolean; // master switch for the intro draw-in — false renders instantly
   animationType?: LineAnimationType; // default intro reveal (first <Line> overrides)
@@ -1346,11 +1355,16 @@ type LiveState = {
  * `react`, `echarts`, and `motion`.
  */
 export function EChartsLineChart<TData extends Record<string, unknown>>({
-  data,
-  config,
+  data: rawData,
+  config: rawConfig,
   renderer = DEFAULT_ECHARTS_RENDERER,
   xDataKey,
+  xKey,
+  series,
   className,
+  class: cls,
+  height,
+  style,
   curveType = "linear",
   animation = true,
   animationType = "left-to-right",
@@ -1419,17 +1433,48 @@ export function EChartsLineChart<TData extends Record<string, unknown>>({
   // to sync it would reset ECharts' native blur state mid-hover).
   const [hoveredDataKey, setHoveredDataKey] = useState<string | null>(null);
 
+  const data = useMemo(() => (Array.isArray(rawData) ? rawData : ([] as TData[])), [rawData]);
+  const effectiveXDataKey = xDataKey ?? xKey;
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, data, { series, excludeKeys: [effectiveXDataKey as string | undefined] }),
+    [rawConfig, data, series, effectiveXDataKey],
+  );
   // ── Declarative config, collected from children by reference ─────────────────
   const collected = useMemo(() => collectConfig(children), [children]);
   const {
-    lines,
-    xAxis: xAxisSlot,
+    lines: rawLines,
+    xAxis: rawXAxisSlot,
     yAxis: yAxisSlot,
     showGrid,
-    tooltip: tooltipSlot,
+    tooltip: rawTooltipSlot,
     legend: legendSlot,
     brush: brushSlot,
   } = collected;
+  const lines = useMemo(
+    () =>
+      rawLines.length > 0
+        ? rawLines
+        : Object.keys(config).map((dataKey) => ({
+            dataKey,
+            strokeVariant: "solid" as const,
+            strokeWidth: STROKE_WIDTH,
+            curveType: undefined,
+            animationType: undefined,
+            connectNulls: false,
+            isClickable: false,
+            glowing: false,
+            enableBufferLine: false,
+            dotVariant: "none" as const,
+            activeDotVariant: "none" as const,
+          })),
+    [rawLines, config],
+  );
+  const xAxisSlot = rawXAxisSlot.present || rawLines.length > 0
+    ? rawXAxisSlot
+    : { ...rawXAxisSlot, present: true, dataKey: effectiveXDataKey as string | undefined };
+  const tooltipSlot = rawTooltipSlot.present || rawLines.length > 0
+    ? rawTooltipSlot
+    : { ...rawTooltipSlot, present: true };
   // Brush is a <Brush> child now (not props): presence turns it on, its props
   // carry height/formatLabel/onChange.
   const showBrush = brushSlot.present;
@@ -1440,15 +1485,15 @@ export function EChartsLineChart<TData extends Record<string, unknown>>({
   // x category key: <XAxis dataKey> → root xDataKey → first data column no <Line> claims.
   const xCategoryKey = useMemo(() => {
     if (xAxisSlot.dataKey) return xAxisSlot.dataKey;
-    if (xDataKey) return xDataKey as string;
+    if (effectiveXDataKey) return effectiveXDataKey as string;
     const firstRow = data[0];
-    if (firstRow) {
+    if (firstRow && typeof firstRow === "object") {
       const claimed = new Set(seriesKeys);
       const found = Object.keys(firstRow).find((key) => !claimed.has(key));
       if (found) return found;
     }
     return "";
-  }, [xAxisSlot.dataKey, xDataKey, data, seriesKeys]);
+  }, [xAxisSlot.dataKey, effectiveXDataKey, data, seriesKeys]);
 
   // The intro draw-in follows the first line's setting, falling back to the root default.
   const effectiveAnimation = lines[0]?.animationType ?? animationType;
@@ -1686,7 +1731,7 @@ export function EChartsLineChart<TData extends Record<string, unknown>>({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     chart.on("click", (params) => {
@@ -2056,7 +2101,8 @@ export function EChartsLineChart<TData extends Record<string, unknown>>({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 

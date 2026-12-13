@@ -30,23 +30,38 @@ export interface ArtifactListResponse {
   readonly library: readonly ArtifactLibraryItem[]
 }
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function apiJson<T>(
+  url: string,
+  init?: RequestInit & { readonly acceptStatuses?: readonly number[] },
+): Promise<T> {
+  const { acceptStatuses, ...fetchInit } = init ?? {}
   const res = await fetch(url, {
-    ...init,
     credentials: "include",
+    ...fetchInit,
     headers: {
-      ...(init?.body ? { "content-type": "application/json" } : {}),
-      ...init?.headers,
+      ...(fetchInit.body ? { "content-type": "application/json" } : {}),
+      ...fetchInit.headers,
     },
   })
   const text = await res.text()
-  const parsed: unknown = text ? JSON.parse(text) : null
-  if (!res.ok) {
+  let parsed: unknown = null
+  if (text) {
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      parsed = null
+    }
+  }
+  if (!res.ok && !acceptStatuses?.includes(res.status)) {
+    const rec = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null
     const msg =
-      parsed && typeof parsed === "object" && "message" in parsed && typeof (parsed as { message: unknown }).message === "string"
-        ? (parsed as { message: string }).message
-        : `HTTP ${res.status}`
+      (rec && typeof rec.message === "string" && rec.message) ||
+      (rec && typeof rec.error === "string" && rec.error) ||
+      `HTTP ${res.status}`
     throw new Error(msg)
+  }
+  if (parsed === null && text) {
+    throw new Error(`Invalid JSON response (HTTP ${res.status})`)
   }
   return parsed as T
 }
@@ -91,6 +106,7 @@ export const artifactApi = {
       {
         method: "PATCH",
         body: JSON.stringify({ value, expectedVersion }),
+        acceptStatuses: [409],
       },
     )
   },
@@ -143,6 +159,7 @@ export const artifactApi = {
       {
         method: "POST",
         body: JSON.stringify({ requestId, args }),
+        acceptStatuses: [403],
       },
     )
   },
@@ -172,6 +189,8 @@ export const artifactApi = {
     return apiJson<ArtifactPublicPayload>(
       `/a/pub/${encodeURIComponent(owner)}/${encodeURIComponent(publicationId)}`,
       {
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
         headers: {
           "x-artifact-secret": secret,
         },
@@ -180,7 +199,7 @@ export const artifactApi = {
   },
 
   listEventsAfter(artifactId: string, afterSeq: number) {
-    return apiJson<{ readonly events: readonly ArtifactStreamEvent[] }>(
+    return apiJson<{ readonly events: readonly ArtifactStreamEvent[]; readonly latestSeq: number; readonly gap: boolean }>(
       `/api/artifacts/${encodeURIComponent(artifactId)}/events?afterSeq=${Math.max(0, Math.floor(afterSeq))}`,
     )
   },

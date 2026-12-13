@@ -1,4 +1,4 @@
-import { getColorsCount, indicatorBackground, type ChartConfig } from "./echarts-chart.js"
+import { cssKey, getColorsCount, indicatorBackground, type ChartConfig } from "./echarts-chart.js"
 import type { CSSProperties } from "preact/compat"
 
 export type LegendVariant =
@@ -11,7 +11,7 @@ export type LegendVariant =
   | "horizontal-bar"
 
 export function legendFillStyle(key: string, colorsCount: number): CSSProperties {
-  if (colorsCount <= 1) return { backgroundColor: `var(--color-${key}-0)` }
+  if (colorsCount <= 1) return { backgroundColor: `var(--color-${cssKey(key)}-0)` }
   return { background: indicatorBackground(key, colorsCount) }
 }
 

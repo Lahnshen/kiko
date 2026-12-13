@@ -6,9 +6,9 @@ import {
   Search01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons"
-import { useComputed, useSignal } from "@preact/signals"
+import { useSignal } from "@preact/signals"
 import { h } from "preact"
-import { useEffect, useState } from "preact/hooks"
+import { useEffect, useMemo, useState } from "preact/hooks"
 import {
   dataAttr,
   mergeClass,
@@ -162,6 +162,7 @@ const OMIT_DATA_TABLE = new Set([
 ])
 
 function readColumnValue<T>(row: T, col: DataTableColumn<T>): unknown {
+  if (row === null || row === undefined) return undefined
   if (typeof col.accessor === "function") return col.accessor(row)
   if (col.accessor !== undefined) return row[col.accessor]
   const record = row as unknown as Record<string, unknown>
@@ -170,8 +171,8 @@ function readColumnValue<T>(row: T, col: DataTableColumn<T>): unknown {
 
 export function DataTable<T>(props: DataTableProps<T>): UIElement {
   const {
-    columns,
-    data,
+    columns: rawColumns,
+    data: rawData,
     getRowId,
     searchable = false,
     searchPlaceholder = "Filter rows...",
@@ -183,6 +184,8 @@ export function DataTable<T>(props: DataTableProps<T>): UIElement {
     emptyDescription = "Adjust your filter or add data to get started.",
     caption,
   } = props
+  const columns = Array.isArray(rawColumns) ? rawColumns : []
+  const data = Array.isArray(rawData) ? rawData : []
 
   const query = useSignal("")
   const sortState = useSignal<{ readonly colId: string | null; readonly dir: "asc" | "desc" }>({
@@ -208,8 +211,11 @@ export function DataTable<T>(props: DataTableProps<T>): UIElement {
     return typeof record["id"] === "string" || typeof record["id"] === "number" ? String(record["id"]) : String(index)
   }
 
-  const filtered = useComputed(() => {
-    const q = query.value.trim().toLowerCase()
+  const queryValue = query.value
+  const currentSort = sortState.value
+
+  const filtered = useMemo(() => {
+    const q = queryValue.trim().toLowerCase()
     const indexed = data.map((row, index) => ({ row, id: rowIdOf(row, index) }))
     if (!q) return indexed
     return indexed.filter(({ row }) =>
@@ -218,11 +224,11 @@ export function DataTable<T>(props: DataTableProps<T>): UIElement {
         return val !== null && val !== undefined && String(val).toLowerCase().includes(q)
       }),
     )
-  })
+  }, [data, columns, getRowId, queryValue])
 
-  const sorted = useComputed(() => {
-    const list = [...filtered.value]
-    const { colId, dir } = sortState.value
+  const sorted = useMemo(() => {
+    const list = [...filtered]
+    const { colId, dir } = currentSort
     if (!colId) return list
     const col = columns.find((c) => c.id === colId)
     if (!col) return list
@@ -238,14 +244,14 @@ export function DataTable<T>(props: DataTableProps<T>): UIElement {
       return dir === "asc" ? cmp : -cmp
     })
     return list
-  })
+  }, [filtered, columns, currentSort])
 
-  const effectivePageSize = pageSize && pageSize > 0 ? pageSize : sorted.value.length || 1
-  const totalPages = Math.max(1, Math.ceil(sorted.value.length / effectivePageSize))
+  const effectivePageSize = pageSize && pageSize > 0 ? pageSize : sorted.length || 1
+  const totalPages = Math.max(1, Math.ceil(sorted.length / effectivePageSize))
   const currentPage = Math.min(page.value, totalPages)
   const visibleRows = pageSize
-    ? sorted.value.slice((currentPage - 1) * effectivePageSize, currentPage * effectivePageSize)
-    : sorted.value
+    ? sorted.slice((currentPage - 1) * effectivePageSize, currentPage * effectivePageSize)
+    : sorted
 
   const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((item) => selectedSet.has(item.id))
   const someVisibleSelected = !allVisibleSelected && visibleRows.some((item) => selectedSet.has(item.id))
@@ -312,7 +318,7 @@ export function DataTable<T>(props: DataTableProps<T>): UIElement {
             ? h(
                 "span",
                 { "data-slot": "data-table-selection-count" },
-                `${activeSelected.length} of ${sorted.value.length} selected`,
+                `${activeSelected.length} of ${sorted.length} selected`,
               )
             : null,
         )
@@ -476,7 +482,7 @@ const OMIT_CODE_BLOCK = new Set([
 
 export function CodeBlock(props: CodeBlockProps): UIElement {
   const {
-    code,
+    code: rawCode,
     language,
     filename,
     showLineNumbers = false,
@@ -484,6 +490,7 @@ export function CodeBlock(props: CodeBlockProps): UIElement {
     copyable = true,
     onCopy,
   } = props
+  const code = typeof rawCode === "string" ? rawCode : String(rawCode ?? "")
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
@@ -593,7 +600,7 @@ export function Metric(props: MetricProps): UIElement {
       "data-slot": "metric",
       "data-tone": tone,
       ...domProps,
-      class: mergeClass(props, "yk-metric", changed && "yk-changed"),
+      class: mergeClass(props, changed && "yk-changed"),
     },
     h("span", { "data-slot": "metric-label" }, label),
     h("span", { "data-slot": "metric-value", class: "yk-num" }, value),
@@ -670,7 +677,7 @@ function parseUnifiedDiff(raw: string): readonly DiffLine[] {
 
 export function DiffView(props: DiffViewProps): UIElement {
   const { diff, lines, filename, showLineNumbers = true } = props
-  const parsed = lines ?? (diff !== undefined ? parseUnifiedDiff(diff) : [])
+  const parsed = Array.isArray(lines) ? lines : typeof diff === "string" ? parseUnifiedDiff(diff) : []
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_DIFF)
 
   return h(

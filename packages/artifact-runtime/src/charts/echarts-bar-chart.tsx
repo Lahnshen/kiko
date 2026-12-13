@@ -3,9 +3,13 @@ import {
   buildChartCss,
   flattenColor,
   getColorsCount,
+  mergeChartClassName,
+  mergeChartRootStyle,
+  normalizeChartConfig,
   resolveColors,
   withAlpha,
   type ChartConfig,
+  type ChartSeriesShorthand,
   type EChartsRenderer,
   type ResolvedColors,
 } from "./echarts-chart.js";
@@ -193,11 +197,16 @@ export type BarAnimationType =
 // the top of this file.
 
 export interface EChartsBarChartProps<TData extends Record<string, unknown>> {
-  data: TData[]; // rows rendered by the chart
-  config: ChartConfig; // series colors + labels
+  data?: TData[]; // rows rendered by the chart
+  config?: ChartConfig; // series colors + labels (auto-inferred from data/series if omitted)
   renderer?: EChartsRenderer; // rendering engine — defaults to canvas
   xDataKey?: keyof TData & string; // category key — falls back to the axis dataKey / first free column
+  xKey?: keyof TData & string; // shorthand alias for xDataKey
+  series?: readonly ChartSeriesShorthand[]; // shorthand series list when not using <BarChart.Bar> children
   className?: string; // extra classes for the chart container
+  class?: string; // Preact class alias
+  height?: number | string; // explicit chart height (px or CSS length)
+  style?: CSSProperties | string; // inline style for the chart container
   stackType?: StackType; // how multiple bars combine
   layout?: BarLayout; // orientation of the bars
   barRadius?: number; // default corner radius every <Bar> inherits
@@ -1292,7 +1301,7 @@ function buildBarSeries(ctx: OptionBuildContext): BarSeriesOption[] {
             show: false,
             position: "top",
             color: resolved.tokens.foreground,
-            fontFamily: "var(--font-mono, monospace)",
+            fontFamily: 'var(--yk-font-sans, "Allo", system-ui, sans-serif)',
             fontSize: 11,
           }
         : undefined,
@@ -1428,11 +1437,16 @@ type LiveState = {
  * `react`, `echarts`, and `motion`.
  */
 export function EChartsBarChart<TData extends Record<string, unknown>>({
-  data,
-  config,
+  data: rawData,
+  config: rawConfig,
   renderer = DEFAULT_ECHARTS_RENDERER,
   xDataKey,
+  xKey,
+  series,
   className,
+  class: cls,
+  height,
+  style,
   stackType = "default",
   layout = "vertical",
   barRadius = DEFAULT_BAR_RADIUS,
@@ -1501,16 +1515,44 @@ export function EChartsBarChart<TData extends Record<string, unknown>>({
   const [selectedDataKey, setSelectedDataKey] = useState<string | null>(defaultSelectedDataKey);
 
   // ── Declarative config, collected from children by reference ─────────────────
+  const data = useMemo(() => (Array.isArray(rawData) ? rawData : ([] as TData[])), [rawData]);
+  const effectiveXDataKey = xDataKey ?? xKey;
+  const config = useMemo(
+    () => normalizeChartConfig(rawConfig, data, { series, excludeKeys: [effectiveXDataKey as string | undefined] }),
+    [rawConfig, data, series, effectiveXDataKey],
+  );
   const collected = useMemo(() => collectConfig(children), [children]);
   const {
-    bars,
-    xAxis: xAxisSlot,
+    bars: rawBars,
+    xAxis: rawXAxisSlot,
     yAxis: yAxisSlot,
     showGrid,
-    tooltip: tooltipSlot,
+    tooltip: rawTooltipSlot,
     legend: legendSlot,
     brush: brushSlot,
   } = collected;
+  const bars = useMemo(
+    () =>
+      rawBars.length > 0
+        ? rawBars
+        : Object.keys(config).map((dataKey) => ({
+            dataKey,
+            variant: "default" as const,
+            radius: undefined,
+            animationType: undefined,
+            isClickable: false,
+            enableHoverHighlight: false,
+            glowing: false,
+            bufferBar: false,
+          })),
+    [rawBars, config],
+  );
+  const xAxisSlot = rawXAxisSlot.present || rawBars.length > 0
+    ? rawXAxisSlot
+    : { ...rawXAxisSlot, present: true, dataKey: effectiveXDataKey as string | undefined };
+  const tooltipSlot = rawTooltipSlot.present || rawBars.length > 0
+    ? rawTooltipSlot
+    : { ...rawTooltipSlot, present: true };
   // Brush is a <Brush> child now (not props): presence turns it on, its props
   // carry height/formatLabel/onChange.
   const showBrush = brushSlot.present;
@@ -1529,15 +1571,15 @@ export function EChartsBarChart<TData extends Record<string, unknown>>({
   // category key: category axis dataKey → root xDataKey → first data column no <Bar> claims.
   const categoryKey = useMemo(() => {
     if (categorySlot.dataKey) return categorySlot.dataKey;
-    if (xDataKey) return xDataKey as string;
+    if (effectiveXDataKey) return effectiveXDataKey as string;
     const firstRow = data[0];
-    if (firstRow) {
+    if (firstRow && typeof firstRow === "object") {
       const claimed = new Set(seriesKeys);
       const found = Object.keys(firstRow).find((key) => !claimed.has(key));
       if (found) return found;
     }
     return "";
-  }, [categorySlot.dataKey, xDataKey, data, seriesKeys]);
+  }, [categorySlot.dataKey, effectiveXDataKey, data, seriesKeys]);
 
   // The intro grow-in follows the first bar's setting, falling back to the root default.
   const effectiveAnimation = bars[0]?.animationType ?? animationType;
@@ -1752,7 +1794,7 @@ export function EChartsBarChart<TData extends Record<string, unknown>>({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme", "data-accent", "data-surface"],
     });
 
     // Expandable hover, driven by the pointer's COLUMN rather than the bar element.
@@ -2157,7 +2199,8 @@ export function EChartsBarChart<TData extends Record<string, unknown>>({
     <div
       ref={containerRef}
       data-chart={chartId}
-      className={className ? `yk-chart ${className}` : "yk-chart"}
+      className={mergeChartClassName(className, cls)}
+      style={mergeChartRootStyle(height, style) as CSSProperties | undefined}
     >
       <style dangerouslySetInnerHTML={{ __html: css }} />
 

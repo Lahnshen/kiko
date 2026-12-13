@@ -12,7 +12,7 @@ export interface SandboxDocumentOptions {
 }
 
 /** Cache-busting revision query for unhashed runtime entrypoints in /artifact-runtime/v1/. */
-export const ARTIFACT_RUNTIME_REV = "3"
+export const ARTIFACT_RUNTIME_REV = "5"
 
 export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly imports: Record<string, string> } {
   const base = runtimeBaseUrl.replace(/\/$/, "")
@@ -44,8 +44,11 @@ export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly import
  * @ui-sdk/core layers, component styles, and chart styles come from the linked CSS files.
  */
 const BASE_FALLBACK_CSS = `
-html, body { margin: 0; padding: 0; background: transparent; color-scheme: dark; }
-[hidden] { display: none !important; }
+@layer ui-sdk, yuki;
+@layer ui-sdk {
+  html, body { margin: 0; padding: 0; background: transparent; color-scheme: dark; }
+  [hidden] { display: none !important; }
+}
 `
 
 function escapeAttr(value: string): string {
@@ -69,7 +72,7 @@ export function buildSandboxCsp(runtimeOrigin: string): string {
 
 export function buildSandboxDocumentHtml(options: SandboxDocumentOptions): string {
   const base = options.runtimeBaseUrl.replace(/\/$/, "")
-  const importMapJson = JSON.stringify(buildRuntimeImportMap(base))
+  const importMapJson = JSON.stringify(buildRuntimeImportMap(base)).replace(/</g, "\\u003c")
   let origin = "'self'"
   try {
     origin = new URL(base).origin
@@ -84,7 +87,10 @@ export function buildSandboxDocumentHtml(options: SandboxDocumentOptions): strin
     `<link rel="stylesheet" href="${escapeAttr(`${base}/ui-sdk-web.css${q}`)}" />`,
     `<link rel="stylesheet" href="${escapeAttr(`${base}/yuki-ui-sdk.css${q}`)}" />`,
   ].join("\n  ")
-  const customStyle = options.customThemeCss ? `<style data-yuki-override>${options.customThemeCss}</style>` : ""
+  const safeCustomCss = options.customThemeCss
+    ? options.customThemeCss.replace(/<\/style/gi, "<\\/style")
+    : ""
+  const customStyle = safeCustomCss ? `<style data-yuki-override>${safeCustomCss}</style>` : ""
 
   return `<!doctype html>
 <html lang="en" data-runtime-version="${ARTIFACT_RUNTIME_VERSION}" data-theme="${escapeAttr(options.theme)}" data-accent="dusk" data-surface="${escapeAttr(options.surface)}" data-reduced-motion="${options.reducedMotion ? "true" : "false"}" data-nonce="${escapeAttr(options.nonce)}" data-frame-id="${escapeAttr(options.frameInstanceId)}">

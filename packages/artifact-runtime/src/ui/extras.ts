@@ -1,6 +1,6 @@
 import { Add01Icon, MinusSignIcon, Upload01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons"
 import { h } from "preact"
-import { useRef, useState } from "preact/hooks"
+import { useMemo, useRef, useState } from "preact/hooks"
 import {
   boolAttr,
   ce,
@@ -123,7 +123,7 @@ export function NumberInput(props: NumberInputProps): UIElement {
       max: max !== undefined ? String(max) : undefined,
       step: String(step),
       disabled: boolAttr(disabled),
-      readonly: boolAttr(readOnly),
+      "read-only": boolAttr(readOnly),
       "data-slot": "number-input",
       ...domProps,
       class: mergeClass(props),
@@ -182,11 +182,19 @@ const OMIT_PWD = new Set(["value", "defaultValue", "placeholder", "disabled", "n
 export function PasswordInput(props: PasswordInputProps): UIElement {
   const { value, defaultValue, placeholder, disabled, name, autoComplete = "current-password", onValueChange } = props
   const [visible, setVisible] = useState(false)
+  const ref = useRef<HTMLElement | null>(null)
+  useElementEvents(ref, {
+    visiblechange: (e) => {
+      const detail = readEventDetail(e)
+      if (typeof detail["visible"] === "boolean") setVisible(detail["visible"])
+    },
+  })
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_PWD)
 
   return ce(
     "ui-password-input",
     {
+      ref,
       "default-value": defaultValue,
       disabled: boolAttr(disabled),
       "data-slot": "password-input",
@@ -218,7 +226,12 @@ export function PasswordInput(props: PasswordInputProps): UIElement {
           type: "button",
           "aria-label": visible ? "Hide password" : "Show password",
           "data-slot": "password-input-toggle",
-          onClick: () => setVisible((v) => !v),
+          onClick: () => {
+            // If ui-password-input isn't upgraded (e.g. non-browser test DOM), toggle locally.
+            if (!customElements.get("ui-password-input")) {
+              setVisible((v) => !v)
+            }
+          },
         },
         h(Icon, { icon: visible ? ViewOffSlashIcon : ViewIcon, size: 15 }),
       ),
@@ -258,7 +271,7 @@ export function DateInput(props: DateInputProps): UIElement {
       min,
       max,
       disabled: boolAttr(disabled),
-      readonly: boolAttr(readOnly),
+      "read-only": boolAttr(readOnly),
       "data-slot": "date-input",
       ...domProps,
       class: mergeClass(props),
@@ -285,7 +298,7 @@ export function TimeInput(props: DateInputProps): UIElement {
       min,
       max,
       disabled: boolAttr(disabled),
-      readonly: boolAttr(readOnly),
+      "read-only": boolAttr(readOnly),
       "data-slot": "time-input",
       ...domProps,
       class: mergeClass(props),
@@ -414,11 +427,11 @@ export function TokenInput(props: TokenInputProps): UIElement {
   )
 }
 
-export function TokenInputToken(props: BaseProps & { readonly value?: string }): UIElement {
-  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set(["value"]))
+export function TokenInputToken(props: BaseProps & { readonly value?: string; readonly token?: string }): UIElement {
+  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set(["value", "token"]))
   return ce(
     "ui-token-input-token",
-    { value: props.value, "data-slot": "token-input-token", ...domProps, class: mergeClass(props) },
+    { token: props.token ?? props.value, "data-slot": "token-input-token", ...domProps, class: mergeClass(props) },
     props.children,
   )
 }
@@ -438,7 +451,7 @@ export function FileInput(props: FileInputProps): UIElement {
   const { accept, multiple, disabled, onFilesChange } = props
   const ref = useRef<HTMLElement | null>(null)
   useElementEvents(ref, {
-    fileschange: onFilesChange
+    valuechange: onFilesChange
       ? (e) => {
           const detail = readEventDetail(e)
           const raw = detail["value"] ?? detail["files"]
@@ -571,7 +584,7 @@ export function Rating(props: RatingProps): UIElement {
       value: value !== undefined ? String(value) : undefined,
       "default-value": defaultValue !== undefined ? String(defaultValue) : undefined,
       max: String(max),
-      readonly: boolAttr(readOnly),
+      "read-only": boolAttr(readOnly),
       disabled: boolAttr(disabled),
       "data-slot": "rating",
       ...domProps,
@@ -579,7 +592,7 @@ export function Rating(props: RatingProps): UIElement {
     },
     props.children ??
       Array.from({ length: max }, (_, idx) =>
-        ce("ui-rating-item", { key: idx, value: String(idx + 1), "data-slot": "rating-item" }),
+        ce("ui-rating-item", { key: idx, index: String(idx + 1), "data-slot": "rating-item" }),
       ),
   )
 }
@@ -652,16 +665,23 @@ export interface ImageCropperProps extends BaseProps {
   readonly src: string
   readonly alt?: string
   readonly aspectRatio?: number
+  readonly onCropChange?: (crop: unknown) => void
 }
 
-const OMIT_CROPPER = new Set(["src", "alt", "aspectRatio"])
+const OMIT_CROPPER = new Set(["src", "alt", "aspectRatio", "onCropChange"])
 
 export function ImageCropper(props: ImageCropperProps): UIElement {
-  const { src, alt = "", aspectRatio } = props
+  const { src, alt = "", aspectRatio, onCropChange } = props
+  const ref = useRef<HTMLElement | null>(null)
+  useElementEvents(ref, {
+    cropchange: onCropChange ? (e) => onCropChange(readEventDetail(e)) : undefined,
+  })
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_CROPPER)
   return ce(
     "ui-image-cropper",
     {
+      ref,
+      src,
       "aspect-ratio": aspectRatio !== undefined ? String(aspectRatio) : undefined,
       "data-slot": "image-cropper",
       ...domProps,
@@ -709,7 +729,7 @@ export function Listbox(props: ListboxProps): UIElement {
     "ui-listbox",
     {
       ref,
-      value: Array.isArray(value) ? value.join(",") : value,
+      value: Array.isArray(value) ? undefined : value,
       "default-value": Array.isArray(defaultValue) ? defaultValue.join(",") : defaultValue,
       multiple: boolAttr(multiple),
       disabled: boolAttr(disabled),
@@ -754,12 +774,13 @@ export interface TreeProps extends BaseProps {
   readonly defaultExpanded?: readonly string[]
   readonly multiple?: boolean
   readonly onValueChange?: (value: readonly string[]) => void
+  readonly onExpandedChange?: (expanded: readonly string[]) => void
 }
 
-const OMIT_TREE = new Set(["value", "defaultValue", "expanded", "defaultExpanded", "multiple", "onValueChange"])
+const OMIT_TREE = new Set(["value", "defaultValue", "expanded", "defaultExpanded", "multiple", "onValueChange", "onExpandedChange"])
 
 export function Tree(props: TreeProps): UIElement {
-  const { value, defaultValue, expanded, defaultExpanded, multiple, onValueChange } = props
+  const { value, defaultValue, expanded, defaultExpanded, multiple, onValueChange, onExpandedChange } = props
   const ref = useRef<HTMLElement | null>(null)
   useSyncElementProp(ref, "value", value)
   useSyncElementProp(ref, "expanded", expanded)
@@ -771,6 +792,13 @@ export function Tree(props: TreeProps): UIElement {
           onValueChange(Array.isArray(raw) ? raw.map(String) : typeof raw === "string" ? [raw] : [])
         }
       : undefined,
+    expandedchange: onExpandedChange
+      ? (e) => {
+          const detail = readEventDetail(e)
+          const raw = detail["expanded"] ?? detail["value"]
+          onExpandedChange(Array.isArray(raw) ? raw.map(String) : [])
+        }
+      : undefined,
   })
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_TREE)
 
@@ -780,7 +808,7 @@ export function Tree(props: TreeProps): UIElement {
       ref,
       "default-value": defaultValue?.join(","),
       "default-expanded": defaultExpanded?.join(","),
-      multiple: boolAttr(multiple),
+      mode: multiple ? "multiple" : undefined,
       "data-slot": "tree",
       ...domProps,
       class: mergeClass(props),
@@ -888,10 +916,17 @@ export interface WaterfallProps extends BaseProps {
 const OMIT_WATERFALL = new Set(["min", "max"])
 
 export function Waterfall(props: WaterfallProps): UIElement {
+  const ref = useRef<HTMLElement | null>(null)
+  const range = useMemo<readonly [number, number] | undefined>(
+    () => (props.min !== undefined || props.max !== undefined ? [props.min ?? 0, props.max ?? 100] : undefined),
+    [props.min, props.max],
+  )
+  useSyncElementProp(ref, "range", range)
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_WATERFALL)
   return ce(
     "ui-waterfall",
     {
+      ref,
       min: props.min !== undefined ? String(props.min) : undefined,
       max: props.max !== undefined ? String(props.max) : undefined,
       "data-slot": "waterfall",
@@ -907,11 +942,12 @@ export function WaterfallAxis(props: BaseProps): UIElement {
   return ce("ui-waterfall-axis", { "data-slot": "waterfall-axis", ...domProps, class: mergeClass(props) }, props.children)
 }
 
-export function WaterfallTick(props: BaseProps & { readonly value?: number }): UIElement {
-  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set(["value"]))
+export function WaterfallTick(props: BaseProps & { readonly value?: number; readonly time?: number }): UIElement {
+  const t = props.time ?? props.value
+  const domProps = pickDomProps(props as unknown as Record<string, unknown>, new Set(["value", "time"]))
   return ce(
     "ui-waterfall-tick",
-    { value: props.value !== undefined ? String(props.value) : undefined, "data-slot": "waterfall-tick", ...domProps, class: mergeClass(props) },
+    { time: t !== undefined ? String(t) : undefined, "data-slot": "waterfall-tick", ...domProps, class: mergeClass(props) },
     props.children,
   )
 }
@@ -1010,18 +1046,22 @@ const OMIT_TM = new Set(["trigger", "onSelect"])
 
 export function TriggerMenu(props: TriggerMenuProps): UIElement {
   const ref = useRef<HTMLElement | null>(null)
+  const triggerChar = props.trigger ?? "@"
+  const triggersProp = useMemo(() => [{ char: triggerChar }], [triggerChar])
+  useSyncElementProp(ref, "triggers", triggersProp)
   useElementEvents(ref, {
-    select: props.onSelect
+    itemselect: props.onSelect
       ? (e) => {
           const detail = readEventDetail(e)
-          if (typeof detail["value"] === "string") props.onSelect!(detail["value"])
+          const raw = detail["value"] ?? detail["item"]
+          if (typeof raw === "string") props.onSelect!(raw)
         }
       : undefined,
   })
   const domProps = pickDomProps(props as unknown as Record<string, unknown>, OMIT_TM)
   return ce(
     "ui-trigger-menu",
-    { ref, trigger: props.trigger ?? "@", "data-slot": "trigger-menu", ...domProps, class: mergeClass(props) },
+    { ref, trigger: triggerChar, "data-slot": "trigger-menu", ...domProps, class: mergeClass(props) },
     props.children,
   )
 }
