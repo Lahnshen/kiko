@@ -43,7 +43,6 @@ import { SecretRequestCard } from "~/chat/cards/SecretRequestCard"
 import { registerQuotedMessageScroller } from "~/chat/quote"
 import { Skeleton } from "~/components/ui/skeleton"
 import { L0_HOLD_ATTRIBUTE, retireL0Paint } from "~/lib/l0"
-import { prefersReducedMotion } from "~/lib/motion"
 import { installColumnSlide, installRowGlide } from "./stream-motion"
 import { cn } from "~/lib/utils"
 import {
@@ -510,7 +509,7 @@ export const CommittedList = memo(function CommittedList({
       onMinimapNavigate?.()
       void internalListRef.current.scrollToIndex({
         index,
-        animated: !prefersReducedMotion(),
+        animated: false,
         viewPosition: 0.5,
       })
       return true
@@ -666,7 +665,7 @@ export const CommittedList = memo(function CommittedList({
       const step = Math.max(120, Math.round(viewport.clientHeight * 0.85))
       viewport.scrollBy({
         top: direction === "up" ? -step : step,
-        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        behavior: "auto",
       })
     }
     window.addEventListener("kiko:composer-page-scroll", onPageScroll)
@@ -683,7 +682,7 @@ export const CommittedList = memo(function CommittedList({
       onMinimapNavigate?.()
       void internalListRef.current?.scrollToIndex({
         index: item.rowIndex,
-        animated: !prefersReducedMotion(),
+        animated: false,
         viewOffset: topPadding + TIMELINE_MINIMAP_TARGET_OFFSET,
       })
     },

@@ -22,13 +22,13 @@ const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
     version: "0.3.14",
     releasedAt: "2026-12-14",
-    headline: "Fixed home (main) thread model picker & instant model switching",
-    summary: "The unlisted home Yuki thread now syncs its saved model metadata through session.list and thread.meta, persists picker changes via session.configure, and stays in sync when changing default models in Settings.",
+    headline: "Fixed home thread model picker & literally instant timeline minimap jumping",
+    summary: "The home Yuki thread now syncs its saved model cleanly, and jumping through turns via the left timeline minimap is now instant with zero smooth-scroll crawl or lingering auto-scroll drift.",
     unwrappedTitle: "What’s new in 0.3.14",
     highlights: [
-      { title: "Home thread model sync", detail: "session.list now carries mainMeta so the composer picker on the home Yuki chat always displays the exact model running on the backend", icon: "sparkles" },
-      { title: "Working picker on the home thread", detail: "Fixed ComposerModelPicker skipping session.configure on the main thread because main is omitted from the sidebar thread list", icon: "flash" },
-      { title: "Settings default model sync", detail: "Updating your default model in Settings now clears stale per-thread overrides on the main thread and updates its live pi session", icon: "tick" },
+      { title: "Home thread model sync & working picker", detail: "session.list now carries mainMeta, ComposerModelPicker persists changes on the home thread, and Settings default model updates clear stale main overrides", icon: "sparkles" },
+      { title: "Instant minimap & turn navigation", detail: "Clicking minimap ticks, Previous/Next turn buttons, quoted replies, or PageUp/PageDown now snaps immediately with zero smooth-scroll crawl or overshoot", icon: "flash" },
+      { title: "Zero lingering auto-scroll drift", detail: "Removed the 150ms minimap wheel glide loop and guarded ResizeObserver follow-end against minimap jumps so the transcript never drifts after navigating", icon: "tick" },
     ],
   },
   {

@@ -22,7 +22,6 @@ import {
 } from "~/components/chat/SubagentThreadChrome"
 import { newWorkGroupViewState } from "~/components/chat/Timeline"
 import { channelToneName } from "~/lib/glyph"
-import { prefersReducedMotion } from "~/lib/motion"
 import { cn } from "~/lib/utils"
 import {
   isThreadWorking,
@@ -244,6 +243,7 @@ export function Transcript({
   }, [])
 
   const handleMinimapNavigate = useCallback(() => {
+    lastInputRef.current = performance.now()
     jumpingToBottomRef.current = false
     if (jumpTimerRef.current !== undefined) {
       window.clearTimeout(jumpTimerRef.current)
@@ -331,7 +331,7 @@ export function Transcript({
             composerOverlayHeight: 0,
             anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET,
           })
-          if (delta > 0) scrollerEl.scrollBy({ top: delta, behavior: prefersReducedMotion() ? "auto" : "smooth" })
+          if (delta > 0) scrollerEl.scrollBy({ top: delta, behavior: "auto" })
         }),
       )
     },
