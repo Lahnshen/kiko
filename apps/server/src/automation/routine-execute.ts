@@ -17,9 +17,11 @@ import { DomainEvents } from "../platform/DomainEvents.js";
 import { encodeJson } from "../platform/Json.js";
 import { Guards } from "../runtime/Guards.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
+import { Artifacts } from "../storage/Artifacts.js";
 import { Settings } from "../storage/Settings.js";
 import { Surfaces } from "../storage/Surfaces.js";
 import { Tasks } from "../storage/Tasks.js";
+import { Vault } from "../storage/Vault.js";
 import type { RoutineRecord } from "../types.js";
 import { applyTriggerToArtifactBindings } from "./artifact-living.js";
 import { assembleMorningBriefSnapshot, type MorningBriefSnapshot } from "./morning-brief.js";
@@ -96,6 +98,8 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
   const mcp = yield* Mcp;
   const surfaces = yield* Surfaces;
   const artifactLive = yield* ArtifactLiveStore;
+  const artifacts = yield* Artifacts;
+  const vault = yield* Vault;
   const sessions = yield* DoSessions;
   const alarms = yield* DoTasks;
   const events = yield* DomainEvents;
@@ -279,7 +283,7 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
       const shouldFeedArtifacts = manual || isFirstRun || changedSinceLast || !routine.quietIfUnchanged;
       const artifactOutcomes = shouldFeedArtifacts
         ? yield* applyTriggerToArtifactBindings(
-            { live: artifactLive, djs, events },
+            { live: artifactLive, djs, events, artifacts, vault },
             "routine",
             routine.id,
             artifactInput,

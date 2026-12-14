@@ -2,6 +2,7 @@ import type {
   ArtifactDatasetRecord,
   ArtifactPublicPayload,
   ArtifactRevisionDetail,
+  ArtifactStateEntry,
   ArtifactStateScope,
   ArtifactStreamEvent,
 } from "@kiko/protocol/artifacts"
@@ -21,6 +22,7 @@ type LoadedView =
       readonly title: string
       readonly revision: ArtifactRevisionDetail
       readonly datasets: readonly ArtifactDatasetRecord[]
+      readonly states?: Readonly<Record<string, ArtifactStateEntry>>
     }
 
 const PUB_SECRET_CACHE_PREFIX = "tock:pub-secret:"
@@ -155,6 +157,7 @@ function detailToView(detail: ArtifactDetailResponse): LoadedView {
     title: detail.artifact.title || detail.revision.manifest.title,
     revision: detail.revision,
     datasets: detail.datasets,
+    ...(detail.states ? { states: detail.states } : {}),
   }
 }
 
@@ -295,14 +298,18 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
         })
       } else if (payload.kind === "state") {
         const scope = payload.scope as ArtifactStateScope
-        void artifactApi
-          .getState(activePrivateId, scope)
-          .then((entry) => {
-            if (!cancelled) {
-              setLiveStatePush({ scope, version: entry.version, value: entry.value, seq: ev.seq })
-            }
-          })
-          .catch(() => {})
+        if (payload.value !== undefined) {
+          setLiveStatePush({ scope, version: payload.version, value: payload.value, seq: ev.seq })
+        } else {
+          void artifactApi
+            .getState(activePrivateId, scope)
+            .then((entry) => {
+              if (!cancelled) {
+                setLiveStatePush({ scope, version: entry.version, value: entry.value, seq: ev.seq })
+              }
+            })
+            .catch(() => {})
+        }
       } else if (payload.kind === "revision") {
         refetchFull()
       }
@@ -367,6 +374,7 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
         artifactId={view.artifactId}
         revision={view.revision}
         datasets={view.datasets}
+        initialState={view.states}
         liveStatePush={liveStatePush}
         mode={view.mode}
         surface="standalone"

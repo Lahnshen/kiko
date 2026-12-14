@@ -15,16 +15,61 @@ export interface SyntaxScanResult {
   readonly jsxSyntaxOffset: number | null
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return", "throw", "case", "yield", "await", "typeof", "void", "delete",
+  "in", "of", "instanceof", "new", "else", "do",
+])
+
+const REGEX_PRECEDING_CHARS = new Set([
+  "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~", "+", "-", "*", "%", "<", ">",
+])
+
+export function canStartRegexLiteral(prevNonWs: string, prevWord: string): boolean {
+  return REGEX_PRECEDING_CHARS.has(prevNonWs) || (prevWord !== "" && REGEX_PRECEDING_KEYWORDS.has(prevWord))
+}
+
+export function scanRegexLiteralEnd(source: string, start: number): number {
+  let i = start + 1
+  let inClass = false
+  while (i < source.length) {
+    const ch = source[i]!
+    if (ch === "\\") {
+      i += 2
+      continue
+    }
+    if (ch === "\n" || ch === "\r") return -1
+    if (ch === "[") {
+      inClass = true
+      i += 1
+      continue
+    }
+    if (ch === "]") {
+      inClass = false
+      i += 1
+      continue
+    }
+    if (ch === "/" && !inClass) {
+      i += 1
+      while (i < source.length && /[a-z]/i.test(source[i]!)) i += 1
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
 /**
- * Strips comments, string literals, and template literal text (preserving `${...}`
- * expressions and newline positions) so downstream scanners never match inside
- * comments, strings, or `html\`...\`` templates.
+ * Strips comments, string literals, regex literals, and template literal text
+ * (preserving `${...}` expressions and newline positions) so downstream scanners
+ * never match inside comments, strings, regexes, or `html\`...\`` templates.
  */
 export function maskNonCodePreserveLines(source: string): string {
   const out: string[] = []
   let quote: '"' | "'" | "`" | null = null
   const templateBraceDepths: number[] = []
   let braceDepth = 0
+  let prevNonWs = ""
+  let prevWord = ""
 
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i]!
@@ -44,15 +89,24 @@ export function maskNonCodePreserveLines(source: string): string {
         braceDepth += 1
         out.push(" ", "{")
         quote = null
+        prevNonWs = "{"
+        prevWord = ""
         i += 1
         continue
       }
       if (ch === quote) {
         quote = null
         out.push(ch)
+        prevNonWs = ch
+        prevWord = ""
         continue
       }
       out.push(ch === "\n" ? "\n" : " ")
+      continue
+    }
+
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      out.push(ch)
       continue
     }
 
@@ -80,15 +134,30 @@ export function maskNonCodePreserveLines(source: string): string {
       continue
     }
 
+    if (ch === "/" && canStartRegexLiteral(prevNonWs, prevWord)) {
+      const end = scanRegexLiteralEnd(source, i)
+      if (end > i + 1) {
+        for (let k = i; k < end; k += 1) out.push(" ")
+        i = end - 1
+        prevNonWs = "/"
+        prevWord = ""
+        continue
+      }
+    }
+
     if (ch === '"' || ch === "'" || ch === "`") {
       quote = ch
       out.push(ch)
+      prevNonWs = ch
+      prevWord = ""
       continue
     }
 
     if (ch === "{") {
       braceDepth += 1
       out.push(ch)
+      prevNonWs = ch
+      prevWord = ""
       continue
     }
     if (ch === "}") {
@@ -97,13 +166,31 @@ export function maskNonCodePreserveLines(source: string): string {
         templateBraceDepths.pop()
         quote = "`"
         out.push("}")
+        prevNonWs = "}"
+        prevWord = ""
         continue
       }
       out.push(ch)
+      prevNonWs = ch
+      prevWord = ""
+      continue
+    }
+
+    if (isIdentPart(ch)) {
+      const start = i
+      while (i < source.length && isIdentPart(source[i])) {
+        out.push(source[i]!)
+        i += 1
+      }
+      prevWord = source.slice(start, i)
+      prevNonWs = source[i - 1]!
+      i -= 1
       continue
     }
 
     out.push(ch)
+    prevNonWs = ch
+    prevWord = ""
   }
 
   return out.join("")
@@ -367,4 +454,45 @@ export function findClosestMatches(target: string, candidates: readonly string[]
     .sort((a, b) => a.score - b.score || a.cand.localeCompare(b.cand))
     .slice(0, limit)
     .map((entry) => entry.cand)
+}
+
+const VALID_ACTION_NAME_RE = /^[a-zA-Z_$][a-zA-Z0-9_$-]{0,63}$/
+
+/**
+ * Extracts exported action names from an artifact's `server.js` source so `create`/`patch`
+ * and static validation can auto-register them in `manifest.permissions.actions`.
+ */
+export function extractServerExportedActions(source: string): {
+  readonly names: readonly string[]
+  readonly hasDefaultHandler: boolean
+} {
+  const names = new Set<string>()
+  let hasDefaultHandler = false
+
+  for (const m of source.matchAll(/(?:^|\n)\s*export\s+(?:async\s+)?function\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(/g)) {
+    if (m[1]) names.add(m[1])
+  }
+  for (const m of source.matchAll(/(?:^|\n)\s*export\s+(?:const|let|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=/g)) {
+    if (m[1]) names.add(m[1])
+  }
+  for (const m of source.matchAll(/(?:^|\n)\s*export\s*\{([^}]+)\}/g)) {
+    const list = m[1] ?? ""
+    for (const part of list.split(",")) {
+      const alias = part.trim().split(/\s+as\s+/i).pop()?.trim() ?? ""
+      if (alias && alias !== "default" && VALID_ACTION_NAME_RE.test(alias)) names.add(alias)
+    }
+  }
+  const defaultObj = /(?:^|\n)\s*export\s+default\s*\{([\s\S]*?)\}\s*;?\s*$/.exec(source)
+  if (defaultObj?.[1]) {
+    for (const m of defaultObj[1].matchAll(/(?:^|[,{\n])\s*(?:async\s+)?(["']?)([a-zA-Z_$][a-zA-Z0-9_$-]*)\1\s*(?:\(|:)/g)) {
+      const name = m[2]
+      if (name && name !== "return" && name !== "if" && name !== "for" && name !== "while") {
+        names.add(name)
+      }
+    }
+  } else if (/(?:^|\n)\s*export\s+default\s+(?:async\s+)?(?:function|\(|[a-zA-Z_$])/.test(source)) {
+    hasDefaultHandler = true
+  }
+
+  return { names: [...names], hasDefaultHandler }
 }

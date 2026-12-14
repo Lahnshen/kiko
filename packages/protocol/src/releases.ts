@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.12",
+    releasedAt: "2026-12-14",
+    headline: "Full-stack Artifacts: server.js backends, scoped SQLite + FTS5, live collections, and 16 new runtime libraries",
+    summary: "Artifacts can now run real server.js actions on your Durable Object with full kiko.* access, query scoped SQLite tables & live collections, subscribe to live Tock domain events, and import 16 zero-boot-cost browser libraries.",
+    unwrappedTitle: "What’s new in 0.3.12",
+    highlights: [
+      { title: "Executable server.js backends & traces", detail: "Artifacts can export async server.js actions with kiko.rpc, kiko.callMcp, kiko.fetch (with retry & fetch budgets), TTL cache, async locks, R2 blobs, Vault redaction, and Routine/Webhook triggers", icon: "sparkles" },
+      { title: "Scoped SQLite + FTS5 & live bridge.db collections", detail: "Persistent per-artifact collections with multi-tab live sync plus isolated relational SQL migrations and FTS5 full-text search directly on Durable Object SQLite", icon: "flash" },
+      { title: "Reactive hooks & 16 curated browser libraries", detail: "Added useCollection, useArtifactState, useDataset, useAction, and useDomainEvent plus lazy-loaded TanStack Table/Virtual, MiniSearch, SortableJS, Marked, DOMPurify, KaTeX, Sugar-High, d3-dsv, Dagre, Dayjs, RRule, Three.js, JSZip, QRCode, and Valibot", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.11",
     releasedAt: "2026-12-14",
     headline: "Working Composio & remote MCP OAuth, smoother focus transitions, and backend hardening",

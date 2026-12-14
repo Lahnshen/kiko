@@ -1,6 +1,8 @@
 import {
   ARTIFACT_BRIDGE_PROTOCOL,
   type ArtifactContextPayload,
+  type ArtifactDbQueryOptions,
+  type ArtifactRecordItem,
   type ArtifactStateScope,
   type ArtifactSurfaceMode,
   type ArtifactThemeMode,
@@ -29,10 +31,39 @@ export interface ThemeChangePayload {
   readonly surface: ArtifactSurfaceMode
 }
 
+export interface DbRecordEventPayload {
+  readonly collection: string
+  readonly op: "put" | "patch" | "delete"
+  readonly id: string
+  readonly record?: ArtifactRecordItem
+}
+
+export interface DomainChangePayload {
+  readonly domain: string
+  readonly action?: string
+  readonly id?: string
+}
+
+export interface DbQueryResponse {
+  readonly ok: boolean
+  readonly items: readonly ArtifactRecordItem[]
+  readonly total: number
+  readonly hasMore: boolean
+}
+
+export type DbMutationResponse =
+  | { readonly ok: true; readonly record: ArtifactRecordItem }
+  | { readonly ok: false; readonly conflict: true; readonly currentVersion: number; readonly currentRecord: ArtifactRecordItem | null }
+  | { readonly ok: false; readonly error: string }
+
 export interface ArtifactBridgeClient {
   readonly context: () => ArtifactContextPayload | null
   readonly onTheme: (listener: (update: ThemeChangePayload) => void) => () => void
   readonly onVisibility: (listener: (visible: boolean) => void) => () => void
+  readonly onDomainChange: (
+    domainsOrListener: string | readonly string[] | ((event: DomainChangePayload) => void),
+    listener?: (event: DomainChangePayload) => void,
+  ) => () => void
   readonly data: {
     readonly read: (slot: string, options?: { readonly cursor?: string | null; readonly limit?: number }) => Promise<DatasetSnapshotPayload>
     readonly subscribe: (slot: string, listener: (payload: DatasetSnapshotPayload) => void) => () => void
@@ -40,6 +71,7 @@ export interface ArtifactBridgeClient {
   }
   readonly state: {
     readonly get: (scope?: ArtifactStateScope) => Promise<{ readonly version: number; readonly value: unknown }>
+    readonly peek: (scope?: ArtifactStateScope) => { readonly version: number; readonly value: unknown } | undefined
     readonly patch: (
       scope: ArtifactStateScope,
       value: unknown,
@@ -49,6 +81,22 @@ export interface ArtifactBridgeClient {
       | { readonly ok: false; readonly conflict: true; readonly currentVersion: number; readonly currentValue: unknown }
     >
     readonly subscribe: (scope: ArtifactStateScope, listener: (update: StateUpdatePayload) => void) => () => void
+  }
+  readonly db: {
+    readonly query: (collection: string, opts?: ArtifactDbQueryOptions) => Promise<DbQueryResponse>
+    readonly get: (collection: string, id: string) => Promise<ArtifactRecordItem | null>
+    readonly put: (
+      collection: string,
+      record: { readonly id?: string; readonly data: unknown; readonly sortKey?: string; readonly expectedVersion?: number },
+    ) => Promise<DbMutationResponse>
+    readonly patch: (
+      collection: string,
+      id: string,
+      patch: Record<string, unknown>,
+      opts?: { readonly sortKey?: string; readonly expectedVersion?: number },
+    ) => Promise<DbMutationResponse>
+    readonly delete: (collection: string, id: string) => Promise<{ readonly ok: boolean; readonly deleted?: boolean }>
+    readonly subscribe: (collection: string, listener: (event: DbRecordEventPayload) => void) => () => void
   }
   readonly actions: {
     readonly invoke: (name: string, args?: Record<string, unknown>, requestId?: string) => Promise<unknown>
@@ -94,12 +142,14 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
   const datasetCache = new Map<string, DatasetSnapshotPayload>()
   const stateListeners = new Map<ArtifactStateScope, Set<(update: StateUpdatePayload) => void>>()
   const stateCache = new Map<ArtifactStateScope, { readonly version: number; readonly value: unknown }>()
+  const dbListeners = new Map<string, Set<(event: DbRecordEventPayload) => void>>()
+  const domainListeners = new Set<{ readonly domains: ReadonlySet<string> | null; readonly fn: (event: DomainChangePayload) => void }>()
 
   const post = (message: SandboxToHostMessage): void => {
     port?.postMessage(message)
   }
 
-  const rpc = <T>(request: Omit<BridgeRpcRequest, "id">): Promise<T> => {
+  const rpc = <T>(request: Omit<BridgeRpcRequest, "id">, callTimeoutMs = timeoutMs): Promise<T> => {
     if (!port) {
       return Promise.reject(new Error("Artifact bridge port is not connected"))
     }
@@ -109,7 +159,7 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
       const timer = setTimeout(() => {
         pending.delete(id)
         reject(new Error(`Artifact RPC timed out: ${request.method}`))
-      }, timeoutMs)
+      }, callTimeoutMs)
       pending.set(id, {
         resolve: resolve as (value: unknown) => void,
         reject,
@@ -185,6 +235,8 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
         break
       }
       case "state_event": {
+        const existing = stateCache.get(message.scope)
+        if (existing && message.version < existing.version) break
         const payload: StateUpdatePayload = {
           scope: message.scope,
           version: message.version,
@@ -194,6 +246,36 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
         const listeners = stateListeners.get(message.scope)
         if (listeners) {
           for (const fn of listeners) fn(payload)
+        }
+        break
+      }
+      case "db_event": {
+        const payload: DbRecordEventPayload = {
+          collection: message.collection,
+          op: message.op,
+          id: message.id,
+          record: message.record,
+        }
+        const exact = dbListeners.get(message.collection)
+        if (exact) {
+          for (const fn of exact) fn(payload)
+        }
+        const wild = dbListeners.get("*")
+        if (wild) {
+          for (const fn of wild) fn(payload)
+        }
+        break
+      }
+      case "domain_event": {
+        const payload: DomainChangePayload = {
+          domain: message.domain,
+          action: message.action,
+          id: message.id,
+        }
+        for (const sub of domainListeners) {
+          if (sub.domains === null || sub.domains.has(message.domain)) {
+            sub.fn(payload)
+          }
         }
         break
       }
@@ -216,6 +298,8 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
     visibilityListeners.clear()
     datasetListeners.clear()
     stateListeners.clear()
+    dbListeners.clear()
+    domainListeners.clear()
     if (port) {
       port.onmessage = null
       port.close()
@@ -235,6 +319,21 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
       visibilityListeners.add(listener)
       return () => {
         visibilityListeners.delete(listener)
+      }
+    },
+    onDomainChange: (domainsOrListener, maybeListener) => {
+      const fn = typeof domainsOrListener === "function" ? domainsOrListener : maybeListener
+      if (!fn) return () => undefined
+      let domains: ReadonlySet<string> | null = null
+      if (typeof domainsOrListener === "string") {
+        domains = domainsOrListener === "*" ? null : new Set([domainsOrListener])
+      } else if (Array.isArray(domainsOrListener)) {
+        domains = domainsOrListener.includes("*") ? null : new Set(domainsOrListener)
+      }
+      const entry = { domains, fn }
+      domainListeners.add(entry)
+      return () => {
+        domainListeners.delete(entry)
       }
     },
     data: {
@@ -292,6 +391,7 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
         stateCache.set(scope, result)
         return result
       },
+      peek: (scope = "personal") => stateCache.get(scope),
       patch: async (scope, value, expectedVersion) => {
         const result = await rpc<
           | { readonly ok: true; readonly version: number; readonly value: unknown }
@@ -312,14 +412,79 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
           stateListeners.set(scope, set)
         }
         set.add(listener)
+        const cached = stateCache.get(scope)
+        let active = true
+        if (cached) {
+          queueMicrotask(() => {
+            if (active && stateListeners.get(scope)?.has(listener)) {
+              listener({ scope, version: cached.version, value: cached.value })
+            }
+          })
+        }
         return () => {
+          active = false
           stateListeners.get(scope)?.delete(listener)
+        }
+      },
+    },
+    db: {
+      query: (collection, opts) =>
+        rpc<DbQueryResponse>({
+          method: "db.query",
+          params: { collection, ...opts },
+        }),
+      get: async (collection, id) => {
+        const res = await rpc<{ readonly ok?: boolean; readonly record: ArtifactRecordItem | null }>({
+          method: "db.get",
+          params: { collection, id },
+        })
+        return res?.record ?? null
+      },
+      put: (collection, record) =>
+        rpc<DbMutationResponse>({
+          method: "db.put",
+          params: {
+            collection,
+            id: record.id,
+            data: record.data,
+            sortKey: record.sortKey,
+            expectedVersion: record.expectedVersion,
+          },
+        }),
+      patch: (collection, id, patch, opts) =>
+        rpc<DbMutationResponse>({
+          method: "db.patch",
+          params: {
+            collection,
+            id,
+            patch,
+            sortKey: opts?.sortKey,
+            expectedVersion: opts?.expectedVersion,
+          },
+        }),
+      delete: (collection, id) =>
+        rpc<{ readonly ok: boolean; readonly deleted?: boolean }>({
+          method: "db.delete",
+          params: { collection, id },
+        }),
+      subscribe: (collection, listener) => {
+        let set = dbListeners.get(collection)
+        if (!set) {
+          set = new Set()
+          dbListeners.set(collection, set)
+        }
+        set.add(listener)
+        return () => {
+          const cur = dbListeners.get(collection)
+          if (!cur) return
+          cur.delete(listener)
+          if (cur.size === 0) dbListeners.delete(collection)
         }
       },
     },
     actions: {
       invoke: (name, args, requestId = `act_${Date.now()}_${++seq}`) =>
-        rpc<unknown>({ method: "actions.invoke", params: { name, args, requestId } }),
+        rpc<unknown>({ method: "actions.invoke", params: { name, args, requestId } }, Math.max(timeoutMs, 60_000)),
     },
     files: {
       pick: (options) => rpc<unknown>({ method: "files.pick", params: options }),
@@ -366,8 +531,10 @@ export const defaultBridge: ArtifactBridgeClient = createArtifactBridgeClient()
 export const context = () => defaultBridge.context()
 export const onTheme = defaultBridge.onTheme
 export const onVisibility = defaultBridge.onVisibility
+export const onDomainChange = defaultBridge.onDomainChange
 export const data = defaultBridge.data
 export const state = defaultBridge.state
+export const db = defaultBridge.db
 export const actions = defaultBridge.actions
 export const files = defaultBridge.files
 export const exportFile = defaultBridge.exportFile

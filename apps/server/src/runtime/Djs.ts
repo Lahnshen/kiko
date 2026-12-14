@@ -19,11 +19,16 @@ import {
 } from "../mcp/mcp-result.js";
 import { Memory } from "../memory/Memory.js";
 import { Reports } from "../memory/Reports.js";
+import { DoEnv } from "../platform/DoEnv.js";
 import { DoSessions } from "../platform/DoSessions.js";
+import { DoStorage } from "../platform/DoStorage.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
+import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
+import { Artifacts } from "../storage/Artifacts.js";
 import { Deliverables } from "../storage/Deliverables.js";
 import type { Settings } from "../storage/Settings.js";
 import { Vault } from "../storage/Vault.js";
+import { buildArtifactHostFunctions, createArtifactLockManager } from "./artifact-host-fns.js";
 import type { Guards } from "./Guards.js";
 import {
   createArtifacts,
@@ -62,7 +67,16 @@ const KIKO_CODEMODE_METHODS = `
   function publishDeliverable(input: { id?: string; kind: "workspace" | "file" | "surface"; refId: string; title: string; summary?: string; sources?: string[]; taskId?: string }): Promise<{ id: string; title: string; kind: string; refId: string }>;
   function listDeliverables(filter?: { channelId?: string; taskId?: string }): Promise<Array<{ id: string; title: string; kind: string; refId: string; summary: string | null }>>;
   function scheduleFollowup(delaySeconds: number, note: string): Promise<{ scheduleId: string }>;
-  function notify(title: string, body: string, urgency?: "low" | "normal" | "urgent"): Promise<{ delivered: boolean; queued: boolean; urgency: string }>;`;
+  function notify(title: string, body: string, urgency?: "low" | "normal" | "urgent"): Promise<{ delivered: boolean; queued: boolean; urgency: string }>;
+  function artifactStateGet(scope?: "personal" | "shared" | "draft", artifactId?: string): Promise<{ version: number; value: unknown; updatedAt: number }>;
+  function artifactStatePatch(scope: "personal" | "shared" | "draft", value: unknown, expectedVersion?: number, artifactId?: string): Promise<unknown>;
+  function artifactDatasetRead(slot: string, artifactId?: string): Promise<unknown>;
+  function artifactDatasetUpdate(slot: string, snapshot: unknown, artifactId?: string): Promise<unknown>;
+  function artifactDbQuery(collection: string, opts?: { limit?: number; offset?: number; order?: "asc" | "desc"; prefix?: string; filter?: Record<string, unknown> }, artifactId?: string): Promise<unknown>;
+  function artifactDbGet(collection: string, id: string, artifactId?: string): Promise<unknown>;
+  function artifactDbPut(collection: string, record: { id?: string; data: unknown; sortKey?: string; expectedVersion?: number }, artifactId?: string): Promise<unknown>;
+  function artifactDbPatch(collection: string, id: string, patch: Record<string, unknown>, opts?: { sortKey?: string; expectedVersion?: number }, artifactId?: string): Promise<unknown>;
+  function artifactDbDelete(collection: string, id: string, artifactId?: string): Promise<unknown>;`;
 
 export const KIKO_CODEMODE_DTS = `declare namespace kiko {${KIKO_CODEMODE_METHODS}}`;
 
@@ -128,14 +142,20 @@ type DjsRequirements =
   | Followups
   | Mcp
   | Settings
+  | Artifacts
+  | ArtifactLiveStore
+  | DoStorage
+  | DoEnv
   | HttpClient.HttpClient;
 
 export interface DjsRunOptions {
   readonly maxFuel?: number;
   readonly memoryLimit?: number;
+  readonly maxFetches?: number;
   readonly readOnly?: boolean;
   readonly allowedMcp?: readonly string[] | null;
   readonly channelId?: string | null;
+  readonly artifactId?: string | null;
   readonly getAppOrigin?: () => string;
   readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
 }
@@ -192,6 +212,11 @@ const make = Effect.gen(function* () {
   const sessions = yield* DoSessions;
   const followups = yield* Followups;
   const mcp = yield* Mcp;
+  const artifacts = yield* Artifacts;
+  const artifactLive = yield* ArtifactLiveStore;
+  const { sql } = yield* DoStorage;
+  const env = yield* DoEnv;
+  const artifactLocks = createArtifactLockManager();
   const scriptAuditCache = new Map<string, readonly string[]>();
 
   const auditInlineScripts = async (scripts: ReturnType<typeof auditHtmlRender>["inlineScripts"]): Promise<readonly string[]> => {
@@ -291,6 +316,9 @@ const make = Effect.gen(function* () {
     const logs: string[] = [];
     const collectedImages: NormalizedImage[] = [];
     const collectedBinaries: BinaryAttachment[] = [];
+    const heldLocks = new Set<string>();
+    let fetchCount = 0;
+    const maxFetches = opts?.maxFetches;
     const pushLog = (...args: unknown[]) => {
       if (logs.length >= 100) return;
       logs.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
@@ -298,21 +326,35 @@ const make = Effect.gen(function* () {
 
     const { createDjsSandbox } = await import("./djs-wasm.js");
     const hostFunctions: NonNullable<SandboxOptions["asyncFunctions"]> = {
-      "kiko.fetch": (url: unknown, init?: unknown) => {
+      "kiko.fetch": async (url: unknown, init?: unknown) => {
+        if (maxFetches !== undefined && ++fetchCount > maxFetches) {
+          throw new Error(`fetch_budget_exceeded:max_${maxFetches}`);
+        }
         const reqInit = (init && typeof init === "object" ? init : {}) as {
           method?: string;
           headers?: Record<string, string>;
           body?: string;
         };
-        return run(
-          vaultFetch({
-            url: String(url),
-            method: reqInit.method,
-            headers: reqInit.headers,
-            body: typeof reqInit.body === "string" ? reqInit.body : undefined,
-            readOnly: opts?.readOnly,
-          }),
-        );
+        const attempt = () =>
+          run(
+            vaultFetch({
+              url: String(url),
+              method: reqInit.method,
+              headers: reqInit.headers,
+              body: typeof reqInit.body === "string" ? reqInit.body : undefined,
+              readOnly: opts?.readOnly,
+            }),
+          );
+        const first = await attempt();
+        if (
+          maxFetches !== undefined &&
+          (first.status === 429 || first.status === 502 || first.status === 503 || first.status === 504) &&
+          (reqInit.method ?? "GET").toUpperCase() === "GET"
+        ) {
+          await new Promise((r) => setTimeout(r, 250));
+          return attempt();
+        }
+        return first;
       },
       "kiko.memorySearch": (query: unknown, limit?: unknown) => {
         const rawLimit = typeof limit === "number" && Number.isFinite(limit) ? limit : 6;
@@ -542,6 +584,18 @@ const make = Effect.gen(function* () {
           return safe;
         }
       },
+      ...buildArtifactHostFunctions({
+        artifacts,
+        live: artifactLive,
+        events,
+        sql,
+        blobsBucket: env.FILES,
+        locks: artifactLocks,
+        heldLocks,
+        defaultArtifactId: opts?.artifactId,
+        readOnly: opts?.readOnly,
+        run,
+      }),
     };
     const sb = await createDjsSandbox({
       memoryLimit: opts?.memoryLimit ?? DEFAULT_MEMORY_LIMIT,
@@ -580,6 +634,8 @@ const make = Effect.gen(function* () {
         ...(collectedBinaries.length > 0 ? { binaries: collectedBinaries } : {}),
       };
     } finally {
+      artifactLocks.releaseAllForRun(heldLocks);
+      heldLocks.clear();
       sb.dispose();
     }
   }

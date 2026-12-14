@@ -189,7 +189,14 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
     }
     if (parts.length === 4 && parts[2] && parts[3] === "restore" && request.method === "POST") {
       const res = yield* run({ op: "restoreRevision", artifactId, targetRevisionId: parts[2] });
-      const status = isRecord(res) && res.ok === false && res.error === "dataset_snapshot_too_large" ? 413 : 200;
+      const status =
+        isRecord(res) && res.ok === true
+          ? 200
+          : isRecord(res) && res.error === "not_found"
+            ? 404
+            : isRecord(res) && res.error === "conflict"
+              ? 409
+              : 422;
       return Response.json(res, { status });
     }
   }
@@ -199,7 +206,9 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
     const scope = parseScope(parts[2]);
     if (!scope) return Response.json({ ok: false, error: "invalid_scope" }, { status: 400 });
     if (request.method === "GET") {
-      return Response.json(yield* run({ op: "getState", artifactId, scope }));
+      const res = yield* run({ op: "getState", artifactId, scope });
+      const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+      return Response.json(res, { status });
     }
     if (request.method === "PATCH") {
       const body = yield* Effect.promise(() => readJsonBody(request));
@@ -212,12 +221,130 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
         expectedVersion: typeof body.expectedVersion === "number" ? body.expectedVersion : undefined,
       });
       const status =
-        isRecord(res) && res.ok === false && res.error === "state_value_too_large"
-          ? 413
-          : isRecord(res) && res.ok === false && res.conflict === true
-            ? 409
-            : 200;
+        isRecord(res) && res.ok === false && res.error === "artifact_not_found"
+          ? 404
+          : isRecord(res) && res.ok === false && res.error === "scope_not_permitted"
+            ? 403
+            : isRecord(res) && res.ok === false && res.error === "state_value_too_large"
+              ? 413
+              : isRecord(res) && res.ok === false && res.conflict === true
+                ? 409
+                : 200;
       return Response.json(res, { status });
+    }
+  }
+
+  // Scoped SQLite collections (bridge.db)
+  if (parts[1] === "db") {
+    if (parts.length === 2 && request.method === "GET") {
+      const res = yield* run({ op: "dbListCollections", artifactId });
+      const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    const collection = parts[2];
+    if (!collection) return Response.json({ ok: false, error: "invalid_collection" }, { status: 400 });
+    if (parts.length === 3 && request.method === "GET") {
+      const limitParam = url.searchParams.get("limit");
+      const offsetParam = url.searchParams.get("offset");
+      const orderParam = url.searchParams.get("order");
+      const prefixParam = url.searchParams.get("prefix");
+      const res = yield* run({
+        op: "dbQuery",
+        artifactId,
+        collection,
+        opts: {
+          ...(limitParam !== null && Number.isFinite(Number(limitParam)) ? { limit: Number(limitParam) } : {}),
+          ...(offsetParam !== null && Number.isFinite(Number(offsetParam)) ? { offset: Number(offsetParam) } : {}),
+          ...(orderParam === "asc" || orderParam === "desc" ? { order: orderParam } : {}),
+          ...(prefixParam ? { prefix: prefixParam } : {}),
+        },
+      });
+      const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    if (parts.length === 4 && parts[3] === "query" && request.method === "POST") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      const res = yield* run({
+        op: "dbQuery",
+        artifactId,
+        collection,
+        opts: body
+          ? {
+              ...(typeof body.limit === "number" ? { limit: body.limit } : {}),
+              ...(typeof body.offset === "number" ? { offset: body.offset } : {}),
+              ...(body.order === "asc" || body.order === "desc" ? { order: body.order } : {}),
+              ...(typeof body.prefix === "string" ? { prefix: body.prefix } : {}),
+              ...(isRecord(body.filter) ? { filter: body.filter } : {}),
+            }
+          : undefined,
+      });
+      const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    if (parts.length === 3 && request.method === "PUT") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || !("data" in body)) {
+        return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      }
+      const res = yield* run({
+        op: "dbPut",
+        artifactId,
+        collection,
+        id: typeof body.id === "string" ? body.id : undefined,
+        data: body.data,
+        sortKey: typeof body.sortKey === "string" ? body.sortKey : undefined,
+        expectedVersion: typeof body.expectedVersion === "number" ? body.expectedVersion : undefined,
+      });
+      const status =
+        isRecord(res) && res.ok === true
+          ? 200
+          : isRecord(res) && res.error === "artifact_not_found"
+            ? 404
+            : isRecord(res) && res.error === "record_too_large"
+              ? 413
+              : isRecord(res) && res.conflict === true
+                ? 409
+                : 400;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    if (parts.length === 4 && parts[3]) {
+      const recordId = parts[3];
+      if (request.method === "GET") {
+        const res = yield* run({ op: "dbGet", artifactId, collection, id: recordId });
+        const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+        return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+      }
+      if (request.method === "PATCH") {
+        const body = yield* Effect.promise(() => readJsonBody(request));
+        if (!body || !isRecord(body.patch)) {
+          return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+        }
+        const res = yield* run({
+          op: "dbPatch",
+          artifactId,
+          collection,
+          id: recordId,
+          patch: body.patch,
+          sortKey: typeof body.sortKey === "string" ? body.sortKey : undefined,
+          expectedVersion: typeof body.expectedVersion === "number" ? body.expectedVersion : undefined,
+        });
+        const status =
+          isRecord(res) && res.ok === true
+            ? 200
+            : isRecord(res) && (res.error === "not_found" || res.error === "artifact_not_found")
+              ? 404
+              : isRecord(res) && res.error === "record_too_large"
+                ? 413
+                : isRecord(res) && res.conflict === true
+                  ? 409
+                  : 400;
+        return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+      }
+      if (request.method === "DELETE") {
+        const res = yield* run({ op: "dbDelete", artifactId, collection, id: recordId });
+        const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+        return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+      }
     }
   }
 
@@ -336,7 +463,9 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
           ? 404
           : isRecord(res) && res.error === "approval_required"
             ? 202
-            : 403;
+            : isRecord(res) && res.error === "action_not_permitted"
+              ? 403
+              : 500;
     return Response.json(res, { status });
   }
 
@@ -361,6 +490,15 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
         lastView: typeof body?.lastView === "string" ? body.lastView : null,
       }),
     );
+  }
+
+  // Execution traces / action logs
+  if (parts.length === 2 && parts[1] === "logs" && request.method === "GET") {
+    const rawLimit = Number(url.searchParams.get("limit") ?? 50);
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
+    const res = yield* run({ op: "listActionReceipts", artifactId, limit });
+    const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+    return Response.json(res, { status, headers: { "cache-control": "no-store" } });
   }
 
   // Event replay

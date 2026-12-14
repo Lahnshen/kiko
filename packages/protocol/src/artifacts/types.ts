@@ -7,6 +7,8 @@ export const ARTIFACT_LIMITS = {
   maxTitleLength: 140,
   maxDescriptionLength: 500,
   maxStateValueBytes: 128 * 1024,
+  maxRecordValueBytes: 128 * 1024,
+  maxRecordsPerQuery: 200,
   maxDatasetSnapshotBytes: 1024 * 1024,
   maxEventWindow: 200,
 } as const
@@ -24,6 +26,22 @@ export const PINNED_RUNTIME_IMPORTS = [
   "@tock/ui",
   "@tock/charts",
   "@tock/icons",
+  "@tanstack/table-core",
+  "@tanstack/virtual-core",
+  "minisearch",
+  "sortablejs",
+  "marked",
+  "dompurify",
+  "katex",
+  "sugar-high",
+  "d3-dsv",
+  "@dagrejs/dagre",
+  "dayjs",
+  "rrule",
+  "three",
+  "jszip",
+  "qrcode",
+  "valibot",
 ] as const
 
 export type PinnedRuntimeImport = (typeof PINNED_RUNTIME_IMPORTS)[number]
@@ -128,6 +146,7 @@ export interface ArtifactActionSpec {
 
 export interface ArtifactManifest {
   readonly entry: string
+  readonly serverEntry?: string
   readonly runtimeVersion: string
   readonly title: string
   readonly description?: string
@@ -135,6 +154,24 @@ export interface ArtifactManifest {
   readonly datasets?: readonly ArtifactDatasetSlotSpec[]
   readonly actions?: readonly ArtifactActionSpec[]
   readonly permissions: ArtifactPermissions
+}
+
+export interface ArtifactRecordItem {
+  readonly id: string
+  readonly collection: string
+  readonly data: unknown
+  readonly sortKey: string | null
+  readonly version: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface ArtifactDbQueryOptions {
+  readonly limit?: number
+  readonly offset?: number
+  readonly order?: "asc" | "desc"
+  readonly prefix?: string
+  readonly filter?: Readonly<Record<string, unknown>>
 }
 
 export type ArtifactFileMap = Readonly<Record<string, string>>
@@ -350,6 +387,8 @@ export interface ArtifactActionReceipt {
   readonly status: "completed" | "rejected" | "pending_approval" | "failed"
   readonly result: unknown
   readonly error: string | null
+  readonly durationMs?: number
+  readonly logs?: readonly string[]
   readonly createdAt: number
 }
 

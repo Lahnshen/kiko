@@ -1,6 +1,7 @@
 import type {
   ArtifactBindingTrigger,
   ArtifactDatasetProjection,
+  ArtifactDbQueryOptions,
   ArtifactFileMap,
   ArtifactLayoutHint,
   ArtifactLifecycle,
@@ -10,12 +11,16 @@ import type {
   ArtifactStateScope,
   ArtifactStreamEvent,
 } from "@kiko/protocol/artifacts";
+import type { UnaryTag } from "@kiko/protocol";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { DomainEvents } from "../platform/DomainEvents.js";
+import { executeArtifactServerAction } from "../runtime/artifact-actions.js";
+import { Djs } from "../runtime/Djs.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Artifacts } from "../storage/Artifacts.js";
+import { Vault } from "../storage/Vault.js";
 
 export type ArtifactDoCommand =
   | { readonly op: "list"; readonly lifecycle?: ArtifactLifecycle | "all"; readonly query?: string; readonly limit?: number }
@@ -110,12 +115,50 @@ export type ArtifactDoCommand =
       readonly title?: string
       readonly description?: string
       readonly author?: string
-    };
+    }
+  | { readonly op: "dbListCollections"; readonly artifactId: string }
+  | {
+      readonly op: "dbQuery"
+      readonly artifactId: string
+      readonly collection: string
+      readonly opts?: ArtifactDbQueryOptions
+    }
+  | { readonly op: "dbGet"; readonly artifactId: string; readonly collection: string; readonly id: string }
+  | {
+      readonly op: "dbPut"
+      readonly artifactId: string
+      readonly collection: string
+      readonly id?: string
+      readonly data: unknown
+      readonly sortKey?: string
+      readonly expectedVersion?: number
+    }
+  | {
+      readonly op: "dbPatch"
+      readonly artifactId: string
+      readonly collection: string
+      readonly id: string
+      readonly patch: Record<string, unknown>
+      readonly sortKey?: string
+      readonly expectedVersion?: number
+    }
+  | { readonly op: "dbDelete"; readonly artifactId: string; readonly collection: string; readonly id: string }
+  | { readonly op: "listActionReceipts"; readonly artifactId: string; readonly limit?: number };
 
-export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(function* (cmd: ArtifactDoCommand) {
+export interface ArtifactCommandContext {
+  readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
+  readonly getAppOrigin?: () => string;
+}
+
+export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(function* (
+  cmd: ArtifactDoCommand,
+  ctx?: ArtifactCommandContext,
+) {
   const artifacts = yield* Artifacts;
   const live = yield* ArtifactLiveStore;
   const events = yield* DomainEvents;
+  const djs = yield* Djs;
+  const vault = yield* Vault;
 
   const emit = (event: ArtifactStreamEvent) => events.announce("artifact.event", event);
   const inlineWsSnapshot = (snapshot: unknown): unknown => {
@@ -137,7 +180,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
     }
     case "get": {
       const artifact = yield* artifacts.get(cmd.artifactId);
-      if (!artifact) return null;
+      if (!artifact || artifact.lifecycle === "deleted") return null;
       const [revision, datasets, bindings, publications, library] = yield* Effect.all([
         artifacts.getRevision(artifact.id, cmd.revisionId),
         live.listDatasets(artifact.id),
@@ -145,8 +188,13 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
         live.listPublications(artifact.id),
         artifacts.listLibrary(),
       ]);
+      const scopes = revision?.manifest.permissions.stateScopes ?? ["personal"];
+      const stateEntries = yield* Effect.forEach(scopes, (scope) =>
+        artifacts.getState(artifact.id, scope).pipe(Effect.map((entry) => [scope, entry] as const)),
+      );
+      const states = Object.fromEntries(stateEntries);
       const lib = library.find((entry) => entry.artifactId === artifact.id) ?? null;
-      return { artifact, revision: revision ?? null, datasets, bindings, publications, library: lib };
+      return { artifact, revision: revision ?? null, datasets, bindings, publications, library: lib, states };
     }
     case "create": {
       const res = yield* artifacts.create(cmd);
@@ -231,9 +279,22 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
       }
       return { artifact: updated ?? null };
     }
-    case "getState":
+    case "getState": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") {
+        return { ok: false as const, error: "artifact_not_found" };
+      }
       return yield* artifacts.getState(cmd.artifactId, cmd.scope);
+    }
     case "patchState": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") {
+        return { ok: false as const, error: "artifact_not_found" };
+      }
+      const rev = yield* artifacts.getRevision(cmd.artifactId);
+      if (rev && !rev.manifest.permissions.stateScopes.includes(cmd.scope)) {
+        return { ok: false as const, error: "scope_not_permitted" };
+      }
       const res = yield* artifacts.patchState(cmd);
       if (res.ok) {
         const statePayload = {
@@ -344,12 +405,15 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
     case "resolvePublication":
       return yield* live.resolvePublication(cmd.publicationId, cmd.secret);
     case "invokeAction": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") return { ok: false, error: "artifact_not_found" };
       const rev = yield* artifacts.getRevision(cmd.artifactId);
       if (!rev) return { ok: false, error: "artifact_not_found" };
       const existingReceipt = yield* live.getActionReceipt(cmd.artifactId, cmd.requestId);
       if (existingReceipt) {
         return {
           ok: existingReceipt.status === "completed",
+          ...(existingReceipt.result !== undefined ? { result: existingReceipt.result } : {}),
           ...(existingReceipt.error ? { error: existingReceipt.error } : {}),
           receipt: existingReceipt,
         };
@@ -366,7 +430,9 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           payload: { kind: "action_receipt", receipt },
         });
       });
-      if (!rev.manifest.permissions.actions.includes(cmd.actionName)) {
+      const serverEntry = rev.manifest.serverEntry ?? "server.js";
+      const serverSource = rev.files[serverEntry];
+      if (!rev.manifest.permissions.actions.includes(cmd.actionName) && !serverSource) {
         const receipt = yield* live.recordActionReceipt({
           artifactId: cmd.artifactId,
           actionName: cmd.actionName,
@@ -390,6 +456,35 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
         yield* emitReceipt(receipt);
         return { ok: false, error: "approval_required", receipt };
       }
+      if (serverSource) {
+        const exec = yield* executeArtifactServerAction({
+          djs,
+          vault,
+          artifactId: cmd.artifactId,
+          revisionId: rev.id,
+          serverSource,
+          actionName: cmd.actionName,
+          args: cmd.args,
+          callBackendRpc: ctx?.callBackendRpc,
+          getAppOrigin: ctx?.getAppOrigin,
+        });
+        const receipt = yield* live.recordActionReceipt({
+          artifactId: cmd.artifactId,
+          actionName: cmd.actionName,
+          requestId: cmd.requestId,
+          status: exec.ok ? "completed" : "failed",
+          result: exec.ok ? exec.result : undefined,
+          error: exec.ok ? undefined : exec.error,
+          durationMs: exec.durationMs,
+          logs: exec.logs,
+        });
+        yield* emitReceipt(receipt);
+        return {
+          ok: exec.ok,
+          ...(exec.ok ? { result: exec.result } : { error: exec.error }),
+          receipt,
+        };
+      }
       const receipt = yield* live.recordActionReceipt({
         artifactId: cmd.artifactId,
         actionName: cmd.actionName,
@@ -398,7 +493,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
         result: { accepted: true, args: cmd.args ?? {} },
       });
       yield* emitReceipt(receipt);
-      return { ok: true, receipt };
+      return { ok: true, result: receipt.result, receipt };
     }
     case "setPin":
       return { library: yield* artifacts.setPin(cmd.artifactId, cmd.pinned, cmd.pinOrder) };
@@ -476,6 +571,85 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
         });
       }
       return res;
+    }
+    case "dbListCollections": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") return { ok: false as const, error: "artifact_not_found" };
+      const collections = yield* live.dbListCollections(cmd.artifactId);
+      return { ok: true as const, collections };
+    }
+    case "dbQuery": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") return { ok: false as const, error: "artifact_not_found" };
+      const res = yield* live.dbQuery(cmd.artifactId, cmd.collection, cmd.opts);
+      return { ok: true as const, ...res };
+    }
+    case "dbGet": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") return { ok: false as const, error: "artifact_not_found" };
+      const record = yield* live.dbGet(cmd.artifactId, cmd.collection, cmd.id);
+      return { ok: true as const, record };
+    }
+    case "dbPut": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") return { ok: false as const, error: "artifact_not_found" };
+      const res = yield* live.dbPut(cmd.artifactId, cmd.collection, {
+        id: cmd.id,
+        data: cmd.data,
+        sortKey: cmd.sortKey,
+        expectedVersion: cmd.expectedVersion,
+      });
+      if (res.ok) {
+        yield* emit({
+          artifactId: cmd.artifactId,
+          seq: res.eventSeq,
+          causeId: null,
+          createdAt: res.record.updatedAt,
+          payload: { kind: "db", collection: cmd.collection, op: "put", id: res.record.id, record: res.record },
+        });
+      }
+      return res;
+    }
+    case "dbPatch": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") return { ok: false as const, error: "artifact_not_found" };
+      const res = yield* live.dbPatch(cmd.artifactId, cmd.collection, cmd.id, {
+        patch: cmd.patch,
+        sortKey: cmd.sortKey,
+        expectedVersion: cmd.expectedVersion,
+      });
+      if (res.ok) {
+        yield* emit({
+          artifactId: cmd.artifactId,
+          seq: res.eventSeq,
+          causeId: null,
+          createdAt: res.record.updatedAt,
+          payload: { kind: "db", collection: cmd.collection, op: "patch", id: cmd.id, record: res.record },
+        });
+      }
+      return res;
+    }
+    case "dbDelete": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") return { ok: false as const, error: "artifact_not_found" };
+      const res = yield* live.dbDelete(cmd.artifactId, cmd.collection, cmd.id);
+      if (res.ok && res.deleted && res.eventSeq !== undefined) {
+        const now = yield* Clock.currentTimeMillis;
+        yield* emit({
+          artifactId: cmd.artifactId,
+          seq: res.eventSeq,
+          causeId: null,
+          createdAt: now,
+          payload: { kind: "db", collection: cmd.collection, op: "delete", id: cmd.id },
+        });
+      }
+      return res;
+    }
+    case "listActionReceipts": {
+      const artifact = yield* artifacts.get(cmd.artifactId);
+      if (!artifact || artifact.lifecycle === "deleted") return { ok: false as const, error: "artifact_not_found" };
+      const receipts = yield* live.listActionReceipts(cmd.artifactId, cmd.limit);
+      return { ok: true as const, receipts };
     }
   }
 });

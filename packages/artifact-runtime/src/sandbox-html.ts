@@ -12,7 +12,7 @@ export interface SandboxDocumentOptions {
 }
 
 /** Cache-busting revision query for unhashed runtime entrypoints in /artifact-runtime/v1/. */
-export const ARTIFACT_RUNTIME_REV = "5"
+export const ARTIFACT_RUNTIME_REV = "7"
 
 export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly imports: Record<string, string> } {
   const base = runtimeBaseUrl.replace(/\/$/, "")
@@ -31,6 +31,22 @@ export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly import
     "@tock/ui": `${base}/tock-ui.js${q}`,
     "@tock/charts": `${base}/tock-charts.js${q}`,
     "@tock/icons": `${base}/tock-icons.js${q}`,
+    "@tanstack/table-core": `${base}/tanstack-table-core.js${q}`,
+    "@tanstack/virtual-core": `${base}/tanstack-virtual-core.js${q}`,
+    minisearch: `${base}/minisearch.js${q}`,
+    sortablejs: `${base}/sortablejs.js${q}`,
+    marked: `${base}/marked.js${q}`,
+    dompurify: `${base}/dompurify.js${q}`,
+    katex: `${base}/katex.js${q}`,
+    "sugar-high": `${base}/sugar-high.js${q}`,
+    "d3-dsv": `${base}/d3-dsv.js${q}`,
+    "@dagrejs/dagre": `${base}/dagre.js${q}`,
+    dayjs: `${base}/dayjs.js${q}`,
+    rrule: `${base}/rrule.js${q}`,
+    three: `${base}/three.js${q}`,
+    jszip: `${base}/jszip.js${q}`,
+    qrcode: `${base}/qrcode.js${q}`,
+    valibot: `${base}/valibot.js${q}`,
   }
   for (const sub of UI_SDK_WEB_SUBPATHS) {
     imports[`@ui-sdk/web/${sub}`] = `${base}/ui-sdk-web/${sub}.js${q}`

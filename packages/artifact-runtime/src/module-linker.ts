@@ -61,6 +61,52 @@ function readStringLiteral(src: string, start: number): { readonly quote: string
   return null
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return", "throw", "case", "yield", "await", "typeof", "void", "delete",
+  "in", "of", "instanceof", "new", "else", "do",
+])
+
+const REGEX_PRECEDING_CHARS = new Set([
+  "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~", "+", "-", "*", "%", "<", ">",
+])
+
+function canStartRegexLiteral(prevNonWs: string, prevWord: string): boolean {
+  if (REGEX_PRECEDING_CHARS.has(prevNonWs)) return true
+  if (prevWord && REGEX_PRECEDING_KEYWORDS.has(prevWord)) return true
+  return false
+}
+
+function skipRegexLiteral(src: string, start: number): number {
+  let i = start + 1
+  const n = src.length
+  let inClass = false
+  while (i < n) {
+    const ch = src[i]!
+    if (ch === "\\") {
+      i += 2
+      continue
+    }
+    if (ch === "\n" || ch === "\r") return start + 1
+    if (ch === "[") {
+      inClass = true
+      i++
+      continue
+    }
+    if (ch === "]") {
+      inClass = false
+      i++
+      continue
+    }
+    if (ch === "/" && !inClass) {
+      i++
+      while (i < n && /[a-z]/i.test(src[i]!)) i++
+      return i
+    }
+    i++
+  }
+  return start + 1
+}
+
 function skipTemplateLiteral(src: string, start: number): number {
   let i = start + 1
   const n = src.length
@@ -74,19 +120,39 @@ function skipTemplateLiteral(src: string, start: number): number {
     if (ch === "$" && src[i + 1] === "{") {
       i += 2
       let depth = 1
+      let prevNonWs = "{"
+      let prevWord = ""
       while (i < n && depth > 0) {
         const c = src[i]!
-        if (c === "{" ) depth++
-        else if (c === "}") depth--
+        if (c === " " || c === "\t" || c === "\r" || c === "\n") {
+          i++
+          continue
+        }
+        if (c === "{") { depth++; prevNonWs = c; prevWord = "" }
+        else if (c === "}") { depth--; prevNonWs = c; prevWord = "" }
         else if (c === '"' || c === "'") {
           const lit = readStringLiteral(src, i)
-          if (lit) { i = lit.end; continue }
+          if (lit) { i = lit.end; prevNonWs = c; prevWord = ""; continue }
         } else if (c === "`") {
           i = skipTemplateLiteral(src, i)
+          prevNonWs = "`"
+          prevWord = ""
           continue
         } else if (c === "/" && (src[i + 1] === "/" || src[i + 1] === "*")) {
           i = skipWsAndComments(src, i)
           continue
+        } else if (c === "/" && canStartRegexLiteral(prevNonWs, prevWord)) {
+          const nextIdx = skipRegexLiteral(src, i)
+          if (nextIdx > i + 1) { i = nextIdx; prevNonWs = "/"; prevWord = ""; continue }
+        } else if (isIdentChar(c)) {
+          const wStart = i
+          while (i < n && isIdentChar(src[i])) i++
+          prevWord = src.slice(wStart, i)
+          prevNonWs = src[i - 1]!
+          continue
+        } else {
+          prevNonWs = c
+          prevWord = ""
         }
         i++
       }
@@ -116,6 +182,7 @@ export function scanModuleSpecifiers(src: string): readonly ScannedImportSpec[] 
   const n = src.length
   let i = 0
   let prevNonWs = ""
+  let prevWord = ""
 
   while (i < n) {
     const ch = src[i]!
@@ -127,15 +194,26 @@ export function scanModuleSpecifiers(src: string): readonly ScannedImportSpec[] 
       i = skipWsAndComments(src, i)
       continue
     }
+    if (ch === "/" && canStartRegexLiteral(prevNonWs, prevWord)) {
+      const nextIdx = skipRegexLiteral(src, i)
+      if (nextIdx > i + 1) {
+        i = nextIdx
+        prevNonWs = "/"
+        prevWord = ""
+        continue
+      }
+    }
     if (ch === '"' || ch === "'") {
       const lit = readStringLiteral(src, i)
       i = lit ? lit.end : i + 1
       prevNonWs = '"'
+      prevWord = ""
       continue
     }
     if (ch === "`") {
       i = skipTemplateLiteral(src, i)
       prevNonWs = "`"
+      prevWord = ""
       continue
     }
 
@@ -154,8 +232,14 @@ export function scanModuleSpecifiers(src: string): readonly ScannedImportSpec[] 
             results.push({ spec: lit.value, literalStart: argStart, literalEnd: lit.end, quote: lit.quote })
             i = lit.end
             prevNonWs = lit.quote
+            prevWord = ""
             continue
           }
+          // Non-literal dynamic import(expr): do not fall through to static `import ... from` scanning.
+          i = j + 1
+          prevNonWs = "("
+          prevWord = ""
+          continue
         }
         // Side-effect import "..."
         const directLit = readStringLiteral(src, j)
@@ -254,7 +338,16 @@ export function scanModuleSpecifiers(src: string): readonly ScannedImportSpec[] 
       }
     }
 
+    if (isIdentChar(ch)) {
+      const wStart = i
+      while (i < n && isIdentChar(src[i])) i++
+      prevWord = src.slice(wStart, i)
+      prevNonWs = src[i - 1]!
+      continue
+    }
+
     prevNonWs = ch
+    prevWord = ""
     i++
   }
 

@@ -55,6 +55,7 @@ async function bundleSingle(entry: {
       : { entryPoints: [entry.entryPoint!] }),
     outfile: outFile,
     bundle: true,
+    platform: "browser",
     format: "esm",
     target: "es2022",
     minify: true,
@@ -103,6 +104,37 @@ results.push(
 )
 results.push(await bundleSingle({ name: "htm", stdin: `export { default } from "htm"` }))
 results.push(await bundleSingle({ name: "motion-mini", stdin: `export * from "motion/mini"` }))
+results.push(await bundleSingle({ name: "tanstack-table-core", stdin: `export * from "@tanstack/table-core"` }))
+results.push(await bundleSingle({ name: "tanstack-virtual-core", stdin: `export * from "@tanstack/virtual-core"` }))
+results.push(await bundleSingle({ name: "minisearch", stdin: `export { default } from "minisearch"` }))
+results.push(await bundleSingle({ name: "sortablejs", stdin: `export { default } from "sortablejs"` }))
+results.push(await bundleSingle({ name: "marked", stdin: `export * from "marked"` }))
+results.push(await bundleSingle({ name: "dompurify", stdin: `export { default } from "dompurify"` }))
+results.push(
+  await bundleSingle({
+    name: "katex",
+    stdin: `import k from "katex"; export default k; export const render = k.render; export const renderToString = k.renderToString; export const ParseError = k.ParseError; export const version = k.version;`,
+  }),
+)
+results.push(await bundleSingle({ name: "sugar-high", stdin: `export * from "sugar-high"` }))
+results.push(await bundleSingle({ name: "d3-dsv", stdin: `export * from "d3-dsv"` }))
+results.push(
+  await bundleSingle({
+    name: "dagre",
+    stdin: `import d from "@dagrejs/dagre"; export default d; export const graphlib = d.graphlib; export const layout = d.layout; export const util = d.util; export const version = d.version;`,
+  }),
+)
+results.push(await bundleSingle({ name: "dayjs", stdin: `export { default } from "dayjs"` }))
+results.push(await bundleSingle({ name: "rrule", stdin: `export * from "rrule"; export { RRule as default } from "rrule"` }))
+results.push(await bundleSingle({ name: "three", stdin: `export * from "three"` }))
+results.push(await bundleSingle({ name: "jszip", stdin: `export { default } from "jszip"` }))
+results.push(
+  await bundleSingle({
+    name: "qrcode",
+    stdin: `import qr from "qrcode"; export default qr; export const create = qr.create; export const toCanvas = qr.toCanvas; export const toDataURL = qr.toDataURL; export const toString = qr.toString;`,
+  }),
+)
+results.push(await bundleSingle({ name: "valibot", stdin: `export * from "valibot"` }))
 results.push(
   await bundleSingle({
     name: "tock-runtime",
@@ -113,7 +145,8 @@ results.push(
 results.push(
   await bundleSingle({
     name: "tock-artifacts",
-    entryPoint: join(PKG_DIR, "src/bridge-client.ts"),
+    entryPoint: join(PKG_DIR, "src/artifacts-entry.ts"),
+    exactExternal: ["preact", "preact/hooks"],
   }),
 )
 results.push(

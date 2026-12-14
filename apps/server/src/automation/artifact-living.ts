@@ -1,12 +1,16 @@
 import { projectDatasetValue, type ArtifactStreamEvent } from "@kiko/protocol/artifacts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { encodeJson } from "../platform/Json.js";
 import { toBytes } from "../lib/crypto.js";
+import { executeArtifactServerAction } from "../runtime/artifact-actions.js";
 import { Djs } from "../runtime/Djs.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
+import type { Artifacts } from "../storage/Artifacts.js";
+import type { Vault } from "../storage/Vault.js";
 
 const decodeJsonUnknown = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
@@ -33,13 +37,15 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
     readonly live: ArtifactLiveStore["Service"]
     readonly djs: Djs["Service"]
     readonly events: DomainEvents["Service"]
+    readonly artifacts?: Artifacts["Service"]
+    readonly vault?: Vault["Service"]
   },
   triggerKind: "routine" | "webhook",
   triggerRef: string,
   rawPayload: unknown,
   meta: TriggerMeta = {},
 ) {
-  const { live, djs, events } = deps;
+  const { live, djs, events, artifacts, vault } = deps;
 
   const bindings = yield* live.listBindingsForTrigger(triggerKind, triggerRef);
   if (bindings.length === 0) return [];
@@ -51,6 +57,78 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
       binding.selectedFields.length > 0
         ? projectDatasetValue(rawPayload, binding.selectedFields)
         : rawPayload;
+
+    // Direct `server.js` action trigger (`datasetSlot: "@action:<actionName>"`):
+    // lets any Tock Routine or HMAC-verified Webhook drive an artifact's full-stack backend handler.
+    if (binding.datasetSlot.startsWith("@action:") && artifacts && vault) {
+      const actionName = binding.datasetSlot.slice("@action:".length).trim();
+      const rev = yield* artifacts.getRevision(binding.artifactId);
+      const serverEntry = rev?.manifest.serverEntry ?? "server.js";
+      const serverSource = rev?.files[serverEntry];
+      if (!rev || !serverSource || !actionName) {
+        const err = !rev ? "artifact_not_found" : !serverSource ? "server_entry_missing" : "invalid_action_name";
+        yield* live.recordBindingResult(binding.id, { ok: false, error: err });
+        outcomes.push({
+          bindingId: binding.id,
+          artifactId: binding.artifactId,
+          datasetSlot: binding.datasetSlot,
+          ok: false,
+          applied: false,
+          error: err,
+        });
+        continue;
+      }
+      const now = yield* Clock.currentTimeMillis;
+      const requestId = `trig_${triggerKind}_${meta.sourceEventId ?? now}_${binding.id}`;
+      const exec = yield* executeArtifactServerAction({
+        djs,
+        vault,
+        artifactId: binding.artifactId,
+        revisionId: rev.id,
+        serverSource,
+        actionName,
+        args: {
+          input: projectedInput,
+          trigger: {
+            kind: triggerKind,
+            ref: triggerRef,
+            sourceEventId: meta.sourceEventId ?? null,
+            sourceTimestamp: meta.sourceTimestamp ?? now,
+          },
+        },
+      });
+      const receipt = yield* live.recordActionReceipt({
+        artifactId: binding.artifactId,
+        actionName,
+        requestId,
+        status: exec.ok ? "completed" : "failed",
+        result: exec.ok ? exec.result : undefined,
+        error: exec.ok ? undefined : exec.error,
+        durationMs: exec.durationMs,
+        logs: exec.logs,
+      });
+      const tail = yield* live.listEventsAfter(binding.artifactId, 0);
+      yield* events.announce("artifact.event", {
+        artifactId: binding.artifactId,
+        seq: tail.latestSeq,
+        causeId: meta.causeId ?? null,
+        createdAt: receipt.createdAt,
+        payload: { kind: "action_receipt", receipt },
+      } satisfies ArtifactStreamEvent);
+      yield* live.recordBindingResult(
+        binding.id,
+        exec.ok ? { ok: true } : { ok: false, error: exec.error ?? "server_action_failed" },
+      );
+      outcomes.push({
+        bindingId: binding.id,
+        artifactId: binding.artifactId,
+        datasetSlot: binding.datasetSlot,
+        ok: exec.ok,
+        applied: exec.ok,
+        ...(exec.ok ? {} : { error: exec.error }),
+      });
+      continue;
+    }
 
     let nextSnapshot: unknown = projectedInput;
 
@@ -70,6 +148,7 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
         },
         {
           readOnly: true,
+          artifactId: binding.artifactId,
           maxFuel: TRANSFORM_MAX_FUEL,
           memoryLimit: TRANSFORM_MEMORY_LIMIT,
         },

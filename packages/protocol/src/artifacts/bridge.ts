@@ -1,4 +1,4 @@
-import type { ArtifactStateScope, ArtifactSurfaceMode, ArtifactThemeMode } from "./types"
+import type { ArtifactDbQueryOptions, ArtifactRecordItem, ArtifactStateScope, ArtifactSurfaceMode, ArtifactThemeMode } from "./types"
 
 export const ARTIFACT_BRIDGE_PROTOCOL = "tock.artifact.bridge.v1"
 
@@ -49,6 +49,43 @@ export type BridgeRpcRequest =
       readonly id: string
       readonly method: "actions.invoke"
       readonly params: { readonly name: string; readonly args?: Record<string, unknown>; readonly requestId: string }
+    }
+  | {
+      readonly id: string
+      readonly method: "db.query"
+      readonly params: { readonly collection: string } & ArtifactDbQueryOptions
+    }
+  | {
+      readonly id: string
+      readonly method: "db.get"
+      readonly params: { readonly collection: string; readonly id: string }
+    }
+  | {
+      readonly id: string
+      readonly method: "db.put"
+      readonly params: {
+        readonly collection: string
+        readonly id?: string
+        readonly data: unknown
+        readonly sortKey?: string
+        readonly expectedVersion?: number
+      }
+    }
+  | {
+      readonly id: string
+      readonly method: "db.patch"
+      readonly params: {
+        readonly collection: string
+        readonly id: string
+        readonly patch: Record<string, unknown>
+        readonly sortKey?: string
+        readonly expectedVersion?: number
+      }
+    }
+  | {
+      readonly id: string
+      readonly method: "db.delete"
+      readonly params: { readonly collection: string; readonly id: string }
     }
   | { readonly id: string; readonly method: "files.pick"; readonly params?: { readonly accept?: string; readonly multiple?: boolean } }
   | { readonly id: string; readonly method: "export"; readonly params: { readonly filename: string; readonly mime: string; readonly content: string } }
@@ -108,6 +145,21 @@ export type HostToSandboxMessage =
       readonly version: number
       readonly value: unknown
     }
+  | {
+      readonly protocol: typeof ARTIFACT_BRIDGE_PROTOCOL
+      readonly kind: "db_event"
+      readonly collection: string
+      readonly op: "put" | "patch" | "delete"
+      readonly id: string
+      readonly record?: ArtifactRecordItem
+    }
+  | {
+      readonly protocol: typeof ARTIFACT_BRIDGE_PROTOCOL
+      readonly kind: "domain_event"
+      readonly domain: string
+      readonly action: string
+      readonly id?: string
+    }
   | { readonly protocol: typeof ARTIFACT_BRIDGE_PROTOCOL; readonly kind: "rpc_response"; readonly response: BridgeRpcResponse }
   | { readonly protocol: typeof ARTIFACT_BRIDGE_PROTOCOL; readonly kind: "dispose" }
 
@@ -119,6 +171,9 @@ export interface ArtifactHandshakeEnvelope {
 }
 
 const VALID_SCOPES = new Set<string>(["personal", "shared", "draft"])
+const VALID_COLLECTION_RE = /^[a-zA-Z0-9_.-]{1,64}$/
+const isValidCollection = (value: unknown): value is string => typeof value === "string" && VALID_COLLECTION_RE.test(value)
+const isValidRecordId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 128
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -180,6 +235,59 @@ function parseRpcRequest(raw: unknown): BridgeRpcRequest | null {
           args: isRecord(params.args) ? params.args : undefined,
         },
       }
+    case "db.query":
+      if (!isRecord(params) || !isValidCollection(params.collection)) return null
+      return {
+        id,
+        method,
+        params: {
+          collection: params.collection,
+          limit: typeof params.limit === "number" && Number.isFinite(params.limit) ? Math.max(1, Math.min(200, Math.floor(params.limit))) : undefined,
+          offset: typeof params.offset === "number" && Number.isFinite(params.offset) ? Math.max(0, Math.floor(params.offset)) : undefined,
+          order: params.order === "asc" || params.order === "desc" ? params.order : undefined,
+          prefix: typeof params.prefix === "string" ? params.prefix.slice(0, 128) : undefined,
+          filter: isRecord(params.filter) ? params.filter : undefined,
+        },
+      }
+    case "db.get":
+      if (!isRecord(params) || !isValidCollection(params.collection) || !isValidRecordId(params.id)) return null
+      return { id, method, params: { collection: params.collection, id: params.id } }
+    case "db.put":
+      if (!isRecord(params) || !isValidCollection(params.collection)) return null
+      if (params.id !== undefined && !isValidRecordId(params.id)) return null
+      return {
+        id,
+        method,
+        params: {
+          collection: params.collection,
+          id: params.id,
+          data: params.data,
+          sortKey: typeof params.sortKey === "string" ? params.sortKey.slice(0, 200) : undefined,
+          expectedVersion:
+            typeof params.expectedVersion === "number" && Number.isInteger(params.expectedVersion) && params.expectedVersion >= 0
+              ? params.expectedVersion
+              : undefined,
+        },
+      }
+    case "db.patch":
+      if (!isRecord(params) || !isValidCollection(params.collection) || !isValidRecordId(params.id) || !isRecord(params.patch)) return null
+      return {
+        id,
+        method,
+        params: {
+          collection: params.collection,
+          id: params.id,
+          patch: params.patch,
+          sortKey: typeof params.sortKey === "string" ? params.sortKey.slice(0, 200) : undefined,
+          expectedVersion:
+            typeof params.expectedVersion === "number" && Number.isInteger(params.expectedVersion) && params.expectedVersion >= 0
+              ? params.expectedVersion
+              : undefined,
+        },
+      }
+    case "db.delete":
+      if (!isRecord(params) || !isValidCollection(params.collection) || !isValidRecordId(params.id)) return null
+      return { id, method, params: { collection: params.collection, id: params.id } }
     case "files.pick":
       return {
         id,

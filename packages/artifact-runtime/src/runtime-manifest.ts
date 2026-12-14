@@ -162,9 +162,10 @@ export const RUNTIME_EXPORT_MANIFEST: Readonly<Record<string, RuntimeModuleExpor
   "@tock/artifacts": {
     hasDefault: false,
     named: [
-      "actions", "askAgent", "context", "createArtifactBridgeClient", "data",
-      "defaultBridge", "exportFile", "files", "host", "navigate", "onTheme",
-      "onVisibility", "state",
+      "actions", "askAgent", "context", "createArtifactBridgeClient", "data", "db",
+      "defaultBridge", "exportFile", "files", "host", "navigate", "onDomainChange",
+      "onTheme", "onVisibility", "state", "useAction", "useArtifactState",
+      "useCollection", "useDataset", "useDomainEvent",
     ],
   },
   "@tock/ui": {
@@ -192,4 +193,43 @@ export const RUNTIME_EXPORT_MANIFEST: Readonly<Record<string, RuntimeModuleExpor
     hasDefault: false,
     named: ["Icon", ...TOCK_ICON_NAMES],
   },
+  "@tanstack/virtual-core": {
+    hasDefault: false,
+    named: [
+      "Virtualizer", "_resetIOSDetectionForTests", "approxEqual", "debounce",
+      "defaultKeyExtractor", "defaultRangeExtractor", "elementScroll", "measureElement",
+      "memo", "notUndefined", "observeElementOffset", "observeElementRect",
+      "observeWindowOffset", "observeWindowRect", "windowScroll",
+    ],
+  },
+  minisearch: { hasDefault: true, named: [] },
+  sortablejs: { hasDefault: true, named: [] },
+  marked: {
+    hasDefault: false,
+    named: [
+      "Hooks", "Lexer", "Marked", "Parser", "Renderer", "TextRenderer", "Tokenizer",
+      "defaults", "getDefaults", "lexer", "marked", "options", "parse", "parseInline",
+      "parser", "setOptions", "use", "walkTokens",
+    ],
+  },
+  dompurify: { hasDefault: true, named: [] },
+  katex: { hasDefault: true, named: ["ParseError", "render", "renderToString", "version"] },
+  "sugar-high": { hasDefault: false, named: ["highlight"] },
+  "d3-dsv": {
+    hasDefault: false,
+    named: [
+      "autoType", "csvFormat", "csvFormatBody", "csvFormatRow", "csvFormatRows",
+      "csvFormatValue", "csvParse", "csvParseRows", "dsvFormat", "tsvFormat",
+      "tsvFormatBody", "tsvFormatRow", "tsvFormatRows", "tsvFormatValue",
+      "tsvParse", "tsvParseRows",
+    ],
+  },
+  "@dagrejs/dagre": { hasDefault: true, named: ["graphlib", "layout", "util", "version"] },
+  dayjs: { hasDefault: true, named: [] },
+  rrule: {
+    hasDefault: true,
+    named: ["ALL_WEEKDAYS", "Frequency", "RRule", "RRuleSet", "Weekday", "datetime", "rrulestr"],
+  },
+  jszip: { hasDefault: true, named: [] },
+  qrcode: { hasDefault: true, named: ["create", "toCanvas", "toDataURL", "toString"] },
 }

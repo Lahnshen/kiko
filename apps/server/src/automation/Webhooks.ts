@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import { Threads } from "../channels/Threads.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
+import { Artifacts } from "../storage/Artifacts.js";
 import { applyTriggerToArtifactBindings } from "./artifact-living.js";
 import { deleteReturningChanged, PRUNE_EVERY, pruneByCutoff } from "../lib/sql.js";
 import { DoSessions } from "../platform/DoSessions.js";
@@ -165,6 +166,7 @@ const make = Effect.gen(function* () {
   const sessions = yield* DoSessions;
   const threads = yield* Threads;
   const artifactLive = yield* ArtifactLiveStore;
+  const artifacts = yield* Artifacts;
   const domainEvents = yield* DomainEvents;
   const vault = yield* Vault;
   const djs = yield* Djs;
@@ -357,7 +359,7 @@ const make = Effect.gen(function* () {
   const process = Effect.fnUntraced(function* (delivery: WebhookDeliveryPayload) {
     // Feed any bound living artifact datasets with pure DJS transforms (zero model calls).
     yield* applyTriggerToArtifactBindings(
-      { live: artifactLive, djs, events: domainEvents },
+      { live: artifactLive, djs, events: domainEvents, artifacts, vault },
       "webhook",
       delivery.hookId,
       delivery.payload,

@@ -49,7 +49,26 @@
         "src/**/*.test.ts",
         "src/**/*.test.tsx"
       ],
-      "ignoreDependencies": ["happy-dom"]
+      // Bundled via esbuild stdin entries in scripts/build-runtime.ts into /artifact-runtime/v1/*.js.
+      "ignoreDependencies": [
+        "happy-dom",
+        "@dagrejs/dagre",
+        "@tanstack/table-core",
+        "@tanstack/virtual-core",
+        "d3-dsv",
+        "dayjs",
+        "dompurify",
+        "jszip",
+        "katex",
+        "marked",
+        "minisearch",
+        "qrcode",
+        "rrule",
+        "sortablejs",
+        "sugar-high",
+        "three",
+        "valibot"
+      ]
     },
     "packages/*": { "includeEntryExports": true },
     "packages/lint": {

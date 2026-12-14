@@ -25,6 +25,7 @@ import { bytesToHex, sha256Hex, toBytes } from "../lib/crypto.js";
 import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { encodeJson } from "../platform/Json.js";
+import { extractServerExportedActions } from "./artifact-esm-scan.js";
 import {
   mapArtifactRow,
   mapRevisionSummary,
@@ -466,6 +467,9 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
 
     const entry = input.entry ?? input.manifest?.entry ?? "app.js";
+    const serverEntry = normalizeArtifactPath(input.manifest?.serverEntry ?? "server.js");
+    const serverSource = serverEntry ? input.files[serverEntry] ?? input.files[`./${serverEntry}`] : undefined;
+    const serverActions = serverSource ? extractServerExportedActions(serverSource).names : [];
     const rawPerms = input.manifest?.permissions;
     const mergedDatasets = Array.from(
       new Set([
@@ -477,10 +481,12 @@ const make = Effect.gen(function* () {
       new Set([
         ...(Array.isArray(rawPerms?.actions) ? rawPerms.actions : []),
         ...(input.manifest?.actions?.map((a) => a.name) ?? []),
+        ...serverActions,
       ]),
     );
     const manifest: ArtifactManifest = {
       entry,
+      ...(input.manifest?.serverEntry ? { serverEntry: input.manifest.serverEntry } : {}),
       runtimeVersion: input.manifest?.runtimeVersion ?? ARTIFACT_RUNTIME_VERSION,
       title: input.title.trim(),
       description: input.description ?? input.manifest?.description,
@@ -543,10 +549,24 @@ const make = Effect.gen(function* () {
     if (!applied.ok) {
       return { ok: false, error: "patch_failed", message: applied.error } satisfies ArtifactCommitResult;
     }
+    const basePerms = input.manifestPatch?.permissions ?? currentRev.manifest.permissions;
+    const patchServerEntry = normalizeArtifactPath(
+      input.manifestPatch?.serverEntry ?? currentRev.manifest.serverEntry ?? "server.js",
+    );
+    const patchServerSource = patchServerEntry ? applied.files[patchServerEntry] : undefined;
+    const patchServerActions = patchServerSource ? extractServerExportedActions(patchServerSource).names : [];
+    const nextDatasets = input.manifestPatch?.datasets ?? currentRev.manifest.datasets;
+    const nextActions = input.manifestPatch?.actions ?? currentRev.manifest.actions;
     const nextManifest: ArtifactManifest = {
       ...currentRev.manifest,
       ...input.manifestPatch,
-      permissions: input.manifestPatch?.permissions ?? currentRev.manifest.permissions,
+      permissions: {
+        ...basePerms,
+        datasets: Array.from(new Set([...(basePerms.datasets ?? []), ...(nextDatasets?.map((d) => d.slot) ?? [])])),
+        actions: Array.from(
+          new Set([...(basePerms.actions ?? []), ...(nextActions?.map((a) => a.name) ?? []), ...patchServerActions]),
+        ),
+      },
     };
     return yield* commitNewRevision({
       artifact,

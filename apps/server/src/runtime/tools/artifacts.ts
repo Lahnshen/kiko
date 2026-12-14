@@ -12,6 +12,8 @@ import {
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { bytesToHex } from "../../lib/crypto.js";
+import { executeArtifactServerAction } from "../artifact-actions.js";
+import { handleArtifactDbOrLogsAction } from "./artifacts-db.js";
 import { ArtifactToolParams, emitRevisionEvent, formatArtifactUrl, inlineWsSnapshot } from "./artifacts-schema.js";
 import { errText, okJson, runEffect, type KikoToolsDeps } from "./helpers.js";
 
@@ -19,7 +21,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
   return defineTool({
     name: "artifact",
     description:
-      "Create, edit, inspect, update, bind, fork, promote, and publish living Tock Artifacts. Runtime executes plain ES2022 .js/.mjs directly in the browser (NO JSX, NO TypeScript — use html`...` tagged templates, signal/computed/useState/useEffect from @tock/runtime, @tock/ui components, raw @ui-sdk/web custom elements, @tock/charts EvilCharts ECharts, @tock/icons Hugeicons, CSS transitions, and motion/mini). Yuki Lighter theme + Allo UI / Faculty Glyphic headings / Paper Mono code-only are pre-loaded. Always share the returned standalone `url` as a clickable Markdown link (opens full-page without Tock chrome). Call `discover` (with optional `filter`) to search components, charts, or icons. Actions: discover, create, read, patch, restore, list, list_revisions, set_lifecycle, pin, state_get, state_patch, dataset_read, dataset_update, bind_dataset, list_bindings, set_binding_enabled, publish, list_publications, rotate_publication, revoke_publication, invoke_action, fork, promote.",
+      "Create, edit, inspect, update, bind, fork, promote, and publish living full-stack Tock Artifacts. Browser UI executes plain ES2022 .js/.mjs (NO JSX, NO TypeScript — use html`...` from @tock/runtime, reactive hooks useCollection/useArtifactState/useDataset/useAction/useDomainEvent from @tock/artifacts, @tock/ui, @ui-sdk/web, @tock/charts, @tock/icons, motion/mini, plus pinned libs: @tanstack/table-core, @tanstack/virtual-core, minisearch, sortablejs, marked, dompurify, katex, sugar-high, d3-dsv, @dagrejs/dagre, dayjs, rrule, three, jszip, qrcode, valibot). FULL-STACK BACKEND: include a `server.js` exporting async action functions (`export async function load(args) { ... }`). Actions execute on the owner's Durable Object with full `kiko.*` (`kiko.rpc`, `kiko.callMcp`, `kiko.fetch`, `kiko.fs*`, `kiko.memory*`) PLUS `kiko.artifact.{db,state,dataset,sql,migrate,cache,blobs,withLock}` (use `{{table}}` in SQL/FTS5 migrations/queries for isolated per-artifact SQLite tables!). SCHEDULED/WEBHOOK ACTIONS: use `bind_dataset` with `datasetSlot: \"@action:<name>\"` to trigger a `server.js` action directly from any Tock Routine or Webhook. LIVE REACTIVITY: `bridge.db` / `useCollection` + `bridge.onDomainChange` / `useDomainEvent`. Inspect recent `server.js` runs, durations, and `console.log` traces with `action: \"logs\"`. Always share the returned standalone `url` as a clickable Markdown link. Call `discover` to inspect available components, charts, icons, and packages.",
     parameters: ArtifactToolParams,
     execute: (args, api) =>
       runEffect(
@@ -430,11 +432,14 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               if (existingReceipt) {
                 return okJson({
                   ok: existingReceipt.status === "completed",
+                  ...(existingReceipt.result !== undefined ? { result: existingReceipt.result } : {}),
                   ...(existingReceipt.error ? { error: existingReceipt.error } : {}),
                   receipt: existingReceipt,
                 });
               }
-              if (!rev.manifest.permissions.actions.includes(args.actionName)) {
+              const serverEntry = rev.manifest.serverEntry ?? "server.js";
+              const serverSource = rev.files[serverEntry];
+              if (!rev.manifest.permissions.actions.includes(args.actionName) && !serverSource) {
                 const receipt = yield* deps.artifactLive.recordActionReceipt({
                   artifactId: targetId,
                   actionName: args.actionName,
@@ -456,6 +461,42 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 });
                 return okJson({ ok: false, error: "approval_required", receipt });
               }
+              if (serverSource) {
+                const exec = yield* executeArtifactServerAction({
+                  djs: deps.djs,
+                  vault: deps.vault,
+                  artifactId: targetId,
+                  revisionId: rev.id,
+                  serverSource,
+                  actionName: args.actionName,
+                  args: args.actionArgs,
+                  callBackendRpc: deps.callBackendRpc,
+                  getAppOrigin: deps.getAppOrigin,
+                });
+                const receipt = yield* deps.artifactLive.recordActionReceipt({
+                  artifactId: targetId,
+                  actionName: args.actionName,
+                  requestId,
+                  status: exec.ok ? "completed" : "failed",
+                  result: exec.ok ? exec.result : undefined,
+                  error: exec.ok ? undefined : exec.error,
+                  durationMs: exec.durationMs,
+                  logs: exec.logs,
+                });
+                const tail = yield* deps.artifactLive.listEventsAfter(targetId, 0);
+                yield* deps.onArtifactEvent({
+                  artifactId: targetId,
+                  seq: tail.latestSeq,
+                  causeId: null,
+                  createdAt: receipt.createdAt,
+                  payload: { kind: "action_receipt", receipt },
+                });
+                return okJson({
+                  ok: exec.ok,
+                  ...(exec.ok ? { result: exec.result } : { error: exec.error }),
+                  receipt,
+                });
+              }
               const receipt = yield* deps.artifactLive.recordActionReceipt({
                 artifactId: targetId,
                 actionName: args.actionName,
@@ -463,7 +504,18 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 status: "completed",
                 result: { accepted: true, args: args.actionArgs ?? {} },
               });
-              return okJson({ ok: true, receipt });
+              return okJson({ ok: true, result: receipt.result, receipt });
+            }
+
+            case "logs":
+            case "db_list_collections":
+            case "db_query":
+            case "db_get":
+            case "db_put":
+            case "db_patch":
+            case "db_delete": {
+              const handled = yield* handleArtifactDbOrLogsAction(deps, args);
+              return handled ?? errText(`Unsupported action: ${args.action}`);
             }
 
             case "fork": {

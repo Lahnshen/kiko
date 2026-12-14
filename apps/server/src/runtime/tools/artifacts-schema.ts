@@ -26,7 +26,8 @@ export const ArtifactToolParams = obj({
     "discover", "create", "read", "patch", "restore", "list", "list_revisions",
     "set_lifecycle", "pin", "state_get", "state_patch", "dataset_read", "dataset_update",
     "bind_dataset", "list_bindings", "set_binding_enabled", "publish", "list_publications",
-    "rotate_publication", "revoke_publication", "invoke_action", "fork", "promote",
+    "rotate_publication", "revoke_publication", "invoke_action", "logs", "fork", "promote",
+    "db_list_collections", "db_query", "db_get", "db_put", "db_patch", "db_delete",
   ]),
   artifactId: opt(str({ minLength: 1 })),
   id: opt(str()),
@@ -78,6 +79,15 @@ export const ArtifactToolParams = obj({
   requestId: opt(str()),
   actionArgs: opt(map(unknown())),
   workspacePaths: opt(arr(str())),
+  collection: opt(str()),
+  recordId: opt(str()),
+  data: opt(unknown()),
+  patch: opt(map(unknown())),
+  sortKey: opt(str()),
+  prefix: opt(str()),
+  order: opt(union([lit("asc"), lit("desc")])),
+  offset: opt(num()),
+  dbFilter: opt(map(unknown())),
 });
 
 export const formatArtifactUrl = (deps: KikoToolsDeps, path: string): string => {

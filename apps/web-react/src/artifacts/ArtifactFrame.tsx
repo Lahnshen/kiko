@@ -6,7 +6,9 @@ import {
   type ArtifactDatasetRecord,
   type ArtifactHandshakeEnvelope,
   type ArtifactRevisionDetail,
+  type ArtifactStateEntry,
   type ArtifactStateScope,
+  type ArtifactStreamEvent,
   type ArtifactSurfaceMode,
   type ArtifactThemeMode,
   type BridgeRpcRequest,
@@ -14,6 +16,7 @@ import {
   type HostToSandboxMessage,
 } from "@kiko/protocol/artifacts"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { liveSyncHub } from "~/lib/live-sync"
 import { artifactApi } from "./artifact-api"
 
 export interface ArtifactLiveStatePush {
@@ -27,6 +30,7 @@ export interface ArtifactFrameProps {
   readonly artifactId: string
   readonly revision: ArtifactRevisionDetail
   readonly datasets?: readonly ArtifactDatasetRecord[]
+  readonly initialState?: Readonly<Record<string, Pick<ArtifactStateEntry, "version" | "value">>>
   readonly liveStatePush?: ArtifactLiveStatePush | null
   readonly surface?: ArtifactSurfaceMode
   readonly mode?: "private" | "publication"
@@ -37,7 +41,8 @@ export interface ArtifactFrameProps {
 }
 
 function currentDocumentTheme(): ArtifactThemeMode {
-  return "lighter"
+  if (typeof document === "undefined") return "lighter"
+  return document.documentElement.dataset.theme === "moss" ? "moss" : "lighter"
 }
 
 function prefersReducedMotion(): boolean {
@@ -55,6 +60,7 @@ export function ArtifactFrame({
   artifactId,
   revision,
   datasets = [],
+  initialState,
   liveStatePush = null,
   surface = "transparent",
   mode = "private",
@@ -188,14 +194,74 @@ export function ArtifactFrame({
             return { id: req.id, ok: true, result: patched }
           }
           case "actions.invoke": {
-            if (mode !== "private" || !perms.actions.includes(req.params.name)) {
+            const hasServerEntry = Boolean(revision.files[revision.manifest.serverEntry ?? "server.js"])
+            if (mode !== "private" || (!perms.actions.includes(req.params.name) && !hasServerEntry)) {
               return { id: req.id, ok: false, code: "permission_denied", message: `Action "${req.params.name}" not permitted.` }
             }
             const res = await artifactApi.invokeAction(artifactId, req.params.name, req.params.requestId, req.params.args)
             if (!res.ok) {
-              return { id: req.id, ok: false, code: res.error ?? "action_failed", message: "Action rejected by host." }
+              return {
+                id: req.id,
+                ok: false,
+                code: res.error ?? "action_failed",
+                message: res.error ?? "Action rejected by host.",
+              }
             }
-            return { id: req.id, ok: true, result: res.receipt }
+            return {
+              id: req.id,
+              ok: true,
+              result: "result" in res && res.result !== undefined ? res.result : res.receipt,
+            }
+          }
+          case "db.query": {
+            if (mode !== "private") {
+              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
+            }
+            const res = await artifactApi.dbQuery(artifactId, req.params.collection, {
+              limit: req.params.limit,
+              offset: req.params.offset,
+              order: req.params.order,
+              prefix: req.params.prefix,
+              filter: req.params.filter,
+            })
+            return { id: req.id, ok: true, result: res }
+          }
+          case "db.get": {
+            if (mode !== "private") {
+              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
+            }
+            const res = await artifactApi.dbGet(artifactId, req.params.collection, req.params.id)
+            return { id: req.id, ok: true, result: res }
+          }
+          case "db.put": {
+            if (mode !== "private") {
+              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
+            }
+            const res = await artifactApi.dbPut(artifactId, req.params.collection, {
+              id: req.params.id,
+              data: req.params.data,
+              sortKey: req.params.sortKey,
+              expectedVersion: req.params.expectedVersion,
+            })
+            return { id: req.id, ok: true, result: res }
+          }
+          case "db.patch": {
+            if (mode !== "private") {
+              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
+            }
+            const res = await artifactApi.dbPatch(artifactId, req.params.collection, req.params.id, {
+              patch: req.params.patch,
+              sortKey: req.params.sortKey,
+              expectedVersion: req.params.expectedVersion,
+            })
+            return { id: req.id, ok: true, result: res }
+          }
+          case "db.delete": {
+            if (mode !== "private") {
+              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
+            }
+            const res = await artifactApi.dbDelete(artifactId, req.params.collection, req.params.id)
+            return { id: req.id, ok: true, result: res }
           }
           case "export": {
             if (!perms.export) {
@@ -332,12 +398,20 @@ export function ArtifactFrame({
     win.postMessage(handshake, "*", [channel.port2])
 
     const perms = revision.manifest.permissions
+    const hydratedState: Record<string, { readonly version: number; readonly value: unknown }> = {}
+    if (mode === "private" && initialState) {
+      for (const scope of perms.stateScopes) {
+        const entry = initialState[scope]
+        if (entry) hydratedState[scope] = { version: entry.version, value: entry.value }
+      }
+    }
     const initMsg: HostToSandboxMessage = {
       protocol: ARTIFACT_BRIDGE_PROTOCOL,
       kind: "init",
       entry: revision.entry,
       files: revision.files,
       initialDatasets: datasetMap,
+      ...(Object.keys(hydratedState).length > 0 ? { initialState: hydratedState } : {}),
       context: {
         artifactId,
         revisionId: revision.id,
@@ -369,7 +443,7 @@ export function ArtifactFrame({
         value: pendingState.value,
       })
     }
-  }, [artifactId, closeActivePort, datasetMap, frameMeta, isStandalone, mode, permittedDatasets, revision, stopped, surface])
+  }, [artifactId, closeActivePort, datasetMap, frameMeta, initialState, isStandalone, mode, permittedDatasets, revision, stopped, surface])
 
   // Push only monotonically newer permitted dataset snapshots to the live sandbox without reloading.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- pushes live dataset snapshots to the sandbox MessageChannel port without reloading the iframe
@@ -411,8 +485,38 @@ export function ArtifactFrame({
     port.postMessage(msg)
   }, [liveStatePush, mode, revision.manifest.permissions.stateScopes, stopped])
 
-  // Forward tab visibility & reduced-motion changes to the sandbox bridge.
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to document visibilitychange and reduced-motion media query for the sandbox
+  // Forward live db_event (for this artifact) and generic domain_event (for all Tock domains) without React batching drops.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- streams WebSocket domain and artifact db events directly to the sandbox MessageChannel port
+  useEffect(() => {
+    if (mode !== "private" || stopped) return
+    return liveSyncHub.onDomainChange("*", (change) => {
+      const port = portRef.current
+      if (!port) return
+      if (change.domain === "artifacts" && change.payload && typeof change.payload === "object") {
+        const ev = change.payload as Partial<ArtifactStreamEvent>
+        if (ev.artifactId === artifactId && ev.payload?.kind === "db") {
+          port.postMessage({
+            protocol: ARTIFACT_BRIDGE_PROTOCOL,
+            kind: "db_event",
+            collection: ev.payload.collection,
+            op: ev.payload.op,
+            id: ev.payload.id,
+            ...(ev.payload.record ? { record: ev.payload.record } : {}),
+          } satisfies HostToSandboxMessage)
+        }
+      }
+      port.postMessage({
+        protocol: ARTIFACT_BRIDGE_PROTOCOL,
+        kind: "domain_event",
+        domain: change.domain,
+        action: change.action,
+        ...(typeof change.id === "string" ? { id: change.id } : {}),
+      } satisfies HostToSandboxMessage)
+    })
+  }, [artifactId, mode, stopped])
+
+  // Forward tab visibility, theme, and reduced-motion changes to the sandbox bridge.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to document visibility, theme attribute, and reduced-motion media query for the sandbox
   useEffect(() => {
     const onVis = () => {
       portRef.current?.postMessage({
@@ -422,7 +526,7 @@ export function ArtifactFrame({
       } satisfies HostToSandboxMessage)
     }
     const mq = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : undefined
-    const onMotion = () => {
+    const pushTheme = () => {
       portRef.current?.postMessage({
         protocol: ARTIFACT_BRIDGE_PROTOCOL,
         kind: "theme_update",
@@ -431,11 +535,17 @@ export function ArtifactFrame({
         reducedMotion: Boolean(mq?.matches),
       } satisfies HostToSandboxMessage)
     }
+    const observer =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => pushTheme())
+        : null
+    observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
     document.addEventListener("visibilitychange", onVis)
-    mq?.addEventListener?.("change", onMotion)
+    mq?.addEventListener?.("change", pushTheme)
     return () => {
+      observer?.disconnect()
       document.removeEventListener("visibilitychange", onVis)
-      mq?.removeEventListener?.("change", onMotion)
+      mq?.removeEventListener?.("change", pushTheme)
     }
   }, [surface])
 
@@ -510,23 +620,29 @@ export function ArtifactFrame({
         </div>
       )}
       {runtimeError && isStandalone && (
-        <div className="fixed end-4 bottom-4 z-50 flex items-center gap-2 rounded-lg bg-surface-overlay px-3 py-2 text-caption shadow-lg">
-          {onRestorePrevious && (
+        <div role="alert" className="fixed end-4 bottom-4 z-50 flex max-w-md items-center gap-3 rounded-lg border border-line-strong bg-surface-overlay px-3.5 py-2.5 text-caption shadow-lg">
+          <div className="min-w-0">
+            <strong className="text-primary">Artifact {runtimeError.phase} error:</strong>{" "}
+            <span className="text-secondary">{runtimeError.message}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {onRestorePrevious && (
+              <button
+                type="button"
+                onClick={onRestorePrevious}
+                className="rounded px-2.5 py-1 text-caption font-medium text-primary bg-fill-control hover:bg-fill-control-hover"
+              >
+                Restore previous
+              </button>
+            )}
             <button
               type="button"
-              onClick={onRestorePrevious}
+              onClick={handleRestart}
               className="rounded px-2.5 py-1 text-caption font-medium text-primary bg-fill-control hover:bg-fill-control-hover"
             >
-              Restore previous
+              Retry
             </button>
-          )}
-          <button
-            type="button"
-            onClick={handleRestart}
-            className="rounded px-2.5 py-1 text-caption font-medium text-primary bg-fill-control hover:bg-fill-control-hover"
-          >
-            Retry
-          </button>
+          </div>
         </div>
       )}
       <iframe

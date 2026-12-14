@@ -2,11 +2,13 @@ import type {
   ArtifactBindingRecord,
   ArtifactDatasetProjection,
   ArtifactDatasetRecord,
+  ArtifactDbQueryOptions,
   ArtifactLibraryItem,
   ArtifactLifecycle,
   ArtifactPublicPayload,
   ArtifactPublicationRecord,
   ArtifactRecord,
+  ArtifactRecordItem,
   ArtifactRefreshMode,
   ArtifactRevisionDetail,
   ArtifactRevisionSummary,
@@ -23,6 +25,7 @@ export interface ArtifactDetailResponse {
   readonly bindings: readonly ArtifactBindingRecord[]
   readonly publications: readonly ArtifactPublicationRecord[]
   readonly library: ArtifactLibraryItem | null
+  readonly states?: Readonly<Record<string, ArtifactStateEntry>>
 }
 
 export interface ArtifactListResponse {
@@ -154,13 +157,91 @@ export const artifactApi = {
   },
 
   invokeAction(artifactId: string, actionName: string, requestId: string, args?: Record<string, unknown>) {
-    return apiJson<{ readonly ok: boolean; readonly receipt?: unknown; readonly error?: string }>(
+    return apiJson<{
+      readonly ok: boolean
+      readonly result?: unknown
+      readonly receipt?: unknown
+      readonly error?: string
+    }>(
       `/api/artifacts/${encodeURIComponent(artifactId)}/actions/${encodeURIComponent(actionName)}`,
       {
         method: "POST",
         body: JSON.stringify({ requestId, args }),
-        acceptStatuses: [403],
+        acceptStatuses: [202, 403, 500],
       },
+    )
+  },
+
+  dbQuery(artifactId: string, collection: string, opts?: ArtifactDbQueryOptions) {
+    return apiJson<{
+      readonly ok: boolean
+      readonly items: readonly ArtifactRecordItem[]
+      readonly total: number
+      readonly hasMore: boolean
+    }>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/db/${encodeURIComponent(collection)}/query`,
+      {
+        method: "POST",
+        body: JSON.stringify(opts ?? {}),
+      },
+    )
+  },
+
+  dbGet(artifactId: string, collection: string, id: string) {
+    return apiJson<{ readonly ok: boolean; readonly record: ArtifactRecordItem | null }>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/db/${encodeURIComponent(collection)}/${encodeURIComponent(id)}`,
+    )
+  },
+
+  dbPut(
+    artifactId: string,
+    collection: string,
+    body: {
+      readonly id?: string
+      readonly data: unknown
+      readonly sortKey?: string
+      readonly expectedVersion?: number
+    },
+  ) {
+    return apiJson<
+      | { readonly ok: true; readonly record: ArtifactRecordItem }
+      | { readonly ok: false; readonly conflict: true; readonly currentVersion: number; readonly currentRecord: ArtifactRecordItem | null }
+      | { readonly ok: false; readonly error: string }
+    >(`/api/artifacts/${encodeURIComponent(artifactId)}/db/${encodeURIComponent(collection)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+      acceptStatuses: [409],
+    })
+  },
+
+  dbPatch(
+    artifactId: string,
+    collection: string,
+    id: string,
+    body: {
+      readonly patch: Record<string, unknown>
+      readonly sortKey?: string
+      readonly expectedVersion?: number
+    },
+  ) {
+    return apiJson<
+      | { readonly ok: true; readonly record: ArtifactRecordItem }
+      | { readonly ok: false; readonly conflict: true; readonly currentVersion: number; readonly currentRecord: ArtifactRecordItem | null }
+      | { readonly ok: false; readonly error: string }
+    >(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/db/${encodeURIComponent(collection)}/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+        acceptStatuses: [409],
+      },
+    )
+  },
+
+  dbDelete(artifactId: string, collection: string, id: string) {
+    return apiJson<{ readonly ok: boolean; readonly deleted?: boolean }>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/db/${encodeURIComponent(collection)}/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
     )
   },
 

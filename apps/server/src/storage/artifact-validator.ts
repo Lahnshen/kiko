@@ -10,7 +10,13 @@ import {
   type ArtifactValidationIssue,
   type ArtifactValidationResult,
 } from "@kiko/protocol/artifacts";
-import { findClosestMatches, scanArtifactJs } from "./artifact-esm-scan.js";
+import {
+  canStartRegexLiteral,
+  extractServerExportedActions,
+  findClosestMatches,
+  scanArtifactJs,
+  scanRegexLiteralEnd,
+} from "./artifact-esm-scan.js";
 
 const IMPORT_SUGGESTIONS: Readonly<Record<string, string>> = {
   react: 'Use "preact" and "preact/hooks" (or "@tock/runtime" / "preact/compat") directly.',
@@ -31,7 +37,7 @@ const IMPORT_SUGGESTIONS: Readonly<Record<string, string>> = {
   clsx: 'Use { cx } from "@tock/ui".',
   classnames: 'Use { cx } from "@tock/ui".',
   "tailwind-merge": 'Use { cx } from "@tock/ui".',
-  "date-fns": "Use native Intl.DateTimeFormat / Date helpers (no external date library needed).",
+  "date-fns": 'Use "dayjs" (or native Intl.DateTimeFormat) for dates and "rrule" for recurrence.',
   lodash: "Use native ES2022 array/object helpers (no external utility library needed).",
 };
 
@@ -90,6 +96,8 @@ function checkBalancedSyntax(path: string, source: string): ArtifactValidationIs
   let quote: '"' | "'" | "`" | null = null;
   let templateDepth = 0;
   const templateBraceDepths: number[] = [];
+  let prevNonWs = "";
+  let prevWord = "";
 
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i]!;
@@ -105,14 +113,20 @@ function checkBalancedSyntax(path: string, source: string): ArtifactValidationIs
         templateBraceDepths.push(stack.length);
         stack.push({ ch: "{", offset: i + 1 });
         quote = null;
+        prevNonWs = "{";
+        prevWord = "";
         i += 1;
         continue;
       }
       if (ch === quote) {
         quote = null;
+        prevNonWs = ch;
+        prevWord = "";
       }
       continue;
     }
+
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") continue;
 
     if (ch === "/" && next === "/") {
       while (i < source.length && source[i] !== "\n") i += 1;
@@ -137,13 +151,27 @@ function checkBalancedSyntax(path: string, source: string): ArtifactValidationIs
       continue;
     }
 
+    if (ch === "/" && canStartRegexLiteral(prevNonWs, prevWord)) {
+      const end = scanRegexLiteralEnd(source, i);
+      if (end > i + 1) {
+        i = end - 1;
+        prevNonWs = "/";
+        prevWord = "";
+        continue;
+      }
+    }
+
     if (ch === '"' || ch === "'" || ch === "`") {
       quote = ch;
+      prevNonWs = ch;
+      prevWord = "";
       continue;
     }
 
     if (ch === "(" || ch === "[" || ch === "{") {
       stack.push({ ch, offset: i });
+      prevNonWs = ch;
+      prevWord = "";
       continue;
     }
 
@@ -163,7 +191,22 @@ function checkBalancedSyntax(path: string, source: string): ArtifactValidationIs
         templateDepth -= 1;
         quote = "`";
       }
+      prevNonWs = ch;
+      prevWord = "";
+      continue;
     }
+
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      const start = i;
+      while (i < source.length && /[A-Za-z0-9_$]/.test(source[i]!)) i += 1;
+      prevWord = source.slice(start, i);
+      prevNonWs = source[i - 1]!;
+      i -= 1;
+      continue;
+    }
+
+    prevNonWs = ch;
+    prevWord = "";
   }
 
   if (quote) {
@@ -348,6 +391,10 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
     });
   }
 
+  const serverEntry = normalizeArtifactPath(manifest.serverEntry ?? "server.js");
+  const serverSource = serverEntry ? normalizedFiles.get(serverEntry) : undefined;
+  const serverExports = serverSource ? extractServerExportedActions(serverSource) : { names: [], hasDefaultHandler: false };
+
   const perms = manifest.permissions ?? { stateScopes: ["personal"], datasets: [], actions: [] };
   const allowedDatasets = new Set([
     ...(perms.datasets ?? []),
@@ -356,6 +403,7 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
   const allowedActions = new Set([
     ...(perms.actions ?? []),
     ...(manifest.actions?.map((a) => a.name) ?? []),
+    ...serverExports.names,
   ]);
   const allowedScopes = new Set(perms.stateScopes ?? []);
   const relativeGraph = new Map<string, Set<string>>();
@@ -513,14 +561,14 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
       const idx = match.index ?? 0;
       if (scan.codeOnly[idx] !== "a") continue;
       const action = match[2]!;
-      if (!allowedActions.has(action)) {
+      if (!serverExports.hasDefaultHandler && !allowedActions.has(action)) {
         const pos = lineAndColumn(content, idx);
         issues.push({
           code: "undeclared_action",
           path,
           ...pos,
           specifier: action,
-          message: `Action "${action}" is invoked but not declared in actions (pass actions: ["${action}"] in tool args or manifest.permissions.actions).`,
+          message: `Action "${action}" is invoked but not declared in actions (pass actions: ["${action}"] in tool args or export it from server.js).`,
         });
       }
     }

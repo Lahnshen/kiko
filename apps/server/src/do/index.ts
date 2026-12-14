@@ -596,7 +596,12 @@ export class TockDO extends DurableObject<Env> {
     );
   }
   async artifactCommand(cmd: ArtifactDoCommand): Promise<unknown> {
-    return this.started(executeArtifactCommand(cmd));
+    return this.started(
+      executeArtifactCommand(cmd, {
+        callBackendRpc: (tag, payload) => this.rpc.call(tag, payload),
+        getAppOrigin: () => this.getAppOrigin(),
+      }),
+    );
   }
   async chatPrompt(
     text: string,

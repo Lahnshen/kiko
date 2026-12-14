@@ -4,7 +4,7 @@ import { RUNTIME_EXPORT_MANIFEST } from "./runtime-manifest.js"
 describe("RUNTIME_EXPORT_MANIFEST stays 100% synced with real runtime modules", () => {
   const cases: ReadonlyArray<readonly [string, () => Promise<Record<string, unknown>>]> = [
     ["@tock/runtime", () => import("./runtime-entry.js")],
-    ["@tock/artifacts", () => import("./bridge-client.js")],
+    ["@tock/artifacts", () => import("./artifacts-entry.js")],
     ["@tock/ui", () => import("./ui/index.js")],
     ["@tock/charts", () => import("./charts/index.js")],
     ["@tock/icons", () => import("./icons/index.js")],

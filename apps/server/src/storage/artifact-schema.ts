@@ -125,8 +125,45 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     status TEXT NOT NULL,
     result_json TEXT,
     error TEXT,
+    duration_ms INTEGER,
+    logs_json TEXT,
     created_at INTEGER NOT NULL,
     UNIQUE(artifact_id, request_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS tock_artifact_records (
+    artifact_id TEXT NOT NULL,
+    collection TEXT NOT NULL,
+    id TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    sort_key TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, collection, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS tock_artifact_migrations (
+    artifact_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    sql_hash TEXT NOT NULL,
+    applied_at INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, version)
+  )`,
+  `CREATE TABLE IF NOT EXISTS tock_artifact_cache (
+    artifact_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS tock_artifact_data_blobs (
+    artifact_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    content TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    uploaded_at INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, key)
   )`,
 ];
 
@@ -140,6 +177,9 @@ export const ARTIFACT_INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_artifact_events_artifact_seq ON tock_artifact_events(artifact_id, seq DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_publications_artifact ON tock_artifact_publications(artifact_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_library_pinned ON tock_artifact_library(pinned, pin_order ASC)`,
+  `CREATE INDEX IF NOT EXISTS idx_artifact_records_collection ON tock_artifact_records(artifact_id, collection, sort_key, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_artifact_cache_expires ON tock_artifact_cache(expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_artifact_receipts_artifact_created ON tock_artifact_action_receipts(artifact_id, created_at DESC)`,
 ];
 
 const ensuredStorage = new WeakSet<SqlStorage>();
@@ -147,10 +187,19 @@ const ensuredStorage = new WeakSet<SqlStorage>();
 export function ensureArtifactTablesOnce(sql: SqlStorage): void {
   if (ensuredStorage.has(sql)) return;
   ensuredStorage.add(sql);
-  const exists = sql
-    .exec<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tock_artifacts' LIMIT 1`)
-    .toArray()[0];
-  if (exists) return;
   for (const stmt of ARTIFACT_TABLE_STATEMENTS) sql.exec(stmt);
+  // Idempotently add trace columns on existing Durable Objects created before v2.5.
+  const cols = new Set(
+    sql
+      .exec<{ name: string }>(`PRAGMA table_info(tock_artifact_action_receipts)`)
+      .toArray()
+      .map((r) => String(r.name)),
+  );
+  if (!cols.has("duration_ms")) {
+    sql.exec(`ALTER TABLE tock_artifact_action_receipts ADD COLUMN duration_ms INTEGER`);
+  }
+  if (!cols.has("logs_json")) {
+    sql.exec(`ALTER TABLE tock_artifact_action_receipts ADD COLUMN logs_json TEXT`);
+  }
   for (const stmt of ARTIFACT_INDEX_STATEMENTS) sql.exec(stmt);
 }

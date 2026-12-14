@@ -5,10 +5,12 @@ import {
   type ArtifactBindingTrigger,
   type ArtifactDatasetProjection,
   type ArtifactDatasetRecord,
+  type ArtifactDbQueryOptions,
   type ArtifactEventKind,
   type ArtifactEventPayload,
   type ArtifactPublicPayload,
   type ArtifactPublicationRecord,
+  type ArtifactRecordItem,
   type ArtifactRefreshMode,
   type ArtifactStreamEvent,
 } from "@kiko/protocol/artifacts";
@@ -24,6 +26,20 @@ import { Artifacts } from "./Artifacts.js";
 import { mapBindingRow, mapDatasetRow, parseJsonSafe } from "./artifact-mappers.js";
 import { makePublicationOps } from "./artifact-publications.js";
 import { ensureArtifactTablesOnce } from "./artifact-schema.js";
+import {
+  deleteArtifactRecord,
+  getArtifactRecord,
+  listArtifactCollections,
+  patchArtifactRecord,
+  putArtifactRecord,
+  queryArtifactRecords,
+  type ArtifactCollectionSummary,
+  type ArtifactDbDeleteResult,
+  type ArtifactDbPatchResult,
+  type ArtifactDbPutResult,
+  type ArtifactDbQueryResult,
+} from "./ArtifactRecords.js";
+import { listArtifactActionReceipts } from "./ArtifactSql.js";
 
 export class ArtifactLiveStore extends Context.Service<
   ArtifactLiveStore,
@@ -98,8 +114,17 @@ export class ArtifactLiveStore extends Context.Service<
       readonly status: ArtifactActionReceipt["status"]
       readonly result?: unknown
       readonly error?: string | null
+      readonly durationMs?: number
+      readonly logs?: readonly string[]
     }) => Effect.Effect<ArtifactActionReceipt>;
     readonly getActionReceipt: (artifactId: string, requestId: string) => Effect.Effect<ArtifactActionReceipt | undefined>;
+    readonly listActionReceipts: (artifactId: string, limit?: number) => Effect.Effect<readonly ArtifactActionReceipt[]>;
+    readonly dbQuery: (artifactId: string, collection: string, opts?: ArtifactDbQueryOptions) => Effect.Effect<ArtifactDbQueryResult>;
+    readonly dbGet: (artifactId: string, collection: string, id: string) => Effect.Effect<ArtifactRecordItem | null>;
+    readonly dbPut: (artifactId: string, collection: string, input: { readonly id?: string; readonly data: unknown; readonly sortKey?: string; readonly expectedVersion?: number }) => Effect.Effect<ArtifactDbPutResult>;
+    readonly dbPatch: (artifactId: string, collection: string, id: string, input: { readonly patch: Readonly<Record<string, unknown>>; readonly sortKey?: string; readonly expectedVersion?: number }) => Effect.Effect<ArtifactDbPatchResult>;
+    readonly dbDelete: (artifactId: string, collection: string, id: string) => Effect.Effect<ArtifactDbDeleteResult>;
+    readonly dbListCollections: (artifactId: string) => Effect.Effect<readonly ArtifactCollectionSummary[]>;
     readonly appendEvent: (
       artifactId: string,
       kind: ArtifactEventKind,
@@ -501,6 +526,7 @@ const make = Effect.gen(function* () {
         )
         .toArray()[0];
       if (!row) return undefined;
+      const parsedLogs = parseJsonSafe<readonly string[] | null>(row.logs_json, null);
       return {
         id: String(row.id),
         artifactId: String(row.artifact_id),
@@ -509,10 +535,15 @@ const make = Effect.gen(function* () {
         status: row.status as ArtifactActionReceipt["status"],
         result: parseJsonSafe(row.result_json, null),
         error: row.error ? String(row.error) : null,
+        ...(row.duration_ms !== null && row.duration_ms !== undefined ? { durationMs: Number(row.duration_ms) } : {}),
+        ...(Array.isArray(parsedLogs) ? { logs: parsedLogs } : {}),
         createdAt: Number(row.created_at),
       };
     }),
   );
+
+  const listActionReceipts = (artifactId: string, limit?: number) =>
+    Effect.sync(() => listArtifactActionReceipts(sql, artifactId, limit));
 
   const recordActionReceipt = Effect.fn("ArtifactLiveStore.recordActionReceipt")(function* (input: {
     readonly artifactId: string
@@ -521,15 +552,18 @@ const make = Effect.gen(function* () {
     readonly status: ArtifactActionReceipt["status"]
     readonly result?: unknown
     readonly error?: string | null
+    readonly durationMs?: number
+    readonly logs?: readonly string[]
   }) {
     const existing = yield* getActionReceipt(input.artifactId, input.requestId);
     if (existing) return existing;
     const id = yield* nextId("rcpt");
     const now = yield* Clock.currentTimeMillis;
     const resultJson = input.result !== undefined ? yield* encodeJson(input.result) : null;
+    const logsJson = input.logs && input.logs.length > 0 ? yield* encodeJson(input.logs) : null;
     sql.exec(
-      `INSERT INTO tock_artifact_action_receipts (id, artifact_id, action_name, request_id, status, result_json, error, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tock_artifact_action_receipts (id, artifact_id, action_name, request_id, status, result_json, error, duration_ms, logs_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.artifactId,
       input.actionName,
@@ -537,6 +571,8 @@ const make = Effect.gen(function* () {
       input.status,
       resultJson,
       input.error ?? null,
+      input.durationMs ?? null,
+      logsJson,
       now,
     );
     const receipt: ArtifactActionReceipt = {
@@ -547,6 +583,8 @@ const make = Effect.gen(function* () {
       status: input.status,
       result: input.result ?? null,
       error: input.error ?? null,
+      ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
+      ...(input.logs && input.logs.length > 0 ? { logs: input.logs } : {}),
       createdAt: now,
     };
     yield* appendEvent(input.artifactId, "action_receipt", { kind: "action_receipt", receipt }, null, now);
@@ -585,6 +623,26 @@ const make = Effect.gen(function* () {
     }),
   );
 
+  const dbQuery = (artifactId: string, collection: string, opts?: ArtifactDbQueryOptions) =>
+    Effect.sync(() => queryArtifactRecords(sql, artifactId, collection, opts));
+  const dbGet = (artifactId: string, collection: string, id: string) =>
+    Effect.sync(() => getArtifactRecord(sql, artifactId, collection, id));
+  const dbPut = (
+    artifactId: string,
+    collection: string,
+    input: { readonly id?: string; readonly data: unknown; readonly sortKey?: string; readonly expectedVersion?: number },
+  ) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => putArtifactRecord(sql, artifactId, collection, input, now)));
+  const dbPatch = (
+    artifactId: string,
+    collection: string,
+    id: string,
+    input: { readonly patch: Readonly<Record<string, unknown>>; readonly sortKey?: string; readonly expectedVersion?: number },
+  ) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => patchArtifactRecord(sql, artifactId, collection, id, input, now)));
+  const dbDelete = (artifactId: string, collection: string, id: string) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => deleteArtifactRecord(sql, artifactId, collection, id, now)));
+  const dbListCollections = (artifactId: string) =>
+    Effect.sync(() => listArtifactCollections(sql, artifactId));
+
   return {
     getDataset,
     listDatasets,
@@ -599,6 +657,13 @@ const make = Effect.gen(function* () {
     ...pubOps,
     recordActionReceipt,
     getActionReceipt,
+    listActionReceipts,
+    dbQuery,
+    dbGet,
+    dbPut,
+    dbPatch,
+    dbDelete,
+    dbListCollections,
     appendEvent,
     listEventsAfter,
   };

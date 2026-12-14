@@ -123,9 +123,11 @@ export function normalizeAppEvent(ev: AppEvent): DomainChangeEvent | null {
   }
 }
 
+export type DomainSubscription = SyncDomain | "*"
+
 export interface LiveSyncHub {
   readonly onDomainChange: (
-    domains: SyncDomain | readonly SyncDomain[],
+    domains: DomainSubscription | readonly DomainSubscription[],
     listener: DomainListener,
   ) => () => void
   readonly onReconnect: (listener: ReconnectListener) => () => void
@@ -154,12 +156,12 @@ export interface QueryInvalidation {
 }
 
 export function createLiveSyncHub(queries: QueryInvalidation): LiveSyncHub {
-  const domainListeners = new Map<SyncDomain, Set<DomainListener>>()
+  const domainListeners = new Map<DomainSubscription, Set<DomainListener>>()
   const reconnectListeners = new Set<ReconnectListener>()
   const lastMcpFailureToastAt = new Map<string, number>()
 
   const onDomainChange = (
-    domains: SyncDomain | readonly SyncDomain[],
+    domains: DomainSubscription | readonly DomainSubscription[],
     listener: DomainListener,
   ): (() => void) => {
     const list = Array.isArray(domains) ? domains : [domains]
@@ -203,8 +205,11 @@ export function createLiveSyncHub(queries: QueryInvalidation): LiveSyncHub {
       queries.invalidate(["catalog"])
     }
     const bucket = domainListeners.get(change.domain)
-    if (!bucket || bucket.size === 0) return
-    for (const listener of Array.from(bucket)) {
+    const wild = domainListeners.get("*")
+    const targets = new Set<DomainListener>()
+    if (bucket) for (const listener of bucket) targets.add(listener)
+    if (wild) for (const listener of wild) targets.add(listener)
+    for (const listener of targets) {
       try {
         listener(change)
       } catch (error) {

@@ -1,0 +1,367 @@
+import {
+  ARTIFACT_LIMITS,
+  type ArtifactDbQueryOptions,
+  type ArtifactEventPayload,
+  type ArtifactRecordItem,
+} from "@kiko/protocol/artifacts";
+import { bytesToHex } from "../lib/crypto.js";
+import { ensureArtifactTablesOnce } from "./artifact-schema.js";
+
+const VALID_COLLECTION_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
+const utf8 = new TextEncoder();
+
+type RawRecordRow = {
+  readonly artifact_id: string;
+  readonly collection: string;
+  readonly id: string;
+  readonly data_json: string;
+  readonly sort_key: string | null;
+  readonly version: number;
+  readonly created_at: number;
+  readonly updated_at: number;
+};
+
+export interface ArtifactDbQueryResult {
+  readonly items: readonly ArtifactRecordItem[];
+  readonly total: number;
+  readonly hasMore: boolean;
+}
+
+export type ArtifactDbPutResult =
+  | { readonly ok: true; readonly record: ArtifactRecordItem; readonly eventSeq: number }
+  | { readonly ok: false; readonly error: "invalid_collection" | "invalid_id" | "record_too_large" }
+  | {
+      readonly ok: false;
+      readonly error: "conflict";
+      readonly conflict: true;
+      readonly currentVersion: number;
+      readonly currentRecord: ArtifactRecordItem;
+    };
+
+export type ArtifactDbPatchResult =
+  | { readonly ok: true; readonly record: ArtifactRecordItem; readonly eventSeq: number }
+  | {
+      readonly ok: false;
+      readonly error: "invalid_collection" | "invalid_id" | "not_found" | "not_an_object" | "record_too_large";
+    }
+  | {
+      readonly ok: false;
+      readonly error: "conflict";
+      readonly conflict: true;
+      readonly currentVersion: number;
+      readonly currentRecord: ArtifactRecordItem;
+    };
+
+export interface ArtifactDbDeleteResult {
+  readonly ok: boolean;
+  readonly deleted: boolean;
+  readonly eventSeq?: number;
+}
+
+export interface ArtifactCollectionSummary {
+  readonly collection: string;
+  readonly count: number;
+  readonly updatedAt: number;
+}
+
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function mapRow(row: RawRecordRow): ArtifactRecordItem {
+  return {
+    id: String(row.id),
+    collection: String(row.collection),
+    data: parseJson(String(row.data_json)),
+    sortKey: row.sort_key === null || row.sort_key === undefined ? null : String(row.sort_key),
+    version: Number(row.version),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function randomRecordId(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `rec_${bytesToHex(bytes)}`;
+}
+
+function readPath(value: unknown, path: string): unknown {
+  if (!path.includes(".")) {
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)[path]
+      : undefined;
+  }
+  let cur: unknown = value;
+  for (const part of path.split(".")) {
+    if (cur === null || typeof cur !== "object" || Array.isArray(cur)) return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+function matchesFilter(data: unknown, filter: Readonly<Record<string, unknown>>): boolean {
+  for (const [key, expected] of Object.entries(filter)) {
+    const actual = readPath(data, key);
+    if (actual !== expected) return false;
+  }
+  return true;
+}
+
+function isValidCollection(collection: string): boolean {
+  return VALID_COLLECTION_RE.test(collection);
+}
+
+function isValidId(id: string): boolean {
+  return id.length > 0 && id.length <= 128;
+}
+
+export function appendArtifactDbEvent(
+  sql: SqlStorage,
+  artifactId: string,
+  payload: ArtifactEventPayload,
+  now: number,
+): number {
+  const row = sql
+    .exec<{ max_seq: number | null }>(`SELECT MAX(seq) AS max_seq FROM tock_artifact_events WHERE artifact_id = ?`, artifactId)
+    .toArray()[0];
+  const nextSeq = Number(row?.max_seq ?? 0) + 1;
+  sql.exec(
+    `INSERT INTO tock_artifact_events (artifact_id, seq, kind, payload_json, cause_id, created_at)
+     VALUES (?, ?, 'db', ?, NULL, ?)`,
+    artifactId,
+    nextSeq,
+    JSON.stringify(payload),
+    now,
+  );
+  const cutoff = nextSeq - ARTIFACT_LIMITS.maxEventWindow;
+  if (cutoff > 0) {
+    sql.exec(`DELETE FROM tock_artifact_events WHERE artifact_id = ? AND seq <= ?`, artifactId, cutoff);
+  }
+  return nextSeq;
+}
+
+export function queryArtifactRecords(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  opts?: ArtifactDbQueryOptions,
+): ArtifactDbQueryResult {
+  ensureArtifactTablesOnce(sql);
+  if (!isValidCollection(collection)) return { items: [], total: 0, hasMore: false };
+  const direction = opts?.order === "asc" ? "ASC" : "DESC";
+  const rows = sql
+    .exec<RawRecordRow>(
+      `SELECT artifact_id, collection, id, data_json, sort_key, version, created_at, updated_at
+       FROM tock_artifact_records
+       WHERE artifact_id = ? AND collection = ?
+       ORDER BY COALESCE(sort_key, '') ${direction}, updated_at ${direction}, id ${direction}`,
+      artifactId,
+      collection,
+    )
+    .toArray();
+  const prefix = opts?.prefix?.trim() ?? "";
+  const filter = opts?.filter;
+  const hasFilter = filter !== undefined && Object.keys(filter).length > 0;
+  const matched: ArtifactRecordItem[] = [];
+  for (const row of rows) {
+    const item = mapRow(row);
+    if (prefix) {
+      const key = item.sortKey ?? item.id;
+      if (!key.startsWith(prefix) && !item.id.startsWith(prefix)) continue;
+    }
+    if (hasFilter && !matchesFilter(item.data, filter)) continue;
+    matched.push(item);
+  }
+  const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
+  const limit = Math.max(1, Math.min(ARTIFACT_LIMITS.maxRecordsPerQuery, Math.floor(opts?.limit ?? 100)));
+  const items = matched.slice(offset, offset + limit);
+  return { items, total: matched.length, hasMore: offset + items.length < matched.length };
+}
+
+export function getArtifactRecord(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  id: string,
+): ArtifactRecordItem | null {
+  ensureArtifactTablesOnce(sql);
+  if (!isValidCollection(collection) || !isValidId(id)) return null;
+  const row = sql
+    .exec<RawRecordRow>(
+      `SELECT artifact_id, collection, id, data_json, sort_key, version, created_at, updated_at
+       FROM tock_artifact_records
+       WHERE artifact_id = ? AND collection = ? AND id = ?`,
+      artifactId,
+      collection,
+      id,
+    )
+    .toArray()[0];
+  return row ? mapRow(row) : null;
+}
+
+export function putArtifactRecord(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  input: {
+    readonly id?: string;
+    readonly data: unknown;
+    readonly sortKey?: string;
+    readonly expectedVersion?: number;
+  },
+  now = Date.now(),
+): ArtifactDbPutResult {
+  ensureArtifactTablesOnce(sql);
+  if (!isValidCollection(collection)) return { ok: false, error: "invalid_collection" };
+  const id = input.id?.trim() || randomRecordId();
+  if (!isValidId(id)) return { ok: false, error: "invalid_id" };
+  const serialized = JSON.stringify(input.data === undefined ? null : input.data);
+  if (utf8.encode(serialized).byteLength > ARTIFACT_LIMITS.maxRecordValueBytes) {
+    return { ok: false, error: "record_too_large" };
+  }
+  const existing = getArtifactRecord(sql, artifactId, collection, id);
+  if (input.expectedVersion !== undefined) {
+    const currentVersion = existing?.version ?? 0;
+    if (currentVersion !== input.expectedVersion) {
+      return existing
+        ? { ok: false, error: "conflict", conflict: true, currentVersion, currentRecord: existing }
+        : {
+            ok: false,
+            error: "conflict",
+            conflict: true,
+            currentVersion: 0,
+            currentRecord: { id, collection, data: null, sortKey: null, version: 0, createdAt: 0, updatedAt: 0 },
+          };
+    }
+  }
+  const nextVersion = (existing?.version ?? 0) + 1;
+  const sortKey = input.sortKey !== undefined ? input.sortKey : (existing?.sortKey ?? null);
+  const createdAt = existing?.createdAt ?? now;
+  sql.exec(
+    `INSERT INTO tock_artifact_records (artifact_id, collection, id, data_json, sort_key, version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(artifact_id, collection, id) DO UPDATE SET
+       data_json = excluded.data_json,
+       sort_key = excluded.sort_key,
+       version = excluded.version,
+       updated_at = excluded.updated_at`,
+    artifactId,
+    collection,
+    id,
+    serialized,
+    sortKey,
+    nextVersion,
+    createdAt,
+    now,
+  );
+  const record: ArtifactRecordItem = {
+    id,
+    collection,
+    data: parseJson(serialized),
+    sortKey,
+    version: nextVersion,
+    createdAt,
+    updatedAt: now,
+  };
+  const eventSeq = appendArtifactDbEvent(sql, artifactId, { kind: "db", collection, op: "put", id, record }, now);
+  return { ok: true, record, eventSeq };
+}
+
+export function patchArtifactRecord(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  id: string,
+  input: {
+    readonly patch: Readonly<Record<string, unknown>>;
+    readonly sortKey?: string;
+    readonly expectedVersion?: number;
+  },
+  now = Date.now(),
+): ArtifactDbPatchResult {
+  ensureArtifactTablesOnce(sql);
+  if (!isValidCollection(collection)) return { ok: false, error: "invalid_collection" };
+  if (!isValidId(id)) return { ok: false, error: "invalid_id" };
+  const existing = getArtifactRecord(sql, artifactId, collection, id);
+  if (!existing) return { ok: false, error: "not_found" };
+  if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
+    return { ok: false, error: "conflict", conflict: true, currentVersion: existing.version, currentRecord: existing };
+  }
+  if (existing.data === null || typeof existing.data !== "object" || Array.isArray(existing.data)) {
+    return { ok: false, error: "not_an_object" };
+  }
+  const merged = { ...(existing.data as Record<string, unknown>), ...input.patch };
+  const serialized = JSON.stringify(merged);
+  if (utf8.encode(serialized).byteLength > ARTIFACT_LIMITS.maxRecordValueBytes) {
+    return { ok: false, error: "record_too_large" };
+  }
+  const nextVersion = existing.version + 1;
+  const sortKey = input.sortKey !== undefined ? input.sortKey : existing.sortKey;
+  sql.exec(
+    `UPDATE tock_artifact_records SET data_json = ?, sort_key = ?, version = ?, updated_at = ?
+     WHERE artifact_id = ? AND collection = ? AND id = ?`,
+    serialized,
+    sortKey,
+    nextVersion,
+    now,
+    artifactId,
+    collection,
+    id,
+  );
+  const record: ArtifactRecordItem = {
+    id,
+    collection,
+    data: parseJson(serialized),
+    sortKey,
+    version: nextVersion,
+    createdAt: existing.createdAt,
+    updatedAt: now,
+  };
+  const eventSeq = appendArtifactDbEvent(sql, artifactId, { kind: "db", collection, op: "patch", id, record }, now);
+  return { ok: true, record, eventSeq };
+}
+
+export function deleteArtifactRecord(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  id: string,
+  now = Date.now(),
+): ArtifactDbDeleteResult {
+  ensureArtifactTablesOnce(sql);
+  if (!isValidCollection(collection) || !isValidId(id)) return { ok: false, deleted: false };
+  const existing = getArtifactRecord(sql, artifactId, collection, id);
+  if (!existing) return { ok: true, deleted: false };
+  sql.exec(
+    `DELETE FROM tock_artifact_records WHERE artifact_id = ? AND collection = ? AND id = ?`,
+    artifactId,
+    collection,
+    id,
+  );
+  const eventSeq = appendArtifactDbEvent(sql, artifactId, { kind: "db", collection, op: "delete", id }, now);
+  return { ok: true, deleted: true, eventSeq };
+}
+
+export function listArtifactCollections(sql: SqlStorage, artifactId: string): readonly ArtifactCollectionSummary[] {
+  ensureArtifactTablesOnce(sql);
+  return sql
+    .exec<{ collection: string; cnt: number; updated_at: number }>(
+      `SELECT collection, COUNT(*) AS cnt, MAX(updated_at) AS updated_at
+       FROM tock_artifact_records
+       WHERE artifact_id = ?
+       GROUP BY collection
+       ORDER BY collection ASC`,
+      artifactId,
+    )
+    .toArray()
+    .map((r) => ({
+      collection: String(r.collection),
+      count: Number(r.cnt),
+      updatedAt: Number(r.updated_at),
+    }));
+}
