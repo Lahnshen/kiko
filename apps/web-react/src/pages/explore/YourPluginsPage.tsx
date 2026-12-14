@@ -199,7 +199,7 @@ export function YourPluginsPage(): ReactElement {
         id: `connector:${server.name}`,
         kind: "connector",
         name: matchedHub?.name ?? server.name,
-        slug: matchedHub?.id ?? server.name,
+        slug: server.name,
         ...(matchedHub?.logoUrl ? { logoUrl: matchedHub.logoUrl } : {}),
         ...(matchedHub ? { detailId: `hub:${matchedHub.id}` } : {}),
         subtitle: statusLabel,

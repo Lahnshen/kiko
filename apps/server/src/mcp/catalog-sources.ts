@@ -157,8 +157,8 @@ export function makeSourceFetchers({
     etag: string | null,
     explicitRef = true,
   ) {
-    // Skip repeat commit probes when an ETag is already held and no GitHub token is set.
-    if (etag && !env.GITHUB_TOKEN?.trim()) return { sha: null as string | null, ref };
+    // Skip repeat commit probes when an ETag is already held for an explicit ref and no GitHub token is set.
+    if (etag && explicitRef && !env.GITHUB_TOKEN?.trim()) return { sha: null as string | null, ref };
     const resolved = yield* resolveGitHubRef(http, guards, env, {
       owner,
       repo,
@@ -207,7 +207,10 @@ export function makeSourceFetchers({
           yield* Effect.promise(() => res.text()),
           "github_marketplace_invalid_json",
         );
-        const normalized = normalizeMarketplacePlugins(source, source.url, body);
+        const normalized = normalizeMarketplacePlugins(source, source.url, body, {
+          ref: activeRef,
+          baseSubpath: gh.subpath,
+        });
         return {
           notModified: false,
           items: normalized.items,

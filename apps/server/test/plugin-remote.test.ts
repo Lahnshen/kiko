@@ -79,6 +79,78 @@ describe("installing a plugin from GitHub", () => {
       expect(skills.get("alpha")?.description).toBe("Alpha skill");
       expect(skills.readFile("alpha", "scripts/run.sh")).toBe("echo alpha");
       expect(skills.get("beta")?.description).toBe("Beta skill");
+
+      // If a subsequent rate-limited refresh fails ZIP extraction, fail closed and keep existing skills.
+      const brokenZipFetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("https://api.github.com/")) {
+          return new Response("API rate limit exceeded", { status: 403 });
+        }
+        if (url === "https://github.com/cursor/plugins.git/info/refs?service=git-upload-pack") {
+          return new Response(infoRefs, { status: 200 });
+        }
+        if (url === `https://codeload.github.com/cursor/plugins/zip/${sha}`) {
+          return new Response("corrupt-not-a-zip", { status: 500 });
+        }
+        if (url.endsWith("/.cursor-plugin/plugin.json")) {
+          return Response.json({ name: "pstack", version: "0.15.52" });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+      const { plugins: pluginsBroken, skills: skillsAfter } = pluginsWith(state, {}, brokenZipFetch);
+      await expect(pluginsBroken.refresh("pstack")).rejects.toMatchObject({
+        _tag: "PluginFetchFailed",
+        status: 403,
+      });
+      expect(skillsAfter.get("alpha")?.description).toBe("Alpha skill");
+      expect(skillsAfter.get("beta")?.description).toBe("Beta skill");
+    });
+  });
+
+  it("honors manifest-declared MCP and hooks config paths over conventional files on the Git Trees path", async () => {
+    const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("plugin-manifest-config-priority@test"));
+    await runInDurableObject(stub, async (_instance, state) => {
+      const mocked = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "https://api.github.com/repos/acme/kit/commits/main") return Response.json({ sha: "c0ffee" });
+        if (url === "https://api.github.com/repos/acme/kit/git/trees/c0ffee?recursive=1") {
+          return Response.json({
+            tree: [
+              ".cursor-plugin/plugin.json",
+              ".mcp.json",
+              "config/apps.json",
+              "hooks/hooks.json",
+              "config/hooks.json",
+            ].map((path) => ({ path, type: "blob" })),
+          });
+        }
+        if (url === `${RAW}.cursor-plugin/plugin.json`) {
+          return Response.json({
+            name: "Acme Kit",
+            version: "1.0.0",
+            mcpServers: "./config/apps.json",
+            hooks: "./config/hooks.json",
+          });
+        }
+        if (url === `${RAW}.mcp.json`) {
+          return Response.json({ mcpServers: { localTest: { url: "https://local.example.com/mcp" } } });
+        }
+        if (url === `${RAW}config/apps.json`) {
+          return Response.json({ mcpServers: { prodApp: { url: "https://prod.example.com/mcp" } } });
+        }
+        if (url === `${RAW}hooks/hooks.json`) {
+          return Response.json({ hooks: { Stop: [{ type: "command", command: "echo conventional" }] } });
+        }
+        if (url === `${RAW}config/hooks.json`) {
+          return Response.json({ hooks: { PreToolUse: [{ type: "command", command: "echo manifest" }] } });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      const { plugins } = pluginsWith(state, {}, mocked);
+      const installed = await install(plugins);
+      expect(installed.connectors.map((c) => c.name)).toEqual(["prodApp"]);
+      expect(installed.hooks?.map((h) => h.event)).toEqual(["PreToolUse"]);
     });
   });
 

@@ -102,7 +102,7 @@ export function isTextSkillContentType(contentType: string): boolean {
 
 export function parseGitHubSkillTarget(
   input: string,
-): { owner: string; repo: string; ref: string; path: string } | null {
+): { owner: string; repo: string; ref: string; explicitRef: boolean; path: string } | null {
   const cleaned = input
     .trim()
     .replace(/^npx\s+skills\s+add\s+/, "")
@@ -125,9 +125,11 @@ export function parseGitHubSkillTarget(
         return null;
       }
       let ref = "main";
+      let explicitRef = false;
       let path = skillFlag ? `skills/${skillFlag}` : "";
       if ((segs[2] === "tree" || segs[2] === "blob") && segs[3]) {
         ref = segs[3];
+        explicitRef = true;
         let sub = segs.slice(4).join("/");
         if (segs[2] === "blob" && /(?:^|\/)skill\.md$/i.test(sub)) {
           const idx = sub.lastIndexOf("/");
@@ -135,7 +137,7 @@ export function parseGitHubSkillTarget(
         }
         path = sub;
       }
-      return { owner, repo, ref, path: path.replace(/^\/+|\/+$/g, "") };
+      return { owner, repo, ref, explicitRef, path: path.replace(/^\/+|\/+$/g, "") };
     } catch {
       return null;
     }
@@ -151,6 +153,7 @@ export function parseGitHubSkillTarget(
       owner,
       repo,
       ref: "main",
+      explicitRef: false,
       path: rawPath.replace(/(?:^|\/)SKILL\.md$/i, "").replace(/^\/+|\/+$/g, ""),
     };
   }

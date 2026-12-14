@@ -119,6 +119,50 @@ describe("importing skills", () => {
     });
   });
 
+  it("preserves an explicit branch ref when api.github.com returns 403", async () => {
+    const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("skills-import-explicit-ref-403@test"));
+    await runInDurableObject(stub, async (_instance, state) => {
+      const mainSha = "1111111111111111111111111111111111111111";
+      const v1Sha = "2222222222222222222222222222222222222222";
+      const zipBytes = await Effect.runPromise(
+        zipEntries({
+          "repo-v1/skills/review/SKILL.md": "---\nname: review\ndescription: v1 review\n---\n# v1",
+          "repo-v1/skills/review/notes.md": "v1 notes",
+        }),
+      );
+      const pktLine = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+      const infoRefs =
+        pktLine("# service=git-upload-pack\n") +
+        "0000" +
+        pktLine(`${mainSha} HEAD\0symref=HEAD:refs/heads/main\n`) +
+        pktLine(`${mainSha} refs/heads/main\n`) +
+        pktLine(`${v1Sha} refs/heads/v1\n`) +
+        "0000";
+      const mocked = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("https://api.github.com/")) {
+          return new Response("rate limit exceeded", { status: 403 });
+        }
+        if (url === "https://github.com/acme/repo.git/info/refs?service=git-upload-pack") {
+          return new Response(infoRefs, { status: 200 });
+        }
+        if (url === `https://raw.githubusercontent.com/acme/repo/${v1Sha}/skills/review/SKILL.md`) {
+          return new Response("---\nname: review\ndescription: v1 review\n---\n# v1");
+        }
+        if (url === `https://codeload.github.com/acme/repo/zip/${v1Sha}`) {
+          return new Response(zipBytes, { status: 200, headers: { "content-type": "application/zip" } });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      const { skills } = pluginsWith(state, {}, mocked);
+      const imported = await skills.importSource("https://github.com/acme/repo/tree/v1/skills/review");
+      expect(imported[0]?.commitSha).toBe(v1Sha);
+      expect(imported[0]?.description).toBe("v1 review");
+      expect(skills.readFile("review", "notes.md")).toBe("v1 notes");
+    });
+  });
+
   it("finds a skill by its display name to delete it, and lists installed skills with their descriptions", async () => {
     const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("skills-names@test"));
     await runInDurableObject(stub, async (_instance, state) => {

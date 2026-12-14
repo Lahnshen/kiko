@@ -456,6 +456,7 @@ const make = Effect.gen(function* () {
     owner: string;
     repo: string;
     ref: string;
+    explicitRef?: boolean;
     path: string;
   }) {
     const check = yield* guards.recordSubrequest(2);
@@ -473,11 +474,12 @@ const make = Effect.gen(function* () {
     let apiRateLimited = commit.status === 403 || commit.status === 429;
     let resolvedSha = commit.text === null ? undefined : decodeCommit(commit.text)?.sha;
     let resolvedRef = target.ref;
-    if (!resolvedSha && (apiRateLimited || commit.status === 404)) {
+    if (!resolvedSha && (apiRateLimited || (commit.status === 404 && !target.explicitRef))) {
       const smart = yield* resolveGitHubRefSmartHttp(http, guards, {
         owner: target.owner,
         repo: target.repo,
         ref: target.ref,
+        explicitRef: Boolean(target.explicitRef),
         subpath: target.path,
       });
       if (smart?.resolved) {

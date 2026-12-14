@@ -233,38 +233,37 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
   const optional = (present: boolean, url: string) =>
     present ? fetchText(url) : Effect.succeed(null);
 
+  const MAX_INLINE_PLUGIN_FILES_BYTES = 1_200_000;
   const populateFromZipSubtree = (zipped: {
     readonly filePaths: string[];
     readonly files: Record<string, string>;
   }): void => {
     treeFilePaths = zipped.filePaths;
-    for (const [k, v] of Object.entries(zipped.files)) {
-      files[k] = v;
-    }
-    const manifestCandidate = MANIFEST_CANDIDATES.find((c) => c in files);
-    if (manifestCandidate && files[manifestCandidate]) {
+    const allFiles = zipped.files;
+    const manifestCandidate = MANIFEST_CANDIDATES.find((c) => c in allFiles);
+    if (manifestCandidate && allFiles[manifestCandidate]) {
       manifestFetched = true;
-      manifest = decodeManifest(files[manifestCandidate]) as PluginManifestShape;
+      manifest = decodeManifest(allFiles[manifestCandidate]) as PluginManifestShape;
     }
     const customMcpPath = normalizeManifestRelativePath(manifest.mcpServers);
     const mcpPath =
-      (customMcpPath && customMcpPath in files ? customMcpPath : undefined) ??
-      MCP_CONFIG_CANDIDATES.find((c) => c in files);
-    if (mcpPath) mcpJsonText = files[mcpPath] ?? null;
+      (customMcpPath && customMcpPath in allFiles ? customMcpPath : undefined) ??
+      MCP_CONFIG_CANDIDATES.find((c) => c in allFiles);
+    if (mcpPath) mcpJsonText = allFiles[mcpPath] ?? null;
 
     const customHooksPath = normalizeManifestRelativePath(manifest.hooks);
     const hooksPath =
-      (customHooksPath && customHooksPath in files ? customHooksPath : undefined) ??
-      HOOKS_CANDIDATES.find((c) => c in files);
-    if (hooksPath) hooksText = files[hooksPath] ?? null;
+      (customHooksPath && customHooksPath in allFiles ? customHooksPath : undefined) ??
+      HOOKS_CANDIDATES.find((c) => c in allFiles);
+    if (hooksPath) hooksText = allFiles[hooksPath] ?? null;
 
-    connectorsMd = files["CONNECTORS.md"] ?? null;
-    readmeMd = files["README.md"] ?? null;
+    connectorsMd = allFiles["CONNECTORS.md"] ?? null;
+    readmeMd = allFiles["README.md"] ?? null;
 
     for (const path of zipped.filePaths.filter(isSkillMdPath)) {
-      const bodyMd = files[path];
+      const bodyMd = allFiles[path];
       if (bodyMd) {
-        const companions = companionFilesOf(files, path, false);
+        const companions = companionFilesOf(allFiles, path, false);
         pluginSkills.push({
           ...parseSkillEntry(path, bodyMd, skillFallbackName(path, slug)),
           ...(Object.keys(companions).length > 0 ? { files: companions } : {}),
@@ -274,14 +273,36 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
       }
     }
     for (const path of zipped.filePaths.filter(isCommandMdPath)) {
-      const text = files[path];
+      const text = allFiles[path];
       if (text) pluginCommands.push(parseCommandEntry(path, text));
       else pluginCommands.push({ name: fileStem(path), description: "", path });
     }
     for (const path of zipped.filePaths.filter(isAgentMdPath)) {
-      const text = files[path];
+      const text = allFiles[path];
       if (text) pluginAgents.push(parseAgentEntry(path, text));
       else pluginAgents.push({ name: fileStem(path), description: "", path });
+    }
+
+    // Retain inline files up to MAX_INLINE_PLUGIN_FILES_BYTES (well below DO SQLite's 2 MiB cell limit).
+    // Priority files (manifest, README, configs) go first; omitted paths stay in filePaths for on-demand reads.
+    const priorityPaths = new Set<string>(
+      [manifestCandidate, mcpPath, hooksPath, "README.md", "CONNECTORS.md"].filter(
+        (p): p is string => Boolean(p && p in allFiles),
+      ),
+    );
+    const orderedKeys = [
+      ...priorityPaths,
+      ...Object.keys(allFiles).filter((k) => !priorityPaths.has(k)),
+    ];
+    let usedBytes = 2; // `{}`
+    const encoder = new TextEncoder();
+    for (const key of orderedKeys) {
+      const val = allFiles[key];
+      if (val === undefined) continue;
+      const entryBytes = encoder.encode(JSON.stringify(key)).byteLength + encoder.encode(JSON.stringify(val)).byteLength + 2;
+      if (usedBytes + entryBytes > MAX_INLINE_PLUGIN_FILES_BYTES) continue;
+      files[key] = val;
+      usedBytes += entryBytes;
     }
   };
 
@@ -297,6 +318,10 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
     if (zipped && zipped.filePaths.length > 0) {
       populateFromZipSubtree(zipped);
       hydratedFromZip = true;
+    } else if (mode === "install") {
+      // Fail closed on rate-limited install/refresh if archive extraction fails,
+      // preventing partial metadata-only refreshes from deleting existing plugin skills.
+      return yield* new PluginFetchFailed({ reason: "http", step: "tree", status: 403 });
     }
   }
 
@@ -329,48 +354,39 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
     if (!hydratedFromZip) {
       const treeSet = new Set(treeFilePaths);
       const manifestCandidate = MANIFEST_CANDIDATES.find((c) => treeSet.has(c));
-      const mcpCandidate = MCP_CONFIG_CANDIDATES.find((c) => treeSet.has(c));
-      const hooksCandidate = HOOKS_CANDIDATES.find((c) => treeSet.has(c));
-      const [manifestText, fetchedMcp, fetchedConnectorsMd, fetchedReadme, fetchedHooks] =
-        yield* Effect.all(
-          [
-            optional(Boolean(manifestCandidate), `${rawBase}${manifestCandidate}`),
-            optional(Boolean(mcpCandidate), `${rawBase}${mcpCandidate}`),
-            optional(treeSet.has("CONNECTORS.md"), `${rawBase}CONNECTORS.md`),
-            optional(treeSet.has("README.md"), `${rawBase}README.md`),
-            optional(Boolean(hooksCandidate), `${rawBase}${hooksCandidate}`),
-          ],
-          { concurrency: "unbounded" },
-        );
+      const manifestText = yield* optional(
+        Boolean(manifestCandidate),
+        `${rawBase}${manifestCandidate}`,
+      );
       if (manifestCandidate && manifestText) {
         files[manifestCandidate] = manifestText;
         manifestFetched = true;
         manifest = decodeManifest(manifestText) as PluginManifestShape;
       }
+      // Honor manifest-declared config paths before conventional candidates (matching ZIP loader).
+      const customMcpPath = normalizeManifestRelativePath(manifest.mcpServers);
+      const mcpCandidate =
+        (customMcpPath && treeSet.has(customMcpPath) ? customMcpPath : undefined) ??
+        MCP_CONFIG_CANDIDATES.find((c) => treeSet.has(c));
+      const customHooksPath = normalizeManifestRelativePath(manifest.hooks);
+      const hooksCandidate =
+        (customHooksPath && treeSet.has(customHooksPath) ? customHooksPath : undefined) ??
+        HOOKS_CANDIDATES.find((c) => treeSet.has(c));
+      const [fetchedMcp, fetchedConnectorsMd, fetchedReadme, fetchedHooks] = yield* Effect.all(
+        [
+          optional(Boolean(mcpCandidate), `${rawBase}${encodeGitHubPath(mcpCandidate ?? "")}`),
+          optional(treeSet.has("CONNECTORS.md"), `${rawBase}CONNECTORS.md`),
+          optional(treeSet.has("README.md"), `${rawBase}README.md`),
+          optional(Boolean(hooksCandidate), `${rawBase}${encodeGitHubPath(hooksCandidate ?? "")}`),
+        ],
+        { concurrency: "unbounded" },
+      );
       mcpJsonText = fetchedMcp;
       if (mcpCandidate && fetchedMcp) files[mcpCandidate] = fetchedMcp;
       connectorsMd = fetchedConnectorsMd;
       readmeMd = fetchedReadme;
       hooksText = fetchedHooks;
       if (hooksCandidate && fetchedHooks) files[hooksCandidate] = fetchedHooks;
-
-      // Support string relative paths in manifest.mcpServers / manifest.hooks (e.g. "./mcp.json").
-      const customMcpPath = normalizeManifestRelativePath(manifest.mcpServers);
-      if (!mcpJsonText && customMcpPath && treeSet.has(customMcpPath)) {
-        const extraMcp = yield* fetchText(`${rawBase}${encodeGitHubPath(customMcpPath)}`);
-        if (extraMcp) {
-          mcpJsonText = extraMcp;
-          files[customMcpPath] = extraMcp;
-        }
-      }
-      const customHooksPath = normalizeManifestRelativePath(manifest.hooks);
-      if (!hooksText && customHooksPath && treeSet.has(customHooksPath)) {
-        const extraHooks = yield* fetchText(`${rawBase}${encodeGitHubPath(customHooksPath)}`);
-        if (extraHooks) {
-          hooksText = extraHooks;
-          files[customHooksPath] = extraHooks;
-        }
-      }
 
       const freshStatus = yield* guards.recordSubrequest(0);
       const freshBudget = Math.min(
@@ -439,28 +455,32 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
         break;
       }
     }
-    const [fetchedMcp, fetchedConnectorsMd, fetchedReadme] = yield* Effect.all(
+    const customMcpPath = normalizeManifestRelativePath(manifest.mcpServers);
+    const primaryMcpPath = customMcpPath || ".mcp.json";
+    const [fetchedPrimaryMcp, fetchedConnectorsMd, fetchedReadme] = yield* Effect.all(
       [
-        fetchText(`${rawBase}.mcp.json`),
+        fetchText(`${rawBase}${encodeGitHubPath(primaryMcpPath)}`),
         fetchText(`${rawBase}CONNECTORS.md`),
         fetchText(`${rawBase}README.md`),
       ],
       { concurrency: "unbounded" },
     );
-    mcpJsonText = fetchedMcp;
+    mcpJsonText = fetchedPrimaryMcp;
+    if (fetchedPrimaryMcp) files[primaryMcpPath] = fetchedPrimaryMcp;
     connectorsMd = fetchedConnectorsMd;
     readmeMd = fetchedReadme;
-    const customMcpPath = normalizeManifestRelativePath(manifest.mcpServers);
-    if (!mcpJsonText && customMcpPath && customMcpPath !== ".mcp.json") {
-      const extraMcp = yield* fetchText(`${rawBase}${encodeGitHubPath(customMcpPath)}`);
-      if (extraMcp) {
-        mcpJsonText = extraMcp;
-        files[customMcpPath] = extraMcp;
+    if (!mcpJsonText && primaryMcpPath !== ".mcp.json") {
+      const conventionalMcp = yield* fetchText(`${rawBase}.mcp.json`);
+      if (conventionalMcp) {
+        mcpJsonText = conventionalMcp;
+        files[".mcp.json"] = conventionalMcp;
       }
     }
 
     if (commitFetched || manifestFetched) {
+      const customHooksPath = normalizeManifestRelativePath(manifest.hooks);
       const fallbackHooks = [
+        ...(customHooksPath ? [customHooksPath] : []),
         ...(matchedManifestPath === ".cursor-plugin/plugin.json"
           ? [".cursor-plugin/hooks.json"]
           : matchedManifestPath === ".claude-plugin/plugin.json"
@@ -468,8 +488,8 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
             : []),
         "hooks/hooks.json",
       ];
-      for (const candidate of fallbackHooks) {
-        const text = yield* fetchText(`${rawBase}${candidate}`);
+      for (const candidate of new Set(fallbackHooks)) {
+        const text = yield* fetchText(`${rawBase}${encodeGitHubPath(candidate)}`);
         if (text) {
           hooksText = text;
           files[candidate] = text;

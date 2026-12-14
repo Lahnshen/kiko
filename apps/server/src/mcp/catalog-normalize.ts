@@ -360,18 +360,33 @@ function resolveMarketplacePluginRepoUrl(
   ownerRepoUrl: string,
   explicitRepoUrl?: unknown,
   pluginRoot = "",
+  defaultRef = "main",
+  baseSubpath = "",
 ): string {
   if (typeof explicitRepoUrl === "string" && explicitRepoUrl.trim()) {
     return explicitRepoUrl.trim().replace(/\.git$/, "");
   }
-  const cleanOwner = ownerRepoUrl.replace(/\.git$/, "").replace(/\/+$/, "");
+  const ghOwner = parseGitHubRepoUrl(ownerRepoUrl);
+  const cleanOwner = ghOwner
+    ? `https://github.com/${ghOwner.owner}/${ghOwner.repo}`
+    : ownerRepoUrl.replace(/\.git$/, "").replace(/\/+$/, "");
+  const effectiveRef = defaultRef.trim() || ghOwner?.ref || "main";
+  const effectiveBaseSubpath = (baseSubpath || ghOwner?.subpath || "").trim().replace(/^\/+|\/+$/g, "");
   const cleanRoot = pluginRoot.trim().replace(/^\.\/+/, "").replace(/^\/+|\/+$/g, "");
   const joinRoot = (rel: string): string => {
     const cleanRel = rel.replace(/^\.\/+/, "").replace(/^\/+|\/+$/g, "");
-    if (!cleanRoot || cleanRoot === ".") return cleanRel;
-    if (!cleanRel || cleanRel === ".") return cleanRoot;
-    if (cleanRel === cleanRoot || cleanRel.startsWith(`${cleanRoot}/`)) return cleanRel;
-    return `${cleanRoot}/${cleanRel}`;
+    let joined = cleanRel;
+    if (cleanRoot && cleanRoot !== ".") {
+      if (!joined || joined === ".") joined = cleanRoot;
+      else if (joined !== cleanRoot && !joined.startsWith(`${cleanRoot}/`)) joined = `${cleanRoot}/${joined}`;
+    }
+    if (effectiveBaseSubpath) {
+      if (!joined || joined === ".") joined = effectiveBaseSubpath;
+      else if (joined !== effectiveBaseSubpath && !joined.startsWith(`${effectiveBaseSubpath}/`)) {
+        joined = `${effectiveBaseSubpath}/${joined}`;
+      }
+    }
+    return joined;
   };
   if (typeof rawSource === "string") {
     const trimmed = rawSource.trim();
@@ -380,7 +395,7 @@ function resolveMarketplacePluginRepoUrl(
     }
     const rel = joinRoot(trimmed);
     if (rel && cleanOwner.includes("github.com/")) {
-      return `${cleanOwner}/tree/main/${rel}`;
+      return `${cleanOwner}/tree/${encodeURIComponent(effectiveRef)}/${rel}`;
     }
     return cleanOwner;
   }
@@ -388,7 +403,8 @@ function resolveMarketplacePluginRepoUrl(
     const src = rawSource as Record<string, unknown>;
     const rawUrl = typeof src.url === "string" ? src.url.trim() : "";
     const rawRepo = typeof src.repo === "string" ? src.repo.trim().replace(/^\/+|\/+$/g, "") : "";
-    const ref = (typeof src.ref === "string" && src.ref.trim()) || "main";
+    const isSameRepo = !rawUrl && !rawRepo;
+    const ref = (typeof src.ref === "string" && src.ref.trim()) || (isSameRepo ? effectiveRef : "main");
     const subPath =
       typeof src.path === "string"
         ? src.path
@@ -402,10 +418,10 @@ function resolveMarketplacePluginRepoUrl(
         ? `https://github.com/${rawRepo}`
         : cleanOwner;
     if (subPath && baseUrl.includes("github.com/")) {
-      return `${baseUrl}/tree/${ref}/${subPath}`;
+      return `${baseUrl}/tree/${encodeURIComponent(ref)}/${subPath}`;
     }
     if (baseUrl.includes("github.com/") && ref !== "main" && !baseUrl.includes("/tree/")) {
-      return `${baseUrl}/tree/${ref}`;
+      return `${baseUrl}/tree/${encodeURIComponent(ref)}`;
     }
     return baseUrl;
   }
@@ -416,6 +432,7 @@ export function normalizeMarketplacePlugins(
   source: CatalogSourceRecord,
   ownerRepoUrl: string,
   body: Record<string, unknown>,
+  resolvedContext?: { readonly ref?: string; readonly baseSubpath?: string },
 ): { items: CatalogItem[]; warningCount: number } {
   const isPluginsSchema = Array.isArray(body.plugins);
   const metadata =
@@ -452,6 +469,8 @@ export function normalizeMarketplacePlugins(
       ownerRepoUrl,
       rec.repoUrl,
       pluginRoot,
+      resolvedContext?.ref,
+      resolvedContext?.baseSubpath,
     );
     const kind: CatalogItemKind =
       rec.kind === "connector" || rec.kind === "skill" || rec.kind === "plugin"

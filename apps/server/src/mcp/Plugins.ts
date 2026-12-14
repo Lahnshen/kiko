@@ -356,7 +356,7 @@ const make = Effect.gen(function* () {
       yield* encodeJson(input.files),
       yield* encodeJson(input.filePaths),
       yield* encodeJson(input.connectors),
-      yield* encodeJson(input.skills.map(({ bodyMd: _body, ...meta }) => meta)),
+      yield* encodeJson(input.skills.map(({ bodyMd: _body, files: _files, ...meta }) => meta)),
       yield* encodeJson(input.commands),
       yield* encodeJson(input.agents),
       yield* encodeJson(input.hooks),

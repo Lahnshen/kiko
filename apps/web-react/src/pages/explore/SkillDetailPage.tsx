@@ -41,9 +41,13 @@ function deriveGitHubRepoUrl(source: string | undefined, commitSha?: string | nu
   const parts = rest.split("/").filter(Boolean)
   if (parts.length < 2) return ""
   const [owner, repo, ...sub] = parts
-  const ref = commitSha?.trim() || "main"
-  return sub.length > 0
-    ? `https://github.com/${owner}/${repo}/tree/${ref}/${sub.join("/")}`
+  const sha = commitSha?.trim()
+  const ref = sha || "main"
+  if (sub.length > 0) {
+    return `https://github.com/${owner}/${repo}/tree/${encodeURIComponent(ref)}/${sub.join("/")}`
+  }
+  return sha
+    ? `https://github.com/${owner}/${repo}/tree/${encodeURIComponent(sha)}`
     : `https://github.com/${owner}/${repo}`
 }
 
@@ -121,13 +125,15 @@ export function SkillDetailPage(): ReactElement {
 
   const displayName = installedSkill?.name ?? catalogItem?.name ?? rawName
   const description = installedSkill?.description || catalogItem?.description || ""
-  const repoUrl =
-    catalogItem?.repoUrl ??
-    deriveGitHubRepoUrl(installedSkill?.source, installedSkill?.commitSha)
+  const installedRepoUrl = deriveGitHubRepoUrl(installedSkill?.source, installedSkill?.commitSha)
+  const repoUrl = installedSkill
+    ? (installedRepoUrl || catalogItem?.repoUrl || "")
+    : (catalogItem?.repoUrl ?? "")
+  const inspectRepoUrl = installedSkill ? installedRepoUrl : repoUrl
   const inspectQuery = useCatalogInspectPluginQuery(
     displayName || rawName,
-    repoUrl || undefined,
-    Boolean(repoUrl),
+    inspectRepoUrl || undefined,
+    Boolean(inspectRepoUrl),
   )
   const repoSlug = extractRepoSlug(repoUrl)
   const isUserOwned = Boolean(
@@ -159,16 +165,14 @@ export function SkillDetailPage(): ReactElement {
         if (out[path] === undefined && typeof content === "string") out[path] = content
       }
     }
-    if (catalogItem?.files) {
+    if (!installedSkill && catalogItem?.files) {
       for (const [path, content] of Object.entries(catalogItem.files)) {
-        if (hasInstalledSkillMd && isSkillMdPath(path)) continue
         if (out[path] === undefined) out[path] = content
       }
     }
-    if (catalogItem?.skills) {
+    if (!installedSkill && catalogItem?.skills) {
       for (const s of catalogItem.skills) {
         const p = s.path || "SKILL.md"
-        if (hasInstalledSkillMd && isSkillMdPath(p)) continue
         if (out[p] === undefined && s.bodyMd) out[p] = s.bodyMd
       }
     }
@@ -185,11 +189,11 @@ export function SkillDetailPage(): ReactElement {
 
   const handleReadRemoteFile = useCallback(
     async (path: string): Promise<string> => {
-      if (!repoUrl) return ""
-      const res = await readCatalogRepoFile(repoUrl, path)
+      if (!inspectRepoUrl) return ""
+      const res = await readCatalogRepoFile(inspectRepoUrl, path)
       return res.content
     },
-    [repoUrl],
+    [inspectRepoUrl],
   )
 
   const tryPrompts = useMemo<readonly string[]>(() => {
@@ -341,10 +345,10 @@ export function SkillDetailPage(): ReactElement {
             treeWidth="compact"
             files={filesMap}
             filePaths={allFilePaths}
-            {...(repoUrl
+            {...(inspectRepoUrl
               ? {
                   readFile: {
-                    key: ["skill-files", displayName, repoUrl],
+                    key: ["skill-files", displayName, inspectRepoUrl],
                     read: handleReadRemoteFile,
                   },
                 }
