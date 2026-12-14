@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.17",
+    releasedAt: "2026-12-14",
+    headline: "Explore 1:1 reference polish, Composio/Monid/Flovia hubs, and rate-limit-proof GitHub installs",
+    summary: "Aligned Explore Home, Category, App, Skill, and Plugin pages 1:1 to the Tailwind design reference, added Composio, Monid, and Flovia connector hubs, switched GitHub plugin and recursive skill imports to Git Smart HTTP + streaming ZIP fallback, upgraded file copy morph and popup expand, and routed routines straight to RoutineDetailPage.",
+    unwrappedTitle: "What’s new in 0.3.17",
+    highlights: [
+      { title: "1:1 Explore typography, scroll boxes & manifest-driven pages", detail: "Fixed dead CSS classes, aligned detail headers with clamped ledes and Show all/less toggles, added capped ScrollBox containers with dynamic bottom fades, rendered real plugin README/license/keywords/agent meta, hid Other/General categories, and consolidated routines onto RoutineDetailPage", icon: "sparkles" },
+      { title: "Composio, Monid & Flovia hubs", detail: "Wired all three connector hubs with their real MCP endpoints, OAuth + optional API key sign-in where supported, and crisp brand logos, plus connected hubs surfaced directly under Connected", icon: "flash" },
+      { title: "Rate-limit-proof GitHub installs & popup file viewer", detail: "Added Git Smart HTTP ref resolution and streaming codeload ZIP subtree extraction for large plugins (e.g. cursor/plugins pstack with 636 files) and multi-folder skills (e.g. pdf scripts), plus morphing Copy checkmark and full popup file viewer", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.16",
     releasedAt: "2026-12-14",
     headline: "Explore unslop pass: strict Tock tokens, smart auth, full-bleed icons, and bounded file viewer",

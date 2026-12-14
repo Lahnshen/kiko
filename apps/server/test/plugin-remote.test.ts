@@ -30,6 +30,130 @@ const github = (override: (url: string) => Response | undefined = () => undefine
 const install = (plugins: ReturnType<typeof pluginsWith>["plugins"]) => plugins.install({ slug: "acme-kit", repoUrl: REPO });
 
 describe("installing a plugin from GitHub", () => {
+  it("installs cleanly via Git Smart HTTP and codeload zip when api.github.com returns 403 rate limit", async () => {
+    const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("plugin-remote-403-fallback@test"));
+    await runInDurableObject(stub, async (_instance, state) => {
+      const sha = "0a7e681e52d45436846fd182ca728e7d5b5f7435";
+      const zipBytes = await Effect.runPromise(
+        zipEntries({
+          "repo-main/pstack/.cursor-plugin/plugin.json": JSON.stringify({
+            name: "pstack",
+            version: "0.15.51",
+            description: "Deep workflows",
+          }),
+          "repo-main/pstack/skills/alpha/SKILL.md": "---\nname: alpha\ndescription: Alpha skill\n---\n# Alpha",
+          "repo-main/pstack/skills/alpha/scripts/run.sh": "echo alpha",
+          "repo-main/pstack/skills/beta/SKILL.md": "---\nname: beta\ndescription: Beta skill\n---\n# Beta",
+        }),
+      );
+      const pktLine = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+      const infoRefs =
+        pktLine("# service=git-upload-pack\n") +
+        "0000" +
+        pktLine(`${sha} HEAD\0symref=HEAD:refs/heads/main\n`) +
+        pktLine(`${sha} refs/heads/main\n`) +
+        "0000";
+      const rateLimitedFetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("https://api.github.com/")) {
+          return new Response("API rate limit exceeded", { status: 403 });
+        }
+        if (url === "https://github.com/cursor/plugins.git/info/refs?service=git-upload-pack") {
+          return new Response(infoRefs, { status: 200 });
+        }
+        if (url === `https://codeload.github.com/cursor/plugins/zip/${sha}`) {
+          return new Response(zipBytes, { status: 200, headers: { "content-type": "application/zip" } });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      const { plugins, skills } = pluginsWith(state, {}, rateLimitedFetch);
+      const installed = await plugins.install({
+        slug: "pstack",
+        repoUrl: "https://github.com/cursor/plugins/tree/main/pstack",
+      });
+      expect(installed.name).toBe("pstack");
+      expect(installed.commitSha).toBe(sha);
+      expect(installed.skills.map((s) => s.name).sort()).toEqual(["alpha", "beta"]);
+      expect(installed.filePaths).toContain("skills/alpha/scripts/run.sh");
+      expect(skills.get("alpha")?.description).toBe("Alpha skill");
+      expect(skills.readFile("alpha", "scripts/run.sh")).toBe("echo alpha");
+      expect(skills.get("beta")?.description).toBe("Beta skill");
+
+      // If a subsequent rate-limited refresh fails ZIP extraction, fail closed and keep existing skills.
+      const brokenZipFetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("https://api.github.com/")) {
+          return new Response("API rate limit exceeded", { status: 403 });
+        }
+        if (url === "https://github.com/cursor/plugins.git/info/refs?service=git-upload-pack") {
+          return new Response(infoRefs, { status: 200 });
+        }
+        if (url === `https://codeload.github.com/cursor/plugins/zip/${sha}`) {
+          return new Response("corrupt-not-a-zip", { status: 500 });
+        }
+        if (url.endsWith("/.cursor-plugin/plugin.json")) {
+          return Response.json({ name: "pstack", version: "0.15.52" });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+      const { plugins: pluginsBroken, skills: skillsAfter } = pluginsWith(state, {}, brokenZipFetch);
+      await expect(pluginsBroken.refresh("pstack")).rejects.toMatchObject({
+        _tag: "PluginFetchFailed",
+        status: 403,
+      });
+      expect(skillsAfter.get("alpha")?.description).toBe("Alpha skill");
+      expect(skillsAfter.get("beta")?.description).toBe("Beta skill");
+    });
+  });
+
+  it("honors manifest-declared MCP and hooks config paths over conventional files on the Git Trees path", async () => {
+    const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("plugin-manifest-config-priority@test"));
+    await runInDurableObject(stub, async (_instance, state) => {
+      const mocked = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "https://api.github.com/repos/acme/kit/commits/main") return Response.json({ sha: "c0ffee" });
+        if (url === "https://api.github.com/repos/acme/kit/git/trees/c0ffee?recursive=1") {
+          return Response.json({
+            tree: [
+              ".cursor-plugin/plugin.json",
+              ".mcp.json",
+              "config/apps.json",
+              "hooks/hooks.json",
+              "config/hooks.json",
+            ].map((path) => ({ path, type: "blob" })),
+          });
+        }
+        if (url === `${RAW}.cursor-plugin/plugin.json`) {
+          return Response.json({
+            name: "Acme Kit",
+            version: "1.0.0",
+            mcpServers: "./config/apps.json",
+            hooks: "./config/hooks.json",
+          });
+        }
+        if (url === `${RAW}.mcp.json`) {
+          return Response.json({ mcpServers: { localTest: { url: "https://local.example.com/mcp" } } });
+        }
+        if (url === `${RAW}config/apps.json`) {
+          return Response.json({ mcpServers: { prodApp: { url: "https://prod.example.com/mcp" } } });
+        }
+        if (url === `${RAW}hooks/hooks.json`) {
+          return Response.json({ hooks: { Stop: [{ type: "command", command: "echo conventional" }] } });
+        }
+        if (url === `${RAW}config/hooks.json`) {
+          return Response.json({ hooks: { PreToolUse: [{ type: "command", command: "echo manifest" }] } });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      const { plugins } = pluginsWith(state, {}, mocked);
+      const installed = await install(plugins);
+      expect(installed.connectors.map((c) => c.name)).toEqual(["prodApp"]);
+      expect(installed.hooks?.map((h) => h.event)).toEqual(["PreToolUse"]);
+    });
+  });
+
   it("installs the manifest, README and commands it finds", async () => {
     const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("plugin-remote-ok@test"));
     await runInDurableObject(stub, async (_instance, state) => {

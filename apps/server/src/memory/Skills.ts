@@ -14,6 +14,7 @@ import { publicUrl } from "../lib/http.js";
 import { getFollowingPublicRedirects } from "../lib/public-fetch.js";
 import { deleteReturningChanged, parseJsonStringList } from "../lib/sql.js";
 import { Guards, SubrequestBudgetError } from "../runtime/Guards.js";
+import { fetchGitHubSkillCompanionFiles, resolveGitHubRefSmartHttp } from "../mcp/github-archive.js";
 import type { SkillRecord } from "../types.js";
 import {
   frontmatterOrUndefined,
@@ -34,16 +35,6 @@ const decodeFiles = decodeJsonOr(Schema.Record(Schema.String, Schema.String), {}
 const decodeCommit = decodeJsonOr(
   Schema.NullOr(Schema.Struct({ sha: Schema.optional(Schema.String) })),
   null,
-);
-const decodeContents = decodeJsonOr(
-  Schema.Array(
-    Schema.Struct({
-      name: Schema.String,
-      type: Schema.String,
-      download_url: Schema.optional(Schema.NullOr(Schema.String)),
-    }),
-  ),
-  [],
 );
 const decodeWellKnownIndex = decodeJsonOr(
   Schema.NullOr(
@@ -465,6 +456,7 @@ const make = Effect.gen(function* () {
     owner: string;
     repo: string;
     ref: string;
+    explicitRef?: boolean;
     path: string;
   }) {
     const check = yield* guards.recordSubrequest(2);
@@ -479,8 +471,23 @@ const make = Effect.gen(function* () {
       `https://api.github.com/repos/${target.owner}/${target.repo}/commits/${target.ref}`,
       apiHeaders,
     );
-    const resolvedSha = commit.text === null ? undefined : decodeCommit(commit.text)?.sha;
-    const commitRef = resolvedSha ?? target.ref;
+    let apiRateLimited = commit.status === 403 || commit.status === 429;
+    let resolvedSha = commit.text === null ? undefined : decodeCommit(commit.text)?.sha;
+    let resolvedRef = target.ref;
+    if (!resolvedSha && (apiRateLimited || (commit.status === 404 && !target.explicitRef))) {
+      const smart = yield* resolveGitHubRefSmartHttp(http, guards, {
+        owner: target.owner,
+        repo: target.repo,
+        ref: target.ref,
+        explicitRef: Boolean(target.explicitRef),
+        subpath: target.path,
+      });
+      if (smart?.resolved) {
+        resolvedRef = smart.ref;
+        resolvedSha = smart.commitSha ?? undefined;
+      }
+    }
+    const commitRef = resolvedSha ?? resolvedRef;
     const persistedSha = resolvedSha && GIT_SHA_RE.test(resolvedSha) ? resolvedSha : null;
 
     const skillPath = target.path ? `${target.path}/SKILL.md` : "SKILL.md";
@@ -495,35 +502,13 @@ const make = Effect.gen(function* () {
       });
     const bodyMd = yield* validateImportedMarkdown(skill.text, skill.contentType);
 
-    const files: Record<string, string> = {};
-    if ((yield* guards.recordSubrequest(1)).allowed) {
-      const listing = yield* fetchText(
-        `https://api.github.com/repos/${target.owner}/${target.repo}/contents/${target.path || ""}?ref=${commitRef}`,
-        apiHeaders,
-      );
-      const candidates = (listing.text === null ? [] : decodeContents(listing.text))
-        .slice(0, 6)
-        .filter(
-          (entry) =>
-            entry.type === "file" && entry.name !== "SKILL.md" && Boolean(entry.download_url),
-        );
-      const count = yield* reserveUpTo(candidates.length);
-      const fetched = yield* Effect.forEach(
-        candidates.slice(0, count),
-        (entry) =>
-          fetchText(entry.download_url!).pipe(
-            Effect.map((file) =>
-              file.text === null ||
-              !isTextSkillContentType(file.contentType) ||
-              file.text.includes("\u0000")
-                ? null
-                : { name: entry.name, text: file.text.slice(0, 64_000) },
-            ),
-          ),
-        { concurrency: 6 },
-      );
-      for (const item of fetched) if (item) files[item.name] = item.text;
-    }
+    const files = yield* fetchGitHubSkillCompanionFiles(http, guards, env, {
+      owner: target.owner,
+      repo: target.repo,
+      ref: commitRef,
+      subpath: target.path,
+      apiRateLimited,
+    });
 
     const fallbackName = target.path.split("/").pop() || target.repo;
     return yield* upsert({

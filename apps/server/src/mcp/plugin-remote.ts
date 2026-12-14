@@ -12,6 +12,8 @@ import type { Env } from "../env.js";
 import { decodeJsonOr } from "../platform/Json.js";
 import { Guards, SubrequestBudgetError } from "../runtime/Guards.js";
 import { githubHeaders, parseGitHubRepoUrl, parseMcpJsonConnectors } from "./catalog-shared.js";
+import { fetchGitHubZipSubtree, resolveGitHubRefSmartHttp } from "./github-archive.js";
+import { companionFilesOf } from "./plugin-archive.js";
 import {
   encodeGitHubPath,
   fileStem,
@@ -31,6 +33,15 @@ import {
   skillFallbackName,
   type PluginManifestShape,
 } from "./plugin-bundle.js";
+
+const MCP_CONFIG_CANDIDATES = [".mcp.json", "mcp.json"] as const;
+
+function normalizeManifestRelativePath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/^\.\//, "").replace(/^\/+/, "");
+  if (!cleaned || cleaned.includes("..") || cleaned.includes("\\")) return null;
+  return cleaned;
+}
 
 /** A plugin's GitHub source could not be read. The message is the code the plugin UI shows. */
 export class PluginFetchFailed extends Schema.TaggedError<PluginFetchFailed>()(
@@ -116,6 +127,7 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
   env: Pick<Env, "GITHUB_TOKEN">,
   slug: string,
   repoUrl: string,
+  mode: "inspect" | "install" = "inspect",
 ) {
   const gh = parseGitHubRepoUrl(repoUrl);
   if (!gh)
@@ -139,19 +151,34 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
   const apiHeaders = githubHeaders(env);
   const rawHeaders = rawGitHubHeaders(env);
 
+  let resolvedRef = gh.ref;
   let commitSha: string | null = gh.ref;
   let commitFetched = false;
+  let apiRateLimited = false;
   yield* spend(1);
   const commit = yield* get(
     http,
     "commit",
-    `https://api.github.com/repos/${gh.owner}/${gh.repo}/commits/${gh.ref}`,
+    `https://api.github.com/repos/${gh.owner}/${gh.repo}/commits/${encodeURIComponent(gh.ref)}`,
     apiHeaders,
   );
   if (commit.text !== null) {
     const sha = decodeCommit(commit.text).sha;
     if (sha) commitSha = sha;
     commitFetched = true;
+  } else if (
+    commit.status === 403 ||
+    commit.status === 429 ||
+    (commit.status === 404 && !gh.explicitRef)
+  ) {
+    if (commit.status === 403 || commit.status === 429) apiRateLimited = true;
+    // Fall back to Git Smart HTTP (never hits api.github.com 60/hr rate limit and resolves default branch).
+    const smart = yield* resolveGitHubRefSmartHttp(http, guards, gh);
+    if (smart?.resolved) {
+      resolvedRef = smart.ref;
+      commitSha = smart.commitSha ?? smart.ref;
+      commitFetched = true;
+    }
   } else if (commit.status !== 404) {
     return yield* new PluginFetchFailed({ reason: "http", step: "commit", status: commit.status });
   }
@@ -162,7 +189,7 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
 
   // The Git Trees recursive API indexes the whole repo in one subrequest.
   let treeFilePaths: string[] | null = null;
-  if (commitFetched) {
+  if (commitFetched && !apiRateLimited) {
     yield* spend(1);
     const tree = yield* get(
       http,
@@ -186,6 +213,8 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
         }
         treeFilePaths = paths.sort();
       }
+    } else if (tree.status === 403 || tree.status === 429) {
+      apiRateLimited = true;
     } else if (tree.status !== 404) {
       return yield* new PluginFetchFailed({ reason: "http", step: "tree", status: tree.status });
     }
@@ -204,32 +233,99 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
   const optional = (present: boolean, url: string) =>
     present ? fetchText(url) : Effect.succeed(null);
 
-  if (treeFilePaths !== null) {
-    const treeSet = new Set(treeFilePaths);
-    const manifestCandidate = MANIFEST_CANDIDATES.find((c) => treeSet.has(c));
-    const hooksCandidate = HOOKS_CANDIDATES.find((c) => treeSet.has(c));
-    const [manifestText, fetchedMcp, fetchedConnectorsMd, fetchedReadme, fetchedHooks] =
-      yield* Effect.all(
-        [
-          optional(Boolean(manifestCandidate), `${rawBase}${manifestCandidate}`),
-          optional(treeSet.has(".mcp.json"), `${rawBase}.mcp.json`),
-          optional(treeSet.has("CONNECTORS.md"), `${rawBase}CONNECTORS.md`),
-          optional(treeSet.has("README.md"), `${rawBase}README.md`),
-          optional(Boolean(hooksCandidate), `${rawBase}${hooksCandidate}`),
-        ],
-        { concurrency: "unbounded" },
-      );
-    if (manifestCandidate && manifestText) {
-      files[manifestCandidate] = manifestText;
+  const MAX_INLINE_PLUGIN_FILES_BYTES = 1_200_000;
+  const populateFromZipSubtree = (zipped: {
+    readonly filePaths: string[];
+    readonly files: Record<string, string>;
+  }): void => {
+    treeFilePaths = zipped.filePaths;
+    const allFiles = zipped.files;
+    const manifestCandidate = MANIFEST_CANDIDATES.find((c) => c in allFiles);
+    if (manifestCandidate && allFiles[manifestCandidate]) {
       manifestFetched = true;
-      manifest = decodeManifest(manifestText) as PluginManifestShape;
+      manifest = decodeManifest(allFiles[manifestCandidate]) as PluginManifestShape;
     }
-    mcpJsonText = fetchedMcp;
-    connectorsMd = fetchedConnectorsMd;
-    readmeMd = fetchedReadme;
-    hooksText = fetchedHooks;
-    if (hooksCandidate && fetchedHooks) files[hooksCandidate] = fetchedHooks;
+    const customMcpPath = normalizeManifestRelativePath(manifest.mcpServers);
+    const mcpPath =
+      (customMcpPath && customMcpPath in allFiles ? customMcpPath : undefined) ??
+      MCP_CONFIG_CANDIDATES.find((c) => c in allFiles);
+    if (mcpPath) mcpJsonText = allFiles[mcpPath] ?? null;
 
+    const customHooksPath = normalizeManifestRelativePath(manifest.hooks);
+    const hooksPath =
+      (customHooksPath && customHooksPath in allFiles ? customHooksPath : undefined) ??
+      HOOKS_CANDIDATES.find((c) => c in allFiles);
+    if (hooksPath) hooksText = allFiles[hooksPath] ?? null;
+
+    connectorsMd = allFiles["CONNECTORS.md"] ?? null;
+    readmeMd = allFiles["README.md"] ?? null;
+
+    for (const path of zipped.filePaths.filter(isSkillMdPath)) {
+      const bodyMd = allFiles[path];
+      if (bodyMd) {
+        const companions = companionFilesOf(allFiles, path, false);
+        pluginSkills.push({
+          ...parseSkillEntry(path, bodyMd, skillFallbackName(path, slug)),
+          ...(Object.keys(companions).length > 0 ? { files: companions } : {}),
+        });
+      } else {
+        pluginSkills.push({ name: skillFallbackName(path, slug), description: "", path });
+      }
+    }
+    for (const path of zipped.filePaths.filter(isCommandMdPath)) {
+      const text = allFiles[path];
+      if (text) pluginCommands.push(parseCommandEntry(path, text));
+      else pluginCommands.push({ name: fileStem(path), description: "", path });
+    }
+    for (const path of zipped.filePaths.filter(isAgentMdPath)) {
+      const text = allFiles[path];
+      if (text) pluginAgents.push(parseAgentEntry(path, text));
+      else pluginAgents.push({ name: fileStem(path), description: "", path });
+    }
+
+    // Retain inline files up to MAX_INLINE_PLUGIN_FILES_BYTES (well below DO SQLite's 2 MiB cell limit).
+    // Priority files (manifest, README, configs) go first; omitted paths stay in filePaths for on-demand reads.
+    const priorityPaths = new Set<string>(
+      [manifestCandidate, mcpPath, hooksPath, "README.md", "CONNECTORS.md"].filter(
+        (p): p is string => Boolean(p && p in allFiles),
+      ),
+    );
+    const orderedKeys = [
+      ...priorityPaths,
+      ...Object.keys(allFiles).filter((k) => !priorityPaths.has(k)),
+    ];
+    let usedBytes = 2; // `{}`
+    const encoder = new TextEncoder();
+    for (const key of orderedKeys) {
+      const val = allFiles[key];
+      if (val === undefined) continue;
+      const entryBytes = encoder.encode(JSON.stringify(key)).byteLength + encoder.encode(JSON.stringify(val)).byteLength + 2;
+      if (usedBytes + entryBytes > MAX_INLINE_PLUGIN_FILES_BYTES) continue;
+      files[key] = val;
+      usedBytes += entryBytes;
+    }
+  };
+
+  let hydratedFromZip = false;
+  if (apiRateLimited) {
+    // One streaming subrequest to codeload.github.com unpacks the whole plugin folder without api.github.com.
+    const zipped = yield* fetchGitHubZipSubtree(http, guards, env, {
+      owner: gh.owner,
+      repo: gh.repo,
+      ref: commitSha || resolvedRef,
+      subpath: gh.subpath,
+    });
+    if (zipped && zipped.filePaths.length > 0) {
+      populateFromZipSubtree(zipped);
+      hydratedFromZip = true;
+    } else if (mode === "install") {
+      // Fail closed on rate-limited install/refresh if archive extraction fails,
+      // preventing partial metadata-only refreshes from deleting existing plugin skills.
+      return yield* new PluginFetchFailed({ reason: "http", step: "tree", status: 403 });
+    }
+  }
+
+  if (!hydratedFromZip && treeFilePaths !== null) {
     const allSkillPaths = treeFilePaths.filter(isSkillMdPath);
     const allCommandPaths = treeFilePaths.filter(isCommandMdPath);
     const allAgentPaths = treeFilePaths.filter(isAgentMdPath);
@@ -238,53 +334,118 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
       Math.max(0, status.limit - status.used),
       MAX_TREE_COMPONENT_FETCHES,
     );
-    const selected = selectComponentPathsWithinBudget(
-      allSkillPaths,
-      allCommandPaths,
-      allAgentPaths,
-      componentBudget,
-    );
-    const fetchPaths = [
-      ...selected.skills.map((path) => ({ kind: "skill" as const, path })),
-      ...selected.commands.map((path) => ({ kind: "command" as const, path })),
-      ...selected.agents.map((path) => ({ kind: "agent" as const, path })),
-    ];
-    const loadedComponents = yield* Effect.forEach(
-      fetchPaths,
-      (item) =>
-        Effect.map(fetchText(`${rawBase}${encodeGitHubPath(item.path)}`), (text) => ({
-          ...item,
-          text,
-        })),
-      { concurrency: 4 },
-    );
-    const fetchedSet = new Set<string>();
-    for (const item of loadedComponents) {
-      if (!item.text) continue;
-      fetchedSet.add(item.path);
-      files[item.path] = item.text;
-      if (item.kind === "skill")
-        pluginSkills.push(
-          parseSkillEntry(item.path, item.text, skillFallbackName(item.path, slug)),
-        );
-      else if (item.kind === "command")
-        pluginCommands.push(parseCommandEntry(item.path, item.text));
-      else pluginAgents.push(parseAgentEntry(item.path, item.text));
+    const totalComponents = allSkillPaths.length + allCommandPaths.length + allAgentPaths.length;
+
+    // For large installs (e.g. plugins with >24 skills), unpack the subpath in 1 streaming ZIP request
+    // so every skill, companion file, command, and agent is persisted completely.
+    if (mode === "install" && totalComponents > componentBudget) {
+      const zipped = yield* fetchGitHubZipSubtree(http, guards, env, {
+        owner: gh.owner,
+        repo: gh.repo,
+        ref: commitSha || resolvedRef,
+        subpath: gh.subpath,
+      });
+      if (zipped && zipped.filePaths.length > 0) {
+        populateFromZipSubtree(zipped);
+        hydratedFromZip = true;
+      }
     }
-    for (const path of allSkillPaths) {
-      if (!fetchedSet.has(path))
-        pluginSkills.push({ name: skillFallbackName(path, slug), description: "", path });
+
+    if (!hydratedFromZip) {
+      const treeSet = new Set(treeFilePaths);
+      const manifestCandidate = MANIFEST_CANDIDATES.find((c) => treeSet.has(c));
+      const manifestText = yield* optional(
+        Boolean(manifestCandidate),
+        `${rawBase}${manifestCandidate}`,
+      );
+      if (manifestCandidate && manifestText) {
+        files[manifestCandidate] = manifestText;
+        manifestFetched = true;
+        manifest = decodeManifest(manifestText) as PluginManifestShape;
+      }
+      // Honor manifest-declared config paths before conventional candidates (matching ZIP loader).
+      const customMcpPath = normalizeManifestRelativePath(manifest.mcpServers);
+      const mcpCandidate =
+        (customMcpPath && treeSet.has(customMcpPath) ? customMcpPath : undefined) ??
+        MCP_CONFIG_CANDIDATES.find((c) => treeSet.has(c));
+      const customHooksPath = normalizeManifestRelativePath(manifest.hooks);
+      const hooksCandidate =
+        (customHooksPath && treeSet.has(customHooksPath) ? customHooksPath : undefined) ??
+        HOOKS_CANDIDATES.find((c) => treeSet.has(c));
+      const [fetchedMcp, fetchedConnectorsMd, fetchedReadme, fetchedHooks] = yield* Effect.all(
+        [
+          optional(Boolean(mcpCandidate), `${rawBase}${encodeGitHubPath(mcpCandidate ?? "")}`),
+          optional(treeSet.has("CONNECTORS.md"), `${rawBase}CONNECTORS.md`),
+          optional(treeSet.has("README.md"), `${rawBase}README.md`),
+          optional(Boolean(hooksCandidate), `${rawBase}${encodeGitHubPath(hooksCandidate ?? "")}`),
+        ],
+        { concurrency: "unbounded" },
+      );
+      mcpJsonText = fetchedMcp;
+      if (mcpCandidate && fetchedMcp) files[mcpCandidate] = fetchedMcp;
+      connectorsMd = fetchedConnectorsMd;
+      readmeMd = fetchedReadme;
+      hooksText = fetchedHooks;
+      if (hooksCandidate && fetchedHooks) files[hooksCandidate] = fetchedHooks;
+
+      const freshStatus = yield* guards.recordSubrequest(0);
+      const freshBudget = Math.min(
+        Math.max(0, freshStatus.limit - freshStatus.used),
+        MAX_TREE_COMPONENT_FETCHES,
+      );
+      const selected = selectComponentPathsWithinBudget(
+        allSkillPaths,
+        allCommandPaths,
+        allAgentPaths,
+        freshBudget,
+      );
+      const fetchPaths = [
+        ...selected.skills.map((path) => ({ kind: "skill" as const, path })),
+        ...selected.commands.map((path) => ({ kind: "command" as const, path })),
+        ...selected.agents.map((path) => ({ kind: "agent" as const, path })),
+      ];
+      const loadedComponents = yield* Effect.forEach(
+        fetchPaths,
+        (item) =>
+          Effect.map(fetchText(`${rawBase}${encodeGitHubPath(item.path)}`), (text) => ({
+            ...item,
+            text,
+          })),
+        { concurrency: 4 },
+      );
+      const fetchedSet = new Set<string>();
+      for (const item of loadedComponents) {
+        if (!item.text) continue;
+        fetchedSet.add(item.path);
+        files[item.path] = item.text;
+        if (item.kind === "skill")
+          pluginSkills.push(
+            parseSkillEntry(item.path, item.text, skillFallbackName(item.path, slug)),
+          );
+        else if (item.kind === "command")
+          pluginCommands.push(parseCommandEntry(item.path, item.text));
+        else pluginAgents.push(parseAgentEntry(item.path, item.text));
+      }
+      for (const path of allSkillPaths) {
+        if (!fetchedSet.has(path))
+          pluginSkills.push({ name: skillFallbackName(path, slug), description: "", path });
+      }
+      for (const path of allCommandPaths) {
+        if (!fetchedSet.has(path))
+          pluginCommands.push({ name: fileStem(path), description: "", path });
+      }
+      for (const path of allAgentPaths) {
+        if (!fetchedSet.has(path)) pluginAgents.push({ name: fileStem(path), description: "", path });
+      }
     }
-    for (const path of allCommandPaths) {
-      if (!fetchedSet.has(path))
-        pluginCommands.push({ name: fileStem(path), description: "", path });
-    }
-    for (const path of allAgentPaths) {
-      if (!fetchedSet.has(path)) pluginAgents.push({ name: fileStem(path), description: "", path });
-    }
-  } else {
+  } else if (!hydratedFromZip) {
     let matchedManifestPath: string | null = null;
-    for (const candidate of MANIFEST_CANDIDATES) {
+    for (const candidate of [
+      ".claude-plugin/plugin.json",
+      ".cursor-plugin/plugin.json",
+      ".yuki-plugin/plugin.json",
+      "plugin.json",
+    ] as const) {
       const text = yield* fetchText(`${rawBase}${candidate}`);
       if (text) {
         files[candidate] = text;
@@ -294,20 +455,32 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
         break;
       }
     }
-    const [fetchedMcp, fetchedConnectorsMd, fetchedReadme] = yield* Effect.all(
+    const customMcpPath = normalizeManifestRelativePath(manifest.mcpServers);
+    const primaryMcpPath = customMcpPath || ".mcp.json";
+    const [fetchedPrimaryMcp, fetchedConnectorsMd, fetchedReadme] = yield* Effect.all(
       [
-        fetchText(`${rawBase}.mcp.json`),
+        fetchText(`${rawBase}${encodeGitHubPath(primaryMcpPath)}`),
         fetchText(`${rawBase}CONNECTORS.md`),
         fetchText(`${rawBase}README.md`),
       ],
       { concurrency: "unbounded" },
     );
-    mcpJsonText = fetchedMcp;
+    mcpJsonText = fetchedPrimaryMcp;
+    if (fetchedPrimaryMcp) files[primaryMcpPath] = fetchedPrimaryMcp;
     connectorsMd = fetchedConnectorsMd;
     readmeMd = fetchedReadme;
+    if (!mcpJsonText && primaryMcpPath !== ".mcp.json") {
+      const conventionalMcp = yield* fetchText(`${rawBase}.mcp.json`);
+      if (conventionalMcp) {
+        mcpJsonText = conventionalMcp;
+        files[".mcp.json"] = conventionalMcp;
+      }
+    }
 
     if (commitFetched || manifestFetched) {
+      const customHooksPath = normalizeManifestRelativePath(manifest.hooks);
       const fallbackHooks = [
+        ...(customHooksPath ? [customHooksPath] : []),
         ...(matchedManifestPath === ".cursor-plugin/plugin.json"
           ? [".cursor-plugin/hooks.json"]
           : matchedManifestPath === ".claude-plugin/plugin.json"
@@ -315,8 +488,8 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
             : []),
         "hooks/hooks.json",
       ];
-      for (const candidate of fallbackHooks) {
-        const text = yield* fetchText(`${rawBase}${candidate}`);
+      for (const candidate of new Set(fallbackHooks)) {
+        const text = yield* fetchText(`${rawBase}${encodeGitHubPath(candidate)}`);
         if (text) {
           hooksText = text;
           files[candidate] = text;
@@ -325,53 +498,55 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
       }
     }
 
-    yield* spend(1);
-    const listing = yield* get(
-      http,
-      "skills_list",
-      `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/${basePrefix}skills?ref=${commitSha}`,
-      apiHeaders,
-    );
-    if (listing.text === null && listing.status !== 404) {
-      return yield* new PluginFetchFailed({
-        reason: "http",
-        step: "skills_list",
-        status: listing.status,
-      });
-    }
-    if (listing.text !== null) {
-      const dirs = decodeContents(listing.text)
-        .filter((e) => e.type === "dir")
-        .slice(0, 12);
-      if (dirs.length > 0) yield* spend(dirs.length);
-      const loaded = yield* Effect.forEach(
-        dirs,
-        (dir) =>
-          Effect.gen(function* () {
-            const relPath = `skills/${dir.name}/SKILL.md`;
-            const res = yield* get(http, "skill", `${rawBase}${relPath}`, rawHeaders);
-            if (res.status === 404) return null;
-            if (res.text === null)
-              return yield* new PluginFetchFailed({
-                reason: "http",
-                step: "skill",
-                status: res.status,
-              });
-            const bodyMd = res.text.slice(0, MAX_FILE_CHARS);
-            if (bodyMd.includes("\u0000")) return null;
-            return parseSkillEntry(relPath, bodyMd, dir.name);
-          }),
-        { concurrency: 4 },
+    if (!apiRateLimited) {
+      yield* spend(1);
+      const listing = yield* get(
+        http,
+        "skills_list",
+        `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/${basePrefix}skills?ref=${commitSha}`,
+        apiHeaders,
       );
-      for (const item of loaded) {
-        if (!item || !item.bodyMd) continue;
-        files[item.path] = item.bodyMd;
-        pluginSkills.push(item);
+      if (listing.text === null && listing.status !== 404 && listing.status !== 403 && listing.status !== 429) {
+        return yield* new PluginFetchFailed({
+          reason: "http",
+          step: "skills_list",
+          status: listing.status,
+        });
+      }
+      if (listing.text !== null) {
+        const dirs = decodeContents(listing.text)
+          .filter((e) => e.type === "dir")
+          .slice(0, 12);
+        if (dirs.length > 0) yield* spend(dirs.length);
+        const loaded = yield* Effect.forEach(
+          dirs,
+          (dir) =>
+            Effect.gen(function* () {
+              const relPath = `skills/${dir.name}/SKILL.md`;
+              const res = yield* get(http, "skill", `${rawBase}${relPath}`, rawHeaders);
+              if (res.status === 404) return null;
+              if (res.text === null)
+                return yield* new PluginFetchFailed({
+                  reason: "http",
+                  step: "skill",
+                  status: res.status,
+                });
+              const bodyMd = res.text.slice(0, MAX_FILE_CHARS);
+              if (bodyMd.includes("\u0000")) return null;
+              return parseSkillEntry(relPath, bodyMd, dir.name);
+            }),
+          { concurrency: 4 },
+        );
+        for (const item of loaded) {
+          if (!item || !item.bodyMd) continue;
+          files[item.path] = item.bodyMd;
+          pluginSkills.push(item);
+        }
       }
     }
   }
 
-  if (mcpJsonText) files[".mcp.json"] = mcpJsonText;
+  if (mcpJsonText && !files[".mcp.json"] && !files["mcp.json"]) files[".mcp.json"] = mcpJsonText;
   if (connectorsMd) files["CONNECTORS.md"] = connectorsMd;
   if (readmeMd) files["README.md"] = readmeMd;
   const connectorsFetched = Boolean(mcpJsonText || connectorsMd);
@@ -380,14 +555,17 @@ export const fetchRemoteBundle = Effect.fn("Plugins.fetchRemoteBundle")(function
     return yield* new PluginFetchFailed({ reason: "empty", step: slug, status: 0 });
   }
 
+  const inlineMcpServers =
+    manifest.mcpServers && typeof manifest.mcpServers === "object"
+      ? parseMcpJsonConnectors({ mcpServers: manifest.mcpServers })
+      : [];
+  const inlineHooks =
+    manifest.hooks && typeof manifest.hooks !== "string" ? parseHooksJson(manifest.hooks) : [];
   const connectors: CatalogConnectorSpec[] = [
     ...parseMcpJsonConnectors(mcpJsonText),
-    ...(manifest.mcpServers ? parseMcpJsonConnectors({ mcpServers: manifest.mcpServers }) : []),
+    ...inlineMcpServers,
   ];
-  const hooks: PluginHookSpec[] = [
-    ...parseHooksJson(hooksText),
-    ...(manifest.hooks ? parseHooksJson(manifest.hooks) : []),
-  ];
+  const hooks: PluginHookSpec[] = [...parseHooksJson(hooksText), ...inlineHooks];
   const bundle: RemoteBundle = {
     slug,
     repoUrl: repoUrl.trim(),

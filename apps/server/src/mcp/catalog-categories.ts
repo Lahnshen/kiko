@@ -417,24 +417,6 @@ const KEYWORD_CATEGORY_RULES: ReadonlyArray<readonly [RegExp, CanonicalCategory]
   [/\b(?:productiv|workspace|office|workflow|utilit|time-track)\b/, "Productivity"],
 ];
 
-export const UPPERCASE_WORDS = new Set([
-  "ai",
-  "api",
-  "bi",
-  "cms",
-  "crm",
-  "erp",
-  "hr",
-  "it",
-  "mcp",
-  "pr",
-  "qa",
-  "seo",
-  "sql",
-  "ui",
-  "ux",
-]);
-
 function categorySlug(value: string): string {
   return value
     .trim()

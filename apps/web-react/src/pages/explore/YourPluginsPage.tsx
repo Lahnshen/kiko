@@ -131,14 +131,38 @@ export function YourPluginsPage(): ReactElement {
   const entries = useMemo<readonly InstalledEntry[]>(() => {
     const list: InstalledEntry[] = []
 
+    const hubByEndpoint = new Map(
+      (catalogQuery.data?.managedHubs ?? [])
+        .map((h) => [(h.endpointUrl ?? h.urlPlaceholder).trim().replace(/\/+$/, "").toLowerCase(), h] as const)
+        .filter(([k]) => Boolean(k)),
+    )
+
     for (const plugin of pluginsQuery.data ?? []) {
+      const parts: string[] = []
+      const skillCount = plugin.skills.length
+      const commandCount = plugin.commands?.length ?? 0
+      const agentCount = plugin.agents?.length ?? 0
+      const connectorCount = plugin.connectors?.length ?? 0
+      if (skillCount > 0) {
+        parts.push(`${skillCount} skill${skillCount === 1 ? "" : "s"}`)
+      }
+      if (commandCount > 0) {
+        parts.push(`${commandCount} command${commandCount === 1 ? "" : "s"}`)
+      }
+      if (agentCount > 0) {
+        parts.push(`${agentCount} agent${agentCount === 1 ? "" : "s"}`)
+      }
+      if (connectorCount > 0) {
+        parts.push(`${connectorCount} app${connectorCount === 1 ? "" : "s"}`)
+      }
+      if (plugin.version) parts.push(`v${plugin.version}`)
       list.push({
         id: `plugin:${plugin.slug}`,
         kind: "plugin",
         name: plugin.name,
         slug: plugin.slug,
         ...(plugin.logoUrl ? { logoUrl: plugin.logoUrl } : {}),
-        subtitle: `Plugin, ${plugin.skills.length} skill${plugin.skills.length === 1 ? "" : "s"}, v${plugin.version}`,
+        subtitle: parts.length > 0 ? `Plugin · ${parts.join(", ")}` : "Plugin",
         active: plugin.enabled,
         enabled: plugin.enabled,
         includedSkills: plugin.skills.map((s) => ({
@@ -156,6 +180,8 @@ export function YourPluginsPage(): ReactElement {
     )
 
     for (const server of mcpQuery.data ?? []) {
+      const urlKey = server.url.trim().replace(/\/+$/, "").toLowerCase()
+      const matchedHub = hubByEndpoint.get(urlKey)
       // Base the hub entry's status on the hub server's own connection/auth
       // state only (even for the Composio hub server). Toolkit catalog
       // entries are listed separately below, so OR-ing them in would mask a
@@ -172,8 +198,10 @@ export function YourPluginsPage(): ReactElement {
       list.push({
         id: `connector:${server.name}`,
         kind: "connector",
-        name: server.name,
+        name: matchedHub?.name ?? server.name,
         slug: server.name,
+        ...(matchedHub?.logoUrl ? { logoUrl: matchedHub.logoUrl } : {}),
+        ...(matchedHub ? { detailId: `hub:${matchedHub.id}` } : {}),
         subtitle: statusLabel,
         active: connected,
         enabled: server.enabled,
@@ -220,7 +248,7 @@ export function YourPluginsPage(): ReactElement {
         entry.subtitle.toLowerCase().includes(needle)
       )
     })
-  }, [pluginsQuery.data, mcpQuery.data, catalogQuery.data?.items, skillsQuery.data, query, segment])
+  }, [pluginsQuery.data, mcpQuery.data, catalogQuery.data?.items, catalogQuery.data?.managedHubs, skillsQuery.data, query, segment])
 
   const activeEntries = useMemo(() => entries.filter((e) => e.active), [entries])
   const inactiveEntries = useMemo(() => entries.filter((e) => !e.active), [entries])

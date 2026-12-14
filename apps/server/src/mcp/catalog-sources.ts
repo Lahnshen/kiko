@@ -17,7 +17,6 @@ import {
   type ComposioToolkitsApiResponse,
   extractAuthorName,
   type FetchSourceResult,
-  humanizePluginName,
   normalizeComposioToolkits,
   normalizeMarketplacePlugins,
   normalizeRegistryServers,
@@ -30,6 +29,7 @@ import {
   parseGitHubRepoUrl,
   parseMcpJsonConnectors,
 } from "./catalog-shared.js";
+import { fetchGitHubZipSubtree, resolveGitHubRef } from "./github-archive.js";
 
 const MAX_CATALOG_RESPONSE_CHARS = 4 * 1024 * 1024;
 
@@ -155,18 +155,18 @@ export function makeSourceFetchers({
     repo: string,
     ref: string,
     etag: string | null,
+    explicitRef = true,
   ) {
-    // Skip repeat commit probes when an ETag is already held and no GitHub token is set.
-    if (etag && !env.GITHUB_TOKEN?.trim()) return null;
-    if (!(yield* guards.recordSubrequest(1)).allowed) return null;
-    return yield* Effect.gen(function* () {
-      const res = yield* httpFetch(`https://api.github.com/repos/${owner}/${repo}/commits/${ref}`, {
-        headers: githubHeaders(env),
-      });
-      if (!res.ok) return null;
-      const body = decodeManifestObject(yield* Effect.promise(() => res.text()));
-      return typeof body?.sha === "string" && body.sha.trim() ? body.sha.trim() : null;
-    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    // Skip repeat commit probes when an ETag is already held for an explicit ref and no GitHub token is set.
+    if (etag && explicitRef && !env.GITHUB_TOKEN?.trim()) return { sha: null as string | null, ref };
+    const resolved = yield* resolveGitHubRef(http, guards, env, {
+      owner,
+      repo,
+      ref,
+      subpath: "",
+      explicitRef,
+    });
+    return { sha: resolved.commitSha, ref: resolved.ref };
   });
 
   const fetchGitHubMarketplace = Effect.fnUntraced(function* (
@@ -175,13 +175,21 @@ export function makeSourceFetchers({
   ): Effect.fn.Return<FetchSourceResult, HttpClientError.HttpClientError> {
     const gh = parseGitHubRepoUrl(source.url);
     if (!gh) throw new Error("invalid_github_marketplace_url");
-    const commitSha = yield* fetchGitHubCommitSha(gh.owner, gh.repo, gh.ref, etag);
+    const resolvedHead = yield* fetchGitHubCommitSha(
+      gh.owner,
+      gh.repo,
+      gh.ref,
+      etag,
+      Boolean(gh.explicitRef),
+    );
+    const commitSha = resolvedHead.sha;
+    const activeRef = resolvedHead.ref;
     const basePrefix = gh.subpath ? `${gh.subpath}/` : "";
-    const rawRoot = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${gh.ref}/${basePrefix}`;
+    const rawRoot = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${activeRef}/${basePrefix}`;
 
     for (const candidate of [
-      ".claude-plugin/marketplace.json",
       ".cursor-plugin/marketplace.json",
+      ".claude-plugin/marketplace.json",
     ] as const) {
       if (!(yield* guards.recordSubrequest(1)).allowed)
         throw new Error("subrequest_budget_exceeded");
@@ -199,7 +207,10 @@ export function makeSourceFetchers({
           yield* Effect.promise(() => res.text()),
           "github_marketplace_invalid_json",
         );
-        const normalized = normalizeMarketplacePlugins(source, source.url, body);
+        const normalized = normalizeMarketplacePlugins(source, source.url, body, {
+          ref: activeRef,
+          baseSubpath: gh.subpath,
+        });
         return {
           notModified: false,
           items: normalized.items,
@@ -215,8 +226,8 @@ export function makeSourceFetchers({
 
     // Check if the URL itself points to a single plugin subfolder or single-plugin repo.
     const pluginManifestCandidates = [
-      ".claude-plugin/plugin.json",
       ".cursor-plugin/plugin.json",
+      ".claude-plugin/plugin.json",
       ".yuki-plugin/plugin.json",
       "plugin.json",
     ] as const;
@@ -257,7 +268,7 @@ export function makeSourceFetchers({
         id: `plugin:${source.id}:${slug}`,
         slug,
         kind: "plugin",
-        name: humanizePluginName(rawName, slug),
+        name: rawName,
         description: typeof manifest.description === "string" ? manifest.description.trim() : "",
         publisher: extractAuthorName(manifest.author) ?? gh.owner,
         verified: source.id.startsWith("default:"),
@@ -266,6 +277,9 @@ export function makeSourceFetchers({
         sourceId: source.id,
         sourceLabel: source.label,
         repoUrl: source.url,
+        ...(typeof manifest.homepage === "string" && /^https?:\/\//i.test(manifest.homepage.trim())
+          ? { websiteUrl: manifest.homepage.trim() }
+          : {}),
         ...(logoUrl ? { logoUrl } : {}),
         ...(typeof manifest.version === "string" && manifest.version.trim()
           ? { version: manifest.version.trim() }
@@ -281,9 +295,9 @@ export function makeSourceFetchers({
       };
     }
 
-    // Discover plugin manifests in subdirectories in 1 subrequest via Git Trees API, falling back to /contents only if needed.
+    // Discover plugin manifests in subdirectories in 1 subrequest via Git Trees API, falling back to /contents or streaming ZIP.
     if (!(yield* guards.recordSubrequest(1)).allowed) throw new Error("subrequest_budget_exceeded");
-    const treeRef = commitSha ?? gh.ref;
+    const treeRef = commitSha ?? activeRef;
     const treeRes = yield* httpFetch(
       `https://api.github.com/repos/${gh.owner}/${gh.repo}/git/trees/${treeRef}?recursive=1`,
       { headers: githubHeaders(env, etag) },
@@ -293,6 +307,7 @@ export function makeSourceFetchers({
     }
     let manifestHits: Array<{ readonly dir: string; readonly candidate: string }> = [];
     let listingEtag: string | null = null;
+    let zipFiles: Record<string, string> | null = null;
     if (treeRes.ok) {
       listingEtag = treeRes.headers.get("etag");
       const treeEntries = decodeTree(yield* Effect.promise(() => treeRes.text())).tree ?? [];
@@ -312,11 +327,37 @@ export function makeSourceFetchers({
           if (manifestHits.length >= 12) break;
         }
       }
+    } else if (treeRes.status === 403 || treeRes.status === 429) {
+      const zipped = yield* fetchGitHubZipSubtree(http, guards, env, {
+        owner: gh.owner,
+        repo: gh.repo,
+        ref: treeRef,
+        subpath: gh.subpath,
+        acceptRelativePath: (rel) =>
+          (pluginManifestCandidates as readonly string[]).some(
+            (cand) => rel === cand || rel.endsWith(`/${cand}`),
+          ),
+      });
+      if (!zipped) throw new Error(`github_marketplace_http_${treeRes.status}`);
+      zipFiles = zipped.files;
+      const seenDirs = new Set<string>();
+      for (const rel of Object.keys(zipped.files).sort()) {
+        const slash = rel.indexOf("/");
+        if (slash <= 0) continue;
+        const dir = rel.slice(0, slash);
+        if (dir.startsWith(".") || seenDirs.has(dir)) continue;
+        const tail = rel.slice(slash + 1);
+        if ((pluginManifestCandidates as readonly string[]).includes(tail)) {
+          seenDirs.add(dir);
+          manifestHits.push({ dir, candidate: tail });
+          if (manifestHits.length >= 12) break;
+        }
+      }
     } else {
       if (!(yield* guards.recordSubrequest(1)).allowed) throw new Error("subrequest_budget_exceeded");
       const contentsPath = gh.subpath ? `/${gh.subpath}` : "";
       const apiRes = yield* httpFetch(
-        `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents${contentsPath}?ref=${gh.ref}`,
+        `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents${contentsPath}?ref=${activeRef}`,
         { headers: githubHeaders(env, etag) },
       );
       if (apiRes.status === 304)
@@ -338,6 +379,14 @@ export function makeSourceFetchers({
       manifestHits,
       ({ dir, candidate }) =>
         Effect.gen(function* () {
+          if (zipFiles && zipFiles[`${dir}/${candidate}`]) {
+            const manifest = decodeManifestObject(zipFiles[`${dir}/${candidate}`]!);
+            if (!manifest) {
+              warningCount += 1;
+              return null;
+            }
+            return { dir, manifest };
+          }
           if (!(yield* guards.recordSubrequest(1)).allowed) {
             return null;
           }
@@ -367,7 +416,7 @@ export function makeSourceFetchers({
         id: `plugin:${source.id}:${slug}`,
         slug,
         kind: "plugin",
-        name: humanizePluginName(rawName, slug),
+        name: rawName,
         description: typeof hit.manifest.description === "string" ? hit.manifest.description : "",
         publisher: extractAuthorName(hit.manifest.author) ?? gh.owner,
         verified: source.id.startsWith("default:"),
@@ -378,7 +427,7 @@ export function makeSourceFetchers({
         ),
         sourceId: source.id,
         sourceLabel: source.label,
-        repoUrl: `https://github.com/${gh.owner}/${gh.repo}/tree/${gh.ref}/${basePrefix}${hit.dir}`,
+        repoUrl: `https://github.com/${gh.owner}/${gh.repo}/tree/${activeRef}/${basePrefix}${hit.dir}`,
         ...(logoUrl ? { logoUrl } : {}),
         ...(typeof hit.manifest.version === "string" ? { version: hit.manifest.version } : {}),
       });
@@ -424,48 +473,101 @@ export function makeSourceFetchers({
   ): Effect.fn.Return<FetchSourceResult, HttpClientError.HttpClientError> {
     const gh = parseGitHubRepoUrl(source.url);
     if (!gh) throw new Error("invalid_github_skills_url");
-    const commitSha = yield* fetchGitHubCommitSha(gh.owner, gh.repo, gh.ref, null);
+    const resolvedHead = yield* fetchGitHubCommitSha(
+      gh.owner,
+      gh.repo,
+      gh.ref,
+      null,
+      Boolean(gh.explicitRef),
+    );
+    const commitSha = resolvedHead.sha;
+    const activeRef = resolvedHead.ref;
     if (etag && commitSha && source.commitSha && commitSha === source.commitSha) {
       return { notModified: true, etag, commitSha };
     }
     const skillsRoot = gh.subpath || "skills";
-    const listed = yield* listMarketplaceSkillDirs(gh, skillsRoot);
+    const listed = yield* listMarketplaceSkillDirs(
+      { owner: gh.owner, repo: gh.repo, ref: activeRef },
+      skillsRoot,
+    );
     let listEtag: string | null = listed.etag;
-    let dirs: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+    let dirs: ReadonlyArray<{ readonly name: string; readonly path: string }> = [];
+    let zipSkillFiles: Record<string, string> | null = null;
     if (listed.dirs.length > 0) {
       dirs = listed.dirs.slice(0, 16);
     } else {
       if (!(yield* guards.recordSubrequest(1)).allowed) throw new Error("subrequest_budget_exceeded");
       const listRes = yield* httpFetch(
-        `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/${skillsRoot}?ref=${gh.ref}`,
+        `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/${skillsRoot}?ref=${activeRef}`,
         { headers: githubHeaders(env, null) },
       );
-      if (!listRes.ok) throw new Error(`github_skills_http_${listRes.status}`);
-      const entries = decodeJsonOr(
-        Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String, path: Schema.String })),
-        [],
-      )(yield* Effect.promise(() => listRes.text()));
-      listEtag = listRes.headers.get("etag");
-      dirs = entries.filter((e) => e.type === "dir").slice(0, 16);
+      if (listRes.ok) {
+        const entries = decodeJsonOr(
+          Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String, path: Schema.String })),
+          [],
+        )(yield* Effect.promise(() => listRes.text()));
+        listEtag = listRes.headers.get("etag");
+        dirs = entries.filter((e) => e.type === "dir").slice(0, 16);
+      } else if (listRes.status === 403 || listRes.status === 429) {
+        const zipped = yield* fetchGitHubZipSubtree(http, guards, env, {
+          owner: gh.owner,
+          repo: gh.repo,
+          ref: commitSha || activeRef,
+          subpath: skillsRoot,
+        });
+        if (!zipped) throw new Error(`github_skills_http_${listRes.status}`);
+        zipSkillFiles = zipped.files;
+        const foundDirs = new Set<string>();
+        for (const rel of Object.keys(zipped.files)) {
+          const slash = rel.indexOf("/");
+          if (slash > 0 && rel.slice(slash + 1) === "SKILL.md") {
+            foundDirs.add(rel.slice(0, slash));
+          }
+        }
+        dirs = [...foundDirs]
+          .sort()
+          .slice(0, 24)
+          .map((name) => ({ name, path: `${skillsRoot}/${name}` }));
+      } else {
+        throw new Error(`github_skills_http_${listRes.status}`);
+      }
     }
     let warningCount = 0;
     const loaded = yield* Effect.forEach(
       dirs,
       (dir) =>
         Effect.gen(function* () {
-          if (!(yield* guards.recordSubrequest(1)).allowed) {
-            throw new Error("subrequest_budget_exceeded");
+          let bodyMd: string | null = null;
+          let skillFiles: Record<string, string> | null = null;
+          if (zipSkillFiles) {
+            const prefix = `${dir.name}/`;
+            const bundled: Record<string, string> = {};
+            for (const [k, v] of Object.entries(zipSkillFiles)) {
+              if (!k.startsWith(prefix)) continue;
+              bundled[k.slice(prefix.length)] = v.slice(0, 64_000);
+            }
+            bodyMd = bundled["SKILL.md"] ?? null;
+            if (bodyMd) skillFiles = bundled;
+          } else {
+            if (!(yield* guards.recordSubrequest(1)).allowed) {
+              throw new Error("subrequest_budget_exceeded");
+            }
+            const rawUrl = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${activeRef}/${dir.path}/SKILL.md`;
+            const res = yield* httpFetch(rawUrl, {
+              headers: { "user-agent": "kiko-agent" },
+            });
+            if (res.status === 404) {
+              warningCount += 1;
+              return null;
+            }
+            if (!res.ok) throw new Error(`github_skills_file_http_${res.status}`);
+            bodyMd = yield* Effect.promise(() => res.text());
+            skillFiles = { "SKILL.md": bodyMd.slice(0, 64_000) };
           }
-          const rawUrl = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${gh.ref}/${dir.path}/SKILL.md`;
-          const res = yield* httpFetch(rawUrl, {
-            headers: { "user-agent": "kiko-agent" },
-          });
-          if (res.status === 404) {
+          if (!bodyMd || !skillFiles) {
             warningCount += 1;
             return null;
           }
-          if (!res.ok) throw new Error(`github_skills_file_http_${res.status}`);
-          const bodyMd = yield* Effect.promise(() => res.text());
           let name = dir.name;
           let description = "";
           let rawCategory: unknown;
@@ -490,8 +592,8 @@ export function makeSourceFetchers({
             categories: canonicalizeCategories(rawCategory, "Other"),
             sourceId: source.id,
             sourceLabel: source.label,
-            repoUrl: `https://github.com/${gh.owner}/${gh.repo}/tree/${gh.ref}/${dir.path}`,
-            files: { "SKILL.md": bodyMd.slice(0, 64_000) },
+            repoUrl: `https://github.com/${gh.owner}/${gh.repo}/tree/${activeRef}/${dir.path}`,
+            files: skillFiles,
           };
           return item;
         }),

@@ -1,9 +1,6 @@
-import { Search01Icon } from "@hugeicons/core-free-icons"
 import { useNavigate, useParams } from "@tanstack/react-router"
 import { KIKO_ROUTES } from "@kiko/protocol"
-import { type ReactElement, useMemo, useState } from "react"
-import { AppIcon } from "~/components/ui/huge-icon"
-import { cn } from "~/lib/utils"
+import { type ReactElement, useMemo } from "react"
 import { type CatalogItem, useCatalogExploreQuery } from "~/state/queries"
 import {
   CatalogGrid,
@@ -14,7 +11,6 @@ import {
   ExploreBreadcrumb,
   formatCategoryTitle,
   slugifyCategory,
-  useDebouncedValue,
 } from "./explore-shared"
 import { NO_ITEMS } from "~/lib/no-items"
 
@@ -22,14 +18,10 @@ export function ExploreCategoryPage(): ReactElement {
   const navigate = useNavigate()
   const params = useParams({ strict: false }) as { readonly slug?: string }
   const rawSlug = params.slug ?? ""
-  const [query, setQuery] = useState("")
-  const [kindFilter, setKindFilter] = useState<"all" | "connector" | "skill" | "plugin">("all")
-  const debouncedQuery = useDebouncedValue(query, 200)
 
   const exploreQuery = useCatalogExploreQuery({
     category: rawSlug,
-    kind: kindFilter,
-    query: debouncedQuery.trim() || undefined,
+    kind: "connector",
   })
 
   const managedHubs = exploreQuery.data?.managedHubs ?? NO_ITEMS
@@ -56,65 +48,30 @@ export function ExploreCategoryPage(): ReactElement {
       <ExploreBreadcrumb
         segments={[
           { label: "Explore", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
+          { label: "Apps", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
           { label: displayTitle },
         ]}
       />
       <div className={EXPLORE_SCROLL_AREA_CLASS}>
         <div className={EXPLORE_PAGE_INNER_CLASS}>
-          <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
-            <h1 className="m-0 font-title text-display font-normal text-primary">{displayTitle}</h1>
-            <label className="flex h-9 w-[260px] items-center gap-2 rounded-pill bg-field px-3 text-muted focus-within:shadow-[0_0_0_1px_var(--yk-n-8)]">
-              <AppIcon icon={Search01Icon} className="size-[15px] shrink-0 text-muted" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={`Search ${displayTitle.toLowerCase()}`}
-                aria-label={`Search ${displayTitle}`}
-                className="w-full min-w-0 bg-transparent text-base pointer-fine:text-body text-primary outline-none placeholder:text-muted"
+          <h1 className="m-0 font-title text-display font-normal text-primary">{displayTitle}</h1>
+          <p className="mt-1 mb-0 text-base text-secondary">
+            {items.length} {items.length === 1 ? "app" : "apps"}
+          </p>
+
+          <div className="mt-8">
+            {exploreQuery.isLoading ? (
+              <CatalogSkeleton />
+            ) : items.length === 0 ? (
+              <p className="py-6 text-body text-muted">No apps in {displayTitle}.</p>
+            ) : (
+              <CatalogGrid
+                items={items}
+                onSelect={handleSelectItem}
+                managedHubs={managedHubs}
               />
-            </label>
-          </header>
-
-          <div className="mb-6 flex items-center gap-1">
-            {(
-              [
-                { id: "all", label: "All" },
-                { id: "connector", label: "Apps" },
-                { id: "skill", label: "Skills" },
-                { id: "plugin", label: "Plugins" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setKindFilter(opt.id)}
-                className={cn(
-                  "h-8 cursor-pointer rounded-pill px-3 text-body transition-colors duration-fast",
-                  kindFilter === opt.id
-                    ? "bg-selected text-primary"
-                    : "text-secondary hover:text-primary",
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
+            )}
           </div>
-
-          {exploreQuery.isLoading ? (
-            <CatalogSkeleton />
-          ) : items.length === 0 ? (
-            <p className="py-10 text-body text-muted">
-              Nothing here yet. Try another category or source, or ask Yuki to connect any app by
-              its address.
-            </p>
-          ) : (
-            <CatalogGrid
-              items={items}
-              onSelect={handleSelectItem}
-              managedHubs={managedHubs}
-            />
-          )}
         </div>
       </div>
     </div>

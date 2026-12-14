@@ -125,7 +125,7 @@ function validateEndpointUrl(raw: string): string | null {
 export function ConnectModal({ open, ...form }: ConnectModalProps): ReactElement {
   return (
     <Dialog open={open} onOpenChange={form.onOpenChange}>
-      <DialogPopup className="max-h-[calc(100dvh-2rem)] max-w-[520px]">
+      <DialogPopup className="max-h-[calc(100dvh-2rem)] max-w-[460px]">
         <ConnectModalForm {...form} />
       </DialogPopup>
     </Dialog>
@@ -149,6 +149,7 @@ function ConnectModalForm({
   initialDocsUrl,
 }: Omit<ConnectModalProps, "open">): ReactElement {
   const [selectedHubId, setSelectedHubId] = useState<string | null>(initialHubId ?? null)
+  const [hubAuthChoice, setHubAuthChoice] = useState<"oauth" | "key">("oauth")
   const resolvedAuth: ConnectorAuth =
     initialAuth ?? initialSupportedAuths?.[0] ?? (initialMode === "headers" ? "key" : "oauth")
   const knownSupportedAuths: readonly ConnectorAuth[] =
@@ -178,6 +179,14 @@ function ConnectModalForm({
   const activeHub = selectedHubId
     ? managedHubs.find((h) => h.id.toLowerCase() === selectedHubId.toLowerCase()) ?? null
     : null
+  const hubSupportsKey = Boolean(activeHub?.keyHeader)
+  const hubSupportsOAuth = activeHub?.authMode === "oauth"
+  const effectiveHubAuth: "oauth" | "key" =
+    hubSupportsOAuth && hubSupportsKey
+      ? hubAuthChoice
+      : hubSupportsOAuth
+        ? "oauth"
+        : "key"
   const isHubPicker = !activeHub && initialMode === "hub" && managedHubs.length > 0
   const isKnownConnector = !activeHub && !isHubPicker && Boolean(initialUrl.trim())
   const isSubmitting = connectOAuth.isPending || upsertMcp.isPending || vaultSet.isPending
@@ -263,7 +272,7 @@ function ConnectModalForm({
       return
     }
     try {
-      if (activeHub.authMode === "oauth") {
+      if (effectiveHubAuth === "oauth") {
         await runOAuthConnect(activeHub.name, endpoint)
         return
       }
@@ -281,7 +290,7 @@ function ConnectModalForm({
         description: `${activeHub.keyLabel ?? "API key"} for ${activeHub.name}`,
       })
     } catch (err) {
-      if (activeHub.authMode !== "oauth") setKeyInvalid(true)
+      if (effectiveHubAuth !== "oauth") setKeyInvalid(true)
       setErrorMessage(formatExploreError(err, `Could not connect to ${activeHub.name}.`))
     }
   }
@@ -384,6 +393,7 @@ function ConnectModalForm({
               type="button"
               onClick={() => {
                 setSelectedHubId(hub.id)
+                setHubAuthChoice(hub.authMode === "oauth" ? "oauth" : "key")
                 setErrorMessage(null)
               }}
               className="-mx-2 flex w-[calc(100%+16px)] cursor-pointer items-center gap-3 rounded-panel px-2 py-2.5 text-left transition-colors duration-fast hover:bg-hover"
@@ -437,10 +447,45 @@ function ConnectModalForm({
           onSubmit={(e) => void handleHubSubmit(e)}
         >
           <DialogPanel className="space-y-4">
-            {activeHub.authMode === "oauth" ? (
+            {hubSupportsOAuth && hubSupportsKey ? (
+              <div className="inline-flex w-fit self-start items-center rounded-pill bg-control p-0.5 text-footnote">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHubAuthChoice("oauth")
+                    setErrorMessage(null)
+                  }}
+                  className={cn(
+                    "h-7 cursor-pointer rounded-pill px-3 text-footnote transition-colors duration-fast",
+                    effectiveHubAuth === "oauth"
+                      ? "bg-selected text-primary"
+                      : "text-secondary hover:text-primary",
+                  )}
+                >
+                  OAuth
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHubAuthChoice("key")
+                    setErrorMessage(null)
+                  }}
+                  className={cn(
+                    "h-7 cursor-pointer rounded-pill px-3 text-footnote transition-colors duration-fast",
+                    effectiveHubAuth === "key"
+                      ? "bg-selected text-primary"
+                      : "text-secondary hover:text-primary",
+                  )}
+                >
+                  API key
+                </button>
+              </div>
+            ) : null}
+
+            {effectiveHubAuth === "oauth" ? (
               <p className="m-0 text-body text-secondary">
-                Sign in with {activeHub.name} in a new tab. Once connected, apps carried by{" "}
-                {activeHub.name} turn on in one step.
+                Sign in with {activeHub.name} in a new tab. Once connected, tools from{" "}
+                {activeHub.name} are available right inside Yuki.
               </p>
             ) : (
               <div>
@@ -458,7 +503,7 @@ function ConnectModalForm({
                     setApiKey(e.target.value)
                     if (keyInvalid) setKeyInvalid(false)
                   }}
-                  placeholder={`Paste your ${activeHub.name} key`}
+                  placeholder={`Paste your ${activeHub.keyLabel?.toLowerCase() ?? `${activeHub.name} key`}`}
                   aria-invalid={keyInvalid || undefined}
                   autoFocus
                   className={cn(
@@ -467,7 +512,7 @@ function ConnectModalForm({
                   )}
                 />
                 <p className="mt-2 mb-0 text-footnote text-muted">
-                  Keys are stored encrypted in your Vault.
+                  Stored encrypted in your Vault.
                 </p>
               </div>
             )}
@@ -519,7 +564,7 @@ function ConnectModalForm({
               >
                 {isSubmitting
                   ? "Connecting…"
-                  : activeHub.authMode === "oauth"
+                  : effectiveHubAuth === "oauth"
                     ? `Sign in with ${activeHub.name}`
                     : `Connect ${activeHub.name}`}
               </button>

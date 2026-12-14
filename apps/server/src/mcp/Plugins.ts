@@ -14,6 +14,7 @@ import {
   encodeGitHubPath,
   extractAuthor,
   extractCategories,
+  extractManifestMeta,
   fileStem,
   findEnabledPluginAgentInSql,
   isPluginId,
@@ -226,12 +227,17 @@ const make = Effect.gen(function* () {
     }
 
     const bundle = yield* fetchRemoteBundle(http, guards, env, slug, repoUrl);
+    const meta = extractManifestMeta(bundle.manifest);
     const data: RemotePluginInspection = {
       slug: bundle.slug,
       name: bundle.manifest.name?.trim() || bundle.slug,
       description: bundle.manifest.description?.trim() || "",
       version: bundle.manifest.version?.trim() || null,
       author: extractAuthor(bundle.manifest.author) ?? null,
+      ...(meta.license ? { license: meta.license } : {}),
+      ...(meta.keywords ? { keywords: meta.keywords } : {}),
+      ...(meta.homepage ? { homepage: meta.homepage } : {}),
+      ...(meta.repository ? { repository: meta.repository } : {}),
       categories: extractCategories(bundle.manifest),
       commitSha: bundle.commitSha,
       filePaths: bundle.filePaths,
@@ -278,7 +284,7 @@ const make = Effect.gen(function* () {
     // slug mints a fresh `plg_…` ID instead of failing.
     const slug = resolvePluginSlug(input.slug) || newPluginId();
 
-    const bundle = yield* fetchRemoteBundle(http, guards, env, slug, input.repoUrl);
+    const bundle = yield* fetchRemoteBundle(http, guards, env, slug, input.repoUrl, "install");
     return yield* persistPlugin({
       ...bundle,
       sourceId: input.sourceId,
@@ -350,7 +356,7 @@ const make = Effect.gen(function* () {
       yield* encodeJson(input.files),
       yield* encodeJson(input.filePaths),
       yield* encodeJson(input.connectors),
-      yield* encodeJson(input.skills.map(({ bodyMd: _body, ...meta }) => meta)),
+      yield* encodeJson(input.skills.map(({ bodyMd: _body, files: _files, ...meta }) => meta)),
       yield* encodeJson(input.commands),
       yield* encodeJson(input.agents),
       yield* encodeJson(input.hooks),

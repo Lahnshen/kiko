@@ -170,6 +170,10 @@ export interface PluginRecord {
   readonly hooks?: readonly PluginHookSpec[]
   readonly categories?: readonly string[]
   readonly author?: string
+  readonly license?: string
+  readonly keywords?: readonly string[]
+  readonly homepage?: string
+  readonly repository?: string
   readonly logoUrl?: string
   readonly enabled: boolean
   readonly installedAt: number
@@ -182,6 +186,10 @@ export interface InspectedPluginRecord {
   readonly description: string
   readonly version: string
   readonly author?: string
+  readonly license?: string
+  readonly keywords?: readonly string[]
+  readonly homepage?: string
+  readonly repository?: string
   readonly categories?: readonly string[]
   readonly commitSha: string | null
   readonly filePaths: readonly string[]

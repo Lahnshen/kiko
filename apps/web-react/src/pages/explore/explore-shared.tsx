@@ -25,7 +25,14 @@ import {
 } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
 import type { CatalogItem, CatalogItemKind, ManagedHubSpec, McpServerView } from "~/state/queries"
-import { type ReactElement, type ReactNode, useEffect, useState } from "react"
+import {
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react"
 import { cn } from "~/lib/utils"
 import { Skeleton } from "~/components/ui/skeleton"
 
@@ -35,6 +42,7 @@ export function isComposioCatalogItem(item: {
   readonly id?: string
   readonly connectorUrl?: string
 }): boolean {
+  if (item.id?.startsWith("hub:")) return false
   const url = item.connectorUrl?.trim().replace(/\/+$/, "").toLowerCase() ?? ""
   return Boolean(
     item.id?.startsWith("composio:") ||
@@ -78,13 +86,22 @@ export function isMcpServerNeedsAuth(server: McpServerView | undefined): boolean
 export const EXPLORE_PAGE_SHELL_CLASS =
   "flex h-full flex-col overflow-hidden bg-canvas"
 export const EXPLORE_SCROLL_AREA_CLASS =
-  "min-h-0 flex-1 overflow-y-auto overflow-x-hidden tk-scroll"
+  "min-h-0 flex-1 overflow-y-auto overflow-x-hidden [scrollbar-color:var(--yk-n-6)_transparent] [scrollbar-width:thin]"
 export const EXPLORE_PAGE_INNER_CLASS =
   "mx-auto w-full max-w-[900px] px-6 pt-11 pb-20"
 export const EXPLORE_DETAIL_INNER_CLASS =
   "mx-auto w-full max-w-[900px] px-6 pt-10 pb-20"
 export const EXPLORE_SKILL_INNER_CLASS =
   "mx-auto w-full max-w-[940px] px-6 pt-10 pb-20"
+export const EXPLORE_DETAIL_META_CLASS =
+  "mt-4 flex flex-wrap items-center gap-x-[18px] gap-y-1.5 text-footnote text-muted sm:ml-[76px]"
+export const EXPLORE_META_LINK_CLASS =
+  "inline-flex items-center gap-1 text-secondary transition-colors duration-fast hover:text-primary"
+
+export function isHiddenCategory(category: string | null | undefined): boolean {
+  const norm = category?.trim().toLowerCase() ?? ""
+  return !norm || norm === "other" || norm === "general"
+}
 
 export const PRIMARY_PILL_BUTTON_CLASS =
   "inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-pill [background:var(--yk-btn-primary)] px-[18px] text-body font-control text-white transition-colors duration-fast ease-out hover:[background:var(--yk-btn-primary-hover)] active:[background:var(--yk-btn-primary-pressed)] disabled:pointer-events-none disabled:opacity-disabled"
@@ -102,6 +119,8 @@ interface BrandTileSpec {
   readonly src: string
   /** True for monochrome `simple-icons_*.svg` marks (`fill="currentColor"`) so they render crisp white on Tock's dark surface. */
   readonly mono?: boolean
+  /** True when the logo already fills its own colored rounded canvas and should bleed edge-to-edge. */
+  readonly fullBleed?: boolean
 }
 
 const BRAND_LOGO_MAP: Readonly<Record<string, BrandTileSpec>> = {
@@ -110,6 +129,7 @@ const BRAND_LOGO_MAP: Readonly<Record<string, BrandTileSpec>> = {
   cloudflare: { src: "/brand/logos/logos_cloudflare-icon.svg" },
   composio: { src: "/brand/logos/logos_composio.svg" },
   figma: { src: "/brand/logos/logos_figma.svg" },
+  flovia: { src: "/brand/logos/logos_flovia.svg", mono: true },
   github: { src: "/brand/logos/simple-icons_github.svg", mono: true },
   gmail: { src: "/brand/logos/logos_google-gmail.svg" },
   "google-gmail": { src: "/brand/logos/logos_google-gmail.svg" },
@@ -126,6 +146,7 @@ const BRAND_LOGO_MAP: Readonly<Record<string, BrandTileSpec>> = {
   googlescholar: { src: "/brand/logos/simple-icons_googlescholar.svg", mono: true },
   linear: { src: "/brand/logos/simple-icons_linear.svg", mono: true },
   medium: { src: "/brand/logos/simple-icons_medium.svg", mono: true },
+  monid: { src: "/brand/logos/logos_monid.svg", fullBleed: true },
   notion: { src: "/brand/logos/simple-icons_notion.svg", mono: true },
   npm: { src: "/brand/logos/logos_npm-icon.svg" },
   openai: { src: "/brand/logos/simple-icons_openai.svg", mono: true },
@@ -365,6 +386,7 @@ export function resolveItemBadge(
 ): TileSourceBadge | null {
   if (item.kind === "routine") return null
   if (item.kind === "connector") {
+    if (item.id?.startsWith("hub:")) return null
     if (preferredHubId && preferredHubId !== "direct") {
       const hub = managedHubs?.find((h) => h.id === preferredHubId)
       return {
@@ -468,7 +490,7 @@ export function ItemIcon({
   }
 
   const compactBadge = size === "sm"
-  const showBadge = Boolean(badge && (size === "sm" || size === "md" || size === "lg"))
+  const showBadge = Boolean(badge && (size === "sm" || size === "md"))
 
   // 1. Prefer verified local brand mark for known apps (guaranteed dark-mode legibility).
   if (brand) {
@@ -480,7 +502,9 @@ export function ItemIcon({
           src={brand.src}
           alt=""
           className={cn(
-            "size-[58%] object-contain",
+            brand.fullBleed
+              ? "size-full rounded-[inherit] object-cover"
+              : "size-[58%] object-contain",
             brand.mono && "brightness-0 invert opacity-90",
           )}
         />
@@ -514,7 +538,10 @@ export function ItemIcon({
     )
   }
 
-  const tintClass = TINT_ICON_CLASSES[hashString(slug ?? name) % TINT_ICON_CLASSES.length]!
+  const isNeutralGlyph = kind === "skill" || kind === "plugin" || kind === "routine"
+  const tintClass = isNeutralGlyph
+    ? "text-secondary"
+    : TINT_ICON_CLASSES[hashString(slug ?? name) % TINT_ICON_CLASSES.length]!
   const iconSize =
     size === "xs"
       ? "size-2.5"
@@ -523,7 +550,7 @@ export function ItemIcon({
         : size === "sm"
           ? "size-4"
           : size === "lg"
-            ? "size-[30px]"
+            ? "size-6"
             : "size-5"
 
   const renderGlyph = () => {
@@ -863,6 +890,18 @@ export function formatExploreError(err: unknown, fallback: string): string {
     .replace(/^(?:mcp_[^:]+:\s*)+/i, "")
     .replace(/^Version negotiation probe failed:\s*/i, "")
     .trim()
+  if (/^plugin_.*_http_(?:403|429)$/i.test(stripped) || /^github_.*_http_(?:403|429)$/i.test(stripped)) {
+    return "GitHub temporarily rate-limited this request. Try again in a moment."
+  }
+  if (/^plugin_.*_unreachable$/i.test(stripped)) {
+    return "Could not reach GitHub to download this plugin. Check your connection and try again."
+  }
+  if (/^plugin_fetch_empty/i.test(stripped)) {
+    return "Could not find a valid plugin manifest or skills at that repository URL."
+  }
+  if (/^subrequest_budget_exceeded/i.test(stripped)) {
+    return "This repository took too many network requests at once. Try again in a moment."
+  }
   if (/401|403|unauthorized|forbidden/i.test(stripped)) {
     return "Authentication failed. Check your key or sign-in credentials and try again."
   }
@@ -886,6 +925,131 @@ const SAMPLE_DETAIL = {
 }
 
 /** A detail page while it loads: the skeleton of the real 64px header. */
+export function ScrollBox({
+  maxHeightClass,
+  bleed = false,
+  children,
+  className,
+}: {
+  readonly maxHeightClass: string
+  readonly bleed?: boolean
+  readonly children: ReactNode
+  readonly className?: string
+}): ReactElement {
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [hasMoreBelow, setHasMoreBelow] = useState(false)
+
+  const syncFade = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const next = el.scrollHeight - el.scrollTop - el.clientHeight > 2
+    setHasMoreBelow((prev) => (prev === next ? prev : next))
+  }, [])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- track scroll container overflow via ResizeObserver for dynamic bottom fade
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    syncFade()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(syncFade)
+    observer.observe(el)
+    if (el.firstElementChild) observer.observe(el.firstElementChild)
+    return () => observer.disconnect()
+  }, [syncFade, children])
+
+  return (
+    <div className={cn("relative min-w-0", bleed && "-mx-3", className)}>
+      <div
+        ref={scrollRef}
+        onScroll={syncFade}
+        className={cn(
+          maxHeightClass,
+          "overflow-y-auto overscroll-contain [scrollbar-color:var(--yk-n-6)_transparent] [scrollbar-width:thin]",
+          bleed ? "px-3" : "pr-1",
+        )}
+      >
+        {children}
+      </div>
+      <div
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute right-1 bottom-0 left-0 h-8 bg-gradient-to-t from-[var(--yk-bg-canvas)] to-transparent transition-opacity duration-fast ease-out",
+          hasMoreBelow ? "opacity-100" : "opacity-0",
+        )}
+      />
+    </div>
+  )
+}
+
+export function DetailHeader({
+  tile,
+  title,
+  summary,
+  actions,
+}: {
+  readonly tile: ReactElement
+  readonly title: string
+  readonly summary?: string
+  readonly actions?: ReactNode
+}): ReactElement {
+  const [expanded, setExpanded] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  const ledeRef = useRef<HTMLParagraphElement | null>(null)
+
+  const measureOverflow = useCallback(() => {
+    const el = ledeRef.current
+    if (!el || expanded) return
+    const next = el.scrollHeight > el.clientHeight + 1
+    setOverflows((prev) => (prev === next ? prev : next))
+  }, [expanded])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- measure line-clamp-2 overflow to show Show all toggle only when clipped
+  useEffect(() => {
+    const el = ledeRef.current
+    if (!el) return
+    measureOverflow()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(measureOverflow)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [measureOverflow, summary])
+
+  return (
+    <header className="flex items-start gap-5">
+      {tile}
+      <div className="min-w-0 flex-1">
+        <h1 className="m-0 font-title text-display font-normal text-primary">{title}</h1>
+        {summary ? (
+          <>
+            <p
+              ref={ledeRef}
+              className={cn(
+                "mt-1 mb-0 max-w-[68ch] text-base text-secondary",
+                !expanded && "line-clamp-2",
+              )}
+            >
+              {summary}
+            </p>
+            {overflows || expanded ? (
+              <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-footnote text-muted transition-colors duration-fast hover:text-primary"
+              >
+                {expanded ? "Show less" : "Show all"}
+              </button>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+      {actions ? (
+        <div className="flex shrink-0 items-center gap-2.5 pt-1.5">{actions}</div>
+      ) : null}
+    </header>
+  )
+}
+
 export function ExploreDetailSkeleton({
   kind,
   sectionLabel = "Apps",
@@ -900,15 +1064,17 @@ export function ExploreDetailSkeleton({
         <div className={EXPLORE_DETAIL_INNER_CLASS}>
           <Skeleton data={null} sample={SAMPLE_DETAIL} label="Loading details">
             {(detail) => (
-              <div className="flex items-center gap-5">
+              <div className="flex items-start gap-5">
                 <ItemIcon name={detail.name} slug={detail.name} kind={kind} size="lg" />
                 <div className="min-w-0 flex-1">
                   <h1 className="m-0 font-title text-display font-normal text-primary">
                     {detail.name}
                   </h1>
-                  <p className="mt-1 mb-0 text-base text-secondary">{detail.subtitle}</p>
+                  <p className="mt-1 mb-0 max-w-[68ch] text-base text-secondary">{detail.subtitle}</p>
                 </div>
-                <span className={PRIMARY_PILL_BUTTON_CLASS}>Connect</span>
+                <div className="pt-1.5">
+                  <span className={PRIMARY_PILL_BUTTON_CLASS}>Connect</span>
+                </div>
               </div>
             )}
           </Skeleton>

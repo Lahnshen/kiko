@@ -1,18 +1,19 @@
 import {
   ArrowDown01Icon,
+  FilterHorizontalIcon,
   FolderCodeIcon,
   Layers01Icon,
   Link01Icon,
+  LinkSquare02Icon,
   PencilEdit02Icon,
   RefreshIcon,
   Search01Icon,
-  SlidersHorizontalIcon,
   SparklesIcon,
   Store01Icon,
   Tick02Icon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons"
-import { useNavigate } from "@tanstack/react-router"
+import { useNavigate, useSearch } from "@tanstack/react-router"
 import { KIKO_ROUTES, MAIN_THREAD_ID } from "@kiko/protocol"
 import { type FormEvent, type ReactElement, useEffect, useMemo, useRef, useState } from "react"
 import {
@@ -71,7 +72,9 @@ import {
   SectionHeader,
   extractHost,
   isComposioCatalogItem,
+  isHiddenCategory,
   isMcpServerConnected,
+  slugifyCategory,
   useDebouncedValue,
 } from "./explore-shared"
 import { NO_ITEMS } from "~/lib/no-items"
@@ -198,7 +201,9 @@ function FilterPopover({
     }
   }, [open, onOpenChange])
 
+  const hasLeft = leftOptions.length > 1
   const hasRight = Boolean(rightTitle && rightOptions && rightOptions.length > 1 && onRightChange)
+  const twoCols = hasLeft && hasRight
 
   return (
     <div ref={containerRef} className="relative shrink-0">
@@ -214,7 +219,7 @@ function FilterPopover({
             : "text-secondary hover:bg-hover hover:text-primary",
         )}
       >
-        <AppIcon icon={SlidersHorizontalIcon} className="size-[13px] shrink-0" />
+        <AppIcon icon={FilterHorizontalIcon} className="size-[15px] shrink-0" />
         <span>{buttonLabel}</span>
         <AppIcon
           icon={ArrowDown01Icon}
@@ -231,42 +236,44 @@ function FilterPopover({
           aria-label="Filter"
           className={cn(
             "yk-pop-in absolute top-[calc(100%+6px)] right-0 z-30 grid gap-5 rounded-panel bg-field p-3 shadow-modal",
-            hasRight
+            twoCols
               ? "w-[min(460px,calc(100vw-32px))] grid-cols-1 sm:grid-cols-2"
               : "w-[min(240px,calc(100vw-32px))] grid-cols-1",
           )}
         >
-          <div className="min-w-0">
-            <div className="px-2 pb-1.5 text-caption text-muted">{leftTitle}</div>
-            <div className="flex flex-col gap-0.5">
-              {leftOptions.map((opt) => {
-                const selected = leftValue === opt.value
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => onLeftChange(opt.value)}
-                    className={cn(
-                      "flex h-8 w-full cursor-pointer items-center gap-2 rounded-card px-2 text-left text-body transition-colors duration-fast",
-                      selected
-                        ? "bg-selected text-primary"
-                        : "text-primary hover:bg-hover",
-                    )}
-                  >
-                    <span className="grid size-3.5 shrink-0 place-items-center text-secondary">
-                      {selected ? <AppIcon icon={Tick02Icon} className="size-3" /> : null}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{opt.label}</span>
-                    {opt.count !== undefined ? (
-                      <span className="shrink-0 text-footnote text-muted tabular-nums">
-                        {opt.count}
+          {hasLeft || !hasRight ? (
+            <div className="min-w-0">
+              <div className="px-2 pb-1.5 text-caption text-muted">{leftTitle}</div>
+              <div className="flex flex-col gap-0.5">
+                {leftOptions.map((opt) => {
+                  const selected = leftValue === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onLeftChange(opt.value)}
+                      className={cn(
+                        "flex h-8 w-full cursor-pointer items-center gap-2 rounded-card px-2 text-left text-body transition-colors duration-fast",
+                        selected
+                          ? "bg-selected text-primary"
+                          : "text-primary hover:bg-hover",
+                      )}
+                    >
+                      <span className="grid size-3.5 shrink-0 place-items-center text-secondary">
+                        {selected ? <AppIcon icon={Tick02Icon} className="size-3" /> : null}
                       </span>
-                    ) : null}
-                  </button>
-                )
-              })}
+                      <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                      {opt.count !== undefined ? (
+                        <span className="shrink-0 text-footnote text-muted tabular-nums">
+                          {opt.count}
+                        </span>
+                      ) : null}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-          </div>
+          ) : null}
 
           {hasRight && rightOptions && onRightChange ? (
             <div className="min-w-0">
@@ -320,7 +327,24 @@ function FilterPopover({
 
 export function ExplorePage(): ReactElement {
   const navigate = useNavigate()
-  const [tab, setTab] = useState<ExploreTab>("apps")
+  const search = useSearch({ strict: false }) as { readonly tab?: string }
+  const initialTab: ExploreTab =
+    search.tab === "skills" || search.tab === "plugins" || search.tab === "routines"
+      ? search.tab
+      : "apps"
+  const [tab, setTab] = useState<ExploreTab>(initialTab)
+  const [lastRouteTab, setLastRouteTab] = useState(search.tab)
+  if (search.tab !== lastRouteTab) {
+    setLastRouteTab(search.tab)
+    if (
+      search.tab === "apps" ||
+      search.tab === "skills" ||
+      search.tab === "plugins" ||
+      search.tab === "routines"
+    ) {
+      setTab(search.tab)
+    }
+  }
   const [query, setQuery] = useState("")
   const [filterOpen, setFilterOpen] = useState(false)
   const [primaryFilter, setPrimaryFilter] = useState("any")
@@ -369,33 +393,56 @@ export function ExplorePage(): ReactElement {
     setFilterOpen(false)
   }
 
-  // Merge live custom MCP servers that aren't in the catalog into the Apps list so Yours is complete.
+  // Merge connected connector hubs and custom MCP servers into Apps so Yours is always complete.
   const allApps = useMemo(() => {
     const catalogApps = catalogItems.filter((i) => i.kind === "connector")
     const seenUrls = new Set(
       catalogApps.map((a) => (a.connectorUrl ?? "").trim().replace(/\/+$/, "").toLowerCase()).filter(Boolean),
     )
     const seenNames = new Set(catalogApps.map((a) => a.name.toLowerCase()))
-    const hubEndpoints = new Set(
+    const hubByEndpoint = new Map(
       managedHubs
-        .map((h) => (h.endpointUrl ?? h.urlPlaceholder).trim().replace(/\/+$/, "").toLowerCase())
-        .filter(Boolean),
+        .map((h) => [(h.endpointUrl ?? h.urlPlaceholder).trim().replace(/\/+$/, "").toLowerCase(), h] as const)
+        .filter(([k]) => Boolean(k)),
     )
     const extraConnected: CatalogItem[] = []
     for (const srv of mcpQuery.data ?? []) {
       const urlKey = srv.url.trim().replace(/\/+$/, "").toLowerCase()
-      if (hubEndpoints.has(urlKey)) continue
+      const matchedHub = hubByEndpoint.get(urlKey)
+      if (matchedHub) {
+        const connected = isMcpServerConnected(srv)
+        extraConnected.push({
+          id: `hub:${matchedHub.id}`,
+          slug: matchedHub.id,
+          kind: "connector",
+          name: matchedHub.name,
+          description: matchedHub.description,
+          publisher: matchedHub.name,
+          verified: true,
+          official: true,
+          categories: [],
+          sourceId: matchedHub.id,
+          sourceLabel: matchedHub.name,
+          connectorUrl: matchedHub.endpointUrl ?? matchedHub.urlPlaceholder,
+          docsUrl: matchedHub.docsUrl,
+          authMode: matchedHub.authMode,
+          ...(matchedHub.logoUrl ? { logoUrl: matchedHub.logoUrl } : {}),
+          connected,
+          ...(srv.toolCount !== null ? { toolCount: srv.toolCount } : {}),
+        })
+        continue
+      }
       if (seenUrls.has(urlKey) || seenNames.has(srv.name.toLowerCase())) continue
       extraConnected.push({
         id: `mcp:${srv.id}`,
         slug: srv.name.toLowerCase(),
         kind: "connector",
         name: srv.name,
-        description: `Custom MCP at ${extractHost(srv.url) ?? srv.url}`,
+        description: extractHost(srv.url) ?? srv.url,
         publisher: extractHost(srv.url) ?? "Custom",
         verified: false,
         official: false,
-        categories: ["Custom"],
+        categories: [],
         sourceId: "custom",
         sourceLabel: "Custom connector",
         connectorUrl: srv.url,
@@ -407,12 +454,14 @@ export function ExplorePage(): ReactElement {
     return [...extraConnected, ...catalogApps]
   }, [catalogItems, mcpQuery.data, managedHubs])
 
-  // Merge installed user skills that aren't in the catalog into Skills.
+  // Merge standalone installed user skills that aren't in the catalog into Skills.
+  // Plugin-owned skills stay grouped inside their plugin (matching Your plugins).
   const allSkills = useMemo(() => {
     const catalogSkills = catalogItems.filter((i) => i.kind === "skill")
     const seen = new Set(catalogSkills.map((s) => s.name.toLowerCase()))
     const ownSkills: CatalogItem[] = []
     for (const sk of skillsQuery.data ?? []) {
+      if (sk.source?.startsWith("plugin:")) continue
       if (seen.has(sk.name.toLowerCase())) continue
       seen.add(sk.name.toLowerCase())
       ownSkills.push({
@@ -486,7 +535,7 @@ export function ExplorePage(): ReactElement {
       }
       for (const app of allApps) {
         for (const cat of app.categories) {
-          if (cat.trim()) catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
+          if (!isHiddenCategory(cat)) catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
         }
         const src = resolveAppSourceKey(app, managedHubs)
         const prev = srcMap.get(src.id)
@@ -531,7 +580,7 @@ export function ExplorePage(): ReactElement {
       const makerCounts = new Map<string, number>()
       for (const item of pool) {
         for (const cat of item.categories) {
-          if (cat.trim()) catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
+          if (!isHiddenCategory(cat)) catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
         }
         const maker = item.publisher.trim() || "Community"
         makerCounts.set(maker, (makerCounts.get(maker) ?? 0) + 1)
@@ -614,12 +663,17 @@ export function ExplorePage(): ReactElement {
     const source = skillSourceUrl.trim()
     if (!source) return
     try {
-      const imported = (await importSkill.mutateAsync({ source })) as { readonly name?: string } | undefined
-      toast.success(imported?.name ? `Imported skill ${imported.name}` : "Skill imported")
+      const imported: unknown = await importSkill.mutateAsync({ source })
+      const first = Array.isArray(imported) ? imported[0] : imported
+      const importedName =
+        first && typeof first === "object" && "name" in first && typeof first.name === "string"
+          ? first.name
+          : undefined
+      toast.success(importedName ? `Imported skill ${importedName}` : "Skill imported")
       setSkillSourceUrl("")
       setImportSkillOpen(false)
-      if (imported?.name) {
-        void navigate({ to: KIKO_ROUTES.exploreSkill(imported.name) as never })
+      if (importedName) {
+        void navigate({ to: KIKO_ROUTES.exploreSkill(importedName) as never })
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to import skill")
@@ -640,16 +694,17 @@ export function ExplorePage(): ReactElement {
   const renderGroupedByCategory = (items: readonly CatalogItem[]) => {
     const groups = new Map<string, CatalogItem[]>()
     for (const item of items) {
-      const cat = item.categories[0] || "Other"
-      const bucket = groups.get(cat) ?? []
+      const visibleCat = item.categories.find((c) => !isHiddenCategory(c))
+      const bucketKey = visibleCat ?? (item.sourceLabel || "Apps")
+      const bucket = groups.get(bucketKey) ?? []
       bucket.push(item)
-      groups.set(cat, bucket)
+      groups.set(bucketKey, bucket)
     }
     return (
       <>
-        {[...groups.entries()].map(([category, groupItems]) => (
-          <section key={category}>
-            <SectionHeader title={category} count={groupItems.length} />
+        {[...groups.entries()].map(([groupTitle, groupItems]) => (
+          <section key={groupTitle}>
+            <SectionHeader title={groupTitle} count={groupItems.length} />
             <CatalogGrid
               items={groupItems}
               onSelect={handleSelectItem}
@@ -691,25 +746,137 @@ export function ExplorePage(): ReactElement {
 
     if (hasFilterOrSearch) {
       if (filtered.length === 0) {
+        if (activeUnconnectedHub) return null
         return renderEmpty(emptyMessage)
       }
       return renderGroupedByCategory(filtered)
     }
 
-    if (items.length === 0) {
+    const unconnectedHubs =
+      tab === "apps" ? managedHubs.filter((h) => !h.connected) : NO_ITEMS
+
+    if (items.length === 0 && unconnectedHubs.length === 0) {
       return renderEmpty(emptyMessage)
     }
 
     const seen = new Set<string>()
-    const yours = items.filter((i) => {
-      const mine = i.kind === "connector" ? Boolean(i.connected) : Boolean(i.installed)
-      if (!mine) return false
+    const mine = items.filter((i) => {
+      const isMine = i.kind === "connector" ? Boolean(i.connected) : Boolean(i.installed)
+      if (!isMine) return false
       seen.add(i.id)
       return true
     })
     const rest = items.filter((i) => !seen.has(i.id))
 
-    // Group remaining items by their real upstream source so origin is always honest and clear.
+    if (tab === "apps") {
+      const byCategory = new Map<string, CatalogItem[]>()
+      const uncategorizedBySource = new Map<string, CatalogItem[]>()
+      for (const item of rest) {
+        const visibleCat = item.categories.find((c) => !isHiddenCategory(c))
+        if (visibleCat) {
+          const bucket = byCategory.get(visibleCat) ?? []
+          bucket.push(item)
+          byCategory.set(visibleCat, bucket)
+        } else {
+          const label = item.sourceLabel || "Connectors"
+          const bucket = uncategorizedBySource.get(label) ?? []
+          bucket.push(item)
+          uncategorizedBySource.set(label, bucket)
+        }
+      }
+
+      return (
+        <>
+          {unconnectedHubs.length > 0 ? (
+            <p className="mt-4 mb-0 text-body text-secondary">
+              {unconnectedHubs.length === 1 ? (
+                <>
+                  {unconnectedHubs[0]!.name} brings its apps to Yuki with one sign-in.{" "}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConnectState({
+                        open: true,
+                        mode: "hub",
+                        hubId: unconnectedHubs[0]!.id,
+                      })
+                    }
+                    className="cursor-pointer border-0 bg-transparent p-0 text-body text-primary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:decoration-current"
+                  >
+                    Connect {unconnectedHubs[0]!.name}
+                  </button>
+                </>
+              ) : (
+                <>
+                  Connect a hub to bring its apps to Yuki with one sign-in:{" "}
+                  {unconnectedHubs.map((hub, idx) => (
+                    <span key={hub.id}>
+                      {idx > 0 ? ", " : ""}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConnectState({
+                            open: true,
+                            mode: "hub",
+                            hubId: hub.id,
+                          })
+                        }
+                        className="cursor-pointer border-0 bg-transparent p-0 text-body text-primary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:decoration-current"
+                      >
+                        {hub.name}
+                      </button>
+                    </span>
+                  ))}
+                </>
+              )}
+            </p>
+          ) : null}
+
+          {mine.length > 0 ? (
+            <section>
+              <SectionHeader title="Connected" count={mine.length} />
+              <CatalogGrid items={mine} onSelect={handleSelectItem} managedHubs={managedHubs} />
+            </section>
+          ) : null}
+
+          {[...byCategory.entries()].map(([category, groupItems]) => (
+            <section key={category}>
+              <SectionHeader
+                title={category}
+                count={groupItems.length}
+                {...(groupItems.length > 4
+                  ? {
+                      actionLabel: "See all",
+                      onAction: () =>
+                        void navigate({
+                          to: KIKO_ROUTES.exploreCategory(slugifyCategory(category)) as never,
+                        }),
+                    }
+                  : {})}
+              />
+              <CatalogGrid
+                items={groupItems.slice(0, 4)}
+                onSelect={handleSelectItem}
+                managedHubs={managedHubs}
+              />
+            </section>
+          ))}
+
+          {[...uncategorizedBySource.entries()].map(([sourceLabel, groupItems]) => (
+            <section key={sourceLabel}>
+              <SectionHeader title={sourceLabel} count={groupItems.length} />
+              <CatalogGrid
+                items={groupItems}
+                onSelect={handleSelectItem}
+                managedHubs={managedHubs}
+              />
+            </section>
+          ))}
+        </>
+      )
+    }
+
+    // Skills & Plugins: Yours first, then grouped by real upstream source.
     const bySource = new Map<string, CatalogItem[]>()
     for (const item of rest) {
       const label = item.sourceLabel || (kindLabel.charAt(0).toUpperCase() + kindLabel.slice(1))
@@ -720,10 +887,10 @@ export function ExplorePage(): ReactElement {
 
     return (
       <>
-        {yours.length > 0 ? (
+        {mine.length > 0 ? (
           <section>
-            <SectionHeader title="Yours" count={yours.length} />
-            <CatalogGrid items={yours} onSelect={handleSelectItem} managedHubs={managedHubs} />
+            <SectionHeader title="Yours" count={mine.length} />
+            <CatalogGrid items={mine} onSelect={handleSelectItem} managedHubs={managedHubs} />
           </section>
         ) : null}
         {[...bySource.entries()].map(([sourceLabel, groupItems]) => (
@@ -765,7 +932,7 @@ export function ExplorePage(): ReactElement {
                   rightSlot={
                     <span className="text-footnote text-muted">{r.enabled ? "On" : "Paused"}</span>
                   }
-                  onClick={() => void navigate({ to: KIKO_ROUTES.exploreRoutine(r.id) as never })}
+                  onClick={() => void navigate({ to: KIKO_ROUTES.routine(r.id) as never })}
                 />
               ))}
             </div>
@@ -814,9 +981,15 @@ export function ExplorePage(): ReactElement {
                 <MenuTrigger className={ICON_BUTTON_CLASS} aria-label="More ways to add">
                   <MoreDotsIcon size={17} />
                 </MenuTrigger>
-                <MenuContent align="end" width="content">
+                <MenuContent align="end" width="content" className="w-[300px]">
                   <MenuGroup>
                     <MenuGroupLabel>Add your own</MenuGroupLabel>
+                    {managedHubs.length > 0 ? (
+                      <MenuItem onClick={() => setConnectState({ open: true, mode: "hub" })}>
+                        <AppIcon icon={LinkSquare02Icon} className="size-4 text-secondary" />
+                        <span>Connect a hub</span>
+                      </MenuItem>
+                    ) : null}
                     <MenuItem onClick={() => setConnectState({ open: true, mode: "oauth" })}>
                       <AppIcon icon={Link01Icon} className="size-4 text-secondary" />
                       <span>Add a custom connector</span>
@@ -931,7 +1104,7 @@ export function ExplorePage(): ReactElement {
                     hubId: activeUnconnectedHub.id,
                   })
                 }
-                className="cursor-pointer border-0 bg-transparent p-0 text-body text-primary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:decoration-primary"
+                className="cursor-pointer border-0 bg-transparent p-0 text-body text-primary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:decoration-current"
               >
                 Connect {activeUnconnectedHub.name}
               </button>

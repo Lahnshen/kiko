@@ -66,7 +66,7 @@ describe("catalog sources", () => {
       await catalog.addSource(SOURCES[1]);
       const items = (await catalog.explore()).items;
       expect(items.find((item) => item.name === "Linear")?.slug).toBe("com.linear-mcp");
-      expect(items.find((item) => item.name === "Fin Analysis")?.repoUrl).toBe("https://github.com/acme/market/tree/main/fin-analysis");
+      expect(items.find((item) => item.name === "fin-analysis")?.repoUrl).toBe("https://github.com/acme/market/tree/main/fin-analysis");
     });
   });
 
@@ -104,7 +104,7 @@ describe("catalog sources", () => {
       for (const source of SOURCES) ids.push((await catalog.addSource(source)).id);
       const names = async () => (await catalog.explore()).items.map((item) => item.name).sort();
       const before = await names();
-      expect(before).toEqual(["Deal Review", "Fin Analysis", "Linear", "Ops Kit"]);
+      expect(before).toEqual(["Deal Review", "Linear", "Ops Kit", "fin-analysis"]);
 
       network.down = true;
       expect((await catalog.refresh()).refreshed).toBe(0);

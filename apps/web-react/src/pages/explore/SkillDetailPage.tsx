@@ -1,19 +1,24 @@
 import { ArrowUpRight01Icon, GithubIcon } from "@hugeicons/core-free-icons"
 import { useNavigate, useParams } from "@tanstack/react-router"
 import { KIKO_ROUTES, MAIN_THREAD_ID } from "@kiko/protocol"
-import { type ReactElement, useMemo, useState } from "react"
+import { type ReactElement, useCallback, useMemo, useState } from "react"
 import { toast } from "~/components/ui/toast"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { cn } from "~/lib/utils"
 import { sendMessage } from "~/state/app-store"
 import {
+  readCatalogRepoFile,
   useCatalogExploreQuery,
+  useCatalogInspectPluginQuery,
   useSkillDeleteMutation,
   useSkillImportMutation,
   useSkillsDetailQuery,
 } from "~/state/queries"
 import { SkillMarkdownViewer, type SkillViewMode } from "./SkillMarkdownViewer"
 import {
+  DetailHeader,
+  EXPLORE_DETAIL_META_CLASS,
+  EXPLORE_META_LINK_CLASS,
   EXPLORE_PAGE_SHELL_CLASS,
   EXPLORE_SCROLL_AREA_CLASS,
   EXPLORE_SKILL_INNER_CLASS,
@@ -24,10 +29,27 @@ import {
   SECONDARY_PILL_BUTTON_CLASS,
   ShimmerStatus,
   extractRepoSlug,
+  formatExploreError,
   formatRelativeTime,
-  resolveItemBadge,
+  isHiddenCategory,
   slugifyCategory,
 } from "./explore-shared"
+
+function deriveGitHubRepoUrl(source: string | undefined, commitSha?: string | null): string {
+  if (!source?.startsWith("github:")) return ""
+  const rest = source.slice("github:".length).replace(/^\/+|\/+$/g, "")
+  const parts = rest.split("/").filter(Boolean)
+  if (parts.length < 2) return ""
+  const [owner, repo, ...sub] = parts
+  const sha = commitSha?.trim()
+  const ref = sha || "main"
+  if (sub.length > 0) {
+    return `https://github.com/${owner}/${repo}/tree/${encodeURIComponent(ref)}/${sub.join("/")}`
+  }
+  return sha
+    ? `https://github.com/${owner}/${repo}/tree/${encodeURIComponent(sha)}`
+    : `https://github.com/${owner}/${repo}`
+}
 
 function isSkillMdPath(path: string): boolean {
   const clean = path.replace(/^\/+/, "").toLowerCase()
@@ -102,11 +124,17 @@ export function SkillDetailPage(): ReactElement {
   }, [skillsQuery.data, rawName, catalogItem])
 
   const displayName = installedSkill?.name ?? catalogItem?.name ?? rawName
-  const description =
-    installedSkill?.description ||
-    catalogItem?.description ||
-    "Instruction package that teaches Yuki a reusable workflow."
-  const repoUrl = catalogItem?.repoUrl ?? ""
+  const description = installedSkill?.description || catalogItem?.description || ""
+  const installedRepoUrl = deriveGitHubRepoUrl(installedSkill?.source, installedSkill?.commitSha)
+  const repoUrl = installedSkill
+    ? (installedRepoUrl || catalogItem?.repoUrl || "")
+    : (catalogItem?.repoUrl ?? "")
+  const inspectRepoUrl = installedSkill ? installedRepoUrl : repoUrl
+  const inspectQuery = useCatalogInspectPluginQuery(
+    displayName || rawName,
+    inspectRepoUrl || undefined,
+    Boolean(inspectRepoUrl),
+  )
   const repoSlug = extractRepoSlug(repoUrl)
   const isUserOwned = Boolean(
     installedSkill && (installedSkill.source === "manual" || installedSkill.source === "upload"),
@@ -114,16 +142,9 @@ export function SkillDetailPage(): ReactElement {
   const makerLabel = isUserOwned
     ? "You"
     : catalogItem?.publisher ||
-      (repoUrl.toLowerCase().includes("github.com/anthropics/") ? "Anthropic" : "Community")
-  const category = catalogItem?.categories[0] ?? null
-
-  const badge = resolveItemBadge({
-    kind: "skill",
-    name: displayName,
-    publisher: makerLabel,
-    sourceId: installedSkill?.source ?? catalogItem?.sourceId,
-    repoUrl,
-  })
+      (repoUrl.toLowerCase().includes("github.com/anthropics/") ? "Anthropic" : "")
+  const rawCategory = catalogItem?.categories[0] ?? null
+  const visibleCategory = !isHiddenCategory(rawCategory) ? rawCategory : null
 
   const filesMap = useMemo<Readonly<Record<string, string>>>(() => {
     const out: Record<string, string> = {}
@@ -138,24 +159,42 @@ export function SkillDetailPage(): ReactElement {
       }
     }
     const hasInstalledSkillMd = Boolean(installedSkill && Object.keys(out).some(isSkillMdPath))
-    if (catalogItem?.files) {
-      for (const [path, content] of Object.entries(catalogItem.files)) {
+    if (inspectQuery.data?.files) {
+      for (const [path, content] of Object.entries(inspectQuery.data.files)) {
         if (hasInstalledSkillMd && isSkillMdPath(path)) continue
+        if (out[path] === undefined && typeof content === "string") out[path] = content
+      }
+    }
+    if (!installedSkill && catalogItem?.files) {
+      for (const [path, content] of Object.entries(catalogItem.files)) {
         if (out[path] === undefined) out[path] = content
       }
     }
-    if (catalogItem?.skills) {
+    if (!installedSkill && catalogItem?.skills) {
       for (const s of catalogItem.skills) {
         const p = s.path || "SKILL.md"
-        if (hasInstalledSkillMd && isSkillMdPath(p)) continue
         if (out[p] === undefined && s.bodyMd) out[p] = s.bodyMd
       }
     }
-    if (Object.keys(out).length === 0) {
-      out["SKILL.md"] = `---\nname: ${displayName}\ndescription: ${description}\n---\n\n# ${displayName}\n\n${description}\n`
-    }
     return out
-  }, [installedSkill, catalogItem, displayName, description])
+  }, [installedSkill, inspectQuery.data?.files, catalogItem])
+
+  const allFilePaths = useMemo<readonly string[]>(() => {
+    const merged = new Set<string>(Object.keys(filesMap))
+    for (const p of inspectQuery.data?.filePaths ?? []) {
+      if (p) merged.add(p)
+    }
+    return [...merged].sort((a, b) => a.localeCompare(b))
+  }, [filesMap, inspectQuery.data?.filePaths])
+
+  const handleReadRemoteFile = useCallback(
+    async (path: string): Promise<string> => {
+      if (!inspectRepoUrl) return ""
+      const res = await readCatalogRepoFile(inspectRepoUrl, path)
+      return res.content
+    },
+    [inspectRepoUrl],
+  )
 
   const tryPrompts = useMemo<readonly string[]>(() => {
     if (catalogItem?.tryPrompts && catalogItem.tryPrompts.length > 0) {
@@ -173,7 +212,7 @@ export function SkillDetailPage(): ReactElement {
       await importSkill.mutateAsync({ source: repoUrl })
       toast.success(`Added ${displayName}`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to add ${displayName}`)
+      toast.error(formatExploreError(err, `Failed to add ${displayName}`))
     }
   }
 
@@ -183,7 +222,7 @@ export function SkillDetailPage(): ReactElement {
       await deleteSkill.mutateAsync({ name: installedSkill.name })
       toast.success(`Removed ${installedSkill.name}`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to remove ${installedSkill.name}`)
+      toast.error(formatExploreError(err, `Failed to remove ${installedSkill.name}`))
     }
   }
 
@@ -198,31 +237,35 @@ export function SkillDetailPage(): ReactElement {
       <ExploreBreadcrumb
         segments={[
           { label: "Explore", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
-          { label: "Skills", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
+          {
+            label: "Skills",
+            onClick: () =>
+              void navigate({
+                to: KIKO_ROUTES.explore() as never,
+                search: { tab: "skills" } as never,
+              }),
+          },
           { label: displayName },
         ]}
       />
 
       <div className={EXPLORE_SCROLL_AREA_CLASS}>
         <div className={EXPLORE_SKILL_INNER_CLASS}>
-          {/* Header */}
-          <header className="flex flex-wrap items-center gap-5">
-            <ItemIcon
-              name={displayName}
-              slug={displayName}
-              kind="skill"
-              logoUrl={catalogItem?.logoUrl}
-              size="lg"
-              badge={badge}
-            />
-            <div className="min-w-0 flex-1">
-              <h1 className="m-0 font-title text-display font-normal text-primary">
-                {displayName}
-              </h1>
-              <p className="mt-1 mb-0 text-base text-secondary">{description}</p>
-            </div>
-            <div className="flex shrink-0 items-center gap-2.5">
-              {importSkill.isPending ? (
+          <DetailHeader
+            tile={
+              <ItemIcon
+                name={displayName}
+                slug={displayName}
+                kind="skill"
+                logoUrl={catalogItem?.logoUrl}
+                size="lg"
+                badge={null}
+              />
+            }
+            title={displayName}
+            summary={description}
+            actions={
+              importSkill.isPending ? (
                 <ShimmerStatus label="Adding" />
               ) : isAdded ? (
                 <>
@@ -244,23 +287,22 @@ export function SkillDetailPage(): ReactElement {
                 >
                   Add
                 </button>
-              ) : null}
-            </div>
-          </header>
+              ) : null
+            }
+          />
 
-          {/* Single meta line (aligned to title at 76px = 56px tile + 20px gap) */}
-          <div className="mt-4 flex flex-wrap items-center gap-x-[18px] gap-y-1.5 text-footnote text-muted sm:ml-[76px]">
-            <span>
-              By <span className="text-secondary">{makerLabel}</span>
-            </span>
-            {isUserOwned ? (
-              <span>Yours, edit it in Library</span>
-            ) : repoUrl && repoSlug ? (
+          <div className={EXPLORE_DETAIL_META_CLASS}>
+            {makerLabel ? (
+              <span>
+                By <span className="text-secondary">{makerLabel}</span>
+              </span>
+            ) : null}
+            {!isUserOwned && repoUrl && repoSlug ? (
               <a
                 href={repoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-secondary transition-colors duration-fast hover:text-primary"
+                className={EXPLORE_META_LINK_CLASS}
               >
                 <AppIcon icon={GithubIcon} className="size-[13px] shrink-0" />
                 <span>{repoSlug}</span>
@@ -270,10 +312,9 @@ export function SkillDetailPage(): ReactElement {
             {installedSkill?.updatedAt ? (
               <span>Updated {formatRelativeTime(installedSkill.updatedAt)}</span>
             ) : null}
-            {category ? <span>{category}</span> : null}
+            {visibleCategory ? <span>{visibleCategory}</span> : null}
           </div>
 
-          {/* Try it pill buttons (only when upstream provides real prompts) */}
           {tryPrompts.length > 0 ? (
             <div className="mt-3.5 flex flex-wrap items-center gap-1.5 sm:ml-[76px]">
               {tryPrompts.map((prompt) => (
@@ -299,10 +340,19 @@ export function SkillDetailPage(): ReactElement {
             </div>
           ) : null}
 
-          {/* Files beside: 216px sticky tree beside open file */}
           <SkillMarkdownViewer
             className="mt-9"
+            treeWidth="compact"
             files={filesMap}
+            filePaths={allFilePaths}
+            {...(inspectRepoUrl
+              ? {
+                  readFile: {
+                    key: ["skill-files", displayName, inspectRepoUrl],
+                    read: handleReadRemoteFile,
+                  },
+                }
+              : {})}
             viewMode={viewMode}
             onViewModeChange={setViewMode}
           />

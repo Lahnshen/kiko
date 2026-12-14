@@ -1,17 +1,17 @@
 import {
-  ArrowRight01Icon,
   ArrowUpRight01Icon,
+  Cancel01Icon,
   Clock01Icon,
   ComputerTerminal01Icon,
-  Delete02Icon,
-  File02Icon,
-  PowerServiceIcon,
+  GithubIcon,
+  PauseIcon,
   RefreshIcon,
+  RobotIcon,
   Search01Icon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { KIKO_ROUTES, MAIN_THREAD_ID } from "@kiko/protocol"
+import { KIKO_ROUTES } from "@kiko/protocol"
 import { type ReactElement, useCallback, useMemo, useState } from "react"
 import {
   Dialog,
@@ -21,12 +21,12 @@ import {
   DialogPopup,
   DialogTitle,
 } from "~/components/ui/dialog"
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "~/components/ui/menu"
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "~/components/ui/menu"
 import { toast } from "~/components/ui/toast"
 import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
 import { callBackend } from "~/backend/calls"
 import { cn } from "~/lib/utils"
-import { sendMessage } from "~/state/app-store"
+import { useBackendQuery } from "~/state/query-atoms"
 import {
   type CatalogConnectorSpec,
   type CatalogSkillSpec,
@@ -44,9 +44,12 @@ import {
   usePluginsQuery,
 } from "~/state/queries"
 import { ConnectModal, type ConnectModalMode, type ConnectorAuth, toConnectorAuth } from "./ConnectModal"
-import { SkillMarkdownViewer, type SkillViewMode } from "./SkillMarkdownViewer"
+import { ExploreMarkdown, SkillMarkdownViewer, type SkillViewMode } from "./SkillMarkdownViewer"
 import {
+  DetailHeader,
   EXPLORE_DETAIL_INNER_CLASS,
+  EXPLORE_DETAIL_META_CLASS,
+  EXPLORE_META_LINK_CLASS,
   EXPLORE_PAGE_SHELL_CLASS,
   EXPLORE_SCROLL_AREA_CLASS,
   ExploreBreadcrumb,
@@ -56,44 +59,33 @@ import {
   ItemIcon,
   PRIMARY_PILL_BUTTON_CLASS,
   SECONDARY_PILL_BUTTON_CLASS,
+  ScrollBox,
   ShimmerStatus,
-  formatCategoryTitle,
-  formatRelativeTime,
+  extractRepoSlug,
+  formatExploreError,
+  isHiddenCategory,
   isMcpServerConnected,
   resolveItemBadge,
 } from "./explore-shared"
 import { NO_ITEMS } from "~/lib/no-items"
 
-type PluginTabId = "overview" | "skills" | "commands" | "agents" | "hooks" | "apps" | "files"
+type PluginTabId = "overview" | "skills" | "agents" | "commands" | "hooks" | "apps" | "files"
 
 const VALID_PLUGIN_TABS: ReadonlySet<string> = new Set([
   "overview",
   "skills",
-  "commands",
   "agents",
+  "commands",
   "hooks",
   "apps",
   "files",
 ])
-const MAX_OVERVIEW_SKILLS = 6
 
 const BINARY_FILE_EXT_RE =
   /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|pdf|wasm|zip|tar|gz|tgz|7z|woff2?|ttf|otf|eot|mp3|wav|ogg|mp4|mov|webm|exe|dll|so|dylib|bin)$/i
 
 function isReadablePluginFile(path: string): boolean {
   return Boolean(path) && !BINARY_FILE_EXT_RE.test(path)
-}
-
-function hookKindLabel(kind: PluginHookSpec["kind"]): string {
-  if (kind === "prompt") return "Prompt hook"
-  if (kind === "command") return "Command hook"
-  return "Lifecycle hook"
-}
-
-function joinWithAnd(parts: readonly string[]): string {
-  if (parts.length === 0) return ""
-  if (parts.length === 1) return parts[0]!
-  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`
 }
 
 export function PluginDetailPage(): ReactElement {
@@ -113,7 +105,7 @@ export function PluginDetailPage(): ReactElement {
       ? (search.tab as PluginTabId)
       : "overview"
   const [activeTab, setActiveTab] = useState<PluginTabId>(initialTab)
-  const [skillSearch, setSkillSearch] = useState("")
+  const [tabQuery, setTabQuery] = useState("")
   const [selectedFile, setSelectedFile] = useState<string | undefined>(search.file)
   const [viewMode, setViewMode] = useState<SkillViewMode>("md")
   const [disableConfirmOpen, setDisableConfirmOpen] = useState(false)
@@ -160,10 +152,15 @@ export function PluginDetailPage(): ReactElement {
     catalogItem?.description ||
     ""
   const repoUrl = installedPlugin?.repoUrl ?? catalogItem?.repoUrl ?? ""
+  const repositoryLink = sourcePlugin?.repository ?? (repoUrl.startsWith("https://") ? repoUrl : undefined)
+  const homepageLink = sourcePlugin?.homepage ?? catalogItem?.websiteUrl ?? catalogItem?.docsUrl
   const version = sourcePlugin?.version ?? catalogItem?.version ?? null
-  const author = sourcePlugin?.author ?? catalogItem?.publisher ?? "Community"
+  const author = sourcePlugin?.author ?? catalogItem?.publisher ?? ""
+  const license = sourcePlugin?.license ?? null
+  const keywords = sourcePlugin?.keywords ?? NO_ITEMS
   const rawCategory = sourcePlugin?.categories?.[0] ?? catalogItem?.categories?.[0] ?? null
-  const category = rawCategory ? formatCategoryTitle(rawCategory) : null
+  const category = !isHiddenCategory(rawCategory) ? rawCategory : null
+  const repoSlug = extractRepoSlug(repositoryLink ?? repoUrl)
 
   const connectors: readonly CatalogConnectorSpec[] =
     sourcePlugin?.connectors && sourcePlugin.connectors.length > 0
@@ -240,6 +237,26 @@ export function PluginDetailPage(): ReactElement {
     [installedSlug, catalogRepoUrl],
   )
 
+  const readmePath = useMemo(
+    () =>
+      allFilePaths.find((p) => /^readme\.md$/i.test(p.replace(/^\/+/, ""))) ??
+      allFilePaths.find((p) => /(?:^|\/)readme\.md$/i.test(p)),
+    [allFilePaths],
+  )
+  const inlineReadme = readmePath ? inlineFiles[readmePath] : undefined
+  const readmeQuery = useBackendQuery({
+    queryKey: [
+      "plugin-readme",
+      slug,
+      installedSlug ? "installed" : "remote",
+      installedPlugin?.commitSha ?? (installedPlugin?.updatedAt ? String(installedPlugin.updatedAt) : ""),
+      readmePath ?? "",
+    ],
+    queryFn: () => handleReadFile(readmePath!),
+    enabled: Boolean(readmePath && inlineReadme === undefined && canReadFile),
+  })
+  const readmeContent = inlineReadme ?? readmeQuery.data ?? ""
+
   const openPathInFilesTab = (rawPath: string) => {
     const clean = rawPath.replace(/^\/+/, "")
     const exact = allFilePaths.find((p) => p === rawPath || p.replace(/^\/+/, "") === clean)
@@ -259,20 +276,14 @@ export function PluginDetailPage(): ReactElement {
     )
   }
 
-  const unconnectedAppNames = useMemo(
-    () => connectors.filter((c) => !isConnectorConnected(c)).map((c) => c.name),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [connectors, mcpQuery.data],
-  )
-
   const hasFiles = allFilePaths.length > 0 || inspectQuery.isLoading
   const tabs = useMemo(() => {
     const out: { readonly id: PluginTabId; readonly label: string; readonly count?: number }[] = [
       { id: "overview", label: "Overview" },
     ]
     if (skills.length > 0) out.push({ id: "skills", label: "Skills", count: skills.length })
-    if (commands.length > 0) out.push({ id: "commands", label: "Commands", count: commands.length })
     if (agents.length > 0) out.push({ id: "agents", label: "Agents", count: agents.length })
+    if (commands.length > 0) out.push({ id: "commands", label: "Commands", count: commands.length })
     if (hooks.length > 0) out.push({ id: "hooks", label: "Hooks", count: hooks.length })
     if (connectors.length > 0) out.push({ id: "apps", label: "Apps", count: connectors.length })
     if (hasFiles) {
@@ -283,49 +294,9 @@ export function PluginDetailPage(): ReactElement {
       })
     }
     return out
-  }, [skills.length, commands.length, agents.length, hooks.length, connectors.length, hasFiles, allFilePaths.length])
+  }, [skills.length, agents.length, commands.length, hooks.length, connectors.length, hasFiles, allFilePaths.length])
 
   const effectiveTab: PluginTabId = tabs.some((t) => t.id === activeTab) ? activeTab : "overview"
-
-  const summarySentence = useMemo(() => {
-    const parts: string[] = []
-    if (skills.length > 0) parts.push(`${skills.length} ${skills.length === 1 ? "skill" : "skills"}`)
-    if (commands.length > 0)
-      parts.push(`${commands.length} ${commands.length === 1 ? "command" : "commands"}`)
-    if (agents.length > 0) parts.push(`${agents.length} ${agents.length === 1 ? "agent" : "agents"}`)
-    if (hooks.length > 0) parts.push(`${hooks.length} ${hooks.length === 1 ? "hook" : "hooks"}`)
-    const countsText = joinWithAnd(parts)
-    const appsTail =
-      connectors.length > 0
-        ? `, with ${connectors.length} ${connectors.length === 1 ? "app" : "apps"}`
-        : ""
-    if (!countsText && !appsTail) return description
-    const trimmedDesc = description.replace(/\.$/, "")
-    return trimmedDesc
-      ? `${trimmedDesc}. Includes ${countsText}${appsTail}.`
-      : `Includes ${countsText}${appsTail}.`
-  }, [description, skills.length, commands.length, agents.length, hooks.length, connectors.length])
-
-  const tryPrompts = useMemo<readonly string[]>(() => {
-    if (catalogItem?.tryPrompts && catalogItem.tryPrompts.length > 0) {
-      return catalogItem.tryPrompts
-    }
-    if (commands.length > 0) {
-      return commands.slice(0, 3).map((cmd) => `/${cmd.name.replace(/^\//, "")}`)
-    }
-    return NO_ITEMS
-  }, [catalogItem?.tryPrompts, commands])
-
-  const badge = resolveItemBadge(
-    {
-      kind: "plugin",
-      name,
-      publisher: author,
-      sourceId: installedPlugin?.sourceId ?? catalogItem?.sourceId ?? undefined,
-      repoUrl,
-    },
-    managedHubs,
-  )
 
   const handleInstall = async () => {
     if (!repoUrl) {
@@ -340,16 +311,16 @@ export function PluginDetailPage(): ReactElement {
       })
       toast.success(`Installed ${name}`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to install ${name}`)
+      toast.error(formatExploreError(err, `Failed to install ${name}`))
     }
   }
 
-  const handleRemove = async () => {
+  const handleUninstall = async () => {
     try {
       await uninstallPlugin.mutateAsync({ slug })
-      toast.success(`Removed ${name}`)
+      toast.success(`Uninstalled ${name}`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to remove ${name}`)
+      toast.error(formatExploreError(err, `Failed to uninstall ${name}`))
     }
   }
 
@@ -359,7 +330,7 @@ export function PluginDetailPage(): ReactElement {
       await refreshPlugin.mutateAsync({ slug })
       toast.success(`Updated ${name}`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to refresh ${name}`)
+      toast.error(formatExploreError(err, `Failed to refresh ${name}`))
     }
   }
 
@@ -370,7 +341,7 @@ export function PluginDetailPage(): ReactElement {
       toast.success(enabled ? `Enabled ${name}` : `Disabled ${name}`)
       setDisableConfirmOpen(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to update ${name}`)
+      toast.error(formatExploreError(err, `Failed to update ${name}`))
     }
   }
 
@@ -380,44 +351,66 @@ export function PluginDetailPage(): ReactElement {
 
   const isInstalled = Boolean(installedPlugin)
   const isEnabled = Boolean(installedPlugin?.enabled)
-  const updatedLabel = version
-    ? installedPlugin?.updatedAt
-      ? `${version}, updated ${formatRelativeTime(installedPlugin.updatedAt)}`
-      : version
-    : installedPlugin?.updatedAt
-      ? `Updated ${formatRelativeTime(installedPlugin.updatedAt)}`
-      : null
+  const sourceText = repoUrl.startsWith("upload://") ? "Uploaded" : "GitHub"
+
+  const resolveReadmeLink = (href: string | undefined): string | null => {
+    if (!href || /^https?:\/\//i.test(href) || href.startsWith("#")) return null
+    const clean = href.replace(/^\.\//, "").replace(/^\/+/, "").split("#")[0] ?? ""
+    if (!clean) return null
+    return allFilePaths.find((p) => p === clean || p.endsWith(`/${clean}`)) ?? null
+  }
+
+  const renderFilterBar = (placeholder: string, count: number) => (
+    <div className="mt-6 flex items-center gap-3">
+      <label className="flex h-8 w-[260px] items-center gap-2 rounded-pill bg-field px-2.5 text-muted">
+        <AppIcon icon={Search01Icon} className="size-[14px] shrink-0" />
+        <input
+          type="text"
+          value={tabQuery}
+          onChange={(e) => setTabQuery(e.target.value)}
+          placeholder={placeholder}
+          aria-label={placeholder}
+          className="w-full min-w-0 bg-transparent text-body text-primary outline-none placeholder:text-muted"
+        />
+      </label>
+      <span className="text-footnote text-muted tabular-nums">{count}</span>
+    </div>
+  )
 
   return (
     <div className={EXPLORE_PAGE_SHELL_CLASS}>
       <ExploreBreadcrumb
         segments={[
           { label: "Explore", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
-          { label: "Plugins", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
+          {
+            label: "Plugins",
+            onClick: () =>
+              void navigate({
+                to: KIKO_ROUTES.explore() as never,
+                search: { tab: "plugins" } as never,
+              }),
+          },
           { label: name },
         ]}
       />
 
       <div className={EXPLORE_SCROLL_AREA_CLASS}>
         <div className={EXPLORE_DETAIL_INNER_CLASS}>
-          {/* Header */}
-          <header className="flex flex-wrap items-center gap-5">
-            <ItemIcon
-              name={name}
-              slug={slug}
-              kind="plugin"
-              logoUrl={installedPlugin?.logoUrl ?? catalogItem?.logoUrl}
-              size="lg"
-              badge={badge}
-            />
-            <div className="min-w-0 flex-1">
-              <h1 className="m-0 font-title text-display font-normal text-primary">{name}</h1>
-              {description ? (
-                <p className="mt-1 mb-0 truncate text-base text-secondary">{description}</p>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-2.5">
-              {installPlugin.isPending ? (
+          <DetailHeader
+            tile={
+              <ItemIcon
+                name={name}
+                slug={slug}
+                kind="plugin"
+                logoUrl={installedPlugin?.logoUrl ?? catalogItem?.logoUrl}
+                size="lg"
+                badge={null}
+              />
+            }
+            title={name}
+            summary={description}
+            actions={
+              installPlugin.isPending ? (
                 <ShimmerStatus label="Installing" />
               ) : isInstalled ? (
                 <>
@@ -438,7 +431,7 @@ export function PluginDetailPage(): ReactElement {
                     <MenuTrigger className={ICON_BUTTON_CLASS} aria-label="Plugin options">
                       <MoreDotsIcon size={17} />
                     </MenuTrigger>
-                    <MenuContent align="end" width="content">
+                    <MenuContent align="end" width="content" className="w-[240px]">
                       {repoUrl && !repoUrl.startsWith("upload://") ? (
                         <MenuItem
                           disabled={refreshPlugin.isPending}
@@ -446,9 +439,14 @@ export function PluginDetailPage(): ReactElement {
                         >
                           <AppIcon
                             icon={RefreshIcon}
-                            className={cn("size-4 text-secondary", refreshPlugin.isPending && "animate-spin")}
+                            className={cn(
+                              "size-4 text-secondary",
+                              refreshPlugin.isPending && "animate-spin",
+                            )}
                           />
-                          <span>{refreshPlugin.isPending ? "Checking for updates…" : "Check for updates"}</span>
+                          <span>
+                            {refreshPlugin.isPending ? "Checking for updates…" : "Check for updates"}
+                          </span>
                         </MenuItem>
                       ) : null}
                       <MenuItem
@@ -461,16 +459,15 @@ export function PluginDetailPage(): ReactElement {
                           }
                         }}
                       >
-                        <AppIcon icon={PowerServiceIcon} className="size-4 text-secondary" />
-                        <span>{isEnabled ? "Disable plugin" : "Enable plugin"}</span>
+                        <AppIcon icon={PauseIcon} className="size-4 text-secondary" />
+                        <span>{isEnabled ? "Disable" : "Enable"}</span>
                       </MenuItem>
-                      <MenuSeparator />
                       <MenuItem
                         disabled={uninstallPlugin.isPending}
-                        onClick={() => void handleRemove()}
+                        onClick={() => void handleUninstall()}
                       >
-                        <AppIcon icon={Delete02Icon} className="size-4 text-danger" />
-                        <span className="text-primary">Remove plugin</span>
+                        <AppIcon icon={Cancel01Icon} className="size-4 text-secondary" />
+                        <span>Uninstall</span>
                       </MenuItem>
                     </MenuContent>
                   </Menu>
@@ -483,15 +480,35 @@ export function PluginDetailPage(): ReactElement {
                 >
                   Install
                 </button>
-              )}
-            </div>
-          </header>
+              )
+            }
+          />
 
-          {/* Tabs */}
+          <div className={EXPLORE_DETAIL_META_CLASS}>
+            {author ? (
+              <span>
+                By <span className="text-secondary">{author}</span>
+              </span>
+            ) : null}
+            {repositoryLink && repoSlug ? (
+              <a
+                href={repositoryLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={EXPLORE_META_LINK_CLASS}
+              >
+                <AppIcon icon={GithubIcon} className="size-[13px] shrink-0" />
+                <span>{repoSlug}</span>
+                <AppIcon icon={ArrowUpRight01Icon} className="size-[13px] shrink-0 text-muted" />
+              </a>
+            ) : null}
+            {version ? <span>Version {version}</span> : null}
+          </div>
+
           <div
             role="tablist"
             aria-label="Plugin contents"
-            className="mt-8 flex items-center gap-0.5 overflow-x-auto border-b border-hairline"
+            className="mt-8 flex items-center gap-0.5 overflow-x-auto [scrollbar-width:none] border-b border-hairline"
           >
             {tabs.map((t) => {
               const active = effectiveTab === t.id
@@ -501,7 +518,10 @@ export function PluginDetailPage(): ReactElement {
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setActiveTab(t.id)}
+                  onClick={() => {
+                    setActiveTab(t.id)
+                    setTabQuery("")
+                  }}
                   className={cn(
                     "relative inline-flex h-9 shrink-0 cursor-pointer items-center px-2.5 text-body transition-colors duration-fast ease-out",
                     active ? "text-primary" : "text-secondary hover:text-primary",
@@ -522,13 +542,318 @@ export function PluginDetailPage(): ReactElement {
             })}
           </div>
 
-          {/* Files tab spans full detail width for the bounded sunken workspace block */}
+          {effectiveTab === "overview" ? (
+            <div className="mt-8 grid grid-cols-1 gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_280px]">
+              <div className="min-w-0">
+                <ScrollBox maxHeightClass="max-h-[640px]">
+                  {readmeQuery.isLoading || (inspectQuery.isLoading && !readmeContent) ? (
+                    <ShimmerStatus label="Loading" />
+                  ) : readmeContent ? (
+                    <ExploreMarkdown
+                      source={readmeContent}
+                      resolveInternalLink={resolveReadmeLink}
+                      onSelectInternalLink={openPathInFilesTab}
+                    />
+                  ) : description ? (
+                    <p className="mt-0 mb-3 text-body text-secondary">{description}</p>
+                  ) : null}
+                </ScrollBox>
+              </div>
+
+              <aside className="min-w-0 space-y-8">
+                <section>
+                  <h2 className="m-0 mb-2.5 text-footnote font-normal text-muted">Details</h2>
+                  <dl className="m-0 grid grid-cols-[88px_1fr] gap-y-2 text-body">
+                    {author ? (
+                      <>
+                        <dt className="text-muted">Made by</dt>
+                        <dd className="m-0 text-primary">{author}</dd>
+                      </>
+                    ) : null}
+                    {version ? (
+                      <>
+                        <dt className="text-muted">Version</dt>
+                        <dd className="m-0 text-primary">{version}</dd>
+                      </>
+                    ) : null}
+                    {license ? (
+                      <>
+                        <dt className="text-muted">License</dt>
+                        <dd className="m-0 text-primary">{license}</dd>
+                      </>
+                    ) : null}
+                    {category ? (
+                      <>
+                        <dt className="text-muted">Category</dt>
+                        <dd className="m-0 text-primary">{category}</dd>
+                      </>
+                    ) : null}
+                    <dt className="text-muted">Source</dt>
+                    <dd className="m-0 text-primary">{sourceText}</dd>
+                  </dl>
+                </section>
+
+                {keywords.length > 0 ? (
+                  <section>
+                    <h2 className="m-0 mb-2.5 text-footnote font-normal text-muted">Keywords</h2>
+                    <div className="flex flex-wrap gap-1.5">
+                      {keywords.map((kw) => (
+                        <span
+                          key={kw}
+                          className="inline-flex h-6 items-center rounded-pill bg-control px-2 text-footnote text-secondary"
+                        >
+                          {kw}
+                        </span>
+                      ))}
+                    </div>
+                  </section>
+                ) : null}
+
+                {homepageLink || repositoryLink ? (
+                  <div className="flex flex-col gap-1.5">
+                    {homepageLink ? (
+                      <a
+                        href={homepageLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-body text-secondary transition-colors duration-fast hover:text-primary"
+                      >
+                        <span>Homepage</span>
+                        <AppIcon icon={ArrowUpRight01Icon} className="size-3.5 text-muted" />
+                      </a>
+                    ) : null}
+                    {repositoryLink ? (
+                      <a
+                        href={repositoryLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-body text-secondary transition-colors duration-fast hover:text-primary"
+                      >
+                        <span>Repository</span>
+                        <AppIcon icon={ArrowUpRight01Icon} className="size-3.5 text-muted" />
+                      </a>
+                    ) : null}
+                  </div>
+                ) : null}
+              </aside>
+            </div>
+          ) : null}
+
+          {effectiveTab === "skills" ? (() => {
+            const q = tabQuery.trim().toLowerCase()
+            const visible = q
+              ? skills.filter((sk) => `${sk.name} ${sk.description ?? ""}`.toLowerCase().includes(q))
+              : skills
+            return (
+              <>
+                {skills.length > 8 ? renderFilterBar("Filter skills", visible.length) : null}
+                <div className={skills.length > 8 ? "mt-3" : "mt-6"}>
+                  <ScrollBox maxHeightClass="max-h-[480px]" bleed>
+                    <div className="space-y-0.5">
+                      {visible.length > 0 ? (
+                        visible.map((sk) => (
+                          <button
+                            key={sk.name}
+                            type="button"
+                            onClick={() => {
+                              if (sk.path) {
+                                openPathInFilesTab(sk.path)
+                              } else {
+                                void navigate({ to: KIKO_ROUTES.exploreSkill(sk.name) as never })
+                              }
+                            }}
+                            className="group -mx-3 flex w-[calc(100%+24px)] cursor-pointer items-center gap-3 rounded-panel px-3 py-2 text-left transition-colors duration-fast ease-out hover:bg-hover active:bg-pressed"
+                          >
+                            <span className="relative grid size-8 shrink-0 place-items-center rounded-panel bg-control text-secondary">
+                              <AppIcon icon={SparklesIcon} className="size-4" />
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span className="truncate text-body text-primary">{sk.name}</span>
+                              <span className="truncate text-footnote text-muted">
+                                {sk.description || ""}
+                              </span>
+                            </span>
+                          </button>
+                        ))
+                      ) : (
+                        <p className="py-6 text-body text-muted">Nothing matches “{tabQuery}”.</p>
+                      )}
+                    </div>
+                  </ScrollBox>
+                </div>
+              </>
+            )
+          })() : null}
+
+          {effectiveTab === "agents" ? (() => {
+            const q = tabQuery.trim().toLowerCase()
+            const visible = q
+              ? agents.filter((ag) => `${ag.name} ${ag.description ?? ""}`.toLowerCase().includes(q))
+              : agents
+            return (
+              <>
+                {agents.length > 8 ? renderFilterBar("Filter agents", visible.length) : null}
+                <div className={agents.length > 8 ? "mt-3" : "mt-6"}>
+                  <ScrollBox maxHeightClass="max-h-[480px]" bleed>
+                    <div className="space-y-0.5">
+                      {visible.length > 0 ? (
+                        visible.map((ag) => {
+                          const metaEntries = ag.meta ? Object.entries(ag.meta) : []
+                          return (
+                            <button
+                              key={ag.name}
+                              type="button"
+                              onClick={() => {
+                                if (ag.path) openPathInFilesTab(ag.path)
+                              }}
+                              className="group -mx-3 flex w-[calc(100%+24px)] cursor-pointer items-center gap-3 rounded-panel px-3 py-2 text-left transition-colors duration-fast ease-out hover:bg-hover active:bg-pressed"
+                            >
+                              <span className="relative grid size-8 shrink-0 place-items-center rounded-panel bg-control text-secondary">
+                                <AppIcon icon={RobotIcon} className="size-4" />
+                              </span>
+                              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                <span className="truncate text-body text-primary">{ag.name}</span>
+                                <span className="truncate text-footnote text-muted">
+                                  {ag.description || ""}
+                                </span>
+                              </span>
+                              {metaEntries.length > 0 ? (
+                                <span className="shrink-0 font-mono text-caption text-muted">
+                                  {metaEntries.map(([k, v]) => `${k}: ${v}`).join("  ")}
+                                </span>
+                              ) : null}
+                            </button>
+                          )
+                        })
+                      ) : (
+                        <p className="py-6 text-body text-muted">Nothing matches “{tabQuery}”.</p>
+                      )}
+                    </div>
+                  </ScrollBox>
+                </div>
+              </>
+            )
+          })() : null}
+
+          {effectiveTab === "commands" ? (
+            <div className="mt-6">
+              <ScrollBox maxHeightClass="max-h-[480px]" bleed>
+                <div className="space-y-0.5">
+                  {commands.map((cmd) => (
+                    <ExploreRow
+                      key={cmd.name}
+                      compact
+                      tile={
+                        <span className="grid size-8 shrink-0 place-items-center rounded-panel bg-control text-secondary">
+                          <AppIcon icon={ComputerTerminal01Icon} className="size-4" />
+                        </span>
+                      }
+                      name={
+                        <code className="font-mono text-footnote text-primary">
+                          /{cmd.name.replace(/^\//, "")}
+                        </code>
+                      }
+                      subtitle={cmd.description || cmd.path || ""}
+                      onClick={cmd.path ? () => openPathInFilesTab(cmd.path!) : undefined}
+                    />
+                  ))}
+                </div>
+              </ScrollBox>
+            </div>
+          ) : null}
+
+          {effectiveTab === "hooks" ? (
+            <div className="mt-6">
+              <ScrollBox maxHeightClass="max-h-[480px]" bleed>
+                <div className="space-y-0.5">
+                  {hooks.map((hk, idx) => (
+                    <ExploreRow
+                      key={`${hk.event}-${idx}`}
+                      compact
+                      tile={
+                        <span className="grid size-8 shrink-0 place-items-center rounded-panel bg-control text-secondary">
+                          <AppIcon icon={Clock01Icon} className="size-4" />
+                        </span>
+                      }
+                      name={hk.event}
+                      subtitle={hk.description || hk.command || ""}
+                      rightSlot={
+                        <span className="font-mono text-caption text-muted">{hk.kind}</span>
+                      }
+                    />
+                  ))}
+                </div>
+              </ScrollBox>
+            </div>
+          ) : null}
+
+          {effectiveTab === "apps" ? (
+            <div className="mt-6">
+              <ScrollBox maxHeightClass="max-h-[480px]" bleed>
+                <div className="space-y-0.5">
+                  {connectors.map((c) => {
+                    const connected = isConnectorConnected(c)
+                    return (
+                      <ExploreRow
+                        key={c.name}
+                        compact
+                        tile={
+                          <ItemIcon
+                            name={c.name}
+                            slug={c.name}
+                            kind="connector"
+                            logoUrl={c.logoUrl}
+                            websiteUrl={c.url}
+                            size="sm"
+                            badge={resolveItemBadge(
+                              { kind: "connector", name: c.name, connectorUrl: c.url },
+                              managedHubs,
+                            )}
+                          />
+                        }
+                        name={c.name}
+                        subtitle={c.description || ""}
+                        rightSlot={
+                          connected ? (
+                            <span className="text-footnote text-muted">Connected</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setConnectModal({
+                                  open: true,
+                                  mode: c.authMode === "headers" ? "headers" : "oauth",
+                                  name: c.name,
+                                  url: c.url,
+                                  auth: toConnectorAuth(c.authMode),
+                                })
+                              }}
+                              className="inline-flex h-7 cursor-pointer items-center rounded-pill bg-control px-2.5 text-footnote text-primary transition-colors duration-fast hover:bg-control-hover"
+                            >
+                              Connect
+                            </button>
+                          )
+                        }
+                        onClick={() =>
+                          void navigate({ to: KIKO_ROUTES.exploreConnector(c.name) as never })
+                        }
+                      />
+                    )
+                  })}
+                </div>
+              </ScrollBox>
+            </div>
+          ) : null}
+
           {effectiveTab === "files" ? (
             <div className="mt-6">
               {allFilePaths.length === 0 && inspectQuery.isLoading ? (
-                <p className="py-8 text-footnote text-muted">Loading plugin files…</p>
+                <ShimmerStatus label="Loading" />
               ) : (
                 <SkillMarkdownViewer
+                  treeWidth="wide"
+                  showFileCount
                   files={inlineFiles}
                   filePaths={allFilePaths}
                   selectedFile={selectedFile}
@@ -558,468 +883,7 @@ export function PluginDetailPage(): ReactElement {
                 />
               )}
             </div>
-          ) : (
-            <div className="mt-8 grid grid-cols-1 gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_280px]">
-              {/* Main column */}
-              <div className="min-w-0">
-                {effectiveTab === "overview" ? (
-                  <div>
-                    {summarySentence ? (
-                      <p className="mt-0 mb-2 text-body text-primary">{summarySentence}</p>
-                    ) : null}
-
-                    {!isInstalled && unconnectedAppNames.length > 0 ? (
-                      <p className="mt-2 mb-0 text-footnote text-secondary">
-                        {joinWithAnd(unconnectedAppNames)}{" "}
-                        {unconnectedAppNames.length === 1 ? "isn’t" : "aren’t"} connected yet. Install
-                        now and Yuki asks you to sign in when it first needs{" "}
-                        {unconnectedAppNames.length === 1 ? "it" : "them"}.
-                      </p>
-                    ) : null}
-
-                    {connectors.length > 0 || skills.length > 0 ? (
-                      <section className="mt-7">
-                        <h2 className="m-0 mb-2 text-footnote font-normal text-muted">Comes with</h2>
-                        <div className="space-y-0.5">
-                          {connectors.map((c) => {
-                            const connected = isConnectorConnected(c)
-                            return (
-                              <ExploreRow
-                                key={`app:${c.name}`}
-                                compact
-                                tile={
-                                  <ItemIcon
-                                    name={c.name}
-                                    slug={c.name}
-                                    kind="connector"
-                                    logoUrl={c.logoUrl}
-                                    websiteUrl={c.url}
-                                    size="sm"
-                                    badge={resolveItemBadge(
-                                      { kind: "connector", name: c.name, connectorUrl: c.url },
-                                      managedHubs,
-                                    )}
-                                  />
-                                }
-                                name={c.name}
-                                subtitle={
-                                  connected
-                                    ? "Connected"
-                                    : c.description || "MCP connector"
-                                }
-                                rightSlot={
-                                  connected ? (
-                                    <span className="text-footnote text-muted">Connected</span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        setConnectModal({
-                                          open: true,
-                                          mode: c.authMode === "headers" ? "headers" : "oauth",
-                                          name: c.name,
-                                          url: c.url,
-                                          auth: toConnectorAuth(c.authMode),
-                                        })
-                                      }}
-                                      className="inline-flex h-7 cursor-pointer items-center rounded-pill bg-control px-2.5 text-footnote text-primary transition-colors duration-fast hover:bg-control-hover"
-                                    >
-                                      Connect
-                                    </button>
-                                  )
-                                }
-                                onClick={() =>
-                                  void navigate({ to: KIKO_ROUTES.exploreConnector(c.name) as never })
-                                }
-                              />
-                            )
-                          })}
-                          {skills.slice(0, MAX_OVERVIEW_SKILLS).map((sk) => (
-                            <ExploreRow
-                              key={`skill:${sk.name}`}
-                              compact
-                              tile={
-                                <ItemIcon
-                                  name={sk.name}
-                                  slug={sk.name}
-                                  kind="skill"
-                                  size="sm"
-                                  badge={badge}
-                                />
-                              }
-                              name={sk.name}
-                              subtitle={sk.description || sk.path || "Skill"}
-                              rightSlot={
-                                sk.path ? (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      openPathInFilesTab(sk.path!)
-                                    }}
-                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-pill px-2 text-footnote text-muted transition-colors duration-fast hover:bg-hover hover:text-primary"
-                                  >
-                                    <AppIcon icon={File02Icon} className="size-3.5" />
-                                    <span>File</span>
-                                  </button>
-                                ) : undefined
-                              }
-                              onClick={() => {
-                                if (sk.path) {
-                                  openPathInFilesTab(sk.path)
-                                } else {
-                                  void navigate({ to: KIKO_ROUTES.exploreSkill(sk.name) as never })
-                                }
-                              }}
-                            />
-                          ))}
-                          {skills.length > MAX_OVERVIEW_SKILLS ? (
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab("skills")}
-                              className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-1.5 text-footnote text-secondary transition-colors duration-fast hover:bg-hover hover:text-primary"
-                            >
-                              <span>Show all {skills.length} skills</span>
-                              <AppIcon icon={ArrowRight01Icon} className="size-3.5" />
-                            </button>
-                          ) : null}
-                        </div>
-                      </section>
-                    ) : null}
-
-                    {tryPrompts.length > 0 ? (
-                      <section className="mt-9">
-                        <h2 className="m-0 mb-2 text-footnote font-normal text-muted">Try it</h2>
-                        <div className="space-y-0.5">
-                          {tryPrompts.map((prompt) => (
-                            <button
-                              key={prompt}
-                              type="button"
-                              disabled={!isInstalled || !isEnabled}
-                              onClick={() => {
-                                void navigate({ to: "/" })
-                                void sendMessage(MAIN_THREAD_ID, prompt)
-                              }}
-                              className={cn(
-                                "-mx-2.5 flex w-[calc(100%+20px)] items-center justify-between gap-3 rounded-panel px-2.5 py-[9px] text-left text-body transition-colors duration-fast ease-out",
-                                isInstalled && isEnabled
-                                  ? "cursor-pointer text-primary hover:bg-hover active:bg-pressed"
-                                  : "pointer-events-none text-muted",
-                              )}
-                            >
-                              <span className="min-w-0 flex-1">{prompt}</span>
-                              <AppIcon
-                                icon={ArrowUpRight01Icon}
-                                className="size-[15px] shrink-0 text-muted"
-                              />
-                            </button>
-                          ))}
-                        </div>
-                      </section>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {effectiveTab === "skills" ? (() => {
-                  const qSkill = skillSearch.trim().toLowerCase()
-                  const visibleSkills = qSkill
-                    ? skills.filter((sk) =>
-                        `${sk.name} ${sk.description ?? ""} ${sk.path ?? ""}`.toLowerCase().includes(qSkill),
-                      )
-                    : skills
-                  return (
-                    <div>
-                      {skills.length > 10 ? (
-                        <div className="mb-3">
-                          <label className="flex h-8 w-full max-w-[280px] items-center gap-2 rounded-pill bg-field px-3 text-muted focus-within:shadow-[0_0_0_1px_var(--yk-n-8)]">
-                            <AppIcon icon={Search01Icon} className="size-3.5 shrink-0 text-muted" />
-                            <input
-                              type="text"
-                              value={skillSearch}
-                              onChange={(e) => setSkillSearch(e.target.value)}
-                              placeholder={`Search ${skills.length} skills`}
-                              aria-label="Search plugin skills"
-                              className="w-full min-w-0 bg-transparent text-base pointer-fine:text-footnote text-primary outline-none placeholder:text-muted"
-                            />
-                          </label>
-                        </div>
-                      ) : null}
-                      {visibleSkills.length === 0 ? (
-                        <p className="py-4 text-body text-muted">No skill matches “{skillSearch}”.</p>
-                      ) : (
-                        <div className="space-y-0.5">
-                          {visibleSkills.map((sk) => (
-                            <ExploreRow
-                              key={sk.name}
-                              compact
-                              tile={<ItemIcon name={sk.name} slug={sk.name} kind="skill" size="sm" badge={badge} />}
-                              name={sk.name}
-                              subtitle={sk.description || sk.path || "Skill"}
-                              rightSlot={
-                                sk.path ? (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      openPathInFilesTab(sk.path!)
-                                    }}
-                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-pill px-2 text-footnote text-muted transition-colors duration-fast hover:bg-hover hover:text-primary"
-                                  >
-                                    <AppIcon icon={File02Icon} className="size-3.5" />
-                                    <span>View file</span>
-                                  </button>
-                                ) : undefined
-                              }
-                              onClick={() => {
-                                if (sk.path) {
-                                  openPathInFilesTab(sk.path)
-                                } else {
-                                  void navigate({ to: KIKO_ROUTES.exploreSkill(sk.name) as never })
-                                }
-                              }}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })() : null}
-
-                {effectiveTab === "commands" ? (
-                  <div className="space-y-0.5">
-                    {commands.map((cmd) => (
-                      <ExploreRow
-                        key={cmd.name}
-                        compact
-                        tile={
-                          <span className="grid size-8 shrink-0 place-items-center rounded-panel bg-control text-tint-violet">
-                            <AppIcon icon={ComputerTerminal01Icon} className="size-4" />
-                          </span>
-                        }
-                        name={
-                          <code className="font-mono text-footnote text-primary">
-                            /{cmd.name.replace(/^\//, "")}
-                          </code>
-                        }
-                        subtitle={cmd.description || cmd.path || "Slash command"}
-                        rightSlot={
-                          cmd.path ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                openPathInFilesTab(cmd.path!)
-                              }}
-                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-pill px-2 text-footnote text-muted transition-colors duration-fast hover:bg-hover hover:text-primary"
-                            >
-                              <AppIcon icon={File02Icon} className="size-3.5" />
-                              <span>View file</span>
-                            </button>
-                          ) : (
-                            <span className="text-footnote text-muted">Slash command</span>
-                          )
-                        }
-                      />
-                    ))}
-                  </div>
-                ) : null}
-
-                {effectiveTab === "agents" ? (
-                  <div className="space-y-0.5">
-                    {agents.map((ag) => (
-                      <ExploreRow
-                        key={ag.name}
-                        compact
-                        tile={
-                          <span className="grid size-8 shrink-0 place-items-center rounded-panel bg-control text-tint-blue">
-                            <AppIcon icon={SparklesIcon} className="size-4" />
-                          </span>
-                        }
-                        name={ag.name}
-                        subtitle={ag.description || ag.path || "Subagent"}
-                        rightSlot={
-                          ag.path ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                openPathInFilesTab(ag.path!)
-                              }}
-                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-pill px-2 text-footnote text-muted transition-colors duration-fast hover:bg-hover hover:text-primary"
-                            >
-                              <AppIcon icon={File02Icon} className="size-3.5" />
-                              <span>View file</span>
-                            </button>
-                          ) : (
-                            <span className="text-footnote text-muted">Agent</span>
-                          )
-                        }
-                      />
-                    ))}
-                  </div>
-                ) : null}
-
-                {effectiveTab === "hooks" ? (
-                  <div className="space-y-0.5">
-                    {hooks.map((hk, idx) => (
-                      <ExploreRow
-                        key={`${hk.event}-${idx}`}
-                        compact
-                        tile={
-                          <span className="grid size-8 shrink-0 place-items-center rounded-panel bg-control text-tint-orange">
-                            <AppIcon icon={Clock01Icon} className="size-4" />
-                          </span>
-                        }
-                        name={hk.event}
-                        subtitle={hk.description || hk.command || "Runs automatically"}
-                        rightSlot={
-                          <span className="text-footnote text-muted">{hookKindLabel(hk.kind)}</span>
-                        }
-                      />
-                    ))}
-                  </div>
-                ) : null}
-
-                {effectiveTab === "apps" ? (
-                  <div className="space-y-0.5">
-                    {connectors.map((c) => {
-                      const connected = isConnectorConnected(c)
-                      return (
-                        <ExploreRow
-                          key={c.name}
-                          compact
-                          tile={
-                            <ItemIcon
-                              name={c.name}
-                              slug={c.name}
-                              kind="connector"
-                              logoUrl={c.logoUrl}
-                              websiteUrl={c.url}
-                              size="sm"
-                              badge={resolveItemBadge(
-                                { kind: "connector", name: c.name, connectorUrl: c.url },
-                                managedHubs,
-                              )}
-                            />
-                          }
-                          name={c.name}
-                          subtitle={c.description || (connected ? "Connected" : "MCP connector")}
-                          rightSlot={
-                            connected ? (
-                              <span className="text-footnote text-muted">Connected</span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setConnectModal({
-                                    open: true,
-                                    mode: c.authMode === "headers" ? "headers" : "oauth",
-                                    name: c.name,
-                                    url: c.url,
-                                    auth: toConnectorAuth(c.authMode),
-                                  })
-                                }}
-                                className="inline-flex h-7 cursor-pointer items-center rounded-pill bg-control px-2.5 text-footnote text-primary transition-colors duration-fast hover:bg-control-hover"
-                              >
-                                Connect
-                              </button>
-                            )
-                          }
-                          onClick={() =>
-                            void navigate({ to: KIKO_ROUTES.exploreConnector(c.name) as never })
-                          }
-                        />
-                      )
-                    })}
-                  </div>
-                ) : null}
-              </div>
-
-              {/* Side column (280px) */}
-              <aside className="min-w-0 space-y-8">
-                <section>
-                  <h2 className="m-0 mb-2.5 text-footnote font-normal text-muted">Details</h2>
-                  <dl className="m-0 grid grid-cols-[88px_1fr] gap-y-2 text-body">
-                    <dt className="text-muted">Made by</dt>
-                    <dd className="m-0 text-primary">{author}</dd>
-                    {category ? (
-                      <>
-                        <dt className="text-muted">Category</dt>
-                        <dd className="m-0 text-primary">{category}</dd>
-                      </>
-                    ) : null}
-                    {updatedLabel ? (
-                      <>
-                        <dt className="text-muted">Version</dt>
-                        <dd className="m-0 text-primary">{updatedLabel}</dd>
-                      </>
-                    ) : null}
-                    <dt className="text-muted">Source</dt>
-                    <dd className="m-0 text-primary">
-                      {catalogItem?.sourceLabel || (repoUrl.startsWith("upload://") ? "Uploaded" : "GitHub")}
-                    </dd>
-                  </dl>
-                </section>
-
-                {skills.length > 0 || hooks.length > 0 || connectors.length > 0 ? (
-                  <section>
-                    <h2 className="m-0 mb-2.5 text-footnote font-normal text-muted">
-                      Safety and access
-                    </h2>
-                    <dl className="m-0 grid grid-cols-[88px_1fr] gap-y-2 text-body">
-                      {skills.length > 0 ? (
-                        <>
-                          <dt className="text-muted">Skills</dt>
-                          <dd className="m-0 text-primary">Run inside your Yuki workspace</dd>
-                        </>
-                      ) : null}
-                      {hooks.length > 0 ? (
-                        <>
-                          <dt className="text-muted">Hooks</dt>
-                          <dd className="m-0 text-primary">Run on their own; you can turn each off</dd>
-                        </>
-                      ) : null}
-                      {connectors.length > 0 ? (
-                        <>
-                          <dt className="text-muted">Apps</dt>
-                          <dd className="m-0 text-primary">
-                            Ask you to sign in before sharing data
-                          </dd>
-                        </>
-                      ) : null}
-                    </dl>
-                  </section>
-                ) : null}
-
-                {catalogItem?.websiteUrl || catalogItem?.docsUrl || repoUrl.startsWith("https://") ? (
-                  <div className="flex flex-col gap-1.5">
-                    <a
-                      href={catalogItem?.websiteUrl ?? catalogItem?.docsUrl ?? repoUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-body text-secondary transition-colors duration-fast hover:text-primary"
-                    >
-                      <span>Repository / website</span>
-                      <AppIcon icon={ArrowUpRight01Icon} className="size-3.5 text-muted" />
-                    </a>
-                    {catalogItem?.privacyUrl ? (
-                      <a
-                        href={catalogItem.privacyUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-body text-secondary transition-colors duration-fast hover:text-primary"
-                      >
-                        <span>Privacy policy</span>
-                        <AppIcon icon={ArrowUpRight01Icon} className="size-3.5 text-muted" />
-                      </a>
-                    ) : null}
-                  </div>
-                ) : null}
-              </aside>
-            </div>
-          )}
+          ) : null}
         </div>
       </div>
 
