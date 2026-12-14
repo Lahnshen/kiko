@@ -65,6 +65,11 @@ type InstalledSegment = "all" | "plugin" | "connector" | "skill"
 
 const MAX_INLINE_INCLUDED_SKILLS = 8
 
+interface InstalledSkillRef {
+  readonly name: string
+  readonly path?: string
+}
+
 interface InstalledEntry {
   readonly id: string
   readonly kind: "plugin" | "connector" | "skill"
@@ -75,7 +80,7 @@ interface InstalledEntry {
   readonly subtitle: string
   readonly active: boolean
   readonly enabled?: boolean
-  readonly includedSkills?: readonly string[]
+  readonly includedSkills?: readonly InstalledSkillRef[]
   readonly url?: string
   readonly authMode?: "headers" | "oauth" | "sse"
 }
@@ -106,6 +111,7 @@ export function YourPluginsPage(): ReactElement {
     readonly name?: string
     readonly url?: string
     readonly auth?: ConnectorAuth
+    readonly allowCustomHeaders?: boolean
   }>({ open: false, mode: "oauth" })
 
   const pluginsQuery = usePluginsQuery()
@@ -135,7 +141,10 @@ export function YourPluginsPage(): ReactElement {
         subtitle: `Plugin, ${plugin.skills.length} skill${plugin.skills.length === 1 ? "" : "s"}, v${plugin.version}`,
         active: plugin.enabled,
         enabled: plugin.enabled,
-        includedSkills: plugin.skills.map((s) => s.name),
+        includedSkills: plugin.skills.map((s) => ({
+          name: s.name,
+          ...(s.path ? { path: s.path } : {}),
+        })),
       })
     }
 
@@ -287,6 +296,7 @@ export function YourPluginsPage(): ReactElement {
           name: entry.name,
           url: entry.url ?? "",
           auth: toConnectorAuth(entry.authMode),
+          allowCustomHeaders: entry.authMode === "headers",
         })
       } else {
         toast.error(err instanceof Error ? err.message : `Failed to reconnect ${entry.name}`)
@@ -531,28 +541,27 @@ export function YourPluginsPage(): ReactElement {
               )}
               <span>
                 Included:{" "}
-                {skills.slice(0, 2).join(", ")}
+                {skills.slice(0, 2).map((s) => s.name).join(", ")}
                 {skills.length > 2 ? ` and ${skills.length - 2} more` : ""}
               </span>
             </button>
             {isExpanded ? (
               <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-5">
-                {skills.slice(0, MAX_INLINE_INCLUDED_SKILLS).map((skillName) => (
+                {skills.slice(0, MAX_INLINE_INCLUDED_SKILLS).map((sk) => (
                   <button
-                    key={skillName}
+                    key={sk.path ?? sk.name}
                     type="button"
                     onClick={() =>
                       void navigate({
                         to: KIKO_ROUTES.explorePlugin(entry.slug) as never,
-                        search: {
-                          tab: "files",
-                          file: `skills/${skillName}/SKILL.md`,
-                        } as never,
+                        search: (sk.path
+                          ? { tab: "files", file: sk.path }
+                          : { tab: "skills" }) as never,
                       })
                     }
                     className="cursor-pointer rounded-card bg-control px-2.5 py-1 text-footnote text-primary transition-colors duration-fast ease-out hover:bg-control-hover"
                   >
-                    {skillName}
+                    {sk.name}
                   </button>
                 ))}
                 {skills.length > MAX_INLINE_INCLUDED_SKILLS ? (
@@ -745,6 +754,7 @@ export function YourPluginsPage(): ReactElement {
         initialName={connectState.name}
         initialUrl={connectState.url}
         initialAuth={connectState.auth}
+        allowCustomHeaders={connectState.allowCustomHeaders}
       />
       <CatalogSourcesModal
         open={sourcesOpen}

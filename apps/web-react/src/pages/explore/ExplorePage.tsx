@@ -107,10 +107,32 @@ function resolveAppSourceKey(
   return { id: sourceId, label: sourceLabel }
 }
 
-function classifyRoutineBucket(scheduleType: string, schedule: string): string {
-  if (scheduleType === "event" || scheduleType === "watch") return "When something happens"
-  if (scheduleType === "cron") {
-    const parts = schedule.trim().split(/\s+/)
+function classifyRoutineBucket(routine: {
+  readonly scheduleType: string
+  readonly schedule: string
+  readonly triggerKind?: string | null
+  readonly watchKind?: string | null
+}): string {
+  if ((routine.triggerKind && routine.triggerKind !== "schedule") || routine.watchKind) {
+    return "When something happens"
+  }
+  if (routine.scheduleType === "event" || routine.scheduleType === "watch") {
+    return "When something happens"
+  }
+  if (routine.scheduleType === "rrule") {
+    const upper = routine.schedule.toUpperCase()
+    if (upper.includes("FREQ=WEEKLY")) {
+      const byday = /BYDAY=([^;]+)/.exec(upper)?.[1] ?? ""
+      const days = byday.split(",").filter(Boolean)
+      const isWeekdays =
+        days.length === 5 &&
+        ["MO", "TU", "WE", "TH", "FR"].every((d) => days.includes(d))
+      if (!isWeekdays && days.length < 7) return "Every week"
+    }
+    return "Every day"
+  }
+  if (routine.scheduleType === "cron") {
+    const parts = routine.schedule.trim().split(/\s+/)
     const dow = parts[4] ?? "*"
     if (dow !== "*" && !dow.includes("1-5")) return "Every week"
   }
@@ -534,7 +556,7 @@ export function ExplorePage(): ReactElement {
 
     const runCounts = new Map<string, number>()
     for (const r of userRoutines) {
-      const b = classifyRoutineBucket(r.scheduleType, r.schedule)
+      const b = classifyRoutineBucket(r)
       runCounts.set(b, (runCounts.get(b) ?? 0) + 1)
     }
     return {
@@ -716,7 +738,7 @@ export function ExplorePage(): ReactElement {
 
   const renderRoutinesTab = () => {
     const filtered = userRoutines.filter((r) => {
-      if (primaryFilter !== "any" && classifyRoutineBucket(r.scheduleType, r.schedule) !== primaryFilter) {
+      if (primaryFilter !== "any" && classifyRoutineBucket(r) !== primaryFilter) {
         return false
       }
       if (q) {

@@ -171,13 +171,16 @@ export function ConnectorDetailPage(): ReactElement {
 
   const directServer = useMemo(() => {
     const servers = mcpQuery.data ?? []
+    const lowerRawId = rawId.toLowerCase()
     const itemUrl = (catalogItem?.connectorUrl ?? embeddedPluginConnector?.connector.url)
       ?.trim()
       .replace(/\/+$/, "")
       .toLowerCase()
     return servers.find(
       (s) =>
-        s.name.toLowerCase() === rawId.toLowerCase() ||
+        s.id === rawId ||
+        `mcp:${s.id}` === rawId ||
+        s.name.toLowerCase() === lowerRawId ||
         (catalogItem && s.name.toLowerCase() === catalogItem.name.toLowerCase()) ||
         (itemUrl &&
           itemUrl !== COMPOSIO_CONNECT_MCP_URL &&
@@ -417,7 +420,7 @@ export function ConnectorDetailPage(): ReactElement {
     if (activeSource.kind === "hub") {
       return activeSource.connected ? "Turn on" : `Connect ${activeSource.label}`
     }
-    if (authKind === "key" || authKind === "none") return `Connect ${name}`
+    if (authKind === "key" || authKind === "none" || authKind === "basic") return `Connect ${name}`
     return `Sign in with ${name}`
   }, [activeSource, authKind, name])
 
@@ -483,6 +486,11 @@ export function ConnectorDetailPage(): ReactElement {
 
     if (authKind === "key") {
       setInlineKeyOpen(true)
+      return
+    }
+
+    if (authKind === "basic") {
+      setConnectModal({ open: true, mode: "headers" })
       return
     }
 
@@ -636,7 +644,7 @@ export function ConnectorDetailPage(): ReactElement {
     return <ExploreDetailSkeleton kind="connector" sectionLabel="Apps" />
   }
 
-  const signInDescription = useMemo(() => {
+  const signInDescription = (() => {
     if (activeSource.kind === "hub") {
       const schemes = catalogItem?.authSchemes ?? NO_ITEMS
       if (schemes.length > 0) {
@@ -653,12 +661,13 @@ export function ConnectorDetailPage(): ReactElement {
       }
       return `Through ${activeSource.label}`
     }
-    if (!rawAuthMode) return "Not configured"
+    if (!rawAuthMode && !catalogItem?.authSchemes?.length) return "Not configured"
     if (supportsDirectDualAuth) return "OAuth or API key"
+    if (authKind === "basic") return "Username and password, kept in your Vault"
     if (authKind === "key") return "API key, kept in your Vault"
     if (authKind === "none") return "No sign-in required"
     return "OAuth"
-  }, [activeSource.kind, activeSource.label, catalogItem?.authSchemes, rawAuthMode, supportsDirectDualAuth, authKind])
+  })()
 
   const accounts =
     isComposioItem && composioAccounts.length > 0

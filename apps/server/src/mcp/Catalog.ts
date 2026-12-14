@@ -295,6 +295,11 @@ const make = Effect.gen(function* () {
     return deleted;
   });
 
+  const needsAuthUpgrade = (s: SourceRow): boolean =>
+    s.kind === "mcp-registry" &&
+    Boolean(s.cachedJson) &&
+    parseCachedItems(s.cachedJson).some((i) => i.kind === "connector" && !i.authSchemes?.length);
+
   const refresh = Effect.fn("Catalog.refresh")(function* (sourceId?: string) {
     const targets = sourceId
       ? listSourceRows().filter((s) => s.id === sourceId)
@@ -304,7 +309,7 @@ const make = Effect.gen(function* () {
     }
     const settled = yield* Effect.forEach(
       targets,
-      (source) => Effect.exit(fetchSource(source, true)),
+      (source) => Effect.exit(fetchSource(source, !needsAuthUpgrade(source))),
       { concurrency: 4 },
     );
     const refreshed = settled.filter((exit) => exit._tag === "Success").length;
@@ -327,6 +332,7 @@ const make = Effect.gen(function* () {
         !s.cachedJson ||
         !s.fetchedAt ||
         now - s.fetchedAt > CATALOG_TTL_MS ||
+        needsAuthUpgrade(s) ||
         (s.kind === "composio-toolkits" &&
           hasComposioKey &&
           (Boolean(s.lastError) || s.cachedJson === "[]")),
@@ -334,7 +340,7 @@ const make = Effect.gen(function* () {
     if (stale.length > 0) {
       yield* Effect.forEach(
         stale,
-        (source) => Effect.ignore(fetchSource(source, !opts?.forceRefresh)),
+        (source) => Effect.ignore(fetchSource(source, !opts?.forceRefresh && !needsAuthUpgrade(source))),
         { concurrency: 4 },
       );
     }

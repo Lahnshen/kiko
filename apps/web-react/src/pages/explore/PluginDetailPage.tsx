@@ -538,7 +538,13 @@ export function PluginDetailPage(): ReactElement {
                   {...(canReadFile
                     ? {
                         readFile: {
-                          key: ["plugin-files", slug, installedSlug ? "installed" : "remote"],
+                          key: [
+                            "plugin-files",
+                            slug,
+                            installedSlug ? "installed" : "remote",
+                            installedPlugin?.commitSha ??
+                              (installedPlugin?.updatedAt ? String(installedPlugin.updatedAt) : ""),
+                          ],
                           read: handleReadFile,
                         },
                       }

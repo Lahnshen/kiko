@@ -79,6 +79,7 @@ export interface ConnectModalProps {
   readonly initialSupportedAuths?: readonly ConnectorAuth[]
   readonly initialKeyHeader?: string
   readonly initialKeyPrefix?: string
+  readonly allowCustomHeaders?: boolean
   readonly initialDocsUrl?: string
 }
 
@@ -144,6 +145,7 @@ function ConnectModalForm({
   initialSupportedAuths,
   initialKeyHeader,
   initialKeyPrefix,
+  allowCustomHeaders = false,
   initialDocsUrl,
 }: Omit<ConnectModalProps, "open">): ReactElement {
   const [selectedHubId, setSelectedHubId] = useState<string | null>(initialHubId ?? null)
@@ -327,10 +329,11 @@ function ConnectModalForm({
           setErrorMessage("Enter an API key.")
           return
         }
-        const resolvedHeader = (isKnownConnector ? (initialKeyHeader ?? "Authorization") : headerName).trim() || "Authorization"
-        const resolvedPrefix = isKnownConnector
-          ? (initialKeyPrefix ?? (resolvedHeader.toLowerCase() === "authorization" ? "Bearer " : ""))
-          : headerPrefix
+        const useCustomHdr = !isKnownConnector || allowCustomHeaders
+        const resolvedHeader = (useCustomHdr ? headerName : (initialKeyHeader ?? "Authorization")).trim() || "Authorization"
+        const resolvedPrefix = useCustomHdr
+          ? headerPrefix
+          : (initialKeyPrefix ?? (resolvedHeader.toLowerCase() === "authorization" ? "Bearer " : ""))
         await runVerifiedHeaderConnect({
           serverName,
           endpointUrl: trimmedUrl,
@@ -594,42 +597,80 @@ function ConnectModalForm({
                 tools.
               </p>
             ) : activeKnownAuth === "key" ? (
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label htmlFor="known-mcp-key" className="block text-footnote text-secondary">
-                    API key
-                  </label>
-                  {initialDocsUrl ? (
-                    <a
-                      href={initialDocsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-footnote text-secondary hover:text-primary"
-                    >
-                      <span>Docs</span>
-                      <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
-                    </a>
-                  ) : null}
+              <div className="space-y-3">
+                {allowCustomHeaders ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="known-mcp-header" className="mb-1.5 block text-footnote text-secondary">
+                        Header name
+                      </label>
+                      <Input
+                        id="known-mcp-header"
+                        value={headerName}
+                        onChange={(e) => {
+                          const next = e.target.value
+                          setHeaderName(next)
+                          if (next.trim().toLowerCase() === "authorization" && headerPrefix === "") {
+                            setHeaderPrefix("Bearer ")
+                          } else if (next.trim().toLowerCase() !== "authorization" && headerPrefix === "Bearer ") {
+                            setHeaderPrefix("")
+                          }
+                        }}
+                        placeholder="Authorization"
+                        className="h-9 text-base pointer-fine:text-body"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="known-mcp-prefix" className="mb-1.5 block text-footnote text-secondary">
+                        Prefix
+                      </label>
+                      <Input
+                        id="known-mcp-prefix"
+                        value={headerPrefix}
+                        onChange={(e) => setHeaderPrefix(e.target.value)}
+                        placeholder="Bearer "
+                        className="h-9 text-base pointer-fine:text-body"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="known-mcp-key" className="block text-footnote text-secondary">
+                      API key
+                    </label>
+                    {initialDocsUrl ? (
+                      <a
+                        href={initialDocsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-footnote text-secondary hover:text-primary"
+                      >
+                        <span>Docs</span>
+                        <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
+                      </a>
+                    ) : null}
+                  </div>
+                  <Input
+                    id="known-mcp-key"
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => {
+                      setApiKey(e.target.value)
+                      if (keyInvalid) setKeyInvalid(false)
+                    }}
+                    placeholder={`Paste your ${displayName} API key`}
+                    aria-invalid={keyInvalid || undefined}
+                    autoFocus
+                    className={cn(
+                      "h-9 text-base pointer-fine:text-body",
+                      keyInvalid && "border-danger shadow-field-invalid",
+                    )}
+                  />
+                  <p className="mt-2 mb-0 text-footnote text-muted">
+                    Keys are stored encrypted in your Vault.
+                  </p>
                 </div>
-                <Input
-                  id="known-mcp-key"
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => {
-                    setApiKey(e.target.value)
-                    if (keyInvalid) setKeyInvalid(false)
-                  }}
-                  placeholder={`Paste your ${displayName} API key`}
-                  aria-invalid={keyInvalid || undefined}
-                  autoFocus
-                  className={cn(
-                    "h-9 text-base pointer-fine:text-body",
-                    keyInvalid && "border-danger shadow-field-invalid",
-                  )}
-                />
-                <p className="mt-2 mb-0 text-footnote text-muted">
-                  Keys are stored encrypted in your Vault.
-                </p>
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3">
