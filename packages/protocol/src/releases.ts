@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.10",
+    releasedAt: "2026-12-14",
+    headline: "Full-width artifacts, inline OAuth hydration, and key normalization",
+    summary: "Standalone artifacts now render full-width with crash-proof @tock/charts and @tock/ui, while inline OAuth cards hydrate across all threads and pasted API keys normalize automatically.",
+    unwrappedTitle: "What’s new in 0.3.10",
+    highlights: [
+      { title: "Full-width resilient artifacts", detail: "Standalone artifacts fill the viewport cleanly with unslopped error UI and crash-proof @tock/charts + @tock/ui components", icon: "sparkles" },
+      { title: "Cross-thread OAuth card hydration", detail: "Inline OAuth connect cards now persist and hydrate reliably across every thread and reload", icon: "flash" },
+      { title: "Smarter API key & MCP handling", detail: "Pasted API keys normalize automatically, named MCP connectors stay isolated, and key rotation preserves custom header templates", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.9",
     releasedAt: "2026-12-13",
     headline: "Visual MCP screenshots and dynamic tool spillover",
