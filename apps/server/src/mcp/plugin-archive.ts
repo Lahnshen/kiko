@@ -69,10 +69,11 @@ export function archiveBundle(
   const commandPaths = filePaths.filter(isCommandMdPath);
   const agentPaths = filePaths.filter(isAgentMdPath);
   const skillPaths = filePaths.filter(isSkillMdPath);
+  const mcpPath = ".mcp.json" in files ? ".mcp.json" : "mcp.json" in files ? "mcp.json" : undefined;
   const isPluginArchive =
     Boolean(manifestPath) ||
     Boolean(hooksPath) ||
-    ".mcp.json" in files ||
+    Boolean(mcpPath) ||
     commandPaths.length > 0 ||
     agentPaths.length > 0 ||
     skillPaths.filter((p) => p !== "SKILL.md").length > 1;
@@ -85,9 +86,20 @@ export function archiveBundle(
     manifest = parsed as PluginManifestShape;
   }
   const slug = normalizeSlug(manifest.name || fileStem(filename)) || newPluginId();
+  const customMcpPath =
+    typeof manifest.mcpServers === "string"
+      ? manifest.mcpServers.trim().replace(/^\.\//, "").replace(/^\/+/, "")
+      : "";
+  const customHooksPath =
+    typeof manifest.hooks === "string"
+      ? manifest.hooks.trim().replace(/^\.\//, "").replace(/^\/+/, "")
+      : "";
   const connectors = [
-    ...parseMcpJsonConnectors(files[".mcp.json"]),
-    ...(manifest.mcpServers ? parseMcpJsonConnectors({ mcpServers: manifest.mcpServers }) : []),
+    ...parseMcpJsonConnectors(mcpPath ? files[mcpPath] : undefined),
+    ...(customMcpPath && files[customMcpPath] ? parseMcpJsonConnectors(files[customMcpPath]) : []),
+    ...(manifest.mcpServers && typeof manifest.mcpServers === "object"
+      ? parseMcpJsonConnectors({ mcpServers: manifest.mcpServers })
+      : []),
   ].filter((c, i, arr) => arr.findIndex((x) => x.name === c.name && x.url === c.url) === i);
   const skills: CatalogSkillSpec[] = [];
   for (const path of skillPaths) {
@@ -108,7 +120,8 @@ export function archiveBundle(
     agents: agentPaths.filter((p) => p in files).map((p) => parseAgentEntry(p, files[p]!)),
     hooks: [
       ...(hooksPath ? parseHooksJson(files[hooksPath]) : []),
-      ...(manifest.hooks ? parseHooksJson(manifest.hooks) : []),
+      ...(customHooksPath && files[customHooksPath] ? parseHooksJson(files[customHooksPath]) : []),
+      ...(manifest.hooks && typeof manifest.hooks !== "string" ? parseHooksJson(manifest.hooks) : []),
     ],
   };
 }

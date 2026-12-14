@@ -1,7 +1,9 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { newSkillId } from "@kiko/protocol";
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import type { WorkerEnv as Env } from "../src/worker-env.js";
+import { zipEntries } from "../src/files/zip.js";
 import * as Guards from "../src/runtime/Guards.js";
 import { pluginsWith } from "./support/domain.js";
 
@@ -69,6 +71,51 @@ describe("importing skills", () => {
       const { domain, skills } = pluginsWith(state, {}, github([]));
       domain.runSync(Guards.Guards.use((guards) => guards.recordSubrequest(35)));
       await expect(skills.importSource("acme/skills")).rejects.toMatchObject({ _tag: "SubrequestBudgetError", limit: 35 });
+    });
+  });
+
+  it("imports nested companion folders (scripts, references) even when api.github.com returns 403", async () => {
+    const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("skills-import-subfolders-403@test"));
+    await runInDurableObject(stub, async (_instance, state) => {
+      const sha = "c82f95bc9d46711013adb11f692bcd915f559ce0";
+      const zipBytes = await Effect.runPromise(
+        zipEntries({
+          "skills-main/skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Work with PDFs\n---\n# PDF",
+          "skills-main/skills/pdf/forms.md": "# Forms guide",
+          "skills-main/skills/pdf/scripts/fill.py": "print('filled')",
+          "skills-main/skills/pdf/references/spec.md": "# PDF spec",
+        }),
+      );
+      const pktLine = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+      const infoRefs =
+        pktLine("# service=git-upload-pack\n") +
+        "0000" +
+        pktLine(`${sha} HEAD\0symref=HEAD:refs/heads/main\n`) +
+        pktLine(`${sha} refs/heads/main\n`) +
+        "0000";
+      const mocked = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("https://api.github.com/")) {
+          return new Response("rate limit exceeded", { status: 403 });
+        }
+        if (url === "https://github.com/anthropics/skills.git/info/refs?service=git-upload-pack") {
+          return new Response(infoRefs, { status: 200 });
+        }
+        if (url === `https://raw.githubusercontent.com/anthropics/skills/${sha}/skills/pdf/SKILL.md`) {
+          return new Response("---\nname: pdf\ndescription: Work with PDFs\n---\n# PDF");
+        }
+        if (url === `https://codeload.github.com/anthropics/skills/zip/${sha}`) {
+          return new Response(zipBytes, { status: 200, headers: { "content-type": "application/zip" } });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch;
+
+      const { skills } = pluginsWith(state, {}, mocked);
+      const imported = await skills.importSource("https://github.com/anthropics/skills/tree/main/skills/pdf");
+      expect(imported.map((s) => s.name)).toEqual(["pdf"]);
+      expect(skills.readFile("pdf", "forms.md")).toBe("# Forms guide");
+      expect(skills.readFile("pdf", "scripts/fill.py")).toBe("print('filled')");
+      expect(skills.readFile("pdf", "references/spec.md")).toBe("# PDF spec");
     });
   });
 

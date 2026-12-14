@@ -55,6 +55,6 @@
     "CF_OAUTH_CLIENT_ID": "0167bbe4f0276693ae891ad22026958a",
     "CF_OAUTH_REDIRECT_URI": "https://app.kiko.works/connect/callback",
     "ARTIFACTS_ORIGIN": "https://artifacts.kiko.works",
-    "KIKO_SERVER_VERSION": "0.3.16"
+    "KIKO_SERVER_VERSION": "0.3.17"
   }
 }

@@ -18,7 +18,7 @@ export const MANAGED_HUBS: readonly ManagedHubSpec[] = [
   {
     id: "composio",
     name: "Composio",
-    description: "Managed OAuth & 250+ app connectors via a single MCP endpoint",
+    description: "2,000+ SaaS apps with managed OAuth and execution via one MCP connection",
     docsUrl: "https://docs.composio.dev",
     urlPlaceholder: "https://connect.composio.dev/mcp",
     endpointUrl: "https://connect.composio.dev/mcp",
@@ -27,6 +27,29 @@ export const MANAGED_HUBS: readonly ManagedHubSpec[] = [
     keyPrefix: "",
     keyLabel: "Consumer API key",
     logoUrl: "/brand/logos/logos_composio.svg",
+  },
+  {
+    id: "monid",
+    name: "Monid",
+    description: "4,500+ web, data, and AI tool endpoints behind one balance via MCP",
+    docsUrl: "https://monid.ai/docs/guide/quickstart-mcp",
+    urlPlaceholder: "https://mcp.monid.ai/v1",
+    endpointUrl: "https://mcp.monid.ai/v1",
+    authMode: "oauth",
+    logoUrl: "/brand/logos/logos_monid.svg",
+  },
+  {
+    id: "flovia",
+    name: "Flovia",
+    description: "Web search, page reading, market/onchain data, and media APIs via one MCP connection",
+    docsUrl: "https://docs.flovia.dev",
+    urlPlaceholder: "https://api.flovia.dev/mcp",
+    endpointUrl: "https://api.flovia.dev/mcp",
+    authMode: "oauth",
+    keyHeader: "Authorization",
+    keyPrefix: "Bearer ",
+    keyLabel: "Flovia API key",
+    logoUrl: "/brand/logos/logos_flovia.svg",
   },
 ];
 
@@ -48,6 +71,7 @@ export interface ParsedGitHubRepo {
   readonly repo: string;
   readonly ref: string;
   readonly subpath: string;
+  readonly explicitRef?: boolean;
 }
 
 export function parseGitHubRepoUrl(url: string): ParsedGitHubRepo | null {
@@ -69,8 +93,10 @@ export function parseGitHubRepoUrl(url: string): ParsedGitHubRepo | null {
   }
   let ref = "main";
   let subpath = "";
+  let explicitRef = false;
   if ((segments[2] === "tree" || segments[2] === "blob") && segments[3]) {
     ref = segments[3];
+    explicitRef = true;
     subpath = segments.slice(4).join("/");
     if (segments[2] === "blob" && subpath.toLowerCase().endsWith(".md")) {
       const idx = subpath.lastIndexOf("/");
@@ -82,6 +108,7 @@ export function parseGitHubRepoUrl(url: string): ParsedGitHubRepo | null {
     repo,
     ref,
     subpath: subpath.replace(/^\/+|\/+$/g, ""),
+    explicitRef,
   };
 }
 

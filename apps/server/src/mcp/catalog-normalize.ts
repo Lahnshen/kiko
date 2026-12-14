@@ -17,7 +17,6 @@ import {
 import {
   canonicalizeCategories,
   canonicalizeCategory,
-  UPPERCASE_WORDS,
 } from "./catalog-categories.js";
 import * as Schema from "effect/Schema";
 import { decodeJsonOr } from "../platform/Json.js";
@@ -71,22 +70,6 @@ export function extractAuthorName(raw: unknown): string | undefined {
     if (typeof name === "string" && name.trim()) return name.trim();
   }
   return undefined;
-}
-
-export function humanizePluginName(rawName: string, slug: string): string {
-  const trimmed = rawName.trim() || slug.trim();
-  if (!trimmed) return slug;
-  const isRawSlugLike = trimmed === slug || /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(trimmed);
-  if (!isRawSlugLike) return trimmed;
-  const words = trimmed
-    .split(/[-_\s]+/)
-    .filter(Boolean)
-    .map((word) => {
-      const lower = word.toLowerCase();
-      if (UPPERCASE_WORDS.has(lower)) return lower.toUpperCase();
-      return lower.charAt(0).toUpperCase() + lower.slice(1);
-    });
-  return words.length > 0 ? words.join(" ") : trimmed;
 }
 
 export function normalizeComposioToolkits(
@@ -376,17 +359,26 @@ function resolveMarketplacePluginRepoUrl(
   rawSource: unknown,
   ownerRepoUrl: string,
   explicitRepoUrl?: unknown,
+  pluginRoot = "",
 ): string {
   if (typeof explicitRepoUrl === "string" && explicitRepoUrl.trim()) {
     return explicitRepoUrl.trim().replace(/\.git$/, "");
   }
   const cleanOwner = ownerRepoUrl.replace(/\.git$/, "").replace(/\/+$/, "");
+  const cleanRoot = pluginRoot.trim().replace(/^\.\/+/, "").replace(/^\/+|\/+$/g, "");
+  const joinRoot = (rel: string): string => {
+    const cleanRel = rel.replace(/^\.\/+/, "").replace(/^\/+|\/+$/g, "");
+    if (!cleanRoot || cleanRoot === ".") return cleanRel;
+    if (!cleanRel || cleanRel === ".") return cleanRoot;
+    if (cleanRel === cleanRoot || cleanRel.startsWith(`${cleanRoot}/`)) return cleanRel;
+    return `${cleanRoot}/${cleanRel}`;
+  };
   if (typeof rawSource === "string") {
     const trimmed = rawSource.trim();
     if (/^https?:\/\//i.test(trimmed)) {
       return trimmed.replace(/\.git$/, "").replace(/\/+$/, "");
     }
-    const rel = trimmed.replace(/^\.\/+/, "").replace(/^\/+|\/+$/g, "");
+    const rel = joinRoot(trimmed);
     if (rel && cleanOwner.includes("github.com/")) {
       return `${cleanOwner}/tree/main/${rel}`;
     }
@@ -426,6 +418,11 @@ export function normalizeMarketplacePlugins(
   body: Record<string, unknown>,
 ): { items: CatalogItem[]; warningCount: number } {
   const isPluginsSchema = Array.isArray(body.plugins);
+  const metadata =
+    body.metadata && typeof body.metadata === "object"
+      ? (body.metadata as Record<string, unknown>)
+      : undefined;
+  const pluginRoot = typeof metadata?.pluginRoot === "string" ? metadata.pluginRoot : "";
   const list: readonly unknown[] = isPluginsSchema
     ? (body.plugins as unknown[])
     : Array.isArray(body.items)
@@ -444,9 +441,18 @@ export function normalizeMarketplacePlugins(
       warningCount += 1;
       continue;
     }
+    const displayName =
+      typeof rec.displayName === "string" && rec.displayName.trim()
+        ? rec.displayName.trim()
+        : undefined;
     const slug = slugify(typeof rec.slug === "string" && rec.slug ? rec.slug : rawName);
-    const name = humanizePluginName(rawName, slug);
-    const repoUrl = resolveMarketplacePluginRepoUrl(rec.source, ownerRepoUrl, rec.repoUrl);
+    const name = displayName ?? rawName;
+    const repoUrl = resolveMarketplacePluginRepoUrl(
+      rec.source,
+      ownerRepoUrl,
+      rec.repoUrl,
+      pluginRoot,
+    );
     const kind: CatalogItemKind =
       rec.kind === "connector" || rec.kind === "skill" || rec.kind === "plugin"
         ? rec.kind
@@ -470,7 +476,12 @@ export function normalizeMarketplacePlugins(
       warningCount += 1;
       continue;
     }
-    const websiteUrl = typeof rec.websiteUrl === "string" ? rec.websiteUrl : undefined;
+    const websiteUrl =
+      typeof rec.websiteUrl === "string" && rec.websiteUrl.trim()
+        ? rec.websiteUrl.trim()
+        : typeof rec.homepage === "string" && rec.homepage.trim()
+          ? rec.homepage.trim()
+          : undefined;
     const connectorUrl = typeof rec.connectorUrl === "string" ? rec.connectorUrl : undefined;
     const parsedPluginGh = parseGitHubRepoUrl(repoUrl);
     const pluginRawBase = parsedPluginGh

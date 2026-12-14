@@ -26,11 +26,14 @@ export const isZipLimitError = Schema.is(ZipLimitError);
 
 export interface UnzipFilteredOptions {
   readonly acceptName?: (name: string) => boolean;
+  readonly onEntry?: (name: string) => void;
   readonly maxEntryBytes?: number;
   readonly maxTotalBytes: number;
   readonly maxCompressionRatio?: number;
   readonly ratioCheckMinBytes?: number;
   readonly maxEntries?: number;
+  readonly maxArchiveBytes?: number;
+  readonly maxCompressedBytes?: number;
 }
 
 /** Encodes archive paths to string or byte contents as a deflated ZIP. The entries are built here, so a failure is a defect. */
@@ -50,24 +53,27 @@ export function zipEntries(
 }
 
 /**
- * Streams and decompresses selected ZIP entries while enforcing per-entry limits,
- * total uncompressed byte caps, and compression-ratio zip-bomb guards incrementally
- * per chunk across both accepted AND skipped entries (aborting before oversized or
- * high-ratio deflated entries can exhaust Worker CPU/memory).
+ * Streams and decompresses selected ZIP entries from any byte stream while enforcing per-entry
+ * limits, total uncompressed byte caps, and compression-ratio zip-bomb guards incrementally
+ * per chunk across both accepted AND skipped entries.
  */
-export function unzipFiltered(
-  bytes: Uint8Array,
+export function unzipStreamFiltered<E = never>(
+  input: Stream.Stream<Uint8Array, E>,
   opts: UnzipFilteredOptions,
-): Effect.Effect<Record<string, Uint8Array<ArrayBuffer>>, ZipLimitError | Zip.ZipError> {
+  knownCompressedBytes?: number,
+): Effect.Effect<Record<string, Uint8Array<ArrayBuffer>>, E | ZipLimitError | Zip.ZipError> {
   return Effect.suspend(() => {
     const acceptName = opts.acceptName ?? (() => true);
+    const onEntry = opts.onEntry;
     const maxEntryBytes = opts.maxEntryBytes;
     const maxTotalBytes = opts.maxTotalBytes;
-    const maxArchiveBytes = Math.max(maxTotalBytes * 4, MIN_ARCHIVE_DECOMPRESSED_CEILING);
+    const maxArchiveBytes =
+      opts.maxArchiveBytes ?? Math.max(maxTotalBytes * 4, MIN_ARCHIVE_DECOMPRESSED_CEILING);
+    const maxCompressedBytes = opts.maxCompressedBytes;
     const maxRatio = opts.maxCompressionRatio ?? DEFAULT_MAX_COMPRESSION_RATIO;
     const ratioMinBytes = opts.ratioCheckMinBytes ?? DEFAULT_RATIO_CHECK_MIN_BYTES;
     const maxEntries = Math.max(1, Math.floor(opts.maxEntries ?? DEFAULT_MAX_ZIP_ENTRIES));
-    const compressedArchiveBytes = Math.max(1, bytes.byteLength);
+    let seenCompressedBytes = Math.max(0, knownCompressedBytes ?? 0);
 
     const entries: Record<string, Uint8Array<ArrayBuffer>> = Object.create(null);
     let acceptedTotal = 0;
@@ -81,7 +87,8 @@ export function unzipFiltered(
           detail: "zip_total_size_exceeded",
         });
       }
-      if (totalDecompressed > ratioMinBytes && totalDecompressed / compressedArchiveBytes > maxRatio) {
+      const compressedBase = Math.max(1, seenCompressedBytes);
+      if (totalDecompressed > ratioMinBytes && totalDecompressed / compressedBase > maxRatio) {
         return new ZipLimitError({
           code: "compression_ratio_exceeded",
           detail: "zip_compression_ratio_exceeded",
@@ -112,7 +119,27 @@ export function unzipFiltered(
       return checkArchiveLimits(totalArchive);
     };
 
-    const program = Stream.make(bytes).pipe(
+    const meteredInput =
+      knownCompressedBytes !== undefined && maxCompressedBytes === undefined
+        ? input
+        : input.pipe(
+            Stream.mapEffect((chunk) => {
+              if (knownCompressedBytes === undefined) {
+                seenCompressedBytes += chunk.byteLength;
+              }
+              if (maxCompressedBytes !== undefined && seenCompressedBytes > maxCompressedBytes) {
+                return Effect.fail(
+                  new ZipLimitError({
+                    code: "total_too_large",
+                    detail: "zip_compressed_size_exceeded",
+                  }),
+                );
+              }
+              return Effect.succeed(chunk);
+            }),
+          );
+
+    const program = meteredInput.pipe(
       Stream.pipeThroughChannel(Zip.decode()),
       Stream.runForEach((entry) =>
         Effect.gen(function* () {
@@ -124,6 +151,7 @@ export function unzipFiltered(
             });
           }
           const name = entry.header.path;
+          onEntry?.(name);
           const accepted = acceptName(name);
 
           if (entry.header.size !== undefined) {
@@ -174,4 +202,17 @@ export function unzipFiltered(
 
     return Effect.as(program, entries);
   });
+}
+
+/**
+ * Streams and decompresses selected ZIP entries while enforcing per-entry limits,
+ * total uncompressed byte caps, and compression-ratio zip-bomb guards incrementally
+ * per chunk across both accepted AND skipped entries (aborting before oversized or
+ * high-ratio deflated entries can exhaust Worker CPU/memory).
+ */
+export function unzipFiltered(
+  bytes: Uint8Array,
+  opts: UnzipFilteredOptions,
+): Effect.Effect<Record<string, Uint8Array<ArrayBuffer>>, ZipLimitError | Zip.ZipError> {
+  return unzipStreamFiltered(Stream.make(bytes), opts, bytes.byteLength);
 }

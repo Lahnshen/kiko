@@ -20,7 +20,6 @@ import {
   COMPOSIO_TOOLKITS_URL,
   type ComposioToolkitsApiResponse,
   endpointKey,
-  humanizePluginName,
   inferToolReadOnly,
   mapCatalogSourceRow,
   normalizeComposioToolkits,
@@ -395,10 +394,6 @@ const make = Effect.gen(function* () {
     const annotateItem = (rawItem: CatalogItem): CatalogItem => {
       const item: CatalogItem = {
         ...rawItem,
-        name:
-          rawItem.kind === "plugin" || rawItem.kind === "skill"
-            ? humanizePluginName(rawItem.name, rawItem.slug)
-            : rawItem.name,
         categories: canonicalizeCategories(rawItem.categories),
       };
       if (item.kind === "connector" && item.connectorUrl) {

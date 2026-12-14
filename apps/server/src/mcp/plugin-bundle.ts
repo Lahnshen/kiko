@@ -23,8 +23,8 @@ export const MAX_TREE_COMPONENT_FETCHES = 24;
 export const REMOTE_INSPECT_TTL_MS = 15 * 60_000;
 
 export const MANIFEST_CANDIDATES = [
-  ".claude-plugin/plugin.json",
   ".cursor-plugin/plugin.json",
+  ".claude-plugin/plugin.json",
   ".yuki-plugin/plugin.json",
   "plugin.json",
 ] as const;
@@ -40,9 +40,13 @@ export interface PluginManifestShape {
   description?: string;
   version?: string;
   author?: unknown;
+  license?: unknown;
+  keywords?: unknown;
+  homepage?: unknown;
+  repository?: unknown;
   categories?: unknown;
   category?: unknown;
-  mcpServers?: Record<string, unknown>;
+  mcpServers?: unknown;
   hooks?: unknown;
 }
 
@@ -76,6 +80,10 @@ export interface RemotePluginInspection {
   readonly description: string;
   readonly version: string | null;
   readonly author: string | null;
+  readonly license?: string | null;
+  readonly keywords?: string[];
+  readonly homepage?: string | null;
+  readonly repository?: string | null;
   readonly categories: string[];
   readonly commitSha: string | null;
   readonly filePaths: string[];
@@ -147,6 +155,43 @@ export function extractAuthor(raw: unknown): string | undefined {
   return undefined;
 }
 
+export function extractManifestMeta(manifest: PluginManifestShape): {
+  readonly license?: string;
+  readonly keywords?: string[];
+  readonly homepage?: string;
+  readonly repository?: string;
+} {
+  const license =
+    typeof manifest.license === "string" && manifest.license.trim()
+      ? manifest.license.trim()
+      : undefined;
+  const keywords = Array.isArray(manifest.keywords)
+    ? manifest.keywords
+        .filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+        .map((k) => k.trim())
+    : undefined;
+  const homepage =
+    typeof manifest.homepage === "string" && /^https?:\/\//i.test(manifest.homepage.trim())
+      ? manifest.homepage.trim()
+      : undefined;
+  const rawRepo =
+    typeof manifest.repository === "string"
+      ? manifest.repository
+      : manifest.repository && typeof manifest.repository === "object"
+        ? (manifest.repository as { url?: unknown }).url
+        : undefined;
+  const repository =
+    typeof rawRepo === "string" && /^https?:\/\//i.test(rawRepo.trim())
+      ? rawRepo.trim().replace(/\.git$/i, "")
+      : undefined;
+  return {
+    ...(license ? { license } : {}),
+    ...(keywords && keywords.length > 0 ? { keywords } : {}),
+    ...(homepage ? { homepage } : {}),
+    ...(repository ? { repository } : {}),
+  };
+}
+
 export function extractCategories(manifest: PluginManifestShape): string[] {
   const raw = manifest.categories ?? manifest.category;
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
@@ -214,12 +259,23 @@ export function parseAgentEntry(relPath: string, content: string): PluginAgentSp
   let name = fileStem(relPath);
   let description = "";
   let model: string | undefined;
+  const meta: Record<string, string> = {};
   let bodyMd = content;
   const fm = frontmatterOrUndefined(content);
   if (fm?.name) name = fm.name;
   if (fm?.description) description = fm.description;
-  if (typeof fm?.fields.model === "string" && fm.fields.model.trim()) {
-    model = fm.fields.model.trim();
+  if (fm?.fields) {
+    for (const [k, v] of Object.entries(fm.fields)) {
+      if (k === "name" || k === "description") continue;
+      if (typeof v === "string" && v.trim()) {
+        meta[k] = v.trim();
+      } else if (typeof v === "boolean" || typeof v === "number") {
+        meta[k] = String(v);
+      }
+    }
+    if (typeof fm.fields.model === "string" && fm.fields.model.trim()) {
+      model = fm.fields.model.trim();
+    }
   }
   if (fm?.body.trim()) bodyMd = fm.body.trim();
   return {
@@ -227,6 +283,7 @@ export function parseAgentEntry(relPath: string, content: string): PluginAgentSp
     description,
     path: relPath,
     ...(model ? { model } : {}),
+    ...(Object.keys(meta).length > 0 ? { meta } : {}),
     bodyMd,
   };
 }

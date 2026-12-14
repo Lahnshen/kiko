@@ -152,7 +152,7 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
       expect(custom.itemCount).toBe(1);
 
       const explored = await store.explore();
-      expect(explored.managedHubs.map((h) => h.id)).toEqual(["composio"]);
+      expect(explored.managedHubs.map((h) => h.id)).toEqual(["composio", "monid", "flovia"]);
       expect(explored.items.map((i) => i.name).sort()).toEqual(["Linear", "Ops Kit"]);
       expect(manifestHits).toBe(1);
 
@@ -686,14 +686,14 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
       expect(explored.items.some((i) => i.id === "composio:notion")).toBe(true);
       expect(explored.items.some((i) => i.id === "composio:stripe")).toBe(true);
 
-      // Humanized raw kebab/lowercase plugin names; pre-formatted names preserved
+      // Exact catalog/manifest names preserved verbatim
       expect(explored.items.find((i) => i.slug === "enterprise-search")?.name).toBe(
-        "Enterprise Search",
+        "enterprise-search",
       );
       expect(explored.items.find((i) => i.slug === "cowork-plugin-management")?.name).toBe(
-        "Cowork Plugin Management",
+        "cowork-plugin-management",
       );
-      expect(explored.items.find((i) => i.slug === "productivity")?.name).toBe("Productivity");
+      expect(explored.items.find((i) => i.slug === "productivity")?.name).toBe("productivity");
       expect(explored.items.find((i) => i.slug === "sales-pro")?.name).toBe("Sales Pro");
 
       // All categories belong to canonical set and are case-insensitively deduped
@@ -1533,6 +1533,7 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
           description: "Rigorous code reviewer",
           path: "agents/reviewer.md",
           model: "claude-opus-4",
+          meta: { model: "claude-opus-4" },
           bodyMd: "Always check edge cases and error boundaries first.",
         },
       ]);
@@ -2211,7 +2212,7 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
       const pstackItem = exploredPstack.items.find((i) => i.slug === "pstack");
       expect(pstackItem).toMatchObject({
         slug: "pstack",
-        name: "Pstack",
+        name: "pstack",
         description: "Stacked PR workflow plugin for Cursor",
         version: "2.1.0",
         publisher: "Cursor Team",
@@ -2341,14 +2342,14 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
         JSON.stringify(staleItems),
         Date.now(),
       );
-      const humanized = await catalog.explore();
-      const bySlug = new Map(humanized.items.map((i) => [i.slug, i.name]));
-      expect(bySlug.get("noibu")).toBe("Noibu");
-      expect(bySlug.get("enterprise-search")).toBe("Enterprise Search");
-      expect(bySlug.get("cowork-plugin-management")).toBe("Cowork Plugin Management");
-      expect(bySlug.get("sales")).toBe("Sales");
-      expect(bySlug.get("data")).toBe("Data");
-      expect(bySlug.get("academy-guide")).toBe("Academy Guide");
+      const exploredCached = await catalog.explore();
+      const bySlug = new Map(exploredCached.items.map((i) => [i.slug, i.name]));
+      expect(bySlug.get("noibu")).toBe("noibu");
+      expect(bySlug.get("enterprise-search")).toBe("enterprise-search");
+      expect(bySlug.get("cowork-plugin-management")).toBe("cowork-plugin-management");
+      expect(bySlug.get("sales")).toBe("sales");
+      expect(bySlug.get("data")).toBe("data");
+      expect(bySlug.get("academy-guide")).toBe("academy-guide");
 
       // 6. Mcp clears stale lastError & lastFailureKind on successful callTool / ensureConnected
       const fakeConnections: Record<string, { connectionState: string }> = {};

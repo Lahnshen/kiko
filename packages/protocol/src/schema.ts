@@ -531,6 +531,7 @@ export const PluginAgentSpec = Open({
   description: Fallback(Schema.String, ""),
   path: Fallback(Schema.String, ""),
   model: LenientOptional(Schema.String),
+  meta: LenientOptional(Schema.Record(Schema.String, Schema.String)),
   bodyMd: LenientOptional(Schema.String),
 })
 export type PluginAgentSpec = typeof PluginAgentSpec.Type
@@ -561,6 +562,10 @@ export const PluginRecord = Open({
   hooks: LenientOptional(LenientArray(PluginHookSpec)),
   categories: LenientOptional(Schema.Array(Schema.String)),
   author: LenientOptional(Schema.String),
+  license: LenientOptional(Schema.String),
+  keywords: LenientOptional(Schema.Array(Schema.String)),
+  homepage: LenientOptional(Schema.String),
+  repository: LenientOptional(Schema.String),
   logoUrl: LenientOptional(Schema.String),
   enabled: Fallback(Schema.Boolean, true),
   installedAt: Fallback(Schema.Number, 0),
