@@ -222,7 +222,12 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
   let slideGen = 0
 
   const touched = (event: Event) => {
-    if (event.type === "pointerdown" && !(event.target instanceof Node && viewport.contains(event.target))) return
+    if (event.type === "pointerdown") {
+      const target = event.target
+      const inViewport = target instanceof Node && viewport.contains(target)
+      const inMinimap = target instanceof Element && Boolean(target.closest('[data-testid="timeline-minimap"]'))
+      if (!inViewport && !inMinimap) return
+    }
     if (event.type === "keydown") {
       const key = (event as KeyboardEvent).key
       const field = event.target instanceof HTMLElement && (event.target.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName))

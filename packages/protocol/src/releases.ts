@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.18",
+    releasedAt: "2026-12-14",
+    headline: "Authenticated Composio toolkit discovery, custom MCP logos, and zero-blink UI stability",
+    summary: "Added an edge-cached control-plane Composio catalog directory so authenticated Composio hubs immediately unlock 200+ direct-connect apps (Notion, Gmail, Slack, etc.) with live search and tools, hardened custom MCP favicon/logo resolution with multi-candidate and subdomain fallback, and eliminated global button/switch blinks and minimap jitter.",
+    unwrappedTitle: "What’s new in 0.3.18",
+    highlights: [
+      { title: "Direct-connect Composio apps when authenticated", detail: "Added edge-cached control-plane /api/control/composio/toolkits and /tools directory routes so connecting Composio immediately surfaces and connects 200+ apps like Notion and Gmail, supports ak_ API keys and mcp.composio.dev endpoints, hydrates live-search results, and restores Add account", icon: "sparkles" },
+      { title: "Reliable custom MCP logos", detail: "Upgraded /api/link/icon to try all ranked page icons before falling back to /apple-touch-icon.png, /favicon.ico, and API/MCP parent domains, raised the icon cap to 256 KiB, rejected SPA HTML masquerading as SVG, and wired custom connector URLs in Your plugins and MiniAppStack", icon: "flash" },
+      { title: "Zero-blink UI & rock-solid minimap", detail: "Stopped screen-memory from mutating #app[data-skeleton-measure] on live DOM (eliminating grey-to-purple flashes across buttons and switches), fixed initial empty-state flashes on unlisted/unhydrated threads, stabilized minimap strip maps and ResizeObserver lifecycle, and removed hover/remount flickers on buttons and controls", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.17",
     releasedAt: "2026-12-14",
     headline: "Explore 1:1 reference polish, Composio/Monid/Flovia hubs, and rate-limit-proof GitHub installs",

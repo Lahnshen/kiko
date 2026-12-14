@@ -1,6 +1,6 @@
 import { ArrowDown01Icon, ArrowUp01Icon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react"
 import {
   resolveTimelineMinimapHeightStyle,
   resolveTimelineMinimapIndexFromPointer,
@@ -39,6 +39,7 @@ export function TimelineMinimap({
   atEnd,
   items,
   stripMap,
+  onMarksLayoutChange,
   onWheel,
   onSelect,
 }: {
@@ -48,10 +49,12 @@ export function TimelineMinimap({
   readonly atEnd: boolean
   readonly items: ReadonlyArray<TimelineMinimapItem>
   readonly stripMap: Map<string, HTMLSpanElement>
+  readonly onMarksLayoutChange?: () => void
   readonly onWheel: (event: WheelEvent) => void
   readonly onSelect: (item: TimelineMinimapItem) => void
 }) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  const railNodeRef = useRef<HTMLDivElement | null>(null)
   const wheelTargetRef = useCallback(
     (node: HTMLDivElement | null) => {
       if (!node) return
@@ -63,12 +66,17 @@ export function TimelineMinimap({
 
   const [railHeight, setRailHeight] = useState(0)
   const railRef = useCallback((node: HTMLDivElement | null) => {
+    railNodeRef.current = node
     if (!node) return
-    setRailHeight(node.getBoundingClientRect().height)
+    const updateHeight = (next: number) => {
+      const rounded = Math.round(next)
+      setRailHeight((current) => (Math.abs(current - rounded) < 1 ? current : rounded))
+    }
+    updateHeight(node.getBoundingClientRect().height)
     if (typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0]
-      if (entry) setRailHeight(entry.contentRect.height)
+      if (entry) updateHeight(entry.contentRect.height)
     })
     observer.observe(node)
     return () => observer.disconnect()
@@ -117,14 +125,40 @@ export function TimelineMinimap({
   // A rail too short for every item groups neighbours onto one strip; the pointer and
   // keyboard still resolve single items.
   const markCount = resolveTimelineMinimapMarkCount(items.length, railHeight)
-  const marks: TimelineMinimapItem[][] = Array.from({ length: markCount }, () => [])
-  for (const [index, item] of items.entries()) {
-    marks[resolveTimelineMinimapMarkIndex(index, items.length, markCount)]?.push(item)
-  }
+  const marks = useMemo<TimelineMinimapItem[][]>(() => {
+    const grouped: TimelineMinimapItem[][] = Array.from({ length: markCount }, () => [])
+    for (const [index, item] of items.entries()) {
+      grouped[resolveTimelineMinimapMarkIndex(index, items.length, markCount)]?.push(item)
+    }
+    return grouped
+  }, [items, markCount])
   const activeMarkIndex =
     resolvedActiveIndex === null
       ? null
       : resolveTimelineMinimapMarkIndex(resolvedActiveIndex, items.length, markCount)
+
+  // Synchronize stripMap once per marks layout change (never on hover) and refresh in-view state before paint.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- populates DOM strip lookup map and syncs data-in-view before paint
+  useLayoutEffect(() => {
+    const railNode = railNodeRef.current
+    if (!railNode || items.length < TIMELINE_MINIMAP_MIN_ITEMS) {
+      stripMap.clear()
+      return
+    }
+    stripMap.clear()
+    const strips = railNode.querySelectorAll<HTMLSpanElement>("[data-minimap-strip]")
+    for (let index = 0; index < marks.length; index += 1) {
+      const node = strips[index]
+      if (!node) continue
+      for (const item of marks[index]!) {
+        stripMap.set(item.id, node)
+      }
+    }
+    onMarksLayoutChange?.()
+    return () => {
+      stripMap.clear()
+    }
+  }, [items.length, marks, onMarksLayoutChange, stripMap])
 
   const resolveActiveIndexFromPointer = (event: MouseEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -266,15 +300,6 @@ export function TimelineMinimap({
                   data-in-view="false"
                   data-minimap-strip=""
                   key={markItems[0]?.id ?? index}
-                  ref={(node) => {
-                    if (!node) return
-                    for (const item of markItems) stripMap.set(item.id, node)
-                    return () => {
-                      for (const item of markItems) {
-                        if (stripMap.get(item.id) === node) stripMap.delete(item.id)
-                      }
-                    }
-                  }}
                   style={{ top }}
                 />
               )

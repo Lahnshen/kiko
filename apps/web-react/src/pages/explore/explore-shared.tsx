@@ -38,6 +38,17 @@ import { Skeleton } from "~/components/ui/skeleton"
 
 export const COMPOSIO_CONNECT_MCP_URL = "https://connect.composio.dev/mcp"
 
+export function isComposioEndpointUrl(url: string | undefined | null): boolean {
+  if (!url) return false
+  try {
+    const host = new URL(url).hostname.toLowerCase()
+    return host === "connect.composio.dev" || host === "mcp.composio.dev"
+  } catch {
+    const lower = url.trim().toLowerCase()
+    return lower.startsWith("https://connect.composio.dev") || lower.startsWith("https://mcp.composio.dev")
+  }
+}
+
 export function isComposioCatalogItem(item: {
   readonly id?: string
   readonly connectorUrl?: string
@@ -588,7 +599,12 @@ export function ItemIcon({
 export function MiniAppStack({
   apps,
 }: {
-  readonly apps: readonly { readonly slug: string; readonly name: string; readonly logoUrl?: string }[]
+  readonly apps: readonly {
+    readonly slug: string
+    readonly name: string
+    readonly logoUrl?: string
+    readonly websiteUrl?: string
+  }[]
 }): ReactElement | null {
   if (apps.length === 0) return null
   return (
@@ -599,6 +615,7 @@ export function MiniAppStack({
           name={app.name}
           slug={app.slug}
           logoUrl={app.logoUrl}
+          websiteUrl={app.websiteUrl}
           kind="connector"
           size="mini"
           className={cn(
@@ -831,6 +848,7 @@ export function CatalogGrid({
               slug: c.name,
               name: c.name,
               ...(c.logoUrl ? { logoUrl: c.logoUrl } : {}),
+              ...(c.url ? { websiteUrl: c.url } : {}),
             }))}
           />
         ) : null

@@ -16,8 +16,7 @@ import { canonicalizeCategories, matchesCategoryFilter } from "./catalog-categor
 import {
   canonicalSourceUrlKey,
   CATALOG_TTL_MS,
-  COMPOSIO_CONNECT_MCP_URL,
-  COMPOSIO_TOOLKITS_URL,
+  composioDirectoryRequest,
   type ComposioToolkitsApiResponse,
   endpointKey,
   inferToolReadOnly,
@@ -30,6 +29,7 @@ import {
   type SourceRow,
   validateSourceUrl,
 } from "./catalog-normalize.js";
+import { isComposioEndpoint } from "./composio-parse.js";
 import { Plugins } from "./Plugins.js";
 import { makeSourceFetchers } from "./catalog-sources.js";
 import { Skills } from "../memory/Skills.js";
@@ -224,7 +224,9 @@ const make = Effect.gen(function* () {
       cachedJson: null,
     };
 
-    const fetched = yield* Effect.exit(fetchSourceResult(candidate, null));
+    const fetched = yield* Effect.exit(
+      fetchSourceResult(candidate, null, input.kind === "composio-toolkits" ? yield* hasReadyComposioHub() : false),
+    );
     if (fetched._tag === "Failure") {
       const safeMsg = redactSecrets(causeMessage(fetched.cause), [
         env.COMPOSIO_API_KEY,
@@ -299,6 +301,15 @@ const make = Effect.gen(function* () {
     Boolean(s.cachedJson) &&
     parseCachedItems(s.cachedJson).some((i) => i.kind === "connector" && !i.authSchemes?.length);
 
+  const isServerReady = (
+    v: Effect.Success<ReturnType<typeof mcp.listServerViews>>[number] | undefined,
+  ): boolean =>
+    Boolean(v && v.enabled && !v.authUrl && v.connectionState !== "authenticating" && v.lastFailureKind !== "auth");
+
+  const hasReadyComposioHub = Effect.fnUntraced(function* () {
+    return (yield* mcp.listServerViews()).some((v) => isComposioEndpoint(v.url) && isServerReady(v));
+  });
+
   const refresh = Effect.fn("Catalog.refresh")(function* (sourceId?: string) {
     const targets = sourceId
       ? listSourceRows().filter((s) => s.id === sourceId)
@@ -306,9 +317,10 @@ const make = Effect.gen(function* () {
     if (sourceId && targets.length === 0) {
       return yield* new CatalogInvalid({ code: "catalog_source_not_found", subject: sourceId });
     }
+    const composioHubReady = yield* hasReadyComposioHub();
     const settled = yield* Effect.forEach(
       targets,
-      (source) => Effect.exit(fetchSource(source, !needsAuthUpgrade(source))),
+      (source) => Effect.exit(fetchSource(source, !needsAuthUpgrade(source), composioHubReady)),
       { concurrency: 4 },
     );
     const refreshed = settled.filter((exit) => exit._tag === "Success").length;
@@ -323,23 +335,26 @@ const make = Effect.gen(function* () {
     forceRefresh?: boolean;
   }) {
     const now = yield* Clock.currentTimeMillis;
-    const hasComposioKey = Boolean(env.COMPOSIO_API_KEY?.trim());
-    const enabledSources = listSourceRows().filter((s) => s.enabled);
-    const stale = enabledSources.filter(
-      (s) =>
-        opts?.forceRefresh ||
-        !s.cachedJson ||
-        !s.fetchedAt ||
-        now - s.fetchedAt > CATALOG_TTL_MS ||
-        needsAuthUpgrade(s) ||
-        (s.kind === "composio-toolkits" &&
-          hasComposioKey &&
-          (Boolean(s.lastError) || s.cachedJson === "[]")),
-    );
+    const mcpViews = yield* mcp.listServerViews();
+    const mcpByEndpoint = new Map(mcpViews.map((v) => [endpointKey(v.url), v]));
+    const composioHubView = mcpViews.find((v) => isComposioEndpoint(v.url));
+    const composioHubReady = isServerReady(composioHubView);
+    const canFetchComposio = Boolean(env.COMPOSIO_API_KEY?.trim()) || composioHubReady;
+    const stale = listSourceRows()
+      .filter((s) => s.enabled)
+      .filter(
+        (s) =>
+          opts?.forceRefresh ||
+          !s.cachedJson ||
+          !s.fetchedAt ||
+          now - s.fetchedAt > CATALOG_TTL_MS ||
+          needsAuthUpgrade(s) ||
+          (s.kind === "composio-toolkits" && canFetchComposio && (Boolean(s.lastError) || s.cachedJson === "[]")),
+      );
     if (stale.length > 0) {
       yield* Effect.forEach(
         stale,
-        (source) => Effect.ignore(fetchSource(source, !opts?.forceRefresh && !needsAuthUpgrade(source))),
+        (source) => Effect.ignore(fetchSource(source, !opts?.forceRefresh && !needsAuthUpgrade(source), composioHubReady)),
         { concurrency: 4 },
       );
     }
@@ -349,6 +364,7 @@ const make = Effect.gen(function* () {
     const composioCandidateSlugs: string[] = [];
     for (const row of freshRows) {
       if (!row.enabled) continue;
+      if (row.kind === "composio-toolkits" && !canFetchComposio) continue;
       const parsed = parseCachedItems(row.cachedJson);
       parsedBySource.set(row.id, parsed);
       if (row.kind === "composio-toolkits") {
@@ -357,18 +373,6 @@ const make = Effect.gen(function* () {
         }
       }
     }
-    const mcpViews = yield* mcp.listServerViews();
-    const mcpByEndpoint = new Map(mcpViews.map((v) => [endpointKey(v.url), v]));
-    const isServerReady = (v: (typeof mcpViews)[number] | undefined): boolean =>
-      Boolean(
-        v &&
-          v.enabled &&
-          !v.authUrl &&
-          v.connectionState !== "authenticating" &&
-          v.lastFailureKind !== "auth",
-      );
-    const composioHubView = mcpByEndpoint.get(endpointKey(COMPOSIO_CONNECT_MCP_URL));
-    const composioHubReady = isServerReady(composioHubView);
     const syncedComposio =
       composioHubReady && composioCandidateSlugs.length > 0
         ? yield* mcp
@@ -452,12 +456,12 @@ const make = Effect.gen(function* () {
     const categoryFilter = opts?.category?.trim() ?? "";
 
     const liveMatchedIds = new Set<string>();
-    if (trimmedQuery && (!kindFilter || kindFilter === "connector") && hasComposioKey) {
+    if (trimmedQuery && (!kindFilter || kindFilter === "connector") && canFetchComposio) {
       const composioSources = freshRows.filter((r) => r.enabled && r.kind === "composio-toolkits");
       if (composioSources.length > 0) {
         const liveLists = yield* Effect.forEach(
           composioSources,
-          (source) => searchComposioToolkits(source, trimmedQuery),
+          (source) => searchComposioToolkits(source, trimmedQuery, composioHubReady),
           { concurrency: 2 },
         );
         for (const items of liveLists) {
@@ -496,6 +500,7 @@ const make = Effect.gen(function* () {
     });
 
     const managedHubs: ManagedHubSpec[] = MANAGED_HUBS.map((hub) => {
+      if (hub.id === "composio") return { ...hub, connected: composioHubReady };
       const targetEndpoint = hub.endpointUrl ?? hub.urlPlaceholder;
       const connected = targetEndpoint
         ? isServerReady(mcpByEndpoint.get(endpointKey(targetEndpoint)))
@@ -512,7 +517,11 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const fetchSource = Effect.fnUntraced(function* (source: SourceRow, useEtag: boolean) {
+  const fetchSource = Effect.fnUntraced(function* (
+    source: SourceRow,
+    useEtag: boolean,
+    allowComposioProxy = false,
+  ) {
     const existing = inFlightSources.get(source.id);
     if (existing) {
       return yield* Deferred.await(existing);
@@ -522,7 +531,9 @@ const make = Effect.gen(function* () {
     const outcome = yield* Effect.exit(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const fetched = yield* Effect.exit(fetchSourceResult(source, useEtag ? source.etag : null));
+        const fetched = yield* Effect.exit(
+          fetchSourceResult(source, useEtag ? source.etag : null, allowComposioProxy),
+        );
         if (fetched._tag === "Failure") {
           const rawMsg = causeMessage(fetched.cause);
           const safeMsg = redactSecrets(rawMsg, [env.COMPOSIO_API_KEY, env.GITHUB_TOKEN]);
@@ -582,20 +593,18 @@ const make = Effect.gen(function* () {
       return cached.tools;
     }
 
-    const apiKey = env.COMPOSIO_API_KEY?.trim();
-    if (!apiKey) return [];
+    const allowProxy = env.COMPOSIO_API_KEY?.trim() ? false : yield* hasReadyComposioHub();
+    const req = composioDirectoryRequest(
+      "tools",
+      `toolkit_slug=${encodeURIComponent(slug)}&limit=60`,
+      env.COMPOSIO_API_KEY,
+      allowProxy,
+    );
+    if (!req) return [];
     if (!(yield* guards.recordSubrequest(1)).allowed) return cached?.tools ?? [];
 
-    const url = `https://backend.composio.dev/api/v3.1/tools?toolkit_slug=${encodeURIComponent(slug)}&limit=60`;
     return yield* Effect.gen(function* () {
-      const res = yield* httpFetch(url, {
-        headers: {
-          accept: "application/json",
-          "user-agent": "kiko-agent",
-          "x-api-key": apiKey,
-        },
-        redirect: "error",
-      });
+      const res = yield* httpFetch(req.url, { headers: req.headers, redirect: "error" });
       if (!res.ok) return cached?.tools ?? [];
 
       const body = (yield* Effect.promise(() => res.json())) as { items?: unknown };
@@ -625,19 +634,20 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.catchCause(() => Effect.succeed(cached?.tools ?? [])));
   });
 
-  const searchComposioToolkits = Effect.fnUntraced(function* (source: SourceRow, query: string) {
-    const apiKey = env.COMPOSIO_API_KEY?.trim();
-    if (!apiKey) return [];
+  const searchComposioToolkits = Effect.fnUntraced(function* (
+    source: SourceRow,
+    query: string,
+    allowProxy: boolean,
+  ) {
+    const req = composioDirectoryRequest(
+      "toolkits",
+      `search=${encodeURIComponent(query)}&limit=40&sort_by=usage`,
+      env.COMPOSIO_API_KEY,
+      allowProxy,
+    );
+    if (!req) return [];
     if (!(yield* guards.recordSubrequest(1)).allowed) return [];
-    const searchUrl = `${COMPOSIO_TOOLKITS_URL}?search=${encodeURIComponent(query)}&limit=40&sort_by=usage`;
-    return yield* httpFetch(searchUrl, {
-      headers: {
-        accept: "application/json",
-        "user-agent": "kiko-agent",
-        "x-api-key": apiKey,
-      },
-      redirect: "error",
-    }).pipe(
+    return yield* httpFetch(req.url, { headers: req.headers, redirect: "error" }).pipe(
       Effect.flatMap((res) =>
         res.ok
           ? Effect.map(Effect.promise(() => res.json()), (body) => normalizeComposioToolkits(source, body as ComposioToolkitsApiResponse))

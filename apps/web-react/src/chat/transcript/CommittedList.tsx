@@ -532,9 +532,17 @@ export const CommittedList = memo(function CommittedList({
   const measureTimelineGutter = useCallback((viewportElement: HTMLElement) => {
     const viewportRect = viewportElement.getBoundingClientRect()
     const lane = viewportElement.querySelector<HTMLElement>("[data-timeline-root]")
-    const sideGutter = lane
-      ? Math.max(0, lane.getBoundingClientRect().left - viewportRect.left)
-      : Math.max(0, (viewportRect.width - Math.min(viewportRect.width, 744)) / 2)
+    let sideGutter: number
+    if (lane) {
+      sideGutter = Math.max(0, lane.getBoundingClientRect().left - viewportRect.left)
+    } else {
+      const style = getComputedStyle(viewportElement)
+      const padLeft = parseFloat(style.paddingLeft) || 0
+      const padRight = parseFloat(style.paddingRight) || 0
+      const contentWidth = Math.max(0, viewportRect.width - padLeft - padRight)
+      const laneMaxWidth = Math.min(contentWidth, 744)
+      sideGutter = Math.max(0, padLeft + (contentWidth - laneMaxWidth) / 2)
+    }
     const nextPersistent = resolveTimelineMinimapHasPersistentGutter(sideGutter)
     setMinimapHasPersistentGutter((current) => (current === nextPersistent ? current : nextPersistent))
     const nextHitStrip = resolveTimelineMinimapHitStrip(sideGutter)
@@ -544,6 +552,19 @@ export const CommittedList = memo(function CommittedList({
         : nextHitStrip,
     )
   }, [])
+
+  const hasActiveSlideTransform = (el: HTMLElement | undefined): boolean => {
+    if (!el || typeof el.getAnimations !== "function") return false
+    const check = (node: Element | null) =>
+      Boolean(
+        node &&
+          typeof node.getAnimations === "function" &&
+          node
+            .getAnimations()
+            .some((anim) => (anim.id === "tk-col-slide" || anim.id === "tk-row-glide") && anim.playState === "running"),
+      )
+    return check(el) || check(el.parentElement) || check(el.parentElement?.parentElement ?? null)
+  }
 
   const refreshMinimap = useCallback(() => {
     const state = internalListRef.current?.getState?.()
@@ -556,7 +577,7 @@ export const CommittedList = memo(function CommittedList({
       firstBufferedIndex == null ? undefined : state.positionAtIndex(firstBufferedIndex)
     const viewport = internalListRef.current?.getScrollableNode() ?? undefined
     const scroll =
-      firstBufferedRow && viewport && firstBufferedTop !== undefined
+      firstBufferedRow && viewport && firstBufferedTop !== undefined && !hasActiveSlideTransform(firstBufferedRow)
         ? firstBufferedTop +
           viewport.getBoundingClientRect().top -
           firstBufferedRow.getBoundingClientRect().top
@@ -605,6 +626,10 @@ export const CommittedList = memo(function CommittedList({
   const refreshMinimapRef = useRef(refreshMinimap)
   refreshMinimapRef.current = refreshMinimap
 
+  const syncMinimapNow = useCallback(() => {
+    refreshMinimapRef.current()
+  }, [])
+
   const scheduleMinimapRefresh = useCallback(() => {
     if (minimapRefreshFrameRef.current !== null) return
     minimapRefreshFrameRef.current = requestAnimationFrame(() => {
@@ -624,12 +649,18 @@ export const CommittedList = memo(function CommittedList({
     [],
   )
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- measures the gutter and observes virtualizer size and resizes to refresh the minimap
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- resets minimap cursor state when switching threads
+  useLayoutEffect(() => {
+    setMinimapCurrentIndex(null)
+    setMinimapAtEnd(false)
+  }, [sessionId])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- measures the gutter and observes virtualizer size and resizes without recreating observers on every row
   useLayoutEffect(() => {
     const viewport = internalListRef.current?.getScrollableNode() ?? null
     if (!viewport) return
     measureTimelineGutter(viewport)
-    scheduleMinimapRefresh()
+    refreshMinimapRef.current()
     const stopTotalSize = internalListRef.current
       ?.getState?.()
       ?.listen?.("totalSize", () => scheduleMinimapRefresh())
@@ -643,13 +674,19 @@ export const CommittedList = memo(function CommittedList({
       scheduleMinimapRefresh()
     })
     observer.observe(viewport)
-    const lane = viewport.querySelector<HTMLElement>("[data-timeline-root]")
-    if (lane) observer.observe(lane)
     return () => {
       stopTotalSize?.()
       observer.disconnect()
     }
-  }, [measureTimelineGutter, scheduleMinimapRefresh, sessionId, rows.length])
+  }, [measureTimelineGutter, scheduleMinimapRefresh, sessionId, viewportElement])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- syncs minimap gutter and ticks before paint when rows change
+  useLayoutEffect(() => {
+    const viewport = internalListRef.current?.getScrollableNode() ?? null
+    if (!viewport) return
+    measureTimelineGutter(viewport)
+    refreshMinimapRef.current()
+  }, [measureTimelineGutter, minimapItems, rows.length])
 
   // Handle PageUp / PageDown forwarded from the Composer editor.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- window listener for the composer page-scroll event drives the list scroll
@@ -858,12 +895,14 @@ export const CommittedList = memo(function CommittedList({
           ListFooterComponent={combinedFooter}
         />
         <TimelineMinimap
+          key={sessionId}
           items={minimapItems}
           hasPersistentGutter={minimapHasPersistentGutter}
           hitStrip={minimapHitStrip}
           currentIndex={minimapCurrentIndex}
           atEnd={minimapAtEnd}
           stripMap={minimapStripMap}
+          onMarksLayoutChange={syncMinimapNow}
           onWheel={handleMinimapWheel}
           onSelect={handleMinimapSelect}
         />

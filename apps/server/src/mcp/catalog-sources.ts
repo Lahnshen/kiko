@@ -13,7 +13,7 @@ import type { Guards } from "../runtime/Guards.js";
 import { canonicalizeCategories } from "./catalog-categories.js";
 import {
   COMPOSIO_MAX_PAGES,
-  COMPOSIO_TOOLKITS_URL,
+  composioDirectoryRequest,
   type ComposioToolkitsApiResponse,
   extractAuthorName,
   type FetchSourceResult,
@@ -101,6 +101,7 @@ export function makeSourceFetchers({
   const fetchSourceResult = Effect.fnUntraced(function* (
     source: SourceRow,
     etagToSend: string | null,
+    allowComposioProxy = false,
   ): Effect.fn.Return<FetchSourceResult, HttpClientError.HttpClientError> {
     switch (source.kind) {
       case "mcp-registry":
@@ -112,7 +113,7 @@ export function makeSourceFetchers({
       case "manifest-url":
         return yield* fetchManifestUrl(source, etagToSend);
       case "composio-toolkits":
-        return yield* fetchComposioToolkits(source);
+        return yield* fetchComposioToolkits(source, allowComposioProxy);
     }
   });
 
@@ -638,37 +639,23 @@ export function makeSourceFetchers({
 
   const fetchComposioToolkits = Effect.fnUntraced(function* (
     source: SourceRow,
+    allowProxy: boolean,
   ): Effect.fn.Return<FetchSourceResult, HttpClientError.HttpClientError> {
-    const apiKey = env.COMPOSIO_API_KEY?.trim();
-    if (!apiKey) {
-      return {
-        notModified: false,
-        items: [],
-        etag: null,
-      };
-    }
-
     const items: CatalogItem[] = [];
     const seenIds = new Set<string>();
     let cursor: string | null = null;
 
     for (let page = 0; page < COMPOSIO_MAX_PAGES; page += 1) {
+      const qs = cursor
+        ? `limit=100&sort_by=usage&cursor=${encodeURIComponent(cursor)}`
+        : "limit=100&sort_by=usage";
+      // Hardcoded Composio / control-plane host: never attach COMPOSIO_API_KEY to a configured URL or redirect.
+      const req = composioDirectoryRequest("toolkits", qs, env.COMPOSIO_API_KEY, allowProxy);
+      if (!req) return { notModified: false, items: [], etag: null };
       if (!(yield* guards.recordSubrequest(1)).allowed) {
         throw new Error("subrequest_budget_exceeded");
       }
-      // Hardcoded Composio API host: never attach COMPOSIO_API_KEY to a
-      // DB/configured source URL, and never follow redirects with the key.
-      const pageUrl = cursor
-        ? `${COMPOSIO_TOOLKITS_URL}?limit=100&sort_by=usage&cursor=${encodeURIComponent(cursor)}`
-        : `${COMPOSIO_TOOLKITS_URL}?limit=100&sort_by=usage`;
-      const res = yield* httpFetch(pageUrl, {
-        headers: {
-          accept: "application/json",
-          "user-agent": "kiko-agent",
-          "x-api-key": apiKey,
-        },
-        redirect: "error",
-      });
+      const res = yield* httpFetch(req.url, { headers: req.headers, redirect: "error" });
       if (!res.ok) throw new Error(`composio_toolkits_http_${res.status}`);
       const body = parseJsonObject(
         yield* Effect.promise(() => res.text()),
@@ -686,11 +673,7 @@ export function makeSourceFetchers({
       if (!cursor) break;
     }
 
-    return {
-      notModified: false,
-      items,
-      etag: null,
-    };
+    return { notModified: false, items, etag: null };
   });
 
   return { httpFetch, fetchSourceResult };

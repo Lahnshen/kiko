@@ -97,22 +97,15 @@
 }
 /* While loading, accent fills (a primary button, your own bubbles, a switch that is on) give way to the bar fill, and
    icons, drawn as blocks, take the icon radius. */
-[skullet-loading],
-[data-skeleton-measure] {
+[skullet-loading] {
   --yk-btn-primary: var(--yk-skeleton);
   --yk-bubble-me: var(--yk-skeleton);
   --yk-switch-on: var(--yk-skeleton);
 }
-[data-skeleton-measure],
-[data-skeleton-measure] * {
-  transition: none !important;
-}
-[skullet-loading] svg,
-[data-skeleton-measure] svg {
+[skullet-loading] svg {
   border-radius: var(--yk-radius-card);
 }
-[skullet-loading] [data-avatar],
-[data-skeleton-measure] [data-avatar] {
+[skullet-loading] [data-avatar] {
   border-radius: var(--yk-radius-full);
 }
 /* A placeholder whose content has no shape yet (a visual still building): one box, swept in step with skullet's bars. */

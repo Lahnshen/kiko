@@ -29,8 +29,38 @@ export const SOURCE_COLUMNS =
 export const CATALOG_TTL_MS = 15 * 60_000;
 export const COMPOSIO_CONNECT_MCP_URL = "https://connect.composio.dev/mcp";
 export const COMPOSIO_TOOLKITS_URL = "https://backend.composio.dev/api/v3.1/toolkits";
+const COMPOSIO_TOOLS_URL = "https://backend.composio.dev/api/v3.1/tools";
+export const COMPOSIO_CONTROL_PLANE_ORIGIN = "https://app.kiko.works";
 const COMPOSIO_DOCS_URL = "https://docs.composio.dev";
 export const COMPOSIO_MAX_PAGES = 2;
+
+export function composioDirectoryRequest(
+  endpoint: "toolkits" | "tools",
+  queryString: string,
+  apiKey: string | undefined,
+  allowControlPlaneProxy: boolean,
+): { readonly url: string; readonly headers: Record<string, string> } | null {
+  const trimmedKey = apiKey?.trim();
+  if (trimmedKey) {
+    const base = endpoint === "toolkits" ? COMPOSIO_TOOLKITS_URL : COMPOSIO_TOOLS_URL;
+    return {
+      url: `${base}?${queryString}`,
+      headers: {
+        accept: "application/json",
+        "user-agent": "kiko-agent",
+        "x-api-key": trimmedKey,
+      },
+    };
+  }
+  if (!allowControlPlaneProxy) return null;
+  return {
+    url: `${COMPOSIO_CONTROL_PLANE_ORIGIN}/api/control/composio/${endpoint}?${queryString}`,
+    headers: {
+      accept: "application/json",
+      "user-agent": "kiko-agent",
+    },
+  };
+}
 
 export type FetchSourceResult =
   | { notModified: true; etag: string | null; commitSha?: string | null; warningCount?: number }
