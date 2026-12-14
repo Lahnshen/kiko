@@ -62,6 +62,64 @@ export default function App() {
     expect(res.ok, JSON.stringify(res)).toBe(true);
   });
 
+  it("blocks browser fetch()/XHR/WebSocket calls with actions.invoke guidance while allowing kiko.fetch() in server.js", () => {
+    const blocked = validateArtifactDraft(
+      {
+        entry: "app.js",
+        serverEntry: "server.js",
+        runtimeVersion: "1",
+        title: "Bad Browser Network",
+        permissions: { stateScopes: ["personal"], datasets: [], actions: ["init"] },
+      },
+      {
+        "app.js": `
+import { html } from "@tock/runtime"
+export default function App() {
+  void fetch("/api/artifact/action", { method: "POST" })
+  void window.fetch("https://example.com")
+  void new WebSocket("wss://example.com")
+  return html\`<div>bad</div>\`
+}
+`,
+        "server.js": `export async function init() { return { ok: true } }`,
+      },
+    );
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) {
+      expect(blocked.issues.filter((i) => i.code === "invalid_permission")).toHaveLength(3);
+      expect(blocked.issues[0]?.suggestion).toContain("actions.invoke");
+    }
+
+    const allowed = validateArtifactDraft(
+      {
+        entry: "app.js",
+        serverEntry: "server.js",
+        runtimeVersion: "1",
+        title: "Good Full-Stack",
+        permissions: { stateScopes: ["personal"], datasets: [], actions: ["init"] },
+      },
+      {
+        "app.js": `
+import { html } from "@tock/runtime"
+import { actions } from "@tock/artifacts"
+// fetch() in comments and "fetch()" in strings must not trigger false positives
+export default function App() {
+  const hint = "never call fetch() directly"
+  void actions.invoke("init", { hint })
+  return html\`<div>ok</div>\`
+}
+`,
+        "server.js": `
+export async function init() {
+  const res = await kiko.fetch("https://api.github.com/zen")
+  return { status: res.status }
+}
+`,
+      },
+    );
+    expect(allowed.ok, JSON.stringify(allowed)).toBe(true);
+  });
+
   it("runs scoped SQL migrations, JOIN/GROUP BY, FTS5 full-text search, and blocks cross-table & system SQL attacks", async () => {
     await withState(async (open) => {
       const domain = open();

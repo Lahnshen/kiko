@@ -272,9 +272,16 @@ const cssParts = [
   join(PKG_DIR, "src/styles/yuki-components.css"),
   join(PKG_DIR, "src/styles/yuki-charts.css"),
 ]
-const combinedYukiCss = cssParts
-  .filter((p) => existsSync(p))
-  .map((p) => readFileSync(p, "utf8"))
+const katexCssPath = join(PKG_DIR, "node_modules/katex/dist/katex.min.css")
+// Strip @font-face blocks from KaTeX CSS so math layout works out-of-the-box under strict CSP without shipping 20+ font files.
+const katexLayoutCss = existsSync(katexCssPath)
+  ? readFileSync(katexCssPath, "utf8").replace(/@font-face\s*\{[^}]*\}/g, "")
+  : ""
+const combinedYukiCss = [
+  ...cssParts.filter((p) => existsSync(p)).map((p) => readFileSync(p, "utf8")),
+  katexLayoutCss,
+]
+  .filter(Boolean)
   .join("\n\n")
 const minifiedYuki = await transform(combinedYukiCss, { loader: "css", minify: true })
 writeFileSync(join(OUT_DIR, "yuki-ui-sdk.css"), minifiedYuki.code, "utf8")

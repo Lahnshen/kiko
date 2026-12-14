@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.13",
+    releasedAt: "2026-12-14",
+    headline: "Bulletproof full-stack artifact validation & pre-bundled KaTeX styling",
+    summary: "Artifacts now catch forbidden browser fetch()/XHR/WebSocket calls at create/patch time with exact actions.invoke guidance, and bundle KaTeX math layout CSS directly in the sandbox so math renders cleanly under strict CSP.",
+    unwrappedTitle: "What’s new in 0.3.13",
+    highlights: [
+      { title: "Static CSP guard for browser fetch()", detail: "Validator rejects direct fetch()/XHR/WebSocket calls in browser files before saving and guides Yuki to call server.js via actions.invoke() or useAction()", icon: "sparkles" },
+      { title: "Zero-CDN KaTeX math styling", detail: "KaTeX layout CSS is now pre-bundled in the artifact sandbox stylesheet so inline and display equations render cleanly under strict CSP", icon: "flash" },
+      { title: "Full-stack server.js examples", detail: "Added canonical server.js + actions.invoke() catalog recipe and prompt rules so SQL/FTS5/MCP artifacts work reliably on the first try", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.12",
     releasedAt: "2026-12-14",
     headline: "Full-stack Artifacts: server.js backends, scoped SQLite + FTS5, live collections, and 16 new runtime libraries",

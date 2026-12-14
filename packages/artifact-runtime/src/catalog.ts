@@ -464,5 +464,38 @@ export default function App() {
     </div>
   \`
 }`,
+    fullStackServerJs: `// app.js — NEVER use fetch() in browser files (CSP connect-src 'none'); call server.js via actions.invoke or useAction!
+import { html, useEffect, useState } from "@tock/runtime"
+import { actions } from "@tock/artifacts"
+import { Button, Card, CardHeader, CardTitle, CardContent } from "@tock/ui"
+
+export default function App() {
+  const [items, setItems] = useState([])
+  const load = async () => {
+    const res = await actions.invoke("listItems", {})
+    setItems(res.rows || [])
+  }
+  useEffect(() => { void load() }, [])
+  return html\`
+    <div class="yk-page">
+      <${"${Card}"}>
+        <${"${CardHeader}"}><${"${CardTitle}"}>Items (\${items.length})<//><//>
+        <${"${CardContent}"}>
+          <${"${Button}"} onClick=\${async () => { await actions.invoke("addItem", { title: "New" }); await load() }}>Add<//>
+        <//>
+      <//>
+    </div>
+  \`
+}
+
+// server.js — runs on the owner's Durable Object with kiko.artifact.{sql,migrate,db,cache,blobs,withLock} & kiko.rpc/callMcp/fetch
+export async function listItems() {
+  await kiko.artifact.migrate(["CREATE TABLE IF NOT EXISTS {{items}} (id TEXT PRIMARY KEY, title TEXT NOT NULL)"])
+  return await kiko.artifact.sql("SELECT * FROM {{items}} ORDER BY id DESC")
+}
+export async function addItem(args) {
+  await kiko.artifact.sql("INSERT INTO {{items}} (id, title) VALUES (?, ?)", [String(Date.now()), String(args.title || "Item")])
+  return { ok: true }
+}`,
   },
 }

@@ -72,6 +72,7 @@ const DATA_SLOT_CALL_RE = /\bdata\.(?:read|subscribe|peek)\s*\(\s*(["'])([^"']+)
 const ACTION_CALL_RE = /\bactions\.invoke\s*\(\s*(["'])([^"']+)\1/g;
 const STATE_SCOPE_CALL_RE = /\bstate\.(?:get|patch|subscribe)\s*\(\s*(["'])(personal|shared|draft)\1/g;
 const EXPORT_FILE_CALL_RE = /\bexportFile\s*\(/g;
+const BROWSER_NETWORK_CALL_RE = /(?<![.\w$])(?:(?:window|globalThis|self)\s*\.\s*)?(?:fetch\s*\(|new\s+(?:XMLHttpRequest|WebSocket|EventSource)\s*\()/g;
 
 function extOf(path: string): string {
   const idx = path.lastIndexOf(".");
@@ -540,6 +541,21 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
       });
     }
 
+    if (path !== serverEntry) {
+      for (const match of scan.codeOnly.matchAll(BROWSER_NETWORK_CALL_RE)) {
+        const idx = match.index ?? 0;
+        if (/\bfunction\s+$/.test(scan.codeOnly.slice(Math.max(0, idx - 16), idx))) continue;
+        issues.push({
+          code: "invalid_permission",
+          path,
+          ...lineAndColumn(content, idx),
+          specifier: match[0].trim(),
+          message: 'Browser artifact files run under CSP connect-src "none", so direct fetch()/XHR/WebSocket calls always fail.',
+          suggestion: 'Move SQL/HTTP/MCP work into server.js and call it from app.js via `import { actions } from "@tock/artifacts"; await actions.invoke("name", args)` (or `useAction` / `useCollection`).',
+        });
+      }
+    }
+
     // Check data/action/state/exportFile references against manifest permissions (using original source for string args, masked for comments)
     for (const match of content.matchAll(DATA_SLOT_CALL_RE)) {
       const idx = match.index ?? 0;
@@ -615,15 +631,8 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
     });
   }
 
-  if (issues.length > 0) {
-    return { ok: false, issues };
-  }
-  return {
-    ok: true,
-    imports: [...imports].sort(),
-    totalBytes,
-    fileCount: normalizedFiles.size,
-  };
+  if (issues.length > 0) return { ok: false, issues };
+  return { ok: true, imports: [...imports].sort(), totalBytes, fileCount: normalizedFiles.size };
 }
 
 export function applyArtifactPatchOps(
