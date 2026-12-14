@@ -1,8 +1,29 @@
-import { ArrowDown01Icon, ArrowRight01Icon, Delete02Icon, LinkSquare02Icon, Plug01Icon, RefreshIcon, Search01Icon, SparklesIcon } from "@hugeicons/core-free-icons"
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  Delete02Icon,
+  FolderCodeIcon,
+  Link01Icon,
+  LinkSquare02Icon,
+  Plug01Icon,
+  RefreshIcon,
+  Search01Icon,
+  SparklesIcon,
+  Store01Icon,
+  Upload01Icon,
+} from "@hugeicons/core-free-icons"
 import { useNavigate } from "@tanstack/react-router"
 import { KIKO_ROUTES, MAIN_THREAD_ID } from "@kiko/protocol"
 import { type ReactElement, useMemo, useState } from "react"
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "~/components/ui/menu"
+import {
+  Menu,
+  MenuContent,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "~/components/ui/menu"
 import { Switch } from "~/components/ui/controls"
 import { Skeleton } from "~/components/ui/skeleton"
 import { toast } from "~/components/ui/toast"
@@ -25,7 +46,7 @@ import {
 } from "~/state/queries"
 import { AddMarketplaceModal } from "./AddMarketplaceModal"
 import { CatalogSourcesModal } from "./CatalogSourcesModal"
-import { ConnectModal, type ConnectModalMode } from "./ConnectModal"
+import { ConnectModal, type ConnectModalMode, type ConnectorAuth, toConnectorAuth } from "./ConnectModal"
 import { UploadPluginModal } from "./UploadPluginModal"
 import {
   EXPLORE_PAGE_INNER_CLASS,
@@ -40,7 +61,14 @@ import {
   isMcpServerNeedsAuth,
 } from "./explore-shared"
 
-type InstalledSegment = "all" | "connector" | "skill"
+type InstalledSegment = "all" | "plugin" | "connector" | "skill"
+
+const MAX_INLINE_INCLUDED_SKILLS = 8
+
+interface InstalledSkillRef {
+  readonly name: string
+  readonly path?: string
+}
 
 interface InstalledEntry {
   readonly id: string
@@ -52,7 +80,7 @@ interface InstalledEntry {
   readonly subtitle: string
   readonly active: boolean
   readonly enabled?: boolean
-  readonly includedSkills?: readonly string[]
+  readonly includedSkills?: readonly InstalledSkillRef[]
   readonly url?: string
   readonly authMode?: "headers" | "oauth" | "sse"
 }
@@ -82,6 +110,8 @@ export function YourPluginsPage(): ReactElement {
     readonly mode: ConnectModalMode
     readonly name?: string
     readonly url?: string
+    readonly auth?: ConnectorAuth
+    readonly allowCustomHeaders?: boolean
   }>({ open: false, mode: "oauth" })
 
   const pluginsQuery = usePluginsQuery()
@@ -107,10 +137,14 @@ export function YourPluginsPage(): ReactElement {
         kind: "plugin",
         name: plugin.name,
         slug: plugin.slug,
+        ...(plugin.logoUrl ? { logoUrl: plugin.logoUrl } : {}),
         subtitle: `Plugin, ${plugin.skills.length} skill${plugin.skills.length === 1 ? "" : "s"}, v${plugin.version}`,
         active: plugin.enabled,
         enabled: plugin.enabled,
-        includedSkills: plugin.skills.map((s) => s.name),
+        includedSkills: plugin.skills.map((s) => ({
+          name: s.name,
+          ...(s.path ? { path: s.path } : {}),
+        })),
       })
     }
 
@@ -177,6 +211,7 @@ export function YourPluginsPage(): ReactElement {
 
     const needle = query.trim().toLowerCase()
     return list.filter((entry) => {
+      if (segment === "plugin" && entry.kind !== "plugin") return false
       if (segment === "connector" && entry.kind !== "connector") return false
       if (segment === "skill" && entry.kind !== "skill") return false
       if (!needle) return true
@@ -260,6 +295,8 @@ export function YourPluginsPage(): ReactElement {
           mode: entry.authMode === "headers" ? "headers" : "oauth",
           name: entry.name,
           url: entry.url ?? "",
+          auth: toConnectorAuth(entry.authMode),
+          allowCustomHeaders: entry.authMode === "headers",
         })
       } else {
         toast.error(err instanceof Error ? err.message : `Failed to reconnect ${entry.name}`)
@@ -491,43 +528,57 @@ export function YourPluginsPage(): ReactElement {
         </div>
 
         {entry.kind === "plugin" && skills.length > 0 ? (
-          <div className="mt-3 pl-[41px]">
+          <div className="mt-2.5 pl-[59px]">
             <button
               type="button"
               onClick={() => togglePluginIncluded(entry.slug)}
-              className="flex cursor-pointer items-center gap-2 text-body text-secondary transition-colors duration-fast ease-out hover:text-primary"
+              className="flex cursor-pointer items-center gap-1.5 text-footnote text-secondary transition-colors duration-fast ease-out hover:text-primary"
             >
               {isExpanded ? (
-                <AppIcon icon={ArrowDown01Icon} className="size-[15px]" />
+                <AppIcon icon={ArrowDown01Icon} className="size-3.5" />
               ) : (
-                <AppIcon icon={ArrowRight01Icon} className="size-[15px]" />
+                <AppIcon icon={ArrowRight01Icon} className="size-3.5" />
               )}
               <span>
                 Included:{" "}
-                {skills.slice(0, 2).join(", ")}
+                {skills.slice(0, 2).map((s) => s.name).join(", ")}
                 {skills.length > 2 ? ` and ${skills.length - 2} more` : ""}
               </span>
             </button>
             {isExpanded ? (
-              <div className="mt-2 flex flex-wrap gap-1.5 pl-5">
-                {skills.map((skillName) => (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-5">
+                {skills.slice(0, MAX_INLINE_INCLUDED_SKILLS).map((sk) => (
                   <button
-                    key={skillName}
+                    key={sk.path ?? sk.name}
                     type="button"
                     onClick={() =>
                       void navigate({
                         to: KIKO_ROUTES.explorePlugin(entry.slug) as never,
-                        search: {
-                          tab: "files",
-                          file: `skills/${skillName}/SKILL.md`,
-                        } as never,
+                        search: (sk.path
+                          ? { tab: "files", file: sk.path }
+                          : { tab: "skills" }) as never,
                       })
                     }
-                    className="cursor-pointer rounded-[7px] bg-fill-ghost-hover px-2.5 py-1 text-footnote text-primary transition-colors duration-fast ease-out hover:bg-fill-ghost-selected"
+                    className="cursor-pointer rounded-card bg-control px-2.5 py-1 text-footnote text-primary transition-colors duration-fast ease-out hover:bg-control-hover"
                   >
-                    {skillName}
+                    {sk.name}
                   </button>
                 ))}
+                {skills.length > MAX_INLINE_INCLUDED_SKILLS ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void navigate({
+                        to: KIKO_ROUTES.explorePlugin(entry.slug) as never,
+                        search: { tab: "skills" } as never,
+                      })
+                    }
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-card px-2 py-1 text-footnote text-secondary transition-colors duration-fast ease-out hover:bg-hover hover:text-primary"
+                  >
+                    <span>View all {skills.length} skills</span>
+                    <AppIcon icon={ArrowRight01Icon} className="size-3" />
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -566,6 +617,7 @@ export function YourPluginsPage(): ReactElement {
               {(
                 [
                   { id: "all", label: "All" },
+                  { id: "plugin", label: "Plugins" },
                   { id: "connector", label: "Apps" },
                   { id: "skill", label: "Skills" },
                 ] as const
@@ -583,6 +635,34 @@ export function YourPluginsPage(): ReactElement {
                 </button>
               ))}
             </div>
+            <Menu>
+              <MenuTrigger className={ICON_BUTTON_CLASS} aria-label="More ways to add">
+                <MoreDotsIcon size={17} />
+              </MenuTrigger>
+              <MenuContent align="end" width="content">
+                <MenuGroup>
+                  <MenuGroupLabel>Add your own</MenuGroupLabel>
+                  <MenuItem onClick={() => setConnectState({ open: true, mode: "oauth" })}>
+                    <AppIcon icon={Link01Icon} className="size-4 text-secondary" />
+                    <span>Add a custom connector</span>
+                  </MenuItem>
+                  <MenuItem onClick={() => setAddMarketplaceOpen(true)}>
+                    <AppIcon icon={FolderCodeIcon} className="size-4 text-secondary" />
+                    <span>Add a plugin or marketplace</span>
+                  </MenuItem>
+                  <MenuItem onClick={() => setUploadOpen(true)}>
+                    <AppIcon icon={Upload01Icon} className="size-4 text-secondary" />
+                    <span className="flex-1">Upload a plugin</span>
+                    <span className="ml-4 text-footnote text-muted">.zip .skill .md</span>
+                  </MenuItem>
+                </MenuGroup>
+                <MenuSeparator />
+                <MenuItem onClick={() => setSourcesOpen(true)}>
+                  <AppIcon icon={Store01Icon} className="size-4 text-secondary" />
+                  <span>Catalog sources</span>
+                </MenuItem>
+              </MenuContent>
+            </Menu>
           </div>
         </header>
 
@@ -673,6 +753,8 @@ export function YourPluginsPage(): ReactElement {
         initialMode={connectState.mode}
         initialName={connectState.name}
         initialUrl={connectState.url}
+        initialAuth={connectState.auth}
+        allowCustomHeaders={connectState.allowCustomHeaders}
       />
       <CatalogSourcesModal
         open={sourcesOpen}

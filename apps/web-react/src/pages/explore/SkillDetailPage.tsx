@@ -115,7 +115,7 @@ export function SkillDetailPage(): ReactElement {
     ? "You"
     : catalogItem?.publisher ||
       (repoUrl.toLowerCase().includes("github.com/anthropics/") ? "Anthropic" : "Community")
-  const category = catalogItem?.categories[0] ?? "Work"
+  const category = catalogItem?.categories[0] ?? null
 
   const badge = resolveItemBadge({
     kind: "skill",
@@ -161,11 +161,8 @@ export function SkillDetailPage(): ReactElement {
     if (catalogItem?.tryPrompts && catalogItem.tryPrompts.length > 0) {
       return catalogItem.tryPrompts
     }
-    return [
-      `Use ${displayName} on my current task`,
-      `Walk me through how ${displayName} works`,
-    ]
-  }, [catalogItem?.tryPrompts, displayName])
+    return []
+  }, [catalogItem?.tryPrompts])
 
   const handleAdd = async () => {
     if (!repoUrl) {
@@ -251,8 +248,8 @@ export function SkillDetailPage(): ReactElement {
             </div>
           </header>
 
-          {/* Single meta line (aligned to title at 84px = 64px tile + 20px gap) */}
-          <div className="mt-4 flex flex-wrap items-center gap-x-[18px] gap-y-1.5 text-footnote text-muted sm:ml-[84px]">
+          {/* Single meta line (aligned to title at 76px = 56px tile + 20px gap) */}
+          <div className="mt-4 flex flex-wrap items-center gap-x-[18px] gap-y-1.5 text-footnote text-muted sm:ml-[76px]">
             <span>
               By <span className="text-secondary">{makerLabel}</span>
             </span>
@@ -273,32 +270,34 @@ export function SkillDetailPage(): ReactElement {
             {installedSkill?.updatedAt ? (
               <span>Updated {formatRelativeTime(installedSkill.updatedAt)}</span>
             ) : null}
-            <span>{category}</span>
+            {category ? <span>{category}</span> : null}
           </div>
 
-          {/* Try it pill buttons (muted until added) */}
-          <div className="mt-3.5 flex flex-wrap items-center gap-1.5 sm:ml-[84px]">
-            {tryPrompts.map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                disabled={!isAdded}
-                onClick={() => {
-                  void navigate({ to: "/" })
-                  void sendMessage(MAIN_THREAD_ID, prompt)
-                }}
-                className={cn(
-                  "inline-flex h-7 items-center gap-1.5 rounded-pill bg-control px-2.5 text-footnote transition-colors duration-fast ease-out",
-                  isAdded
-                    ? "cursor-pointer text-secondary hover:bg-control-hover hover:text-primary"
-                    : "pointer-events-none text-muted opacity-55",
-                )}
-              >
-                <span>{prompt}</span>
-                <AppIcon icon={ArrowUpRight01Icon} className="size-3 shrink-0" />
-              </button>
-            ))}
-          </div>
+          {/* Try it pill buttons (only when upstream provides real prompts) */}
+          {tryPrompts.length > 0 ? (
+            <div className="mt-3.5 flex flex-wrap items-center gap-1.5 sm:ml-[76px]">
+              {tryPrompts.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  disabled={!isAdded}
+                  onClick={() => {
+                    void navigate({ to: "/" })
+                    void sendMessage(MAIN_THREAD_ID, prompt)
+                  }}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded-pill bg-control px-2.5 text-footnote transition-colors duration-fast ease-out",
+                    isAdded
+                      ? "cursor-pointer text-secondary hover:bg-control-hover hover:text-primary"
+                      : "pointer-events-none text-muted opacity-55",
+                  )}
+                >
+                  <span>{prompt}</span>
+                  <AppIcon icon={ArrowUpRight01Icon} className="size-3 shrink-0" />
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           {/* Files beside: 216px sticky tree beside open file */}
           <SkillMarkdownViewer

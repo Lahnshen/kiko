@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "@tanstack/react-router"
 import { KIKO_ROUTES } from "@kiko/protocol"
 import { type ReactElement, useMemo, useState } from "react"
 import { AppIcon } from "~/components/ui/huge-icon"
+import { cn } from "~/lib/utils"
 import { type CatalogItem, useCatalogExploreQuery } from "~/state/queries"
 import {
   CatalogGrid,
@@ -22,10 +23,12 @@ export function ExploreCategoryPage(): ReactElement {
   const params = useParams({ strict: false }) as { readonly slug?: string }
   const rawSlug = params.slug ?? ""
   const [query, setQuery] = useState("")
+  const [kindFilter, setKindFilter] = useState<"all" | "connector" | "skill" | "plugin">("all")
   const debouncedQuery = useDebouncedValue(query, 200)
 
   const exploreQuery = useCatalogExploreQuery({
     category: rawSlug,
+    kind: kindFilter,
     query: debouncedQuery.trim() || undefined,
   })
 
@@ -58,7 +61,7 @@ export function ExploreCategoryPage(): ReactElement {
       />
       <div className={EXPLORE_SCROLL_AREA_CLASS}>
         <div className={EXPLORE_PAGE_INNER_CLASS}>
-          <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
             <h1 className="m-0 font-title text-display font-normal text-primary">{displayTitle}</h1>
             <label className="flex h-9 w-[260px] items-center gap-2 rounded-pill bg-field px-3 text-muted focus-within:shadow-[0_0_0_1px_var(--yk-n-8)]">
               <AppIcon icon={Search01Icon} className="size-[15px] shrink-0 text-muted" />
@@ -72,6 +75,31 @@ export function ExploreCategoryPage(): ReactElement {
               />
             </label>
           </header>
+
+          <div className="mb-6 flex items-center gap-1">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "connector", label: "Apps" },
+                { id: "skill", label: "Skills" },
+                { id: "plugin", label: "Plugins" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setKindFilter(opt.id)}
+                className={cn(
+                  "h-8 cursor-pointer rounded-pill px-3 text-body transition-colors duration-fast",
+                  kindFilter === opt.id
+                    ? "bg-selected text-primary"
+                    : "text-secondary hover:text-primary",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
 
           {exploreQuery.isLoading ? (
             <CatalogSkeleton />

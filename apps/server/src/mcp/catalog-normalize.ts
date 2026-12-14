@@ -9,6 +9,7 @@ import {
   extractLogoUrl,
   faviconFallbackUrl,
   hostOf,
+  inferReverseDnsHost,
   isOfficialRegistryEndpoint,
   parseGitHubRepoUrl,
   parseMcpJsonConnectors,
@@ -324,7 +325,13 @@ export function normalizeRegistryServers(
     const headers = Array.isArray(remote.headers)
       ? (remote.headers as Array<Record<string, unknown>>)
       : [];
-    const hasSecret = headers.some((h) => Boolean(h.isSecret || h.isRequired));
+    const hasRequiredHeader = headers.some((h) => Boolean(h.isRequired));
+    const hasOptionalSecretHeader = headers.some((h) => Boolean(h.isSecret) && !h.isRequired);
+    const authSchemes: string[] = hasRequiredHeader
+      ? ["API_KEY"]
+      : hasOptionalSecretHeader
+        ? ["OAUTH2", "API_KEY"]
+        : ["OAUTH2"];
     const official = isOfficialRegistryEndpoint(srv.name, remote.url);
     const websiteUrl = typeof srv.websiteUrl === "string" ? srv.websiteUrl : undefined;
     const repoObj =
@@ -338,7 +345,10 @@ export function normalizeRegistryServers(
       typeof srv.title === "string" && srv.title.trim()
         ? srv.title.trim()
         : srv.name.split("/").pop() || srv.name;
-    const logoUrl = extractLogoUrl(srv) ?? faviconFallbackUrl(websiteUrl, remote.url);
+    const inferredHost = inferReverseDnsHost(srv.name);
+    const logoUrl =
+      extractLogoUrl(srv) ??
+      faviconFallbackUrl(websiteUrl, inferredHost ? `https://${inferredHost}` : undefined, remote.url);
     items.push({
       id: `connector:${source.id}:${srv.name}`,
       slug: slugify(srv.name),
@@ -355,7 +365,8 @@ export function normalizeRegistryServers(
       ...(websiteUrl ? { websiteUrl, docsUrl: websiteUrl } : repoUrl ? { docsUrl: repoUrl } : {}),
       ...(logoUrl ? { logoUrl } : {}),
       connectorUrl: remote.url,
-      authMode: hasSecret ? "headers" : remote.type === "sse" ? "sse" : "oauth",
+      authMode: hasRequiredHeader ? "headers" : remote.type === "sse" ? "sse" : "oauth",
+      authSchemes,
     });
   }
   return items;
@@ -461,8 +472,12 @@ export function normalizeMarketplacePlugins(
     }
     const websiteUrl = typeof rec.websiteUrl === "string" ? rec.websiteUrl : undefined;
     const connectorUrl = typeof rec.connectorUrl === "string" ? rec.connectorUrl : undefined;
+    const parsedPluginGh = parseGitHubRepoUrl(repoUrl);
+    const pluginRawBase = parsedPluginGh
+      ? `https://raw.githubusercontent.com/${parsedPluginGh.owner}/${parsedPluginGh.repo}/${parsedPluginGh.ref}/${parsedPluginGh.subpath ? `${parsedPluginGh.subpath}/` : ""}`
+      : undefined;
     const logoUrl =
-      extractLogoUrl(rec) ??
+      extractLogoUrl(rec, pluginRawBase) ??
       (kind === "connector" ? faviconFallbackUrl(websiteUrl, connectorUrl) : undefined);
     items.push({
       id: `${kind}:${source.id}:${slug}`,
@@ -485,6 +500,13 @@ export function normalizeMarketplacePlugins(
       ...(typeof rec.docsUrl === "string" ? { docsUrl: rec.docsUrl } : {}),
       ...(websiteUrl ? { websiteUrl } : {}),
       ...(connectorUrl ? { connectorUrl } : {}),
+      ...(Array.isArray(rec.authSchemes)
+        ? {
+            authSchemes: rec.authSchemes
+              .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              .map((s) => s.trim().toUpperCase()),
+          }
+        : {}),
       ...(logoUrl ? { logoUrl } : {}),
       ...(connectors ? { connectors } : {}),
       ...(Array.isArray(rec.skills) ? { skills: rec.skills as CatalogItem["skills"] } : {}),

@@ -252,7 +252,7 @@ export function makeSourceFetchers({
       const connectors = manifest.mcpServers
         ? parseMcpJsonConnectors({ mcpServers: manifest.mcpServers })
         : undefined;
-      const logoUrl = extractLogoUrl(manifest);
+      const logoUrl = extractLogoUrl(manifest, rawRoot);
       const item: CatalogItem = {
         id: `plugin:${source.id}:${slug}`,
         slug,
@@ -362,7 +362,7 @@ export function makeSourceFetchers({
         typeof hit.manifest.name === "string" && hit.manifest.name.trim()
           ? hit.manifest.name.trim()
           : hit.dir;
-      const logoUrl = extractLogoUrl(hit.manifest);
+      const logoUrl = extractLogoUrl(hit.manifest, `${rawRoot}${hit.dir}/`);
       items.push({
         id: `plugin:${source.id}:${slug}`,
         slug,

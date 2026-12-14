@@ -1,10 +1,12 @@
 import {
   ArrowDown01Icon,
-  FilterHorizontalIcon,
+  FolderCodeIcon,
+  Layers01Icon,
   Link01Icon,
   PencilEdit02Icon,
   RefreshIcon,
   Search01Icon,
+  SlidersHorizontalIcon,
   SparklesIcon,
   Store01Icon,
   Tick02Icon,
@@ -23,7 +25,15 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog"
 import { Input } from "~/components/ui/controls"
-import { Menu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, MenuSeparator, MenuTrigger } from "~/components/ui/menu"
+import {
+  Menu,
+  MenuContent,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "~/components/ui/menu"
 import { toast } from "~/components/ui/toast"
 import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
 import { cn } from "~/lib/utils"
@@ -31,21 +41,20 @@ import { sendMessage } from "~/state/app-store"
 import {
   type CatalogItem,
   type ManagedHubSpec,
-  type RoutineView,
   useCatalogExploreQuery,
   useCatalogRefreshMutation,
+  useCatalogSourcesQuery,
   useMcpServersQuery,
   usePluginsQuery,
   useRoutinesQuery,
   useSkillImportMutation,
   useSkillsDetailQuery,
 } from "~/state/queries"
-import { formatScheduleSummary, type RoutineViewWithMeta } from "~/pages/scheduled/ScheduledTaskModal"
+import { formatScheduleSummary } from "~/pages/scheduled/ScheduledTaskModal"
 import { AddMarketplaceModal } from "./AddMarketplaceModal"
 import { CatalogSourcesModal } from "./CatalogSourcesModal"
-import { ConnectModal, type ConnectModalMode, type ConnectorAuth } from "./ConnectModal"
+import { ConnectModal, type ConnectModalMode } from "./ConnectModal"
 import { UploadPluginModal } from "./UploadPluginModal"
-import { ROUTINE_TEMPLATES, type RoutineRunsBucket } from "./routine-templates"
 import {
   CREATE_WITH_YUKI_PROMPT,
   CatalogGrid,
@@ -57,126 +66,77 @@ import {
   ExploreRow,
   ICON_BUTTON_CLASS,
   ItemIcon,
-  MiniAppStack,
   PRIMARY_PILL_BUTTON_CLASS,
   SECONDARY_PILL_BUTTON_CLASS,
   SectionHeader,
+  extractHost,
   isComposioCatalogItem,
   isMcpServerConnected,
-  resolveItemBadge,
   useDebouncedValue,
 } from "./explore-shared"
 import { NO_ITEMS } from "~/lib/no-items"
 
-export type ExploreTab = "apps" | "skills" | "plugins" | "routines"
+type ExploreTab = "apps" | "skills" | "plugins" | "routines"
 
-const TAB_CONFIG: readonly {
-  readonly id: ExploreTab
-  readonly label: string
-  readonly searchPlaceholder: string
-}[] = [
+const TABS: readonly { readonly id: ExploreTab; readonly label: string; readonly searchPlaceholder: string }[] = [
   { id: "apps", label: "Apps", searchPlaceholder: "Search apps" },
   { id: "skills", label: "Skills", searchPlaceholder: "Search skills" },
   { id: "plugins", label: "Plugins", searchPlaceholder: "Search plugins" },
   { id: "routines", label: "Routines", searchPlaceholder: "Search routines" },
 ]
 
-const APP_CATEGORIES = [
-  "Communication",
-  "Docs and planning",
-  "Developer tools",
-  "Data and analytics",
-  "Design",
-  "Payments",
-  "Web and media",
-] as const
-
-const SKILL_CATEGORIES = ["Documents", "Writing", "Engineering", "Research", "Work"] as const
-const PLUGIN_CATEGORIES = ["Engineering", "Design", "Business", "Personal"] as const
-const ROUTINE_RUNS: readonly RoutineRunsBucket[] = [
-  "Every day",
-  "Every week",
-  "When something happens",
-]
-
-function mapAppCategory(categories: readonly string[]): (typeof APP_CATEGORIES)[number] {
-  const joined = categories.join(" ").toLowerCase()
-  if (/comm|email|chat|messag|social|support|meeting/.test(joined)) return "Communication"
-  if (/doc|note|project|prod|schedul|plan|wiki|storage|hr/.test(joined)) return "Docs and planning"
-  if (/dev|code|git|infra|cloud|security|mcp/.test(joined)) return "Developer tools"
-  if (/data|analytic|sql|database|bi|metric|monitor/.test(joined)) return "Data and analytics"
-  if (/design|ui|creative|figma|whiteboard/.test(joined)) return "Design"
-  if (/pay|finance|commerce|billing|stripe|crm|sales/.test(joined)) return "Payments"
-  return "Web and media"
-}
-
-function mapSkillCategory(categories: readonly string[]): (typeof SKILL_CATEGORIES)[number] {
-  const joined = categories.join(" ").toLowerCase()
-  if (/doc|pdf|sheet|slide|note/.test(joined)) return "Documents"
-  if (/writ|content|blog|copy|comms/.test(joined)) return "Writing"
-  if (/dev|code|eng|git|data|ai|security/.test(joined)) return "Engineering"
-  if (/research|know|scholar|search|web/.test(joined)) return "Research"
-  return "Work"
-}
-
-function mapPluginCategory(categories: readonly string[]): (typeof PLUGIN_CATEGORIES)[number] {
-  const joined = categories.join(" ").toLowerCase()
-  if (/dev|code|eng|git|data|ai|infra|security/.test(joined)) return "Engineering"
-  if (/design|ui|creative|media/.test(joined)) return "Design"
-  if (/business|sales|crm|finance|marketing|support|work|prod|hr|legal/.test(joined)) return "Business"
-  return "Personal"
-}
-
-function resolveMaker(publisher: string, sourceId?: string, repoUrl?: string): "Anthropic" | "Community" | "You" {
-  const pub = publisher.toLowerCase()
-  if (pub === "you" || sourceId === "manual" || sourceId === "upload") return "You"
-  if (pub.includes("anthropic") || (repoUrl ?? "").toLowerCase().includes("github.com/anthropics/")) {
-    return "Anthropic"
+function resolveAppSourceKey(
+  item: CatalogItem,
+  managedHubs: readonly ManagedHubSpec[],
+): { readonly id: string; readonly label: string; readonly hub?: ManagedHubSpec } {
+  if (isComposioCatalogItem(item)) {
+    const hub = managedHubs.find((h) => h.id === "composio")
+    return { id: "composio", label: hub?.name ?? "Composio", ...(hub ? { hub } : {}) }
   }
-  return "Community"
-}
-
-function resolveAppSourceId(item: CatalogItem, hubs: readonly ManagedHubSpec[]): string {
-  if (isComposioCatalogItem(item)) return "composio"
   const url = (item.connectorUrl ?? "").toLowerCase()
-  const matched = hubs.find(
-    (h) =>
-      (h.endpointUrl && url.startsWith(h.endpointUrl.toLowerCase())) ||
-      item.id.startsWith(`${h.id}:`),
-  )
-  return matched ? matched.id : "direct"
+  for (const hub of managedHubs) {
+    if (
+      (hub.endpointUrl && url.startsWith(hub.endpointUrl.toLowerCase())) ||
+      item.id.startsWith(`${hub.id}:`)
+    ) {
+      return { id: hub.id, label: hub.name, hub }
+    }
+  }
+  const sourceId = item.sourceId || "direct"
+  const sourceLabel = item.sourceLabel || "Direct"
+  return { id: sourceId, label: sourceLabel }
 }
 
-function classifyRoutineBucket(routine: RoutineView): RoutineRunsBucket {
-  const meta = routine as RoutineViewWithMeta
-  if (
-    meta.triggerKind === "event" ||
-    meta.triggerKind === "webhook" ||
-    meta.triggerKind === "telegram" ||
-    Boolean(routine.watchKind)
-  ) {
+function classifyRoutineBucket(routine: {
+  readonly scheduleType: string
+  readonly schedule: string
+  readonly triggerKind?: string | null
+  readonly watchKind?: string | null
+}): string {
+  if ((routine.triggerKind && routine.triggerKind !== "schedule") || routine.watchKind) {
     return "When something happens"
   }
-  const upper = routine.schedule.toUpperCase()
-  if (routine.scheduleType === "rrule" && /BYDAY=[A-Z]{2}(?!,)/.test(upper)) {
-    return "Every week"
+  if (routine.scheduleType === "event" || routine.scheduleType === "watch") {
+    return "When something happens"
+  }
+  if (routine.scheduleType === "rrule") {
+    const upper = routine.schedule.toUpperCase()
+    if (upper.includes("FREQ=WEEKLY")) {
+      const byday = /BYDAY=([^;]+)/.exec(upper)?.[1] ?? ""
+      const days = byday.split(",").filter(Boolean)
+      const isWeekdays =
+        days.length === 5 &&
+        ["MO", "TU", "WE", "TH", "FR"].every((d) => days.includes(d))
+      if (!isWeekdays && days.length < 7) return "Every week"
+    }
+    return "Every day"
   }
   if (routine.scheduleType === "cron") {
-    const dow = routine.schedule.trim().split(/\s+/)[4] ?? "*"
-    if (dow !== "*" && !dow.includes(",") && !dow.includes("-")) return "Every week"
+    const parts = routine.schedule.trim().split(/\s+/)
+    const dow = parts[4] ?? "*"
+    if (dow !== "*" && !dow.includes("1-5")) return "Every week"
   }
   return "Every day"
-}
-
-function formatRoutineSubtitle(routine: RoutineView): string {
-  const meta = routine as RoutineViewWithMeta
-  if (meta.triggerKind === "webhook" || routine.watchTarget?.startsWith("webhook:")) {
-    return "When a webhook fires"
-  }
-  if (routine.watchKind === "url") return "When a page changes"
-  if (routine.watchKind === "mcp") return "When an app event fires"
-  if (routine.watchKind === "script") return "When a check matches"
-  return formatScheduleSummary(routine.scheduleType, routine.schedule)
 }
 
 interface FilterOption {
@@ -188,41 +148,47 @@ interface FilterOption {
   readonly logoUrl?: string
 }
 
+interface FilterPopoverProps {
+  readonly open: boolean
+  readonly onOpenChange: (next: boolean) => void
+  readonly buttonLabel: string
+  readonly active: boolean
+  readonly leftTitle: string
+  readonly leftOptions: readonly FilterOption[]
+  readonly leftValue: string
+  readonly onLeftChange: (val: string) => void
+  readonly rightTitle?: string
+  readonly rightOptions?: readonly FilterOption[]
+  readonly rightValue?: string
+  readonly onRightChange?: (val: string) => void
+}
+
 function FilterPopover({
   open,
-  onClose,
+  onOpenChange,
+  buttonLabel,
+  active,
   leftTitle,
-  leftValue,
   leftOptions,
+  leftValue,
   onLeftChange,
   rightTitle,
-  rightValue,
   rightOptions,
+  rightValue,
   onRightChange,
-}: {
-  readonly open: boolean
-  readonly onClose: () => void
-  readonly leftTitle: string
-  readonly leftValue: string
-  readonly leftOptions: readonly FilterOption[]
-  readonly onLeftChange: (val: string) => void
-  readonly rightTitle: string
-  readonly rightValue: string
-  readonly rightOptions: readonly FilterOption[]
-  readonly onRightChange: (val: string) => void
-}): ReactElement | null {
-  const ref = useRef<HTMLDivElement | null>(null)
+}: FilterPopoverProps): ReactElement {
+  const containerRef = useRef<HTMLDivElement | null>(null)
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- close popover on outside click or Escape
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- dismiss filter popover on outside pointerdown or Escape
   useEffect(() => {
     if (!open) return
     const onPointerDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        onClose()
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        onOpenChange(false)
       }
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose()
+      if (e.key === "Escape") onOpenChange(false)
     }
     document.addEventListener("mousedown", onPointerDown)
     document.addEventListener("keydown", onKeyDown)
@@ -230,64 +196,124 @@ function FilterPopover({
       document.removeEventListener("mousedown", onPointerDown)
       document.removeEventListener("keydown", onKeyDown)
     }
-  }, [open, onClose])
+  }, [open, onOpenChange])
 
-  if (!open) return null
-
-  const renderColumn = (
-    title: string,
-    selected: string,
-    options: readonly FilterOption[],
-    onSelect: (val: string) => void,
-  ) => (
-    <div className="min-w-0">
-      <div className="px-2.5 pt-1 pb-1 text-caption text-muted">{title}</div>
-      <div className="max-h-[300px] overflow-y-auto tk-scroll">
-        {options.map((opt) => {
-          const isSelected = selected === opt.value
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => onSelect(opt.value)}
-              className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-card px-2.5 text-left text-body text-primary transition-colors duration-fast ease-out hover:bg-hover active:bg-pressed"
-            >
-              <span className="grid w-3.5 shrink-0 place-items-center">
-                {isSelected ? <AppIcon icon={Tick02Icon} className="size-3.5 text-primary" /> : null}
-              </span>
-              {opt.logoSlug ? (
-                <ItemIcon
-                  name={opt.label}
-                  slug={opt.logoSlug}
-                  logoUrl={opt.logoUrl}
-                  kind="connector"
-                  size="xs"
-                />
-              ) : null}
-              <span className="min-w-0 flex-1 truncate">{opt.label}</span>
-              {opt.statusLabel ? (
-                <span className="shrink-0 text-footnote text-muted">{opt.statusLabel}</span>
-              ) : opt.count !== undefined ? (
-                <span className="shrink-0 text-footnote text-muted tabular-nums">{opt.count}</span>
-              ) : null}
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
+  const hasRight = Boolean(rightTitle && rightOptions && rightOptions.length > 1 && onRightChange)
 
   return (
-    <div
-      ref={ref}
-      role="dialog"
-      aria-label="Filter options"
-      className="yk-pop-in absolute top-[calc(100%+6px)] right-0 z-50 rounded-panel bg-field p-1.5 shadow-[var(--yk-edge-top),0_12px_32px_rgb(0_0_0_/_0.45)]"
-    >
-      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[220px_220px]">
-        {renderColumn(leftTitle, leftValue, leftOptions, onLeftChange)}
-        {renderColumn(rightTitle, rightValue, rightOptions, onRightChange)}
-      </div>
+    <div ref={containerRef} className="relative shrink-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => onOpenChange(!open)}
+        className={cn(
+          "inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-pill px-2.5 text-body transition-colors duration-fast ease-out",
+          open || active
+            ? "bg-hover text-primary"
+            : "text-secondary hover:bg-hover hover:text-primary",
+        )}
+      >
+        <AppIcon icon={SlidersHorizontalIcon} className="size-[13px] shrink-0" />
+        <span>{buttonLabel}</span>
+        <AppIcon
+          icon={ArrowDown01Icon}
+          className={cn(
+            "size-[13px] shrink-0 transition-transform duration-fast ease-out",
+            open && "rotate-180",
+          )}
+        />
+      </button>
+
+      {open ? (
+        <div
+          role="dialog"
+          aria-label="Filter"
+          className={cn(
+            "yk-pop-in absolute top-[calc(100%+6px)] right-0 z-30 grid gap-5 rounded-panel bg-field p-3 shadow-modal",
+            hasRight
+              ? "w-[min(460px,calc(100vw-32px))] grid-cols-1 sm:grid-cols-2"
+              : "w-[min(240px,calc(100vw-32px))] grid-cols-1",
+          )}
+        >
+          <div className="min-w-0">
+            <div className="px-2 pb-1.5 text-caption text-muted">{leftTitle}</div>
+            <div className="flex flex-col gap-0.5">
+              {leftOptions.map((opt) => {
+                const selected = leftValue === opt.value
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => onLeftChange(opt.value)}
+                    className={cn(
+                      "flex h-8 w-full cursor-pointer items-center gap-2 rounded-card px-2 text-left text-body transition-colors duration-fast",
+                      selected
+                        ? "bg-selected text-primary"
+                        : "text-primary hover:bg-hover",
+                    )}
+                  >
+                    <span className="grid size-3.5 shrink-0 place-items-center text-secondary">
+                      {selected ? <AppIcon icon={Tick02Icon} className="size-3" /> : null}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                    {opt.count !== undefined ? (
+                      <span className="shrink-0 text-footnote text-muted tabular-nums">
+                        {opt.count}
+                      </span>
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {hasRight && rightOptions && onRightChange ? (
+            <div className="min-w-0">
+              <div className="px-2 pb-1.5 text-caption text-muted">{rightTitle}</div>
+              <div className="flex flex-col gap-0.5">
+                {rightOptions.map((opt) => {
+                  const selected = rightValue === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onRightChange(opt.value)}
+                      className={cn(
+                        "flex h-8 w-full cursor-pointer items-center gap-2 rounded-card px-2 text-left text-body transition-colors duration-fast",
+                        selected
+                          ? "bg-selected text-primary"
+                          : "text-primary hover:bg-hover",
+                      )}
+                    >
+                      <span className="grid size-3.5 shrink-0 place-items-center text-secondary">
+                        {selected ? <AppIcon icon={Tick02Icon} className="size-3" /> : null}
+                      </span>
+                      {opt.logoSlug || opt.logoUrl ? (
+                        <ItemIcon
+                          name={opt.label}
+                          slug={opt.logoSlug ?? opt.label}
+                          logoUrl={opt.logoUrl}
+                          kind="connector"
+                          size="xs"
+                        />
+                      ) : null}
+                      <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                      {opt.statusLabel ? (
+                        <span className="shrink-0 text-footnote text-muted">{opt.statusLabel}</span>
+                      ) : opt.count !== undefined ? (
+                        <span className="shrink-0 text-footnote text-muted tabular-nums">
+                          {opt.count}
+                        </span>
+                      ) : null}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -299,7 +325,6 @@ export function ExplorePage(): ReactElement {
   const [filterOpen, setFilterOpen] = useState(false)
   const [primaryFilter, setPrimaryFilter] = useState("any")
   const [secondaryFilter, setSecondaryFilter] = useState("any")
-  const [expandedSection, setExpandedSection] = useState<"featured" | "popular" | null>(null)
 
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -310,33 +335,30 @@ export function ExplorePage(): ReactElement {
     readonly open: boolean
     readonly mode: ConnectModalMode
     readonly hubId?: string
-    readonly name?: string
-    readonly slug?: string
-    readonly url?: string
-    readonly auth?: ConnectorAuth
-    readonly docsUrl?: string
   }>({ open: false, mode: "oauth" })
 
   const debouncedQuery = useDebouncedValue(query, 200)
-  // Single explore RPC (eliminating duplicate concurrent catalog.explore calls).
-  const exploreQuery = useCatalogExploreQuery({})
-  const pluginsQuery = usePluginsQuery()
+
+  const exploreQuery = useCatalogExploreQuery({
+    query: debouncedQuery.trim() || undefined,
+  })
+  const sourcesQuery = useCatalogSourcesQuery()
   const mcpQuery = useMcpServersQuery()
   const skillsQuery = useSkillsDetailQuery()
+  const pluginsQuery = usePluginsQuery()
   const routinesQuery = useRoutinesQuery()
 
   const refreshCatalog = useCatalogRefreshMutation()
   const importSkill = useSkillImportMutation()
 
   const managedHubs = exploreQuery.data?.managedHubs ?? NO_ITEMS
-  const catalogSources = exploreQuery.data?.sources ?? NO_ITEMS
   const catalogItems = exploreQuery.data?.items ?? NO_ITEMS
+  const sourceCount = sourcesQuery.data?.length ?? exploreQuery.data?.sources.length ?? 0
 
-  const handleTabChange = (nextTab: ExploreTab) => {
-    setTab(nextTab)
+  const handleTabChange = (next: ExploreTab) => {
+    setTab(next)
     setPrimaryFilter("any")
     setSecondaryFilter("any")
-    setExpandedSection(null)
     setFilterOpen(false)
   }
 
@@ -344,79 +366,74 @@ export function ExplorePage(): ReactElement {
     setQuery("")
     setPrimaryFilter("any")
     setSecondaryFilter("any")
-    setExpandedSection(null)
     setFilterOpen(false)
   }
 
-  // Merge live connected MCP servers that aren't already in catalog into the Apps list.
+  // Merge live custom MCP servers that aren't in the catalog into the Apps list so Yours is complete.
   const allApps = useMemo(() => {
-    const catalogConnectors = catalogItems.filter((i) => i.kind === "connector")
+    const catalogApps = catalogItems.filter((i) => i.kind === "connector")
     const seenUrls = new Set(
-      catalogConnectors
-        .map((c) => c.connectorUrl?.trim().replace(/\/+$/, "").toLowerCase())
-        .filter(Boolean),
+      catalogApps.map((a) => (a.connectorUrl ?? "").trim().replace(/\/+$/, "").toLowerCase()).filter(Boolean),
     )
+    const seenNames = new Set(catalogApps.map((a) => a.name.toLowerCase()))
     const hubEndpoints = new Set(
       managedHubs
         .map((h) => (h.endpointUrl ?? h.urlPlaceholder).trim().replace(/\/+$/, "").toLowerCase())
         .filter(Boolean),
     )
-    const customApps: CatalogItem[] = []
+    const extraConnected: CatalogItem[] = []
     for (const srv of mcpQuery.data ?? []) {
-      const normUrl = srv.url.trim().replace(/\/+$/, "").toLowerCase()
-      if (hubEndpoints.has(normUrl) || seenUrls.has(normUrl)) continue
-      seenUrls.add(normUrl)
-      customApps.push({
-        id: srv.name,
-        slug: srv.name,
+      const urlKey = srv.url.trim().replace(/\/+$/, "").toLowerCase()
+      if (hubEndpoints.has(urlKey)) continue
+      if (seenUrls.has(urlKey) || seenNames.has(srv.name.toLowerCase())) continue
+      extraConnected.push({
+        id: `mcp:${srv.id}`,
+        slug: srv.name.toLowerCase(),
         kind: "connector",
         name: srv.name,
-        description: srv.url,
-        publisher: "Custom",
+        description: `Custom MCP at ${extractHost(srv.url) ?? srv.url}`,
+        publisher: extractHost(srv.url) ?? "Custom",
         verified: false,
         official: false,
-        categories: ["Developer tools"],
+        categories: ["Custom"],
         sourceId: "custom",
-        sourceLabel: "Custom",
+        sourceLabel: "Custom connector",
         connectorUrl: srv.url,
         authMode: srv.authMode,
         connected: isMcpServerConnected(srv),
-        enabled: srv.enabled,
-        ...(srv.toolCount !== null && srv.toolCount !== undefined ? { toolCount: srv.toolCount } : {}),
+        ...(srv.toolCount !== null ? { toolCount: srv.toolCount } : {}),
       })
     }
-    return [...customApps, ...catalogConnectors]
+    return [...extraConnected, ...catalogApps]
   }, [catalogItems, mcpQuery.data, managedHubs])
 
-  // Merge user's own installed/created skills with any catalog skills (deduplicated by slug).
+  // Merge installed user skills that aren't in the catalog into Skills.
   const allSkills = useMemo(() => {
     const catalogSkills = catalogItems.filter((i) => i.kind === "skill")
-    const seen = new Set(catalogSkills.map((s) => s.slug.toLowerCase()))
+    const seen = new Set(catalogSkills.map((s) => s.name.toLowerCase()))
     const ownSkills: CatalogItem[] = []
-    for (const s of skillsQuery.data ?? []) {
-      if (s.source?.startsWith("plugin:")) continue
-      if (seen.has(s.name.toLowerCase())) continue
-      seen.add(s.name.toLowerCase())
+    for (const sk of skillsQuery.data ?? []) {
+      if (seen.has(sk.name.toLowerCase())) continue
+      seen.add(sk.name.toLowerCase())
       ownSkills.push({
-        id: `local:${s.name}`,
-        slug: s.name,
+        id: `local-skill:${sk.name}`,
+        slug: sk.name,
         kind: "skill",
-        name: s.name,
-        description: s.description || "Custom skill in your workspace",
-        publisher: s.source === "manual" || s.source === "upload" ? "You" : "Community",
+        name: sk.name,
+        description: sk.description || "Installed skill",
+        publisher: sk.source === "manual" || sk.source === "upload" ? "You" : "Community",
         verified: false,
         official: false,
-        categories: ["Work"],
-        sourceId: s.source || "manual",
-        sourceLabel: s.source || "Yours",
+        categories: [],
+        sourceId: sk.source,
+        sourceLabel: sk.source === "manual" ? "Created by you" : "Imported",
         installed: true,
-        enabled: s.enabled,
       })
     }
     return [...ownSkills, ...catalogSkills]
   }, [catalogItems, skillsQuery.data])
 
-  // Merge user's installed plugins with catalog plugins (deduplicated by slug).
+  // Merge installed plugins that aren't in the catalog into Plugins.
   const allPlugins = useMemo(() => {
     const catalogPlugins = catalogItems.filter((i) => i.kind === "plugin")
     const seen = new Set(catalogPlugins.map((p) => p.slug.toLowerCase()))
@@ -433,7 +450,7 @@ export function ExplorePage(): ReactElement {
         publisher: p.author || "Community",
         verified: false,
         official: false,
-        categories: p.categories ?? ["Personal"],
+        categories: p.categories ?? [],
         sourceId: p.sourceId ?? "upload",
         sourceLabel: p.sourceId ?? "Uploaded",
         repoUrl: p.repoUrl,
@@ -456,150 +473,124 @@ export function ExplorePage(): ReactElement {
   const q = debouncedQuery.trim().toLowerCase()
   const hasFilterOrSearch = q.length > 0 || primaryFilter !== "any" || secondaryFilter !== "any"
 
-  // Build Filter popover configuration for the active tab.
+  // Build Filter popover strictly from real upstream categories, sources, and publishers (zero ghost rows).
   const filterConfig = useMemo(() => {
     if (tab === "apps") {
       const catCounts = new Map<string, number>()
-      const srcCounts = new Map<string, number>()
+      const srcMap = new Map<
+        string,
+        { label: string; count: number; hub?: ManagedHubSpec }
+      >()
+      for (const hub of managedHubs) {
+        srcMap.set(hub.id, { label: hub.name, count: 0, hub })
+      }
       for (const app of allApps) {
-        const cat = mapAppCategory(app.categories)
-        catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
-        const src = resolveAppSourceId(app, managedHubs)
-        srcCounts.set(src, (srcCounts.get(src) ?? 0) + 1)
+        for (const cat of app.categories) {
+          if (cat.trim()) catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
+        }
+        const src = resolveAppSourceKey(app, managedHubs)
+        const prev = srcMap.get(src.id)
+        srcMap.set(src.id, {
+          label: prev?.label ?? src.label,
+          count: (prev?.count ?? 0) + 1,
+          ...(prev?.hub ?? src.hub ? { hub: prev?.hub ?? src.hub } : {}),
+        })
       }
       const leftOptions: FilterOption[] = [
         { value: "any", label: "Any category", count: allApps.length },
-        ...APP_CATEGORIES.map((c) => ({ value: c, label: c, count: catCounts.get(c) ?? 0 })),
+        ...[...catCounts.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .map(([label, count]) => ({ value: label, label, count })),
       ]
       const rightOptions: FilterOption[] = [
         { value: "any", label: "Any source" },
-        { value: "direct", label: "Made by the app", count: srcCounts.get("direct") ?? 0 },
-        ...managedHubs.map((hub) => ({
-          value: hub.id,
-          label: hub.name,
-          logoSlug: hub.id,
-          logoUrl: hub.logoUrl,
-          ...(hub.connected
-            ? { statusLabel: "Connected" }
-            : { count: srcCounts.get(hub.id) ?? 0 }),
-        })),
+        ...[...srcMap.entries()]
+          .filter(([, meta]) => meta.count > 0 || Boolean(meta.hub))
+          .map(([id, meta]) => ({
+            value: id,
+            label: meta.label,
+            ...(meta.hub ? { logoSlug: meta.hub.id, logoUrl: meta.hub.logoUrl } : {}),
+            ...(meta.hub?.connected
+              ? { statusLabel: "Connected" }
+              : meta.count > 0
+                ? { count: meta.count }
+                : {}),
+          })),
       ]
       return {
         leftTitle: "Category",
         leftOptions,
-        rightTitle: "Comes from",
+        rightTitle: "Source",
         rightOptions,
       }
     }
 
-    if (tab === "skills") {
+    if (tab === "skills" || tab === "plugins") {
+      const pool = tab === "skills" ? allSkills : allPlugins
       const catCounts = new Map<string, number>()
       const makerCounts = new Map<string, number>()
-      for (const sk of allSkills) {
-        const cat = mapSkillCategory(sk.categories)
-        catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
-        const maker = resolveMaker(sk.publisher, sk.sourceId, sk.repoUrl)
+      for (const item of pool) {
+        for (const cat of item.categories) {
+          if (cat.trim()) catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
+        }
+        const maker = item.publisher.trim() || "Community"
         makerCounts.set(maker, (makerCounts.get(maker) ?? 0) + 1)
       }
       return {
         leftTitle: "Category",
         leftOptions: [
-          { value: "any", label: "Any", count: allSkills.length },
-          ...SKILL_CATEGORIES.map((c) => ({ value: c, label: c, count: catCounts.get(c) ?? 0 })),
+          { value: "any", label: "Any", count: pool.length },
+          ...[...catCounts.entries()]
+            .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+            .map(([label, count]) => ({ value: label, label, count })),
         ],
         rightTitle: "Made by",
         rightOptions: [
           { value: "any", label: "Any" },
-          ...(["Anthropic", "Community", "You"] as const).map((m) => ({
-            value: m,
-            label: m,
-            count: makerCounts.get(m) ?? 0,
-          })),
+          ...[...makerCounts.entries()]
+            .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+            .map(([label, count]) => ({ value: label, label, count })),
         ],
       }
     }
 
-    if (tab === "plugins") {
-      const catCounts = new Map<string, number>()
-      const makerCounts = new Map<string, number>()
-      for (const pl of allPlugins) {
-        const cat = mapPluginCategory(pl.categories)
-        catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1)
-        const maker = resolveMaker(pl.publisher, pl.sourceId, pl.repoUrl)
-        makerCounts.set(maker, (makerCounts.get(maker) ?? 0) + 1)
-      }
-      return {
-        leftTitle: "Category",
-        leftOptions: [
-          { value: "any", label: "Any", count: allPlugins.length },
-          ...PLUGIN_CATEGORIES.map((c) => ({ value: c, label: c, count: catCounts.get(c) ?? 0 })),
-        ],
-        rightTitle: "Made by",
-        rightOptions: [
-          { value: "any", label: "Any" },
-          ...(["Anthropic", "Community"] as const).map((m) => ({
-            value: m,
-            label: m,
-            count: makerCounts.get(m) ?? 0,
-          })),
-        ],
-      }
-    }
-
-    // Routines
     const runCounts = new Map<string, number>()
-    const appMap = new Map<string, { name: string; count: number }>()
     for (const r of userRoutines) {
       const b = classifyRoutineBucket(r)
       runCounts.set(b, (runCounts.get(b) ?? 0) + 1)
     }
-    for (const tpl of ROUTINE_TEMPLATES) {
-      runCounts.set(tpl.runsBucket, (runCounts.get(tpl.runsBucket) ?? 0) + 1)
-      for (const app of tpl.apps) {
-        const prev = appMap.get(app.slug)
-        appMap.set(app.slug, { name: app.name, count: (prev?.count ?? 0) + 1 })
-      }
-    }
     return {
       leftTitle: "Runs",
       leftOptions: [
-        { value: "any", label: "Any", count: userRoutines.length + ROUTINE_TEMPLATES.length },
-        ...ROUTINE_RUNS.map((r) => ({ value: r, label: r, count: runCounts.get(r) ?? 0 })),
-      ],
-      rightTitle: "Uses",
-      rightOptions: [
-        { value: "any", label: "Any" },
-        ...[...appMap.entries()]
-          .sort((a, b) => b[1].count - a[1].count)
-          .map(([slug, info]) => ({
-            value: slug,
-            label: info.name,
-            logoSlug: slug,
-            count: info.count,
-          })),
+        { value: "any", label: "Any", count: userRoutines.length },
+        ...[...runCounts.entries()].map(([label, count]) => ({ value: label, label, count })),
       ],
     }
-  }, [tab, allApps, allSkills, allPlugins, userRoutines, managedHubs])
+  }, [tab, allApps, allSkills, allPlugins, managedHubs, userRoutines])
 
-  const activeFilterButtonLabel = useMemo(() => {
-    const labels: string[] = []
+  const filterButtonLabel = useMemo(() => {
+    const parts: string[] = []
     if (primaryFilter !== "any") {
-      const opt = filterConfig.leftOptions.find((o) => o.value === primaryFilter)
-      if (opt) labels.push(opt.label)
+      const found = filterConfig.leftOptions.find((o) => o.value === primaryFilter)
+      if (found) parts.push(found.label)
     }
-    if (secondaryFilter !== "any") {
-      const opt = filterConfig.rightOptions.find((o) => o.value === secondaryFilter)
-      if (opt) labels.push(opt.label)
+    if (secondaryFilter !== "any" && filterConfig.rightOptions) {
+      const found = filterConfig.rightOptions.find((o) => o.value === secondaryFilter)
+      if (found) parts.push(found.label)
     }
-    return labels.length > 0 ? labels.join(", ") : "Filter"
+    return parts.length > 0 ? parts.join(", ") : "Filter"
   }, [primaryFilter, secondaryFilter, filterConfig])
 
-  const selectedUnconnectedHub = useMemo(() => {
-    if (tab !== "apps" || secondaryFilter === "any" || secondaryFilter === "direct") return null
+  const activeUnconnectedHub = useMemo(() => {
+    if (tab !== "apps" || secondaryFilter === "any") return null
     const hub = managedHubs.find((h) => h.id === secondaryFilter)
     if (!hub || hub.connected) return null
     return hub
   }, [tab, secondaryFilter, managedHubs])
+
+  const showFilterButton =
+    filterConfig.leftOptions.length > 1 ||
+    (filterConfig.rightOptions !== undefined && filterConfig.rightOptions.length > 1)
 
   const handleSelectItem = (item: CatalogItem) => {
     if (item.kind === "connector") {
@@ -618,421 +609,81 @@ export function ExplorePage(): ReactElement {
       .catch((err) => toast.error(err instanceof Error ? err.message : "Refresh failed"))
   }
 
-  const handleCreateWithYuki = () => {
-    void navigate({ to: "/" })
-    void sendMessage(MAIN_THREAD_ID, CREATE_WITH_YUKI_PROMPT)
-  }
-
   const handleImportSkillSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!skillSourceUrl.trim()) return
+    const source = skillSourceUrl.trim()
+    if (!source) return
     try {
-      await importSkill.mutateAsync({ source: skillSourceUrl.trim() })
-      toast.success("Skill imported")
+      const imported = (await importSkill.mutateAsync({ source })) as { readonly name?: string } | undefined
+      toast.success(imported?.name ? `Imported skill ${imported.name}` : "Skill imported")
       setSkillSourceUrl("")
       setImportSkillOpen(false)
+      if (imported?.name) {
+        void navigate({ to: KIKO_ROUTES.exploreSkill(imported.name) as never })
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to import skill")
     }
   }
 
-  const currentTabConfig = TAB_CONFIG.find((t) => t.id === tab)!
+  const handleCreateWithYuki = () => {
+    void navigate({ to: "/" })
+    void sendMessage(MAIN_THREAD_ID, CREATE_WITH_YUKI_PROMPT)
+  }
+
+  const currentTabConfig = TABS.find((t) => t.id === tab)!
 
   const renderEmpty = (message: string) => (
-    <p className="py-10 text-body text-muted">{message}</p>
+    <p className="mt-10 text-body text-muted">{message}</p>
   )
 
-  const renderAppsContent = () => {
-    if (exploreQuery.isLoading && allApps.length === 0) {
-      return <CatalogSkeleton className="mt-10" />
+  const renderGroupedByCategory = (items: readonly CatalogItem[]) => {
+    const groups = new Map<string, CatalogItem[]>()
+    for (const item of items) {
+      const cat = item.categories[0] || "Other"
+      const bucket = groups.get(cat) ?? []
+      bucket.push(item)
+      groups.set(cat, bucket)
     }
-    if (exploreQuery.isError && allApps.length === 0) {
-      return (
-        <div className="py-10">
-          <p className="m-0 text-body text-primary">Failed to load apps.</p>
-          <p className="mt-1 mb-4 text-footnote text-secondary">
-            {exploreQuery.error instanceof Error
-              ? exploreQuery.error.message
-              : "Could not reach your catalog sources right now."}
-          </p>
-          <button
-            type="button"
-            onClick={() => void exploreQuery.refetch()}
-            className={SECONDARY_PILL_BUTTON_CLASS}
-          >
-            Try again
-          </button>
-        </div>
-      )
-    }
-
-    const filtered = allApps.filter((app) => {
-      if (primaryFilter !== "any" && mapAppCategory(app.categories) !== primaryFilter) return false
-      if (secondaryFilter !== "any" && resolveAppSourceId(app, managedHubs) !== secondaryFilter) {
-        return false
-      }
-      if (q) {
-        const hay = `${app.name} ${app.slug} ${app.description} ${app.publisher} ${app.categories.join(" ")}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
-      return true
-    })
-
-    if (hasFilterOrSearch) {
-      if (filtered.length === 0) {
-        return renderEmpty(
-          "Nothing here yet. Try another category or source, or ask Yuki to connect any app by its address.",
-        )
-      }
-      return (
-        <>
-          {APP_CATEGORIES.map((category) => {
-            const groupItems = filtered.filter((a) => mapAppCategory(a.categories) === category)
-            if (groupItems.length === 0) return null
-            return (
-              <section key={category}>
-                <SectionHeader title={category} count={groupItems.length} />
-                <CatalogGrid
-                  items={groupItems}
-                  onSelect={handleSelectItem}
-                  managedHubs={managedHubs}
-                  preferredHubId={secondaryFilter !== "any" ? secondaryFilter : null}
-                />
-              </section>
-            )
-          })}
-        </>
-      )
-    }
-
-    // Unfiltered: each item appears ONCE (Yours -> Featured -> Popular).
-    const seen = new Set<string>()
-    const yours: CatalogItem[] = []
-    for (const app of allApps) {
-      if (app.connected && !seen.has(app.id)) {
-        seen.add(app.id)
-        yours.push(app)
-      }
-    }
-    const remaining = allApps.filter((a) => !seen.has(a.id))
-    const featured = remaining.slice(0, 4)
-    for (const app of featured) seen.add(app.id)
-    const popular = allApps.filter((a) => !seen.has(a.id))
-
-    if (allApps.length === 0) {
-      return renderEmpty(
-        "Nothing here yet. Try another category or source, or ask Yuki to connect any app by its address.",
-      )
-    }
-
     return (
       <>
-        {yours.length > 0 ? (
-          <section>
-            <SectionHeader title="Yours" />
-            <CatalogGrid items={yours} onSelect={handleSelectItem} managedHubs={managedHubs} />
-          </section>
-        ) : null}
-
-        {featured.length > 0 ? (
-          <section>
-            <SectionHeader
-              title="Featured"
-              actionLabel={
-                expandedSection === "featured"
-                  ? "Show less"
-                  : remaining.length > 4
-                    ? "View all"
-                    : undefined
-              }
-              onAction={
-                remaining.length > 4
-                  ? () => setExpandedSection(expandedSection === "featured" ? null : "featured")
-                  : undefined
-              }
-            />
+        {[...groups.entries()].map(([category, groupItems]) => (
+          <section key={category}>
+            <SectionHeader title={category} count={groupItems.length} />
             <CatalogGrid
-              items={expandedSection === "featured" ? remaining : featured}
+              items={groupItems}
               onSelect={handleSelectItem}
               managedHubs={managedHubs}
-            />
-          </section>
-        ) : null}
-
-        {expandedSection !== "featured" && popular.length > 0 ? (
-          <section>
-            <SectionHeader
-              title="Popular"
-              actionLabel={
-                expandedSection === "popular"
-                  ? "Show less"
-                  : popular.length > 6
-                    ? "View all"
-                    : undefined
-              }
-              onAction={
-                popular.length > 6
-                  ? () => setExpandedSection(expandedSection === "popular" ? null : "popular")
-                  : undefined
+              preferredHubId={
+                tab === "apps" && secondaryFilter !== "any" ? secondaryFilter : null
               }
             />
-            <CatalogGrid
-              items={expandedSection === "popular" ? popular : popular.slice(0, 6)}
-              onSelect={handleSelectItem}
-              managedHubs={managedHubs}
-            />
           </section>
-        ) : null}
-      </>
-    )
-  }
-
-  const renderSkillsContent = () => {
-    if (exploreQuery.isLoading && skillsQuery.isLoading && allSkills.length === 0) {
-      return <CatalogSkeleton className="mt-10" />
-    }
-    const filtered = allSkills.filter((sk) => {
-      if (primaryFilter !== "any" && mapSkillCategory(sk.categories) !== primaryFilter) return false
-      if (
-        secondaryFilter !== "any" &&
-        resolveMaker(sk.publisher, sk.sourceId, sk.repoUrl) !== secondaryFilter
-      ) {
-        return false
-      }
-      if (q) {
-        const hay = `${sk.name} ${sk.slug} ${sk.description} ${sk.publisher} ${sk.categories.join(" ")}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
-      return true
-    })
-
-    if (hasFilterOrSearch) {
-      if (filtered.length === 0) {
-        return renderEmpty("Nothing here yet. Ask Yuki to make one for you.")
-      }
-      return (
-        <>
-          {SKILL_CATEGORIES.map((category) => {
-            const groupItems = filtered.filter((s) => mapSkillCategory(s.categories) === category)
-            if (groupItems.length === 0) return null
-            return (
-              <section key={category}>
-                <SectionHeader title={category} count={groupItems.length} />
-                <CatalogGrid items={groupItems} onSelect={handleSelectItem} managedHubs={managedHubs} />
-              </section>
-            )
-          })}
-        </>
-      )
-    }
-
-    if (allSkills.length === 0) {
-      return renderEmpty("Nothing here yet. Ask Yuki to make one for you.")
-    }
-
-    const seen = new Set<string>()
-    const yours = allSkills.filter((s) => {
-      if (!s.installed) return false
-      seen.add(s.id)
-      return true
-    })
-    const remaining = allSkills.filter((s) => !seen.has(s.id))
-    const featured = remaining.slice(0, 4)
-    for (const s of featured) seen.add(s.id)
-    const popular = allSkills.filter((s) => !seen.has(s.id))
-
-    return (
-      <>
-        {yours.length > 0 ? (
-          <section>
-            <SectionHeader title="Yours" />
-            <CatalogGrid items={yours} onSelect={handleSelectItem} managedHubs={managedHubs} />
-          </section>
-        ) : null}
-        {featured.length > 0 ? (
-          <section>
-            <SectionHeader title="Featured" />
-            <CatalogGrid items={featured} onSelect={handleSelectItem} managedHubs={managedHubs} />
-          </section>
-        ) : null}
-        {popular.length > 0 ? (
-          <section>
-            <SectionHeader title="Popular" />
-            <CatalogGrid items={popular} onSelect={handleSelectItem} managedHubs={managedHubs} />
-          </section>
-        ) : null}
-      </>
-    )
-  }
-
-  const renderPluginsContent = () => {
-    if (exploreQuery.isLoading && pluginsQuery.isLoading && allPlugins.length === 0) {
-      return <CatalogSkeleton className="mt-10" />
-    }
-    const filtered = allPlugins.filter((pl) => {
-      if (primaryFilter !== "any" && mapPluginCategory(pl.categories) !== primaryFilter) return false
-      if (
-        secondaryFilter !== "any" &&
-        resolveMaker(pl.publisher, pl.sourceId, pl.repoUrl) !== secondaryFilter
-      ) {
-        return false
-      }
-      if (q) {
-        const hay = `${pl.name} ${pl.slug} ${pl.description} ${pl.publisher} ${pl.categories.join(" ")}`.toLowerCase()
-        if (!hay.includes(q)) return false
-      }
-      return true
-    })
-
-    if (hasFilterOrSearch) {
-      if (filtered.length === 0) {
-        return renderEmpty("Nothing here yet. Ask Yuki to make one for you.")
-      }
-      return (
-        <>
-          {PLUGIN_CATEGORIES.map((category) => {
-            const groupItems = filtered.filter((p) => mapPluginCategory(p.categories) === category)
-            if (groupItems.length === 0) return null
-            return (
-              <section key={category}>
-                <SectionHeader title={category} count={groupItems.length} />
-                <CatalogGrid items={groupItems} onSelect={handleSelectItem} managedHubs={managedHubs} />
-              </section>
-            )
-          })}
-        </>
-      )
-    }
-
-    if (allPlugins.length === 0) {
-      return renderEmpty("Nothing here yet. Ask Yuki to make one for you.")
-    }
-
-    const seen = new Set<string>()
-    const yours = allPlugins.filter((p) => {
-      if (!p.installed) return false
-      seen.add(p.id)
-      return true
-    })
-    const remaining = allPlugins.filter((p) => !seen.has(p.id))
-    const featured = remaining.slice(0, 4)
-    for (const p of featured) seen.add(p.id)
-    const popular = allPlugins.filter((p) => !seen.has(p.id))
-
-    return (
-      <>
-        {yours.length > 0 ? (
-          <section>
-            <SectionHeader title="Yours" />
-            <CatalogGrid items={yours} onSelect={handleSelectItem} managedHubs={managedHubs} />
-          </section>
-        ) : null}
-        {featured.length > 0 ? (
-          <section>
-            <SectionHeader title="Featured" />
-            <CatalogGrid items={featured} onSelect={handleSelectItem} managedHubs={managedHubs} />
-          </section>
-        ) : null}
-        {popular.length > 0 ? (
-          <section>
-            <SectionHeader title="Popular" />
-            <CatalogGrid items={popular} onSelect={handleSelectItem} managedHubs={managedHubs} />
-          </section>
-        ) : null}
-      </>
-    )
-  }
-
-  const renderRoutinesContent = () => {
-    const userNames = new Set(userRoutines.map((r) => r.name.trim().toLowerCase()))
-    const templateEntries = ROUTINE_TEMPLATES.filter(
-      (tpl) => !userNames.has(tpl.name.trim().toLowerCase()),
-    )
-
-    type UnifiedRoutine =
-      | {
-          readonly source: "yours"
-          readonly id: string
-          readonly name: string
-          readonly subtitle: string
-          readonly runsBucket: RoutineRunsBucket
-          readonly apps: readonly { readonly slug: string; readonly name: string }[]
-          readonly enabled: boolean
-        }
-      | {
-          readonly source: "template"
-          readonly id: string
-          readonly name: string
-          readonly subtitle: string
-          readonly runsBucket: RoutineRunsBucket
-          readonly apps: readonly { readonly slug: string; readonly name: string }[]
-          readonly featured?: boolean
-        }
-
-    const unified: UnifiedRoutine[] = [
-      ...userRoutines.map((r) => ({
-        source: "yours" as const,
-        id: r.id,
-        name: r.name,
-        subtitle: formatRoutineSubtitle(r),
-        runsBucket: classifyRoutineBucket(r),
-        apps: [] as const,
-        enabled: r.enabled,
-      })),
-      ...templateEntries.map((tpl) => ({
-        source: "template" as const,
-        id: tpl.id,
-        name: tpl.name,
-        subtitle: tpl.scheduleSummary,
-        runsBucket: tpl.runsBucket,
-        apps: tpl.apps,
-        featured: tpl.featured,
-      })),
-    ]
-
-    const renderRoutineGrid = (entries: readonly UnifiedRoutine[]) => (
-      <div className="grid grid-cols-1 gap-x-8 md:grid-cols-2">
-        {entries.map((entry) => (
-          <ExploreRow
-            key={`${entry.source}:${entry.id}`}
-            tile={
-              <ItemIcon
-                name={entry.name}
-                slug={entry.id}
-                kind="routine"
-                size="md"
-                badge={resolveItemBadge({ kind: "routine", name: entry.name })}
-              />
-            }
-            name={entry.name}
-            subtitle={entry.subtitle}
-            rightSlot={
-              entry.source === "yours" ? (
-                <span className="text-footnote text-muted">{entry.enabled ? "On" : "Paused"}</span>
-              ) : (
-                <MiniAppStack apps={entry.apps} />
-              )
-            }
-            onClick={() =>
-              void navigate({
-                to: KIKO_ROUTES.exploreRoutine(entry.id) as never,
-              })
-            }
-          />
         ))}
-      </div>
+      </>
     )
+  }
 
-    const filtered = unified.filter((entry) => {
-      if (primaryFilter !== "any" && entry.runsBucket !== primaryFilter) return false
-      if (
-        secondaryFilter !== "any" &&
-        !entry.apps.some((a) => a.slug === secondaryFilter)
-      ) {
-        return false
+  const renderCatalogTab = (
+    items: readonly CatalogItem[],
+    kindLabel: string,
+    emptyMessage: string,
+  ) => {
+    if (exploreQuery.isLoading && items.length === 0) {
+      return <CatalogSkeleton className="mt-8" />
+    }
+
+    const filtered = items.filter((item) => {
+      if (primaryFilter !== "any" && !item.categories.includes(primaryFilter)) return false
+      if (secondaryFilter !== "any") {
+        if (tab === "apps") {
+          if (resolveAppSourceKey(item, managedHubs).id !== secondaryFilter) return false
+        } else if ((item.publisher.trim() || "Community") !== secondaryFilter) {
+          return false
+        }
       }
       if (q) {
-        const hay = `${entry.name} ${entry.subtitle} ${entry.apps.map((a) => a.name).join(" ")}`.toLowerCase()
+        const hay = `${item.name} ${item.slug} ${item.description} ${item.publisher} ${item.categories.join(" ")}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
@@ -1040,53 +691,88 @@ export function ExplorePage(): ReactElement {
 
     if (hasFilterOrSearch) {
       if (filtered.length === 0) {
-        return renderEmpty(
-          "Nothing here yet. Ask Yuki to set one up from a sentence, like “every Friday, recap what shipped”.",
-        )
+        return renderEmpty(emptyMessage)
       }
-      return (
-        <>
-          {ROUTINE_RUNS.map((bucket) => {
-            const group = filtered.filter((e) => e.runsBucket === bucket)
-            if (group.length === 0) return null
-            return (
-              <section key={bucket}>
-                <SectionHeader title={bucket} count={group.length} />
-                {renderRoutineGrid(group)}
-              </section>
-            )
-          })}
-        </>
-      )
+      return renderGroupedByCategory(filtered)
     }
 
-    const yours = unified.filter((e) => e.source === "yours")
-    const featured = unified.filter((e) => e.source === "template" && e.featured)
-    const starters = unified.filter((e) => e.source === "template" && !e.featured)
+    if (items.length === 0) {
+      return renderEmpty(emptyMessage)
+    }
+
+    const seen = new Set<string>()
+    const yours = items.filter((i) => {
+      const mine = i.kind === "connector" ? Boolean(i.connected) : Boolean(i.installed)
+      if (!mine) return false
+      seen.add(i.id)
+      return true
+    })
+    const rest = items.filter((i) => !seen.has(i.id))
+
+    // Group remaining items by their real upstream source so origin is always honest and clear.
+    const bySource = new Map<string, CatalogItem[]>()
+    for (const item of rest) {
+      const label = item.sourceLabel || (kindLabel.charAt(0).toUpperCase() + kindLabel.slice(1))
+      const bucket = bySource.get(label) ?? []
+      bucket.push(item)
+      bySource.set(label, bucket)
+    }
 
     return (
       <>
         {yours.length > 0 ? (
           <section>
-            <SectionHeader title="Yours" />
-            {renderRoutineGrid(yours)}
+            <SectionHeader title="Yours" count={yours.length} />
+            <CatalogGrid items={yours} onSelect={handleSelectItem} managedHubs={managedHubs} />
           </section>
         ) : null}
-        {featured.length > 0 ? (
+        {[...bySource.entries()].map(([sourceLabel, groupItems]) => (
+          <section key={sourceLabel}>
+            <SectionHeader title={sourceLabel} count={groupItems.length} />
+            <CatalogGrid items={groupItems} onSelect={handleSelectItem} managedHubs={managedHubs} />
+          </section>
+        ))}
+      </>
+    )
+  }
+
+  const renderRoutinesTab = () => {
+    const filtered = userRoutines.filter((r) => {
+      if (primaryFilter !== "any" && classifyRoutineBucket(r) !== primaryFilter) {
+        return false
+      }
+      if (q) {
+        const hay = `${r.name} ${r.prompt} ${r.schedule}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+
+    return (
+      <>
+        {filtered.length === 0 ? (
+          renderEmpty("No routines yet.")
+        ) : (
           <section>
-            <SectionHeader title="Featured" />
-            {renderRoutineGrid(featured)}
+            <SectionHeader title="Yours" count={filtered.length} />
+            <div className="grid grid-cols-1 gap-x-8 md:grid-cols-2">
+              {filtered.map((r) => (
+                <ExploreRow
+                  key={r.id}
+                  tile={<ItemIcon name={r.name} slug={r.id} kind="routine" size="md" />}
+                  name={r.name}
+                  subtitle={formatScheduleSummary(r.scheduleType, r.schedule)}
+                  rightSlot={
+                    <span className="text-footnote text-muted">{r.enabled ? "On" : "Paused"}</span>
+                  }
+                  onClick={() => void navigate({ to: KIKO_ROUTES.exploreRoutine(r.id) as never })}
+                />
+              ))}
+            </div>
           </section>
-        ) : null}
-        {starters.length > 0 ? (
-          <section>
-            <SectionHeader title="Start from one of these" />
-            {renderRoutineGrid(starters)}
-          </section>
-        ) : null}
+        )}
         <p className="mt-7 mb-0 text-footnote text-muted">
-          Or just tell Yuki in a chat, like “every Friday at 5, recap what shipped”. It becomes a
-          routine.
+          Tell Yuki in a chat, like “every Friday at 5, recap what shipped”. It becomes a routine.
         </p>
       </>
     )
@@ -1135,6 +821,10 @@ export function ExplorePage(): ReactElement {
                       <AppIcon icon={Link01Icon} className="size-4 text-secondary" />
                       <span>Add a custom connector</span>
                     </MenuItem>
+                    <MenuItem onClick={() => setAddMarketplaceOpen(true)}>
+                      <AppIcon icon={FolderCodeIcon} className="size-4 text-secondary" />
+                      <span>Add a plugin or marketplace</span>
+                    </MenuItem>
                     <MenuItem onClick={() => setImportSkillOpen(true)}>
                       <AppIcon icon={SparklesIcon} className="size-4 text-secondary" />
                       <span>Import a skill from a link</span>
@@ -1154,17 +844,30 @@ export function ExplorePage(): ReactElement {
 
                   <MenuGroup>
                     <MenuGroupLabel>Catalog</MenuGroupLabel>
+                    <MenuItem onClick={() => void navigate({ to: KIKO_ROUTES.explorePlugins() as never })}>
+                      <AppIcon icon={Layers01Icon} className="size-4 text-secondary" />
+                      <span>Manage installed</span>
+                    </MenuItem>
                     <MenuItem onClick={() => setSourcesOpen(true)}>
                       <AppIcon icon={Store01Icon} className="size-4 text-secondary" />
                       <span className="flex-1">Sources</span>
                       <span className="ml-4 text-footnote text-muted tabular-nums">
-                        {catalogSources.length}
+                        {sourceCount}
                       </span>
                     </MenuItem>
-                    <MenuItem onClick={handleRefreshAll} disabled={refreshCatalog.isPending}>
-                      <AppIcon icon={RefreshIcon} className="size-4 text-secondary" />
+                    <MenuItem
+                      disabled={refreshCatalog.isPending}
+                      onClick={handleRefreshAll}
+                    >
+                      <AppIcon
+                        icon={RefreshIcon}
+                        className={cn(
+                          "size-4 text-secondary",
+                          refreshCatalog.isPending && "animate-spin",
+                        )}
+                      />
                       <span>
-                        {refreshCatalog.isPending ? "Refreshing catalogs…" : "Refresh all catalogs"}
+                        {refreshCatalog.isPending ? "Refreshing…" : "Refresh all catalogs"}
                       </span>
                     </MenuItem>
                   </MenuGroup>
@@ -1173,22 +876,23 @@ export function ExplorePage(): ReactElement {
             </div>
           </header>
 
-          <div className="relative mt-6 flex items-center gap-0.5">
+          {/* Tabs + Filter */}
+          <div className="mt-6 flex items-center justify-between gap-3">
             <div role="tablist" aria-label="Explore sections" className="flex items-center gap-0.5">
-              {TAB_CONFIG.map((t) => {
-                const active = tab === t.id
+              {TABS.map((t) => {
+                const selected = tab === t.id
                 return (
                   <button
                     key={t.id}
                     type="button"
                     role="tab"
-                    aria-selected={active}
+                    aria-selected={selected}
                     onClick={() => handleTabChange(t.id)}
                     className={cn(
-                      "inline-flex h-8 cursor-pointer items-center rounded-pill px-3 text-base transition-colors duration-fast ease-out",
-                      active
+                      "h-8 cursor-pointer rounded-pill px-3 text-base transition-colors duration-fast ease-out",
+                      selected
                         ? "bg-selected text-primary"
-                        : "text-secondary hover:bg-hover hover:text-primary",
+                        : "text-secondary hover:text-primary",
                     )}
                   >
                     {t.label}
@@ -1197,82 +901,67 @@ export function ExplorePage(): ReactElement {
               })}
             </div>
 
-            <div className="flex-1" />
-
-            <button
-              type="button"
-              aria-expanded={filterOpen}
-              onClick={() => setFilterOpen((prev) => !prev)}
-              className={cn(
-                "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 text-body transition-colors duration-fast ease-out hover:bg-hover",
-                filterOpen && "bg-hover",
-                primaryFilter !== "any" || secondaryFilter !== "any"
-                  ? "text-primary"
-                  : "text-secondary hover:text-primary",
-              )}
-            >
-              <AppIcon icon={FilterHorizontalIcon} className="size-3.5 shrink-0" />
-              <span className="max-w-[260px] truncate">{activeFilterButtonLabel}</span>
-              <AppIcon icon={ArrowDown01Icon} className="size-[13px] shrink-0 text-muted" />
-            </button>
-
-            <FilterPopover
-              open={filterOpen}
-              onClose={() => setFilterOpen(false)}
-              leftTitle={filterConfig.leftTitle}
-              leftValue={primaryFilter}
-              leftOptions={filterConfig.leftOptions}
-              onLeftChange={(val) => setPrimaryFilter(val)}
-              rightTitle={filterConfig.rightTitle}
-              rightValue={secondaryFilter}
-              rightOptions={filterConfig.rightOptions}
-              onRightChange={(val) => setSecondaryFilter(val)}
-            />
+            {showFilterButton ? (
+              <FilterPopover
+                open={filterOpen}
+                onOpenChange={setFilterOpen}
+                buttonLabel={filterButtonLabel}
+                active={primaryFilter !== "any" || secondaryFilter !== "any"}
+                leftTitle={filterConfig.leftTitle}
+                leftOptions={filterConfig.leftOptions}
+                leftValue={primaryFilter}
+                onLeftChange={setPrimaryFilter}
+                rightTitle={filterConfig.rightTitle}
+                rightOptions={filterConfig.rightOptions}
+                rightValue={secondaryFilter}
+                onRightChange={setSecondaryFilter}
+              />
+            ) : null}
           </div>
 
-          {selectedUnconnectedHub ? (
-            <p className="mt-4 -mb-4 text-body text-secondary">
-              {selectedUnconnectedHub.name} brings these apps to Yuki with one sign-in.{" "}
+          {activeUnconnectedHub ? (
+            <p className="mt-4 mb-0 text-body text-secondary">
+              {activeUnconnectedHub.name} brings its apps to Yuki with one sign-in.{" "}
               <button
                 type="button"
                 onClick={() =>
                   setConnectState({
                     open: true,
                     mode: "hub",
-                    hubId: selectedUnconnectedHub.id,
-                    name: selectedUnconnectedHub.name,
-                    url: selectedUnconnectedHub.endpointUrl ?? selectedUnconnectedHub.urlPlaceholder,
-                    docsUrl: selectedUnconnectedHub.docsUrl,
+                    hubId: activeUnconnectedHub.id,
                   })
                 }
-                className="cursor-pointer text-primary underline decoration-[var(--yk-n-8)] underline-offset-[3px] transition-colors duration-fast hover:decoration-primary"
+                className="cursor-pointer border-0 bg-transparent p-0 text-body text-primary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:decoration-primary"
               >
-                Connect {selectedUnconnectedHub.name}
+                Connect {activeUnconnectedHub.name}
               </button>
             </p>
           ) : null}
 
-          <div className="min-h-[240px]">
-            {tab === "apps" && renderAppsContent()}
-            {tab === "skills" && renderSkillsContent()}
-            {tab === "plugins" && renderPluginsContent()}
-            {tab === "routines" && renderRoutinesContent()}
-          </div>
+          {tab === "apps"
+            ? renderCatalogTab(
+                allApps,
+                "apps",
+                "Nothing here yet. Add a catalog source or custom MCP connector from the menu above.",
+              )
+            : null}
+          {tab === "skills"
+            ? renderCatalogTab(
+                allSkills,
+                "skills",
+                "Nothing here yet. Import a skill from a link or add a GitHub skills source.",
+              )
+            : null}
+          {tab === "plugins"
+            ? renderCatalogTab(
+                allPlugins,
+                "plugins",
+                "Nothing here yet. Add a GitHub marketplace source or upload a plugin package.",
+              )
+            : null}
+          {tab === "routines" ? renderRoutinesTab() : null}
         </div>
       </div>
-
-      <ConnectModal
-        open={connectState.open}
-        onOpenChange={(open) => setConnectState((prev) => ({ ...prev, open }))}
-        managedHubs={managedHubs}
-        initialMode={connectState.mode}
-        initialHubId={connectState.hubId}
-        initialName={connectState.name}
-        initialSlug={connectState.slug}
-        initialUrl={connectState.url}
-        initialAuth={connectState.auth}
-        initialDocsUrl={connectState.docsUrl}
-      />
 
       <CatalogSourcesModal
         open={sourcesOpen}
@@ -1280,9 +969,32 @@ export function ExplorePage(): ReactElement {
         onAddMarketplace={() => setAddMarketplaceOpen(true)}
       />
 
-      <UploadPluginModal open={uploadOpen} onOpenChange={setUploadOpen} />
+      <AddMarketplaceModal
+        open={addMarketplaceOpen}
+        onOpenChange={setAddMarketplaceOpen}
+        onAdded={({ kind }) => {
+          if (kind === "github-marketplace" || kind === "manifest-url") {
+            handleTabChange("plugins")
+          } else if (kind === "github-skills") {
+            handleTabChange("skills")
+          } else if (kind === "mcp-registry" || kind === "composio-toolkits") {
+            handleTabChange("apps")
+          }
+        }}
+      />
 
-      <AddMarketplaceModal open={addMarketplaceOpen} onOpenChange={setAddMarketplaceOpen} />
+      <UploadPluginModal
+        open={uploadOpen}
+        onOpenChange={setUploadOpen}
+      />
+
+      <ConnectModal
+        open={connectState.open}
+        onOpenChange={(open) => setConnectState((prev) => ({ ...prev, open }))}
+        managedHubs={managedHubs}
+        initialMode={connectState.mode}
+        initialHubId={connectState.hubId}
+      />
 
       <Dialog open={importSkillOpen} onOpenChange={setImportSkillOpen}>
         <DialogPopup className="max-w-[460px]">
@@ -1291,22 +1003,20 @@ export function ExplorePage(): ReactElement {
               Import a skill from a link
             </DialogTitle>
             <DialogDescription>
-              Paste a GitHub repository, direct SKILL.md URL, or owner/repo/path.
+              Paste a GitHub repo, folder, or direct SKILL.md URL.
             </DialogDescription>
           </DialogHeader>
-          <form
-            className="flex min-h-0 flex-1 flex-col"
-            onSubmit={(e) => void handleImportSkillSubmit(e)}
-          >
-            <DialogPanel>
-              <label className="mb-1.5 block text-footnote text-secondary" htmlFor="skill-source">
-                GitHub URL or SKILL.md link
+          <form onSubmit={(e) => void handleImportSkillSubmit(e)}>
+            <DialogPanel className="space-y-2">
+              <label className="block text-footnote text-secondary" htmlFor="explore-skill-url">
+                Skill URL
               </label>
               <Input
-                id="skill-source"
+                id="explore-skill-url"
                 value={skillSourceUrl}
                 onChange={(e) => setSkillSourceUrl(e.target.value)}
-                placeholder="https://github.com/owner/repo/tree/main/skills/my-skill"
+                placeholder="https://github.com/owner/repo/blob/main/skills/my-skill/SKILL.md"
+                autoFocus
                 className="text-base pointer-fine:text-body"
               />
             </DialogPanel>
