@@ -15,10 +15,17 @@ describe("thread.configure", () => {
       emailAlias: "trips",
       allowedSkills: ["travel"],
     });
-    expect(await kiko.call("thread.configure", { threadId, patch: { thinkingLevel: "low" } })).toMatchObject({
+    expect(await kiko.call("thread.configure", { threadId, patch: { model: "opencode-go/claude-haiku-5-5", thinkingLevel: "low" } })).toMatchObject({
       brief: "Plan the Lisbon trip",
       emailAlias: "trips",
       allowedSkills: ["travel"],
+      model: "opencode-go/claude-haiku-5-5",
+      thinkingLevel: "low",
+    });
+    const listed = await kiko.call("session.list", {});
+    const row = listed.threads.find((t) => t.id === threadId);
+    expect(row?.meta.config).toEqual({
+      model: "opencode-go/claude-haiku-5-5",
       thinkingLevel: "low",
     });
     kiko.close();

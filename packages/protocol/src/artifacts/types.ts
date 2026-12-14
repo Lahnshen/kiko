@@ -412,6 +412,8 @@ export interface ArtifactRuntimeCatalog {
   }
   readonly motionExports: readonly string[]
   readonly yukiTokenHints: readonly string[]
+  readonly layoutHelpers?: readonly string[]
+  readonly uiSubExports?: Readonly<Record<string, readonly string[]>>
   readonly examples: Readonly<Record<string, string>>
 }
 

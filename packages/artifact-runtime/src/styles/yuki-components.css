@@ -521,8 +521,8 @@ h4,
 [data-slot="card"] {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px;
+  gap: 14px;
+  padding: 16px 18px;
   border: 1px solid var(--yk-line-subtle);
   border-radius: var(--yk-radius-panel);
   background: var(--yk-bg-subtle);
@@ -633,6 +633,17 @@ h4,
   background: var(--yk-line-subtle);
 }
 
+[data-slot="resizable"] {
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  flex: 1;
+}
+[data-slot="resizable-panel"] {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
 [data-slot="resizable-handle-grip"] {
   display: block;
   width: 3px;
@@ -641,7 +652,18 @@ h4,
   background: var(--yk-line-strong);
 }
 [data-slot="resizable"][data-orientation="vertical"] [data-slot="resizable-handle-grip"],
-[data-slot="resizable-handle"][data-orientation="vertical"] [data-slot="resizable-handle-grip"] {
+[data-slot="resizable-handle"][data-orientation="vertical"] [data-slot="resizable"] {
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  flex: 1;
+}
+[data-slot="resizable-panel"] {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+[data-slot="resizable-handle-grip"] {
   width: 20px;
   height: 3px;
 }
@@ -651,14 +673,25 @@ h4,
   min-height: 100%;
   width: 100%;
 }
+html[data-surface="standalone"] [data-slot="sidebar-wrapper"] {
+  min-height: 100dvh;
+}
 [data-slot="sidebar"] {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
   display: flex;
   flex-direction: column;
-  width: 240px;
+  width: 248px;
+  height: 100%;
+  max-height: 100dvh;
   flex-shrink: 0;
   border-inline-end: 1px solid var(--yk-line-subtle);
-  background: var(--yk-bg-canvas);
+  background: var(--yk-bg-subtle);
   transition: width var(--yk-dur-base) var(--yk-ease-snap), opacity var(--yk-dur-base) var(--yk-ease-out);
+}
+html[data-surface="standalone"] [data-slot="sidebar"] {
+  height: 100dvh;
 }
 [data-slot="sidebar"][data-side="right"] {
   border-inline-end: 0;
@@ -671,7 +704,7 @@ h4,
   opacity: 0;
 }
 [data-slot="sidebar"][data-state="collapsed"][data-collapsible="icon"] {
-  width: 48px;
+  width: 52px;
   opacity: 1;
   border-color: var(--yk-line-subtle);
 }
@@ -681,7 +714,11 @@ h4,
 }
 [data-slot="sidebar-header"],
 [data-slot="sidebar-footer"] {
-  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--yk-line-subtle);
 }
 [data-slot="sidebar-footer"] {
@@ -691,11 +728,12 @@ h4,
 }
 [data-slot="sidebar-content"] {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 [data-slot="sidebar-group"] {
   display: flex;
@@ -703,8 +741,9 @@ h4,
   gap: 2px;
 }
 [data-slot="sidebar-group-label"] {
-  padding: 6px 8px 4px;
+  padding: 4px 10px;
   font-size: var(--cds-font-size-caption);
+  font-weight: 500;
   color: var(--yk-text-muted);
 }
 [data-slot="sidebar-menu"] {
@@ -724,13 +763,14 @@ h4,
   gap: 8px;
   width: 100%;
   min-height: var(--yk-control-sm);
-  padding: 4px 8px;
+  padding: 5px 10px;
   border: 0;
   border-radius: var(--yk-radius-card);
   background: transparent;
   color: var(--yk-text-secondary);
   font-family: var(--yk-font-sans);
-  font-size: var(--cds-font-size-body);
+  font-size: var(--cds-font-size-footnote);
+  font-weight: 450;
   text-align: left;
   cursor: pointer;
   transition: background var(--yk-dur-fast) var(--yk-ease-out), color var(--yk-dur-fast) var(--yk-ease-out);
@@ -742,6 +782,7 @@ h4,
 [data-slot="sidebar-menu-button"][data-active] {
   background: var(--yk-state-selected);
   color: var(--yk-text-primary);
+  font-weight: 500;
 }
 [data-slot="sidebar-trigger"] {
   display: inline-flex;
@@ -760,9 +801,12 @@ h4,
   color: var(--yk-text-primary);
 }
 [data-slot="sidebar-inset"] {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
-  padding: 16px;
+  min-height: 0;
+  background: var(--yk-bg-canvas);
 }
 
 /* ---------- 5. Forms, InputGroup, NativeSelect, Pickers, Overlays ------------------------------------------ */

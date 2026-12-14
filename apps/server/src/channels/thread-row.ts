@@ -55,6 +55,7 @@ export const toMeta = (row: Row): ThreadMeta => ({
   archived: row.archived === 1,
   settledAt: row.archived === 1 ? row.settled_at : null,
   unread: row.unread === 1 || row.reply_at > row.read_at,
+  config: row.model || row.thinking_level ? { model: row.model, thinkingLevel: row.thinking_level } : null,
 });
 
 export type ThreadRow = {

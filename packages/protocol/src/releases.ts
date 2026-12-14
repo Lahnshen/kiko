@@ -22,13 +22,13 @@ const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
     version: "0.3.13",
     releasedAt: "2026-12-14",
-    headline: "Bulletproof full-stack artifact validation & pre-bundled KaTeX styling",
-    summary: "Artifacts now catch forbidden browser fetch()/XHR/WebSocket calls at create/patch time with exact actions.invoke guidance, and bundle KaTeX math layout CSS directly in the sandbox so math renders cleanly under strict CSP.",
+    headline: "True thread model sync, real @tock/ui app-shell artifacts, and CSP fixes",
+    summary: "Fixed the thread model picker mismatch where reloaded threads silently ran their old model, upgraded artifact Sidebar/split-pane app shells and Yuki's UI craft rules, enabled https:// images and pre-bundled KaTeX CSS in artifacts, and blocked browser fetch() in the validator.",
     unwrappedTitle: "What’s new in 0.3.13",
     highlights: [
-      { title: "Static CSP guard for browser fetch()", detail: "Validator rejects direct fetch()/XHR/WebSocket calls in browser files before saving and guides Yuki to call server.js via actions.invoke() or useAction()", icon: "sparkles" },
-      { title: "Zero-CDN KaTeX math styling", detail: "KaTeX layout CSS is now pre-bundled in the artifact sandbox stylesheet so inline and display equations render cleanly under strict CSP", icon: "flash" },
-      { title: "Full-stack server.js examples", detail: "Added canonical server.js + actions.invoke() catalog recipe and prompt rules so SQL/FTS5/MCP artifacts work reliably on the first try", icon: "tick" },
+      { title: "Accurate per-thread model sync", detail: "Thread metadata now persists and broadcasts each thread's saved model and thinking level so the composer picker always matches the exact model running on the backend (no more silent fallbacks to text-only models)", icon: "sparkles" },
+      { title: "Real @tock/ui app shells & anti-slop craft", detail: "Polished full-bleed 100dvh Sidebar and ResizablePanelGroup shells, added .yk-topbar/.yk-split/.yk-pane primitives, expanded discover with exact sub-exports & recipes, and instructed Yuki to compose @tock/ui + @tock/icons instead of raw HTML card soup", icon: "flash" },
+      { title: "CSP guardrails, KaTeX CSS & https:// images", detail: "Validator catches browser fetch()/XHR/WebSocket calls before saving with actions.invoke() guidance, KaTeX layout CSS is pre-bundled in the sandbox, and external https:// images now render in artifacts", icon: "tick" },
     ],
   },
   {

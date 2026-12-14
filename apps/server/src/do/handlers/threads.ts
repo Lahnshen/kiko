@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import { Threads } from "../../channels/Threads.js";
 import { DomainEvents } from "../../platform/DomainEvents.js";
+import { DoState } from "../DoState.js";
 import { RunState } from "../RunState.js";
 import { StreamHub } from "../StreamHub.js";
 import type { Payload } from "./types.js";
@@ -38,6 +39,10 @@ export const threadHandlers = {
     const threads = yield* Threads;
     const events = yield* DomainEvents;
     const config = yield* threads.configureChannel(payload.threadId, payload.patch);
+    const sessionId = yield* threads.session(payload.threadId);
+    if (sessionId) (yield* DoState).syncedModels.delete(sessionId);
+    const meta = yield* threads.meta(payload.threadId);
+    if (meta) yield* (yield* StreamHub).announce("thread.meta", { threadId: payload.threadId, meta });
     yield* events.announce("thread.configured", { threadId: payload.threadId, config });
     return { ...config };
   }),

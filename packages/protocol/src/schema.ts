@@ -180,6 +180,12 @@ export const OAuthNeedsData = Open({
 })
 export type OAuthNeedsData = typeof OAuthNeedsData.Type
 
+export const ThreadModelConfig = Schema.Struct({
+  model: Fallback(Schema.NullOr(Schema.String), null),
+  thinkingLevel: Fallback(Schema.NullOr(Schema.String), null),
+})
+export type ThreadModelConfig = typeof ThreadModelConfig.Type
+
 /** A chat's metadata. Every field falls back to its default, so a row stored by an older build still lists. */
 export const ThreadMeta = Schema.Struct({
   /** The channel glyph the server picked for this chat, null until the namer has run. */
@@ -200,6 +206,8 @@ export const ThreadMeta = Schema.Struct({
   /** Derived on the server: an assistant message newer than readAt, or the owner marked it unread. */
   unread: Fallback(Schema.Boolean, false),
   title: Fallback(Schema.NullOr(Schema.String), null),
+  /** Per-thread model & thinking-level override persisted on tock_threads. */
+  config: LenientOptional(Schema.NullOr(ThreadModelConfig)),
 })
 export type ThreadMeta = typeof ThreadMeta.Type
 

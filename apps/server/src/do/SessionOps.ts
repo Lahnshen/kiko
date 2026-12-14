@@ -199,6 +199,7 @@ export const layer = Layer.effect(
             BACKGROUND_CONTEXT,
           ),
         );
+        state.syncedModels.delete(sessionId);
         // Persist onto the thread row so reloads (syncModel reads the channel
         // config) keep the choice, and broadcast thread.meta so other tabs follow.
         const threadId = (yield* threads.threadOfSession(sessionId)) ?? (sessionId === ROOT_SESSION ? MAIN_THREAD_ID : undefined);
@@ -424,9 +425,11 @@ export const layer = Layer.effect(
           }
           const updated = yield* settings.update(patch);
           const parsed = patch.model ? parseModelSpec(patch.model) : undefined;
+          if (patch.model !== undefined) {
+            state.syncedModels.clear();
+          }
           if (parsed) {
             yield* pi(() => harness.session(ROOT_SESSION).setModel(parsed));
-            state.syncedModels.set(ROOT_SESSION, `${parsed.provider}/${parsed.id}`);
           }
           if (patch.proactiveHeartbeat !== undefined || patch.morningBriefTime !== undefined || patch.timezone !== undefined) {
             yield* routines.syncBuiltins(updated, patch.timezone !== undefined);

@@ -12,7 +12,7 @@ export interface SandboxDocumentOptions {
 }
 
 /** Cache-busting revision query for unhashed runtime entrypoints in /artifact-runtime/v1/. */
-export const ARTIFACT_RUNTIME_REV = "8"
+export const ARTIFACT_RUNTIME_REV = "9"
 
 export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly imports: Record<string, string> } {
   const base = runtimeBaseUrl.replace(/\/$/, "")
@@ -78,7 +78,7 @@ export function buildSandboxCsp(runtimeOrigin: string): string {
     `script-src 'unsafe-inline' blob: ${safeOrigin}`,
     `style-src 'unsafe-inline' ${safeOrigin}`,
     `font-src ${safeOrigin} data:`,
-    "img-src data: blob:",
+    "img-src data: blob: https:",
     "connect-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",

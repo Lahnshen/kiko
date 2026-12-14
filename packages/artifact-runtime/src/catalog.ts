@@ -391,25 +391,93 @@ export const ARTIFACT_RUNTIME_CATALOG: ArtifactRuntimeCatalog = {
     "--yk-ease-out",
     "--yk-ease-snap",
   ],
+  layoutHelpers: [
+    ".yk-shell (full-bleed 100dvh flex column)",
+    ".yk-topbar (sticky 48px hairline app header bar)",
+    ".yk-content (padded main body column with 20px gap)",
+    ".yk-split + .yk-pane + .yk-pane-header + .yk-pane-body (full-bleed hairline-separated panes)",
+    ".yk-between / .yk-row / .yk-row-sm / .yk-stack / .yk-stack-sm / .yk-spacer / .yk-wrap / .yk-grid / .yk-prose",
+  ],
+  uiSubExports: {
+    Sidebar: ["SidebarProvider", "Sidebar", "SidebarHeader", "SidebarContent", "SidebarFooter", "SidebarGroup", "SidebarGroupLabel", "SidebarMenu", "SidebarMenuItem", "SidebarMenuButton", "SidebarTrigger", "SidebarInset", "useSidebar"],
+    ResizablePanelGroup: ["ResizablePanelGroup", "ResizablePanel", "ResizableHandle"],
+    Tabs: ["Tabs", "TabsList", "TabsTrigger", "TabsContent"],
+    InputGroup: ["InputGroup", "InputGroupAddon", "InputGroupInput", "InputGroupButton", "InputGroupTextarea"],
+    Item: ["ItemGroup", "Item", "ItemMedia", "ItemContent", "ItemTitle", "ItemDescription", "ItemActions", "ItemSeparator"],
+    Empty: ["Empty", "EmptyHeader", "EmptyMedia", "EmptyTitle", "EmptyDescription", "EmptyContent"],
+    Dialog: ["Dialog", "DialogTrigger", "DialogContent", "DialogHeader", "DialogTitle", "DialogDescription", "DialogFooter", "DialogClose"],
+    Sheet: ["Sheet", "SheetTrigger", "SheetContent", "SheetHeader", "SheetTitle", "SheetDescription", "SheetFooter", "SheetClose"],
+    Command: ["Command", "CommandDialog", "CommandInput", "CommandList", "CommandEmpty", "CommandGroup", "CommandItem", "CommandShortcut", "CommandSeparator"],
+    DropdownMenu: ["DropdownMenu", "DropdownMenuTrigger", "DropdownMenuContent", "DropdownMenuItem", "DropdownMenuSeparator", "DropdownMenuLabel"],
+    Card: ["Card", "CardHeader", "CardTitle", "CardDescription", "CardAction", "CardContent", "CardFooter"],
+    Feedback: ["Badge", "Alert", "AlertTitle", "AlertDescription", "Progress", "Skeleton", "Spinner", "Toaster", "toast"],
+    Controls: ["Button", "ButtonGroup", "Input", "Textarea", "Select", "Switch", "Checkbox", "Slider", "SegmentedControl", "Toolbar", "ScrollArea", "DataTable", "Metric", "MetricGrid", "Kbd", "Separator", "Icon"],
+  },
   examples: {
-    minimal: `import { html, signal } from "@tock/runtime"
-import { state } from "@tock/artifacts"
-import { Button, Card, CardHeader, CardTitle, CardContent } from "@tock/ui"
-
-const count = signal(0)
+    sidebarAppShell: `import { html, useState } from "@tock/runtime"
+import {
+  Badge, Button, Empty, EmptyDescription, EmptyMedia, EmptyTitle,
+  Icon, InputGroup, InputGroupAddon, InputGroupInput,
+  Item, ItemContent, ItemDescription, ItemGroup, ItemTitle,
+  Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarHeader,
+  SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger,
+} from "@tock/ui"
+import { Add01Icon, Folder01Icon, Search01Icon } from "@tock/icons"
 
 export default function App() {
+  const [section, setSection] = useState("inbox")
+  const [query, setQuery] = useState("")
+  const items = [{ id: "1", title: "Release checklist", detail: "Updated 2m ago", tag: "Ready" }]
+    .filter((i) => !query || i.title.toLowerCase().includes(query.toLowerCase()))
+
   return html\`
-    <div class="yk-page">
-      <${"${Card}"}>
-        <${"${CardHeader}"}><${"${CardTitle}"}>Counter: \${count.value}<//><//>
-        <${"${CardContent}"}>
-          <${"${Button}"} variant="solid" onClick=\${() => { count.value++; state.patch("personal", { count: count.value }) }}>
-            Increment
+    <${"${SidebarProvider}"}>
+      <${"${Sidebar}"} collapsible="icon">
+        <${"${SidebarHeader}"}>
+          <${"${Icon}"} icon=\${Folder01Icon} size=\${16} />
+          <strong>Workspace</strong>
+        <//>
+        <${"${SidebarContent}"}>
+          <${"${SidebarGroup}"}>
+            <${"${SidebarGroupLabel}"}>Views<//>
+            <${"${SidebarMenu}"}>
+              <${"${SidebarMenuItem}"}>
+                <${"${SidebarMenuButton}"} isActive=\${section === "inbox"} onClick=\${() => setSection("inbox")}>
+                  <${"${Icon}"} icon=\${Folder01Icon} size=\${15} /><span>Inbox</span>
+                <//>
+              <//>
+            <//>
           <//>
         <//>
       <//>
-    </div>
+      <${"${SidebarInset}"}>
+        <header class="yk-topbar">
+          <${"${SidebarTrigger}"} />
+          <h3>Inbox</h3>
+          <div class="yk-spacer" />
+          <${"${InputGroup}"} style=\${{ width: 220 }}>
+            <${"${InputGroupAddon}"}><${"${Icon}"} icon=\${Search01Icon} size=\${14} /><//>
+            <${"${InputGroupInput}"} placeholder="Filter..." value=\${query} onInput=\${(e) => setQuery(e.target.value)} />
+          <//>
+          <${"${Button}"} variant="solid"><${"${Icon}"} icon=\${Add01Icon} size=\${14} /> New<//>
+        </header>
+        <div class="yk-split">
+          <div class="yk-pane" style=\${{ maxWidth: 320 }}>
+            <div class="yk-pane-body">
+              \${items.length ? html\`<${"${ItemGroup}"}>\${items.map((it) => html\`
+                <${"${Item}"} key=\${it.id} interactive>
+                  <${"${ItemContent}"}><${"${ItemTitle}"}>\${it.title}<//><${"${ItemDescription}"}>\${it.detail}<//><//>
+                  <${"${Badge}"}>\${it.tag}<//>
+                <//>\`)}<//>\` : html\`<${"${Empty}"}><${"${EmptyMedia}"}><${"${Icon}"} icon=\${Search01Icon} size=\${18} /><//><${"${EmptyTitle}"}>No matches<//><${"${EmptyDescription}"}>Try another query.<//><//>\`}
+            </div>
+          </div>
+          <div class="yk-pane">
+            <div class="yk-pane-header"><span>Details</span></div>
+            <div class="yk-pane-body yk-prose">Select an item to inspect or edit.</div>
+          </div>
+        </div>
+      <//>
+    <//>
   \`
 }`,
     dashboardWithEvilCharts: `import { html } from "@tock/runtime"
@@ -425,64 +493,55 @@ export default function App() {
     { day: "Wed", value: 61 },
   ]
   return html\`
-    <div class="yk-page yk-stack">
-      <${"${MetricGrid}"}>
-        <${"${Metric}"} label="Weekly total" value="171" delta="+14%" tone="success" />
-      <//>
-      <${"${Card}"}>
-        <${"${CardHeader}"}>
-          <${"${CardTitle}"}><${"${Icon}"} icon=\${ChartUpIcon} size=\${16} /> Activity<//>
+    <div class="yk-shell">
+      <header class="yk-topbar">
+        <${"${Icon}"} icon=\${ChartUpIcon} size=\${16} />
+        <h3>Activity</h3>
+      </header>
+      <div class="yk-content">
+        <${"${MetricGrid}"}>
+          <${"${Metric}"} label="Weekly total" value="171" delta="+14%" tone="success" />
         <//>
-        <${"${CardContent}"}>
-          <${"${AreaChart}"} data=\${series} config=\${{ value: { label: "Activity" } }} xDataKey="day" style=\${{ height: 240 }}>
-            <${"${AreaChart.Area}"} dataKey="value" />
-            <${"${AreaChart.XAxis}"} dataKey="day" />
-            <${"${AreaChart.Tooltip}"} />
+        <${"${Card}"}>
+          <${"${CardHeader}"}><${"${CardTitle}"}>Daily volume<//><//>
+          <${"${CardContent}"}>
+            <${"${AreaChart}"} data=\${series} config=\${{ value: { label: "Activity" } }} xDataKey="day" style=\${{ height: 240 }}>
+              <${"${AreaChart.Area}"} dataKey="value" />
+              <${"${AreaChart.XAxis}"} dataKey="day" />
+              <${"${AreaChart.Tooltip}"} />
+            <//>
           <//>
         <//>
-      <//>
-    </div>
-  \`
-}`,
-    uiSdkWithMotion: `import { useRef } from "preact/hooks"
-import { html, signal } from "@tock/runtime"
-import { animate } from "motion/mini"
-
-const filter = signal("all")
-
-export default function App() {
-  const cardRef = useRef(null)
-  const pulse = () => {
-    if (cardRef.current) animate(cardRef.current, { opacity: [0.6, 1] }, { duration: 0.15 })
-  }
-  return html\`
-    <div ref=\${cardRef}>
-      <ui-tabs value=\${filter.value} onvaluechange=\${(e) => { filter.value = e.detail.value; pulse() }}>
-        <button slot="tab" data-value="all">All</button>
-        <button slot="tab" data-value="open">Open</button>
-      </ui-tabs>
+      </div>
     </div>
   \`
 }`,
     fullStackServerJs: `// app.js — NEVER use fetch() in browser files (CSP connect-src 'none'); call server.js via actions.invoke or useAction!
 import { html, useEffect, useState } from "@tock/runtime"
 import { actions } from "@tock/artifacts"
-import { Button, Card, CardHeader, CardTitle, CardContent } from "@tock/ui"
+import { Button, Icon, Input, ResizableHandle, ResizablePanel, ResizablePanelGroup, Textarea, Toaster, toast } from "@tock/ui"
+import { Add01Icon } from "@tock/icons"
 
 export default function App() {
   const [items, setItems] = useState([])
-  const load = async () => {
-    const res = await actions.invoke("listItems", {})
-    setItems(res.rows || [])
-  }
+  const [title, setTitle] = useState("")
+  const load = async () => setItems((await actions.invoke("listItems", {})).rows || [])
   useEffect(() => { void load() }, [])
   return html\`
-    <div class="yk-page">
-      <${"${Card}"}>
-        <${"${CardHeader}"}><${"${CardTitle}"}>Items (\${items.length})<//><//>
-        <${"${CardContent}"}>
-          <${"${Button}"} onClick=\${async () => { await actions.invoke("addItem", { title: "New" }); await load() }}>Add<//>
+    <div class="yk-shell">
+      <${"${Toaster}"} />
+      <header class="yk-topbar">
+        <h3>Items (\${items.length})</h3>
+        <div class="yk-spacer" />
+        <${"${Input}"} placeholder="Title..." value=\${title} onInput=\${(e) => setTitle(e.target.value)} style=\${{ width: 220 }} />
+        <${"${Button}"} variant="solid" onClick=\${async () => { await actions.invoke("addItem", { title }); setTitle(""); toast.success("Saved"); await load() }}>
+          <${"${Icon}"} icon=\${Add01Icon} size=\${14} /> Add
         <//>
+      </header>
+      <${"${ResizablePanelGroup}"} orientation="horizontal">
+        <${"${ResizablePanel}"} defaultSize=\${35} minSize=\${20}><div class="yk-pane-body">\${items.map((r) => html\`<div key=\${r.id}>\${r.title}</div>\`)}</div><//>
+        <${"${ResizableHandle}"} withHandle />
+        <${"${ResizablePanel}"} defaultSize=\${65}><div class="yk-pane-body"><${"${Textarea}"} placeholder="Notes..." /></div><//>
       <//>
     </div>
   \`

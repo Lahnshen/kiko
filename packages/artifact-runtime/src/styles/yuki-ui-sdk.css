@@ -958,8 +958,53 @@ caption { caption-side: top; padding-bottom: 10px; text-align: left; font-weight
 .yk-metric > :first-child { font-size: var(--cds-font-size-footnote); color: var(--yk-text-secondary); }
 .yk-metric > :nth-child(2) { font-size: 28px; line-height: 34px; font-weight: 500; letter-spacing: -.01em; }
 .yk-stack { display: flex; flex-direction: column; gap: 16px; }
+.yk-stack-sm { display: flex; flex-direction: column; gap: 8px; }
 .yk-row { display: flex; align-items: center; gap: 12px; }
-.yk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 20px 28px; }
+.yk-row-sm { display: flex; align-items: center; gap: 6px; }
+.yk-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.yk-spacer { flex: 1; min-width: 0; }
+.yk-wrap { flex-wrap: wrap; }
+.yk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px 20px; }
+.yk-shell { display: flex; flex-direction: column; min-height: 100dvh; width: 100%; background: var(--yk-bg-canvas); }
+.yk-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--yk-line-subtle);
+  background: color-mix(in srgb, var(--yk-bg-canvas) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+.yk-content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  flex: 1;
+  min-width: 0;
+  padding: 20px 24px 48px;
+}
+.yk-split { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.yk-pane { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
+.yk-pane + .yk-pane { border-inline-start: 1px solid var(--yk-line-subtle); }
+.yk-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--yk-line-subtle);
+  font-size: var(--cds-font-size-footnote);
+  color: var(--yk-text-secondary);
+}
+.yk-pane-body { flex: 1; min-height: 0; padding: 16px; overflow-y: auto; }
+.yk-prose { max-width: 72ch; line-height: 1.65; color: var(--yk-text-primary); }
+.yk-prose :is(h1, h2, h3, h4) { margin-top: 1.2em; margin-bottom: 0.4em; }
+.yk-prose :is(h1, h2, h3, h4):first-child { margin-top: 0; }
 .yk-changed { animation: yk-changed 1.6s var(--yk-ease-out) both; }
 
 .tock-artifact-error {
