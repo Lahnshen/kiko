@@ -757,7 +757,6 @@ export const useWorkspaceStore = create<WorkspaceUIState>()(
                   : held
             dedupedById.set(tab.id, winner)
             changed = true
-            droppedOriginalIds.add(s.rightTabs[i]!.id)
             if (winner === held) droppedOriginalIds.add(s.rightTabs[i]!.id)
             else {
               const heldIndex = mappedTabs.findIndex((entry) => entry.id === tab.id && entry !== tab)

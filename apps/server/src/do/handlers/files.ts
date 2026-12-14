@@ -57,7 +57,10 @@ export const fileHandlers = {
   }),
   "file.delete": Effect.fn("Rpc.file.delete")(function* (payload: Payload<"file.delete">) {
     const files = yield* Files;
-    return { deleted: yield* files.delete(payload.fileId) };
+    const events = yield* DomainEvents;
+    const deleted = yield* files.delete(payload.fileId);
+    if (deleted) yield* events.announce("domain.changed", { domain: "files", action: "delete", id: payload.fileId });
+    return { deleted };
   }),
 };
 

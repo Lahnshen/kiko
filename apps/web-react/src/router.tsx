@@ -47,6 +47,7 @@ const LazyRoutineDetailPage = lazyChunk(() =>
   loadRoutineDetail().then((m) => ({ default: m.RoutineDetailPage })),
 )
 const LazyArtifactPage = lazyChunk(() => import("~/artifacts/ArtifactPage"), (m) => m.ArtifactPage)
+const LazyMcpOAuthCallbackPage = lazyChunk(() => import("~/pages/McpOAuthCallbackPage"))
 
 function PageSuspense({ children }: { readonly children: ReactNode }) {
   const { pathname } = useLocation()
@@ -117,11 +118,10 @@ function AppRootLayout() {
   }, [flagUser])
 
   const isArtifactRoute = pathname === "/a" || pathname.startsWith("/a/")
-  const isPublicArtifact = pathname.startsWith("/a/s/")
-  if (isPublicArtifact) {
+  if (pathname.startsWith("/a/s/") || pathname === "/mcp/oauth/callback") {
     return (
       <PageSuspense>
-        <LazyArtifactPage pathname={pathname} />
+        {pathname === "/mcp/oauth/callback" ? <LazyMcpOAuthCallbackPage /> : <LazyArtifactPage pathname={pathname} />}
       </PageSuspense>
     )
   }

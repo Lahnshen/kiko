@@ -18,6 +18,7 @@ export const AGENT_BLOCKED_RPCS: ReadonlySet<string> = new Set<string>([
   "chat.steer",
   "chat.abort",
   "ask.answer",
+  "surface.action",
 ])
 
 /** Suffixes or action segments that classify an RPC as destructive (requires owner approval). */
@@ -75,6 +76,9 @@ export function isAgentBlockedRpc(method: string): boolean {
 export function isDestructiveRpc(method: string, payload?: Readonly<Record<string, unknown>>): boolean {
   if (method === "mcp.composioToolkit") {
     return payload?.action === "disconnect"
+  }
+  if (method === "mcp.upsert") {
+    return payload?.allowTools !== undefined || payload?.denyTools !== undefined
   }
   if (method === "thread.configure") {
     const patch =

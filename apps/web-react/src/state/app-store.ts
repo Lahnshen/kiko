@@ -854,18 +854,18 @@ function streamChat(sessionId: string, reset = false): void {
   }
   const unsub = subscribeBackend("chat.subscribe", payload, (ev: ChatEvent) => {
     if (streamGenerations.get(sessionId) !== generation) return
-    if (ev.type === "snapshot") {
-      markOnce("first-snapshot")
+    if (ev.type === "snapshot" || (ev.type === "synced" && ev.pendingOAuth !== undefined)) {
+      if (ev.type === "snapshot") markOnce("first-snapshot")
       const snapshotOAuth = ev.pendingOAuth?.kind === "oauth" ? ev.pendingOAuth : null
       useAppStore.setState((prev) => {
-        const pendingOAuthByThread = syncThreadPendingOAuth(
-          prev.pendingOAuthByThread,
-          sessionId,
-          snapshotOAuth,
-        )
-        return pendingOAuthByThread === prev.pendingOAuthByThread
+        const pendingOAuthByThread = syncThreadPendingOAuth(prev.pendingOAuthByThread, sessionId, snapshotOAuth)
+        const sessions =
+          snapshotOAuth === null && prev.sessions.some((item) => item.id === sessionId && item.needsData != null)
+            ? prev.sessions.map((item) => (item.id === sessionId ? { ...item, needsData: null } : item))
+            : prev.sessions
+        return pendingOAuthByThread === prev.pendingOAuthByThread && sessions === prev.sessions
           ? prev
-          : { pendingOAuthByThread }
+          : { pendingOAuthByThread, sessions }
       })
     }
     fresh.add(sessionId)
@@ -1374,6 +1374,7 @@ export async function prefetchHistory(sessionId: string, loaded: number): Promis
 /** Replaces an entry whose tool bodies the snapshot left out with its full version (C4's chat.toolOutput). */
 export async function expandToolOutput(sessionId: string, entryId: string): Promise<void> {
   const { entry } = await callBackend("chat.toolOutput", { sessionId, entryId })
+  if (!chats.has(sessionId)) return
   chats.set(sessionId, applyLocalEvent(chatOf(sessionId), { type: "toolOutput", entry }))
   markChatDirty(sessionId)
 }
@@ -1423,18 +1424,22 @@ async function deliverOutgoing(item: Outgoing): Promise<"settled" | "resend"> {
       res && typeof res === "object" && "entryId" in res && typeof res.entryId === "string"
         ? res.entryId
         : undefined
-    chats.set(item.sessionId, applyLocalEvent(chatOf(item.sessionId), { type: "acked", operationId: item.id, entryId }))
-    markChatDirty(item.sessionId)
+    if (chats.has(item.sessionId)) {
+      chats.set(item.sessionId, applyLocalEvent(chatOf(item.sessionId), { type: "acked", operationId: item.id, entryId }))
+      markChatDirty(item.sessionId)
+    }
     settleOutgoing(item)
     return "settled"
   } catch (err) {
     if (Schema.is(RequestError)(err) && err.code === "disconnected") return "resend"
     const msg = err instanceof Error ? err.message : String(err)
-    chats.set(
-      item.sessionId,
-      applyLocalEvent(chatOf(item.sessionId), { type: "failed", operationId: item.id, error: msg }),
-    )
-    markChatDirty(item.sessionId)
+    if (chats.has(item.sessionId)) {
+      chats.set(
+        item.sessionId,
+        applyLocalEvent(chatOf(item.sessionId), { type: "failed", operationId: item.id, error: msg }),
+      )
+      markChatDirty(item.sessionId)
+    }
     settleOutgoing(item)
     // Nothing can answer until a model is connected: say so, and open the place to connect one.
     const unconnected = Schema.is(RequestError)(err) && err.code === "model_not_connected"
@@ -1557,6 +1562,7 @@ export async function answerAsk(sessionId: string, answer: string): Promise<void
     }
   } catch (err) {
     if (Schema.is(RequestError)(err) && err.code === "disconnected") return
+    if (!chats.has(sessionId)) return
     const message = err instanceof Error ? err.message : String(err)
     chats.set(
       sessionId,

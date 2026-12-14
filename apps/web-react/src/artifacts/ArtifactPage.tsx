@@ -193,6 +193,7 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
     let cancelled = false
     const segments = splat.split("/").filter(Boolean)
     lastSeqRef.current = 0
+    setLiveStatePush(null)
     setView({ status: "loading" })
 
     const load = async () => {
@@ -219,6 +220,7 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
           void artifactApi
             .listEventsAfter(artifactId, 0)
             .then((res) => {
+              if (cancelled) return
               if (typeof res.latestSeq === "number" && res.latestSeq > lastSeqRef.current) {
                 lastSeqRef.current = res.latestSeq
               } else {

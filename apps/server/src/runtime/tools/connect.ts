@@ -129,7 +129,7 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
           deps,
           Effect.gen(function* () {
             const servers = yield* deps.mcp.listServers();
-            const matched = findExistingServer(servers, rawName ?? fallbackServerName, rawUrl);
+            const matched = findExistingServer(servers, rawName, rawUrl);
             const canonicalName = matched?.name ?? fallbackServerName;
             const resolvedUrl = rawUrl ?? matched?.url;
             yield* announceMcpChanged(deps, "refresh", canonicalName);
@@ -366,8 +366,26 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
           deps,
           Effect.gen(function* () {
             let vaultKey: string | undefined;
+            let previousSecret:
+              | {
+                  readonly value: string
+                  readonly description: string
+                  readonly scopes: string
+                  readonly origin?: string
+                }
+              | undefined;
             if (rawKey) {
               vaultKey = mcpSecretKeyName(serverName, resolvedUrl);
+              const existingValue = yield* deps.vault.resolve(vaultKey);
+              if (typeof existingValue === "string") {
+                const meta = (yield* deps.vault.listMeta()).find((m) => m.name === vaultKey);
+                previousSecret = {
+                  value: existingValue,
+                  description: meta?.description ?? `API key for MCP server ${serverName}`,
+                  scopes: meta?.scopes ?? "",
+                  origin: meta?.origin ?? httpsOriginOf(resolvedUrl),
+                };
+              }
               const origin = httpsOriginOf(resolvedUrl);
               const stored = yield* Effect.exit(
                 deps.vault.set(vaultKey, rawKey, `API key for MCP server ${serverName}`, "", origin),
@@ -441,8 +459,20 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
               if (!hasMore || !isAuthShapedError(lastRawErr)) break;
             }
 
-            // If rotating credentials on an already-configured server failed all probes, restore its previous config.
+            // If rotating credentials on an already-configured server failed all probes, restore its previous config and secret.
             if (existing && hasPreviousHeaders) {
+              if (vaultKey && previousSecret) {
+                yield* Effect.exit(
+                  deps.vault.set(
+                    vaultKey,
+                    previousSecret.value,
+                    previousSecret.description,
+                    previousSecret.scopes,
+                    previousSecret.origin,
+                  ),
+                );
+                yield* deps.mcp.invalidateSecret(vaultKey);
+              }
               yield* Effect.exit(
                 deps.mcp.upsertServer(existing.name, existing.url, previousHeaders, existing.authMode),
               );
@@ -528,21 +558,28 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
             yield* announceMcpChanged(deps, "upsert", serverName);
             if (res.value.state === "connected") {
               const tools = yield* Effect.exit(deps.mcp.discoverTools(serverName, true));
-              if (Exit.isFailure(tools) && isAuthShapedError(errorMessageOf(tools.cause))) {
-                const fresh = yield* Effect.exit(deps.mcp.freshSignIn(serverName, callbackHost));
-                if (Exit.isSuccess(fresh) && fresh.value.state === "authenticating" && fresh.value.authUrl) {
-                  return {
-                    kind: "authenticating" as const,
-                    id: fresh.value.id,
-                    authUrl: fresh.value.authUrl,
-                  };
+              if (Exit.isFailure(tools)) {
+                const rawToolErr = errorMessageOf(tools.cause);
+                if (isAuthShapedError(rawToolErr)) {
+                  const fresh = yield* Effect.exit(deps.mcp.freshSignIn(serverName, callbackHost));
+                  if (Exit.isSuccess(fresh) && fresh.value.state === "authenticating" && fresh.value.authUrl) {
+                    return {
+                      kind: "authenticating" as const,
+                      id: fresh.value.id,
+                      authUrl: fresh.value.authUrl,
+                    };
+                  }
                 }
+                const safeErr = yield* deps.vault
+                  .redact(rawToolErr)
+                  .pipe(Effect.orElseSucceed(() => rawToolErr));
+                return { kind: "discover_failed" as const, error: safeErr };
               }
               yield* announceMcpChanged(deps, "refresh", serverName);
               return {
                 kind: "connected" as const,
                 id: res.value.id,
-                tools: Exit.isSuccess(tools) ? tools.value : [],
+                tools: tools.value,
               };
             }
             if (res.value.state === "authenticating" && res.value.authUrl) {
@@ -551,6 +588,9 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
                 id: res.value.id,
                 authUrl: res.value.authUrl,
               };
+            }
+            if (!existing && requestedMode === "auto") {
+              yield* Effect.exit(deps.mcp.deleteServer(serverName));
             }
             return {
               kind: "needs_key_fallback" as const,
@@ -581,6 +621,17 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
             authMode: "oauth",
             authUrl: oauthAttempt.authUrl,
             reason: `Authorize ${serverName} via OAuth (or enter an API key) to unlock its tools.`,
+          });
+        }
+
+        if (oauthAttempt.kind === "discover_failed") {
+          return okJson({
+            ok: false,
+            connected: false,
+            authFlow: "oauth",
+            server: serverName,
+            url: resolvedUrl,
+            error: oauthAttempt.error,
           });
         }
 

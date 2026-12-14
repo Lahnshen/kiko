@@ -240,7 +240,7 @@ describe("StreamHub chat subscriptions", () => {
     await run(hub.change("t1", { error: "one" }, undefined, true));
     await run(hub.change("t1", { error: "two" }, undefined, true));
     value(await run(hub.subscribeChat(socket.ws, "r2", { sessionId: "t1", streamId: "stream-t1", seq: 1 })));
-    expect(socket.frames[0]?.values).toEqual([{ type: "update", seq: 2, error: "two" }, { type: "synced", seq: 2 }]);
+    expect(socket.frames[0]?.values).toEqual([{ type: "update", seq: 2, error: "two" }, { type: "synced", seq: 2, pendingOAuth: null }]);
   });
 
   it("answers a chat no session holds yet with an empty snapshot, and fails when pi cannot open the watch", async () => {

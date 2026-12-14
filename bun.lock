@@ -207,6 +207,7 @@
     },
   },
   "patchedDependencies": {
+    "@earendil-works/pi-ai@1.6.1": "patches/@earendil-works%2Fpi-ai@1.6.1.patch",
     "skullet@0.0.3": "patches/skullet@0.0.3.patch",
     "agents@0.34.0": "patches/agents@0.34.0.patch",
   },

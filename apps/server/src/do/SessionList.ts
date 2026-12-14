@@ -100,7 +100,8 @@ export const layer = Layer.effect(
       const pending = asks ?? (yield* runs.listPendingAsks);
       const badgesByParent = yield* subagents.listBadgesByParent();
       return rows.map(({ session, ...row }) => {
-        const ask = pending.get(session)?.ask;
+        const record = pending.get(session);
+        const ask = record && !record.answered ? record.ask : undefined;
         return {
           ...row,
           busy: busy.has(session),

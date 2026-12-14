@@ -1,6 +1,6 @@
 import { ClerkProvider, useAuth, useClerk, useUser } from "@clerk/react"
 import * as Effect from "effect/Effect"
-import { useEffect, type ComponentProps } from "react"
+import { useEffect, useRef, type ComponentProps } from "react"
 import { runtime } from "~/lib/runtime"
 import { AuthSession, type AuthState } from "./AuthSession"
 
@@ -53,9 +53,14 @@ function Publish() {
   const name = user?.firstName || user?.username || user?.fullName || user?.primaryEmailAddress?.emailAddress?.split("@")[0] || null
   const email = user?.primaryEmailAddress?.emailAddress ?? null
   const failed = clerk.status === "error"
+  const signedInRef = useRef(false)
   // Clerk's answer is an external event: mirror it into the service whenever it changes.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- publishes Clerk's auth state to the AuthSession service as it changes
   useEffect(() => {
+    // Guard against transient focus-refresh flickers where Clerk still holds an active session.
+    if (!failed && isLoaded && !(isSignedIn && userId) && signedInRef.current && clerk.session) {
+      return
+    }
     const next: AuthState | null = failed
       ? { _tag: "Unavailable" }
       : !isLoaded
@@ -63,13 +68,15 @@ function Publish() {
         : isSignedIn && userId
           ? { _tag: "SignedIn", user: { id: userId, name, email } }
           : { _tag: "SignedOut" }
+    if (next?._tag === "SignedIn") signedInRef.current = true
+    else if (next?._tag === "SignedOut") signedInRef.current = false
     if (next) runtime.runFork(Effect.flatMap(AuthSession, (auth) => auth.publish(next)))
     if (next?._tag !== "SignedOut") return
     // A signed-out visitor is about to need the sign-in modal: fetch its UI once the page is idle, not on the click.
     if (typeof requestIdleCallback !== "function") return signInUi.preload()
     const idle = requestIdleCallback(signInUi.preload, { timeout: 4_000 })
     return () => cancelIdleCallback(idle)
-  }, [failed, isLoaded, isSignedIn, userId, name, email])
+  }, [clerk, failed, isLoaded, isSignedIn, userId, name, email])
 
   return null
 }

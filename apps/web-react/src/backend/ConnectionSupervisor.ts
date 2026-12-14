@@ -471,7 +471,7 @@ export const layer = Layer.effect(
           hiddenAt = undefined
           const current = yield* SubscriptionRef.get(phase)
           if (current._tag !== "Connected") yield* wake
-          else if (hiddenFor >= 15_000) yield* probeLiveness()
+          else if (hiddenFor >= 15_000) yield* Effect.forkDetach(probeLiveness())
         }),
       ),
       Effect.forkScoped,

@@ -169,7 +169,10 @@ const make = Effect.gen(function* () {
       return yield* new OAuthClientInvalid({ uri: "" });
     }
     for (const uri of input.redirectUris) {
-      const parsed = new URL(uri);
+      const parsed = yield* Effect.try({
+        try: () => new URL(uri),
+        catch: () => new OAuthClientInvalid({ uri }),
+      });
       const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
       if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
         return yield* new OAuthClientInvalid({ uri });

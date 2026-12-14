@@ -120,6 +120,7 @@ const TOCK_UI_TO_SUBPATH: Readonly<Record<string, string>> = {
   Input: "input",
   InputGroup: "input",
   InputGroupButton: "button",
+  InputGroupTextarea: "textarea",
   InputOTP: "otp-input",
   Label: "label",
   Listbox: "listbox",

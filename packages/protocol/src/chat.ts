@@ -106,7 +106,11 @@ const ChatStreaming = Schema.Struct({
 export type ChatStreaming = typeof ChatStreaming.Type
 
 /** The stored events after the client's cursor have all been sent: from here on the stream is live. */
-const ChatSynced = Schema.Struct({ type: Schema.Literal("synced"), seq: Seq })
+const ChatSynced = Schema.Struct({
+  type: Schema.Literal("synced"),
+  seq: Seq,
+  pendingOAuth: LenientOptionalNullOr(OAuthNeedsData, undefined),
+})
 export type ChatSynced = typeof ChatSynced.Type
 
 export const ChatEvent = Schema.Union([ChatSnapshot, ChatUpdate, ChatStreaming, ChatSynced])

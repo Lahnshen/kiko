@@ -136,6 +136,7 @@ export interface DjsRunOptions {
   readonly readOnly?: boolean;
   readonly allowedMcp?: readonly string[] | null;
   readonly channelId?: string | null;
+  readonly getAppOrigin?: () => string;
   readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
 }
 
@@ -502,10 +503,17 @@ const make = Effect.gen(function* () {
           payload && typeof payload === "object" && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
             : {};
+        const callbackHost = opts?.getAppOrigin?.().trim();
+        const withCallback =
+          (tag === "mcp.connectOAuth" || tag === "mcp.freshSignIn" || tag === "mcp.reconnect") &&
+          callbackHost &&
+          !(typeof rawPayload.callbackHost === "string" && rawPayload.callbackHost.trim())
+            ? { ...rawPayload, callbackHost }
+            : rawPayload;
         let validatedPayload: Record<string, unknown>;
         try {
           validatedPayload = await run(
-            decodeAgentRpcPayload(tag as UnaryTag, normalizeAgentRpcPayload(tag, rawPayload)),
+            decodeAgentRpcPayload(tag as UnaryTag, normalizeAgentRpcPayload(tag, withCallback)),
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);

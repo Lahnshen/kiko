@@ -247,6 +247,8 @@ export function YourPluginsPage(): ReactElement {
       if (res?.authUrl) {
         window.open(res.authUrl, "_blank", "noopener,noreferrer")
         toast.info(`Continue OAuth sign-in for ${entry.name} in the opened tab.`)
+      } else if (res?.lastError || res?.connectionState === "failed" || !isMcpServerConnected(res)) {
+        throw new Error(res?.lastError || `Failed to reconnect ${entry.name}`)
       } else {
         toast.success(`Reconnected ${entry.name}`)
       }

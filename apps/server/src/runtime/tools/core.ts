@@ -574,6 +574,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
               readOnly: deps.isBackgroundSession(convId),
               allowedMcp: channelInfo?.config.allowedMcp ?? null,
               channelId: channelInfo?.threadId ?? null,
+              getAppOrigin: deps.getAppOrigin,
               callBackendRpc: deps.callBackendRpc,
             });
             // Also extract any images/binaries returned directly by the script (in addition to images

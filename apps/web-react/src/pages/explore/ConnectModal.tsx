@@ -234,10 +234,18 @@ function ConnectModalForm({
     const trimmedSecret = secret.trim()
     if (trimmedSecret) {
       const secretKey = toSecretKeyName(serverName, endpointUrl)
+      let origin = ""
+      try {
+        const parsed = new URL(endpointUrl)
+        if (parsed.protocol === "https:") origin = parsed.origin
+      } catch {
+        origin = ""
+      }
       await vaultSet.mutateAsync({
         name: secretKey,
         value: trimmedSecret,
         description,
+        ...(origin ? { origin } : {}),
       })
       const keyHeader = header.trim() || "Authorization"
       headers[keyHeader] = `${prefix}${`{{secret:${secretKey}}}`}`

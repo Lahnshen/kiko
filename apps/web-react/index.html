@@ -69,7 +69,7 @@
       // fades it out over dur-base once the screen under it is ready. Same user, same viewport only.
       (function (w, d) {
         try {
-          if (w.__kikoUnsupported || location.pathname === "/a" || location.pathname.startsWith("/a/")) return;
+          if (w.__kikoUnsupported || location.pathname === "/a" || location.pathname.startsWith("/a/") || location.pathname === "/mcp/oauth/callback" || location.pathname === "/connect/callback") return;
           var s = JSON.parse(localStorage.getItem("kiko:skeleton:v1") || "null");
           if (!s || s.v !== 2 || s.w !== w.innerWidth || Math.abs(s.h - w.innerHeight) > 1 || Date.now() - s.at > 6048e5) return;
           if (location.hostname === "app.kiko.works") {

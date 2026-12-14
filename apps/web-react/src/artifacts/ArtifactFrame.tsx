@@ -359,6 +359,16 @@ export function ArtifactFrame({
       },
     }
     channel.port1.postMessage(initMsg)
+    const pendingState = liveStatePushRef.current
+    if (pendingState && mode === "private" && perms.stateScopes.includes(pendingState.scope)) {
+      channel.port1.postMessage({
+        protocol: ARTIFACT_BRIDGE_PROTOCOL,
+        kind: "state_event",
+        scope: pendingState.scope,
+        version: pendingState.version,
+        value: pendingState.value,
+      })
+    }
   }, [artifactId, closeActivePort, datasetMap, frameMeta, isStandalone, mode, permittedDatasets, revision, stopped, surface])
 
   // Push only monotonically newer permitted dataset snapshots to the live sandbox without reloading.
@@ -381,6 +391,9 @@ export function ArtifactFrame({
       port.postMessage(msg)
     }
   }, [permittedDatasets, stopped])
+
+  const liveStatePushRef = useRef(liveStatePush)
+  liveStatePushRef.current = liveStatePush
 
   // Push remote/agent state updates to the live sandbox so `state.subscribe()` stays live.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- forwards live state updates over the sandbox MessageChannel port

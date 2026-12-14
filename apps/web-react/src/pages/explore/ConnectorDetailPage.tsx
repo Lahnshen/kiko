@@ -403,6 +403,8 @@ export function ConnectorDetailPage(): ReactElement {
       if (res?.authUrl) {
         window.open(res.authUrl, "_blank", "noopener,noreferrer")
         toast.info(`Continue OAuth sign-in for ${liveServer.name} in the opened tab.`)
+      } else if (res?.lastError || res?.connectionState === "failed" || !isMcpServerConnected(res)) {
+        toast.error(res?.lastError || `Failed to reconnect ${liveServer.name}`)
       } else {
         toast.success(`Reconnected ${liveServer.name}`)
       }
@@ -427,15 +429,17 @@ export function ConnectorDetailPage(): ReactElement {
   useEffect(() => {
     if (!awaitingToolkitAuth || !isComposioToolkit || !isHubConnected) return
     const controller = new AbortController()
-    let checked = false
-    const checkOnceOnReturn = () => {
-      if (checked) return
-      checked = true
-      void runComposioToolkitAction("status", true, controller.signal)
+    let inFlight = false
+    const checkOnReturn = () => {
+      if (inFlight) return
+      inFlight = true
+      void runComposioToolkitAction("status", true, controller.signal).finally(() => {
+        inFlight = false
+      })
     }
-    const onFocus = () => checkOnceOnReturn()
+    const onFocus = () => checkOnReturn()
     const onVisibility = () => {
-      if (document.visibilityState === "visible") checkOnceOnReturn()
+      if (document.visibilityState === "visible") checkOnReturn()
     }
     window.addEventListener("focus", onFocus)
     document.addEventListener("visibilitychange", onVisibility)

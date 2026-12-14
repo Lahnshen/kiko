@@ -103,6 +103,10 @@
   --yk-bubble-me: var(--yk-skeleton);
   --yk-switch-on: var(--yk-skeleton);
 }
+[data-skeleton-measure],
+[data-skeleton-measure] * {
+  transition: none !important;
+}
 [skullet-loading] svg,
 [data-skeleton-measure] svg {
   border-radius: var(--yk-radius-card);

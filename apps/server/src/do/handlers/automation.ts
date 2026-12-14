@@ -49,11 +49,14 @@ export const routineHandlers = {
     const saved = yield* routines
       .upsert(payload.routine, timezone)
       .pipe(asRpcFailure);
+    yield* refreshSchedules(saved.id);
     return yield* routines.toView(saved, timezone);
   }),
   "routine.delete": Effect.fn("Rpc.routine.delete")(function* (payload: Payload<"routine.delete">) {
     const routines = yield* Routines;
-    return { deleted: yield* routines.delete(payload.routineId) };
+    const deleted = yield* routines.delete(payload.routineId);
+    if (deleted) yield* refreshSchedules(payload.routineId);
+    return { deleted };
   }),
   "routine.runNow": Effect.fn("Rpc.routine.runNow")(function* (payload: Payload<"routine.runNow">) {
     const routines = yield* Routines;

@@ -102,7 +102,7 @@ function surfaces(app: HTMLElement, viewport: Box, covered: ReadonlySet<Element>
 /** Measures what is on screen now into the screen index.html paints on the next load. */
 function measureScreen(userId: string | null): RememberedScreen | null {
   const app = document.getElementById("app")
-  if (!skullet || !app || window.__kikoL0) return null
+  if (!skullet || !app || window.__kikoL0 || document.hidden) return null
   const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
   // Only a settled screen is worth remembering: nothing on screen loading, no dialog over it.
   const loading = [...app.querySelectorAll(`[aria-busy="true"], [${L0_HOLD_ATTRIBUTE}]`)].some((element) => intersect(element.getBoundingClientRect(), viewport))
@@ -179,10 +179,9 @@ export function installScreenMemory(): void {
   }
   void loadSkullet().then(() => {
     quiet()
-    new MutationObserver((records) => {
-      // The measuring pass flags the app for its accent fills; that is not a change to the screen.
-      if (records.some((record) => record.attributeName !== "data-skeleton-measure")) quiet()
-    }).observe(app, { childList: true, subtree: true, characterData: true, attributes: true })
+    new MutationObserver(() => {
+      quiet()
+    }).observe(app, { childList: true, subtree: true })
     addEventListener("scroll", quiet, { capture: true, passive: true })
     addEventListener("resize", quiet)
   })

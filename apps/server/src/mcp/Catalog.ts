@@ -331,20 +331,26 @@ const make = Effect.gen(function* () {
         categories: canonicalizeCategories(rawItem.categories),
       };
       if (item.kind === "connector" && item.connectorUrl) {
+        const isReady = (v: (typeof mcpViews)[number] | undefined): boolean =>
+          Boolean(
+            v &&
+              v.enabled &&
+              !v.authUrl &&
+              v.connectionState !== "authenticating" &&
+              v.lastFailureKind !== "auth",
+          );
         if (item.id.startsWith("composio:")) {
           const hub = mcpViews.find((v) => sameEndpoint(v.url, COMPOSIO_CONNECT_MCP_URL));
           return {
             ...item,
-            connected: Boolean(
-              hub && hub.enabled && composioConnected.has(item.slug.toLowerCase()),
-            ),
+            connected: Boolean(isReady(hub) && composioConnected.has(item.slug.toLowerCase())),
             enabled: hub?.enabled,
           };
         }
         const match = mcpViews.find((v) => sameEndpoint(v.url, item.connectorUrl!));
         return {
           ...item,
-          connected: Boolean(match && match.enabled),
+          connected: isReady(match),
           enabled: match?.enabled,
         };
       }

@@ -44,16 +44,16 @@ export function isAuthShapedError(message: string): boolean {
   return AUTH_ERROR_RE.test(message);
 }
 
-/** Sanitizes an arbitrary label into a valid Vault `SecretName` (`[a-zA-Z0-9_.-]{1,128}`). */
+/** Sanitizes an arbitrary label into a valid Vault `SecretName` (`[a-zA-Z0-9_.-]{1,128}`), or `""` if empty/symbols-only. */
 export function sanitizeSecretName(raw: string): string {
   const trimmed = raw.trim();
+  if (!trimmed) return "";
   if (VALID_SECRET_NAME_RE.test(trimmed)) return trimmed;
-  const sanitized = trimmed
+  return trimmed
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 128);
-  return sanitized || "SECRET";
 }
 
 /** Normalizes agent-supplied secret/key RPC payloads before strict protocol schema decoding. */

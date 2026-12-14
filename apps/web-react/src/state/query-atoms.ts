@@ -1,6 +1,7 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import * as Option from "effect/Option"
 import * as AsyncResult from "effect/reactivity/AsyncResult"
 import * as Atom from "effect/reactivity/Atom"
 import * as AtomRegistry from "effect/reactivity/AtomRegistry"
@@ -120,7 +121,7 @@ export function useBackendQuery<A>(options: QueryOptions<A>): QueryView<A> {
   const result = useAtomValue(atom) as AsyncResult.AsyncResult<A, QueryError>
   const refresh = useAtomRefresh(atom)
   const previous = useRef<A | undefined>(undefined)
-  const value = AsyncResult.isSuccess(result) ? result.value : undefined
+  const value = Option.getOrUndefined(AsyncResult.value(result))
   if (value !== undefined) previous.current = value
   const placeholder = value === undefined && options.keepPrevious === true && previous.current !== undefined
   const failure = AsyncResult.isFailure(result) ? AsyncResult.error(result) : undefined
@@ -131,7 +132,7 @@ export function useBackendQuery<A>(options: QueryOptions<A>): QueryView<A> {
     isPending: value === undefined && !AsyncResult.isFailure(result),
     isFetching: enabled && (AsyncResult.isInitial(result) || result.waiting),
     isFetched: AsyncResult.isSuccess(result) || AsyncResult.isFailure(result),
-    isError: AsyncResult.isFailure(result),
+    isError: AsyncResult.isFailure(result) && value === undefined,
     isPlaceholderData: placeholder,
     refetch: refresh,
   }

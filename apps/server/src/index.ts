@@ -260,7 +260,9 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (request: Request, url
   const hint = locationHintFor(request);
   const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(owner), hint ? { locationHint: hint } : undefined);
 
-  if (url.pathname.startsWith("/mcp/oauth/")) return yield* Effect.promise(() => stub.fetch(request));
+  if (url.pathname.startsWith("/mcp/oauth/") || url.pathname.startsWith("/api/mcp/oauth/")) {
+    return yield* Effect.promise(() => stub.fetch(request));
+  }
 
   if (url.pathname === "/api/status" && request.method === "GET") return Response.json(yield* Effect.promise(() => stub.getHealth()));
 

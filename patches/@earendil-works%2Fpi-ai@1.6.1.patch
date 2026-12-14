@@ -1,0 +1,130 @@
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index b3aa0a0025a6881249cc7e9d06daf9850c6461be..76a7e66428830264b59f00b1b9584770c1615a69 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -117,6 +117,19 @@ function parseLegacyEncryptedReasoningDetail(signature) {
+         return undefined;
+     }
+ }
++function parseStreamedOpenAIReasoningDetail(detail) {
++    if (isOpenAIReasoningDetail(detail))
++        return detail;
++    if (isReasoningDetailObject(detail) &&
++        hasValidCommonReasoningDetailFields(detail) &&
++        detail.type === "reasoning.text" &&
++        (detail.text === undefined || detail.text === null) &&
++        typeof detail.signature === "string" &&
++        detail.signature.length > 0) {
++        return { ...detail, text: "" };
++    }
++    return undefined;
++}
+ function fillMissingCommonReasoningDetailFields(target, source) {
+     target.id ??= source.id;
+     target.format ||= source.format;
+@@ -124,19 +137,46 @@ function fillMissingCommonReasoningDetailFields(target, source) {
+ }
+ function appendOpenAIReasoningDetail(details, detail) {
+     const lastDetail = details[details.length - 1];
+-    if (detail.type === "reasoning.text" && lastDetail?.type === "reasoning.text") {
++    const sameIndex = lastDetail !== undefined &&
++        (detail.index === undefined || lastDetail.index === undefined || detail.index === lastDetail.index);
++    const sameId = lastDetail !== undefined &&
++        (detail.id === undefined || detail.id === null || lastDetail.id === undefined || lastDetail.id === null || detail.id === lastDetail.id);
++    if (sameIndex && sameId && detail.type === "reasoning.text" && lastDetail.type === "reasoning.text") {
+         lastDetail.text += detail.text;
+-        lastDetail.signature ||= detail.signature;
++        if (detail.signature)
++            lastDetail.signature ||= detail.signature;
+         fillMissingCommonReasoningDetailFields(lastDetail, detail);
+         return;
+     }
+-    if (detail.type === "reasoning.summary" && lastDetail?.type === "reasoning.summary") {
++    if (sameIndex && sameId && detail.type === "reasoning.summary" && lastDetail.type === "reasoning.summary") {
+         lastDetail.summary += detail.summary;
+         fillMissingCommonReasoningDetailFields(lastDetail, detail);
+         return;
+     }
+     details.push({ ...detail });
+ }
++function isInvalidResponsesContinuationError(error) {
++    const status = error?.status ?? error?.statusCode;
++    if (status !== undefined && status !== 400)
++        return false;
++    const msg = typeof error?.message === "string" ? error.message : String(error ?? "");
++    const bodyMsg = typeof error?.error?.message === "string" ? error.error.message : "";
++    const combined = `${msg} ${bodyMsg}`;
++    return /invalid responses continuation/i.test(combined) && /reasoning_details/i.test(combined);
++}
++function stripReasoningDetailsFromParams(params) {
++    if (!params || !Array.isArray(params.messages))
++        return undefined;
++    let changed = false;
++    const messages = params.messages.map((msg) => {
++        if (!msg || typeof msg !== "object" || !("reasoning_details" in msg))
++            return msg;
++        changed = true;
++        const { reasoning_details: _dropped, ...rest } = msg;
++        return rest;
++    });
++    return changed ? { ...params, messages } : undefined;
++}
+ const OPENAI_COMPLETIONS_REASONING_FIELDS = ["reasoning", "reasoning_content", "reasoning_text"];
+ function isOpenAICompletionsReasoningField(field) {
+     return OPENAI_COMPLETIONS_REASONING_FIELDS.includes(field);
+@@ -196,12 +236,29 @@ export const stream = (model, context, options) => {
+                 ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+                 maxRetries: 0,
+             };
+-            const { data: openaiStream, response } = await retryProviderRequest(() => client.chat.completions.create(params, requestOptions).withResponse(), {
+-                maxRetries: options?.maxRetries,
+-                maxRetryDelayMs: options?.maxRetryDelayMs,
+-                signal: options?.signal,
+-                onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),
+-            });
++            let openaiStream;
++            let response;
++            try {
++                ({ data: openaiStream, response } = await retryProviderRequest(() => client.chat.completions.create(params, requestOptions).withResponse(), {
++                    maxRetries: options?.maxRetries,
++                    maxRetryDelayMs: options?.maxRetryDelayMs,
++                    signal: options?.signal,
++                    onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),
++                }));
++            }
++            catch (firstError) {
++                const sanitized = isInvalidResponsesContinuationError(firstError)
++                    ? stripReasoningDetailsFromParams(params)
++                    : undefined;
++                if (!sanitized)
++                    throw firstError;
++                ({ data: openaiStream, response } = await retryProviderRequest(() => client.chat.completions.create(sanitized, requestOptions).withResponse(), {
++                    maxRetries: options?.maxRetries,
++                    maxRetryDelayMs: options?.maxRetryDelayMs,
++                    signal: options?.signal,
++                    onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),
++                }));
++            }
+             await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+             stream.push({ type: "start", partial: output });
+             let textBlock = null;
+@@ -414,14 +471,15 @@ export const stream = (model, context, options) => {
+                     }
+                     const reasoningDetails = choice.delta.reasoning_details;
+                     if (Array.isArray(reasoningDetails)) {
+-                        for (const detail of reasoningDetails) {
+-                            if (!isOpenAIReasoningDetail(detail))
++                        for (const rawDetail of reasoningDetails) {
++                            const detail = parseStreamedOpenAIReasoningDetail(rawDetail);
++                            if (!detail)
+                                 continue;
+                             ensureThinkingBlock("");
+                             streamedReasoningDetails ??= [];
+                             // Keep provider replay data in the existing signature slot. OpenRouter streams
+-                            // reasoning_details as deltas: consecutive text/summary deltas are merged into
+-                            // logical entries, while encrypted entries remain opaque and discrete.
++                            // reasoning_details as deltas: consecutive text/summary deltas with matching
++                            // index/id are merged into logical entries, while distinct entries remain discrete.
+                             appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
+                         }
+                     }

@@ -119,7 +119,7 @@ export function makeComposioToolkits<E>({
 
     const parsed = parseComposioManageResult(raw, normalized);
     const connected = action !== "reconnect" && parsed.connected;
-    if (parsed.recognized) {
+    if (parsed.recognized && action !== "reconnect") {
       setComposioToolkitConnected(normalized, connected);
     }
 

@@ -110,6 +110,24 @@ function normalizePastedKey(raw: string, headerPrefix: string): string {
   return value
 }
 
+const MCP_OAUTH_CHANNEL = "kiko-mcp-oauth"
+const MCP_OAUTH_STORAGE_KEY = "kiko:mcp-oauth-complete"
+
+function isMcpServerConnected(
+  server:
+    | {
+        readonly connectionState?: string | null
+        readonly toolCount?: number | null
+        readonly authUrl?: string | null
+        readonly lastFailureKind?: string | null
+      }
+    | undefined,
+): boolean {
+  if (!server) return false
+  if (server.connectionState === "connected" || server.connectionState === "ready") return true
+  return (server.toolCount ?? 0) > 0 && !server.authUrl && server.lastFailureKind !== "auth"
+}
+
 function PendingOAuthCard({
   sessionId,
   item,
@@ -169,6 +187,18 @@ function PendingOAuthCard({
           setError("Authorization isn’t complete yet. Finish sign-in in the opened tab, then try again.")
           return
         }
+      } else if (mode === "oauth") {
+        const servers = await callBackend("mcp.list", {})
+        const matched = servers.find(
+          (s) =>
+            (item.serverId && s.id === item.serverId) ||
+            s.name === item.serverName ||
+            (item.serverUrl && s.url === item.serverUrl),
+        )
+        if (!isMcpServerConnected(matched)) {
+          setError("Authorization isn’t complete yet. Finish sign-in in the opened tab, then try again.")
+          return
+        }
       }
       await answerAsk(sessionId, "connected")
     } catch {
@@ -177,14 +207,13 @@ function PendingOAuthCard({
       inFlightRef.current = false
       setSubmitting(false)
     }
-  }, [item.toolkitSlug, mode, sessionId])
+  }, [item.serverId, item.serverName, item.serverUrl, item.toolkitSlug, mode, sessionId])
 
-  // Auto-detect OAuth completion when the user returns to this tab after signing in.
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to external window focus events after opening the OAuth tab so authorization auto-completes on return
+  // Auto-detect OAuth completion when the user returns to this tab or the callback tab broadcasts completion.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to external window focus & BroadcastChannel events so authorization auto-completes on return
   useEffect(() => {
-    if (!launched) return
     if (mode === "composio") {
-      if (!item.toolkitSlug) return
+      if (!launched || !item.toolkitSlug) return
       const slug = item.toolkitSlug
       const onFocus = () => {
         if (inFlightRef.current) return
@@ -204,7 +233,7 @@ function PendingOAuthCard({
       return () => window.removeEventListener("focus", onFocus)
     }
     if (mode !== "oauth") return
-    const onFocus = () => {
+    const checkConnected = () => {
       if (inFlightRef.current) return
       void callBackend("mcp.list", {})
         .then((servers) => {
@@ -214,7 +243,7 @@ function PendingOAuthCard({
               s.name === item.serverName ||
               (item.serverUrl && s.url === item.serverUrl),
           )
-          if (matched?.connectionState === "connected" && !inFlightRef.current) {
+          if (isMcpServerConnected(matched) && !inFlightRef.current) {
             inFlightRef.current = true
             return answerAsk(sessionId, "connected").finally(() => {
               inFlightRef.current = false
@@ -224,8 +253,25 @@ function PendingOAuthCard({
         })
         .catch(() => undefined)
     }
-    window.addEventListener("focus", onFocus)
-    return () => window.removeEventListener("focus", onFocus)
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === MCP_OAUTH_STORAGE_KEY) checkConnected()
+    }
+    let channel: BroadcastChannel | null = null
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(MCP_OAUTH_CHANNEL)
+        channel.onmessage = () => checkConnected()
+      }
+    } catch {
+      channel = null
+    }
+    if (launched) window.addEventListener("focus", checkConnected)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      if (launched) window.removeEventListener("focus", checkConnected)
+      window.removeEventListener("storage", onStorage)
+      channel?.close()
+    }
   }, [item.serverId, item.serverName, item.serverUrl, item.toolkitSlug, launched, mode, sessionId])
 
   const startOAuth = async () => {

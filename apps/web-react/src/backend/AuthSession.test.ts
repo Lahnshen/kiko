@@ -316,4 +316,20 @@ describe("AuthSession with Clerk", () => {
     expect(before).toEqual([])
     expect(clerk.calls).toEqual(["open ada@example.test", "open -", "signOut"])
   })
+
+  it("uses the latest attached Clerk handle when getToken updates", async () => {
+    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", KEY)
+    const tokens = await run(
+      Effect.gen(function* () {
+        const auth = yield* AuthSession
+        yield* auth.publish({ _tag: "SignedIn", user: { id: "user_1", name: "Ada", email: "ada@example.test" } })
+        yield* auth.attachClerk(handle({ getToken: () => Promise.resolve("tok_v1") }))
+        const first = yield* auth.token
+        yield* auth.attachClerk(handle({ getToken: () => Promise.resolve("tok_v2") }))
+        const second = yield* auth.token
+        return [first, second]
+      }),
+    )
+    expect(tokens).toEqual(["tok_v1", "tok_v2"])
+  })
 })

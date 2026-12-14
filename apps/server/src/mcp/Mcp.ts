@@ -296,7 +296,8 @@ const make = Effect.gen(function* () {
       if (connections()[serverId]) {
         const res = yield* connectWithTokenRetry(serverId);
         if (res.state === "connected") {
-          yield* Effect.promise(async () => (await client.load()).discoverIfConnected(serverId));
+          const checked = yield* checkServer(server.id);
+          return mcpServerView(checked, { state: connections()[serverId]?.connectionState ?? res.state });
         }
         return mcpServerView(yield* findServer(server.id), {
           state: res.state,
@@ -305,6 +306,10 @@ const make = Effect.gen(function* () {
       }
       if (callbackHost) {
         const res = yield* connectOAuth(server.name, server.url, callbackHost);
+        if (res.state === "connected") {
+          const checked = yield* checkServer(server.id);
+          return mcpServerView(checked, { state: connections()[serverId]?.connectionState ?? res.state });
+        }
         return mcpServerView(yield* findServer(server.id), {
           state: res.state,
           authUrl: res.authUrl,
@@ -439,7 +444,7 @@ const make = Effect.gen(function* () {
       if (isConnectionReady(serverId)) {
         return serverId;
       }
-      if (connections()[serverId]?.connectionState !== "authenticating") {
+      if (connections()[serverId] && connections()[serverId]?.connectionState !== "authenticating") {
         // A rejected connect surfaces as its real error, not as sign-in required.
         const retry = yield* Effect.promise(async () =>
           (await client.load()).connectToServer(serverId),
@@ -468,7 +473,8 @@ const make = Effect.gen(function* () {
     }
     const rawHeaders = decodeStoredHeaders(server.headersJson || "{}");
     const secretRefs = referencedSecrets(server.headersJson);
-    const resolvedHeaders = yield* vault.injectRecordForUrl(server.url, rawHeaders);
+    const resolvedHeaders =
+      secretRefs.length > 0 ? yield* vault.injectRecordForUrl(server.url, rawHeaders) : rawHeaders;
     // A {{secret:...}} left unresolved would reach the remote server and fail with a misleading auth error.
     const unresolved = [server.url, ...Object.values(resolvedHeaders)]
       .map((value) => /\{\{\s*secret:[^}]+\}\}/i.exec(value)?.[0])

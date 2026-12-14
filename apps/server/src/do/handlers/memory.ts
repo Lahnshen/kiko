@@ -17,11 +17,17 @@ export const memoryHandlers = {
     payload: Payload<"memory.deleteTopic">,
   ) {
     const memory = yield* Memory;
-    return { deleted: yield* memory.deleteTopic(payload.topic, payload.channelId) };
+    const events = yield* DomainEvents;
+    const deleted = yield* memory.deleteTopic(payload.topic, payload.channelId);
+    if (deleted) yield* events.announce("domain.changed", { domain: "memory", action: "delete", id: payload.topic });
+    return { deleted };
   }),
   "memory.reset": Effect.fn("Rpc.memory.reset")(function* (payload: Payload<"memory.reset">) {
     const memory = yield* Memory;
-    return yield* memory.reset(payload.channelId ?? null);
+    const events = yield* DomainEvents;
+    const res = yield* memory.reset(payload.channelId ?? null);
+    yield* events.announce("domain.changed", { domain: "memory", action: "reset" });
+    return res;
   }),
   "memory.get": Effect.fn("Rpc.memory.get")(function* (payload: Payload<"memory.get">) {
     const memory = yield* Memory;
@@ -78,6 +84,13 @@ export const vaultHandlers = {
   "vault.set": Effect.fn("Rpc.vault.set")(function* (payload: Payload<"vault.set">) {
     const vault = yield* Vault;
     const mcp = yield* Mcp;
+    const events = yield* DomainEvents;
+    if (payload.scopes === "llm") {
+      return yield* new RpcFailure({
+        code: "request_failed",
+        message: "reserved_scope:llm",
+      });
+    }
     if (
       (yield* vault.listMeta()).some((meta) => meta.name === payload.name && meta.scopes === "llm")
     ) {
@@ -90,11 +103,25 @@ export const vaultHandlers = {
       .set(payload.name, payload.value, payload.description, payload.scopes, payload.origin)
       .pipe(asRpcFailure);
     yield* mcp.invalidateSecret(payload.name);
+    yield* events.announce("domain.changed", { domain: "vault", action: "set", id: payload.name });
     return { name: payload.name, saved: true };
   }),
   "vault.update": Effect.fn("Rpc.vault.update")(function* (payload: Payload<"vault.update">) {
     const vault = yield* Vault;
     const mcp = yield* Mcp;
+    const events = yield* DomainEvents;
+    const metas = yield* vault.listMeta();
+    if (
+      metas.some(
+        (meta) =>
+          meta.scopes === "llm" && (meta.name === payload.name || (payload.rename && meta.name === payload.rename)),
+      )
+    ) {
+      return yield* new RpcFailure({
+        code: "request_failed",
+        message: `reserved_scope:llm:${payload.name}`,
+      });
+    }
     yield* vault
       .update(payload.name, {
         rename: payload.rename,
@@ -106,13 +133,30 @@ export const vaultHandlers = {
     yield* mcp.invalidateSecret(payload.name);
     if (payload.rename)
       yield* mcp.invalidateSecret(payload.rename);
+    yield* events.announce("domain.changed", {
+      domain: "vault",
+      action: "update",
+      id: payload.rename ?? payload.name,
+    });
     return { name: payload.rename ?? payload.name, saved: true };
   }),
   "vault.delete": Effect.fn("Rpc.vault.delete")(function* (payload: Payload<"vault.delete">) {
     const vault = yield* Vault;
     const mcp = yield* Mcp;
+    const events = yield* DomainEvents;
+    if (
+      (yield* vault.listMeta()).some((meta) => meta.name === payload.name && meta.scopes === "llm")
+    ) {
+      return yield* new RpcFailure({
+        code: "request_failed",
+        message: `reserved_scope:llm:${payload.name}`,
+      });
+    }
     const deleted = yield* vault.delete(payload.name);
-    if (deleted) yield* mcp.invalidateSecret(payload.name);
+    if (deleted) {
+      yield* mcp.invalidateSecret(payload.name);
+      yield* events.announce("domain.changed", { domain: "vault", action: "delete", id: payload.name });
+    }
     return { deleted };
   }),
 };

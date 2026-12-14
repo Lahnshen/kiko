@@ -63,17 +63,25 @@ export function makeOAuthFlow<E>({
     serverId: string,
     opts?: { readonly freshSignIn?: boolean },
   ) {
-    let result = yield* Effect.promise(async () => (await client.load()).connectToServer(serverId));
-    if (result.state === "failed") {
-      const authFailure = isAuthConnectError(result.error);
-      // Only invalidate stored tokens on auth-specific failures (or an explicit
-      // fresh sign-in). Transient 5xx/DNS/timeout failures keep valid tokens.
-      if (!authFailure && !opts?.freshSignIn) {
-        return result;
-      }
+    let invalidated = false;
+    if (opts?.freshSignIn) {
       yield* Effect.promise(async () =>
         connections()[serverId]?.options.transport.authProvider?.invalidateCredentials?.("tokens"),
       );
+      invalidated = true;
+    }
+    let result = yield* Effect.promise(async () => (await client.load()).connectToServer(serverId));
+    if (result.state === "failed") {
+      // Only retry/invalidate on auth-specific failures (or an explicit fresh sign-in).
+      // Transient 5xx/DNS/timeout failures keep valid tokens.
+      if (!isAuthConnectError(result.error) && !opts?.freshSignIn) {
+        return result;
+      }
+      if (!invalidated) {
+        yield* Effect.promise(async () =>
+          connections()[serverId]?.options.transport.authProvider?.invalidateCredentials?.("tokens"),
+        );
+      }
       result = yield* Effect.promise(async () => (await client.load()).connectToServer(serverId));
     }
     return result;
@@ -142,7 +150,9 @@ export function makeOAuthFlow<E>({
   const isOAuthCallback = Effect.fn("Mcp.isOAuthCallback")((request: Request) =>
     Effect.sync(() => {
       const url = new URL(request.url);
-      if (url.pathname !== "/mcp/oauth/callback") return false;
+      if (url.pathname !== "/mcp/oauth/callback" && url.pathname !== "/api/mcp/oauth/callback") {
+        return false;
+      }
       const parts = (url.searchParams.get("state") ?? "").split(".");
       const serverId = parts.length === 2 ? parts[1]! : "";
       if (!serverId) return false;

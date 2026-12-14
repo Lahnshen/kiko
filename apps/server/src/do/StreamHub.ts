@@ -639,7 +639,7 @@ export const layer = Layer.effect(
           ...(snapshot === undefined ? [] : [snapshot]),
           ...updates,
           ...(activeStreaming !== null ? [{ type: "streaming" as const, seq: lastSeq, rev: currentRev, message: activeStreaming }] : []),
-          { type: "synced", seq: lastSeq },
+          { type: "synced", seq: lastSeq, ...(resumed && session !== undefined ? { pendingOAuth: pendingOAuthForSession(sql, session) } : {}) },
         ];
         // Only advance seen cursors and persist the attachment once the initial
         // snapshot frame actually went out; a failed send must not make the

@@ -116,7 +116,25 @@ export function Transcript({
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- notes when the reader moves the transcript, so only their scroll ends the follow
   useEffect(() => {
     if (!scrollElement) return
-    const touched = () => (lastInputRef.current = performance.now())
+    lastScrollTopRef.current = scrollElement.scrollTop
+    const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "])
+    const touched = (event: Event) => {
+      if (event.type === "pointerdown") {
+        const target = event.target
+        if (!(target instanceof Node) || !scrollElement.contains(target)) return
+      } else if (event.type === "keydown") {
+        const keyEvent = event as KeyboardEvent
+        if (!SCROLL_KEYS.has(keyEvent.key)) return
+        const target = keyEvent.target
+        if (
+          target instanceof HTMLElement &&
+          (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")
+        ) {
+          return
+        }
+      }
+      lastInputRef.current = performance.now()
+    }
     const types = ["wheel", "touchmove", "keydown", "pointerdown"] as const
     const options = { passive: true, capture: true } as const
     for (const type of types) window.addEventListener(type, touched, options)

@@ -21,7 +21,8 @@ const storeClientServer = (state: DurableObjectState, id: string, authUrl: strin
   );
 };
 
-const callback = (serverId: string) => new Request(`https://app.kiko.works/mcp/oauth/callback?code=c&state=nonce.${serverId}`);
+const callback = (serverId: string, path = "/mcp/oauth/callback") =>
+  new Request(`https://app.kiko.works${path}?code=c&state=nonce.${serverId}`);
 
 describe("MCP OAuth state the client stored", () => {
   it("claims an OAuth callback for any server the client stored, before the client loads", async () => {
@@ -30,11 +31,12 @@ describe("MCP OAuth state the client stored", () => {
       storeClientServer(state, "srv-pending", "https://auth.example/authorize?x=1");
       storeClientServer(state, "srv-known", null);
       const { mcp } = mcpWith(state, {} as MCPClientManager);
-      expect([mcp.isOAuthCallback(callback("srv-pending")), mcp.isOAuthCallback(callback("srv-known")), mcp.isOAuthCallback(callback("srv-other"))]).toEqual([
-        true,
-        true,
-        false,
-      ]);
+      expect([
+        mcp.isOAuthCallback(callback("srv-pending")),
+        mcp.isOAuthCallback(callback("srv-pending", "/api/mcp/oauth/callback")),
+        mcp.isOAuthCallback(callback("srv-known")),
+        mcp.isOAuthCallback(callback("srv-other")),
+      ]).toEqual([true, true, true, false]);
     });
   });
 

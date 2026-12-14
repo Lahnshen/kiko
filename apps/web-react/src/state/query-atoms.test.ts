@@ -124,6 +124,26 @@ describe("useBackendQuery", () => {
     expect(view.current().data).toBe("answer 2")
   })
 
+  it("keeps cached data when a background refetch fails transiently", async () => {
+    const domain = freshDomain()
+    let calls = 0
+    const view = await mount(() =>
+      useBackendQuery<string>({
+        queryKey: [domain],
+        queryFn: async () => {
+          calls += 1
+          if (calls === 1) return "steady data"
+          throw new Error("transient reconnect error")
+        },
+      }),
+    )
+    await settle()
+    expect(view.current()).toMatchObject({ data: "steady data", isError: false })
+    await act(async () => view.current().refetch())
+    await settle()
+    expect(view.current()).toMatchObject({ data: "steady data", isError: false })
+  })
+
   it("keeps the previous key's data as a placeholder while the next key loads, when asked", async () => {
     const domain = freshDomain()
     const pending = new Map<string, (value: string) => void>()

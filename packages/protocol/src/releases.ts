@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.11",
+    releasedAt: "2026-12-14",
+    headline: "Working Composio & remote MCP OAuth, smoother focus transitions, and backend hardening",
+    summary: "Remote MCP OAuth callbacks now complete cleanly on app.kiko.works with instant cross-tab resume, focus/leave flashes are gone, and Responses-backed OpenAI-compatible models recover automatically from reasoning continuation errors.",
+    unwrappedTitle: "What’s new in 0.3.11",
+    highlights: [
+      { title: "End-to-end MCP & Composio OAuth", detail: "Added the /mcp/oauth/callback same-origin gateway bridge, cross-tab completion sync, Explore API-key origin binding, and freshSignIn/reconnect fixes", icon: "sparkles" },
+      { title: "No more focus/leave flashes or scroll snaps", detail: "Fixed data-skeleton-measure color flashes, transient Clerk focus flickers, query data wipes on reconnect, and unfiltered scroll input tracking", icon: "flash" },
+      { title: "Backend access & Responses continuation fixes", detail: "Hardened vault/policy boundaries, added live sync across backend mutations, fixed connect_mcp resume/rollback, and patched pi-ai reasoning_details continuations", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.10",
     releasedAt: "2026-12-14",
     headline: "Full-width artifacts, inline OAuth hydration, and key normalization",

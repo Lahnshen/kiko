@@ -5,7 +5,10 @@ import { type AppStoreState, EMPTY_COMMITTED, useAppStore } from "./app-store"
 
 export type ThreadTimelineSource = Omit<KikoTimelineSource, "now"> & { readonly now?: number }
 
-const derived = new WeakMap<readonly EntryRecord[], { readonly source: ThreadTimelineSource; readonly input: KikoTimelineInput }>()
+const derived = new WeakMap<
+  readonly EntryRecord[],
+  Map<string, { readonly source: ThreadTimelineSource; readonly input: KikoTimelineInput }>
+>()
 
 const sameSource = (a: ThreadTimelineSource, b: ThreadTimelineSource): boolean =>
   a.threadId === b.threadId &&
@@ -19,10 +22,15 @@ const sameSource = (a: ThreadTimelineSource, b: ThreadTimelineSource): boolean =
 
 /** One thread's timeline input, derived once per thread state and shared by its readers: the transcript and the composer dock. */
 export function threadTimelineInput(source: ThreadTimelineSource): KikoTimelineInput {
-  const cached = derived.get(source.entries)
+  let byThread = derived.get(source.entries)
+  const cached = byThread?.get(source.threadId)
   if (cached && sameSource(cached.source, source)) return cached.input
   const input = kikoTimelineInput({ ...source, now: source.now ?? Date.now() })
-  derived.set(source.entries, { source, input })
+  if (!byThread) {
+    byThread = new Map()
+    derived.set(source.entries, byThread)
+  }
+  byThread.set(source.threadId, { source, input })
   return input
 }
 
@@ -67,13 +75,17 @@ const unanswered = new WeakMap<
   { readonly answered: readonly string[]; readonly result: readonly { readonly requestId: string }[] }
 >()
 
+const EMPTY_ASKS: readonly never[] = []
+
 const withoutAnswered = <A extends { readonly requestId: string }>(asks: readonly A[], answered: readonly string[] | undefined): readonly A[] => {
+  if (asks.length === 0) return EMPTY_ASKS
   if (!answered || !asks.some((ask) => answered.includes(ask.requestId))) return asks
   const cached = unanswered.get(asks)
   if (cached?.answered === answered) return cached.result as readonly A[]
   const result = asks.filter((ask) => !answered.includes(ask.requestId))
-  unanswered.set(asks, { answered, result })
-  return result
+  const stable = result.length === 0 ? EMPTY_ASKS : result
+  unanswered.set(asks, { answered, result: stable })
+  return stable as readonly A[]
 }
 
 export const useThreadPendingQuestions = (id: string): readonly PendingQuestion[] =>

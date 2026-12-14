@@ -89,6 +89,8 @@ export const layer = Layer.effect(
     const enabled = publishableKey !== null
     const state = yield* SubscriptionRef.make<AuthState>(enabled ? { _tag: "Loading", slow: false } : { _tag: "Disabled" })
     const clerk = yield* Deferred.make<ClerkHandle>()
+    let latestClerk: ClerkHandle | null = null
+    const awaitClerk = Effect.map(Deferred.await(clerk), (initial) => latestClerk ?? initial)
     const hintUserId = enabled ? sessionHintUserId(globalThis.document?.cookie ?? "") : Option.none()
 
     if (publishableKey !== null) {
@@ -130,7 +132,7 @@ export const layer = Layer.effect(
     const token = Effect.fn("AuthSession.token")(function* () {
       const user = yield* settledUser()
       if (Option.isNone(user)) return yield* new AuthUnavailable({ reason: "signed_out" })
-      const handle = yield* Deferred.await(clerk)
+      const handle = yield* awaitClerk
       const jwt = yield* Effect.tryPromise({
         try: () => handle.getToken(),
         catch: () => new AuthUnavailable({ reason: "signed_out" }),
@@ -140,19 +142,19 @@ export const layer = Layer.effect(
     })
 
     const openSignIn = Effect.fn("AuthSession.openSignIn")(function* (email?: string) {
-      const handle = yield* Deferred.await(clerk)
+      const handle = yield* awaitClerk
       yield* Effect.tryPromise({ try: () => handle.openSignIn(email), catch: () => new SignInUnavailable() })
     }, Effect.timeoutOrElse({ duration: SIGN_IN_DEADLINE, orElse: () => Effect.fail(new SignInUnavailable()) }))
 
     const preloadSignIn = Effect.flatMap(Deferred.poll(clerk), (attached) =>
       Option.match(attached, {
         onNone: () => Effect.void,
-        onSome: (handle) => Effect.flatMap(handle, (ready) => Effect.sync(() => ready.preloadSignIn())),
+        onSome: (handle) => Effect.flatMap(handle, (ready) => Effect.sync(() => (latestClerk ?? ready).preloadSignIn())),
       }),
     )
 
     const signOut = Effect.fn("AuthSession.signOut")(function* () {
-      const handle = yield* Deferred.await(clerk)
+      const handle = yield* awaitClerk
       yield* Effect.promise(() => handle.signOut())
     })
 
@@ -166,6 +168,7 @@ export const layer = Layer.effect(
       preloadSignIn,
       signOut: signOut(),
       attachClerk: Effect.fn("AuthSession.attachClerk")(function* (handle: ClerkHandle) {
+        latestClerk = handle
         yield* Deferred.succeed(clerk, handle)
       }),
       publish: Effect.fn("AuthSession.publish")(function* (next: AuthState) {

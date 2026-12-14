@@ -283,4 +283,15 @@ export function createLiveSyncHub(queries: QueryInvalidation): LiveSyncHub {
 /** The app's one hub; the LiveSync service feeds it events and reconnects. */
 export const liveSyncHub = createLiveSyncHub({ invalidate: invalidateQueries, invalidateAll: invalidateAllQueries })
 
+if (typeof window !== "undefined") {
+  const refreshMcp = () => {
+    invalidateQueries(["mcp"])
+    invalidateQueries(["catalog"])
+  }
+  try {
+    if (typeof BroadcastChannel !== "undefined") new BroadcastChannel("kiko-mcp-oauth").onmessage = refreshMcp
+  } catch { /* storage listener handles restricted contexts */ }
+  window.addEventListener("storage", (e) => { if (e.key === "kiko:mcp-oauth-complete") refreshMcp() })
+}
+
 export const onDomainChange = liveSyncHub.onDomainChange

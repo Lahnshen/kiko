@@ -396,9 +396,18 @@ export class TockDO extends DurableObject<Env> {
               yield* this.runState.resumeOAuthWaiters(callbackServerId, "connected", matched?.name);
             }
           }
+          if (response.status === 302 && !this.env.ASSETS && this.appOrigin) {
+            const loc = response.headers.get("location");
+            if (loc?.startsWith("/")) {
+              const headers = new Headers(response.headers);
+              headers.set("location", `${this.appOrigin.replace(/\/$/, "")}${loc}`);
+              return new Response(null, { status: 302, headers });
+            }
+          }
           return response;
         }
-        if (new URL(request.url).pathname === "/mcp/oauth/callback") {
+        const reqPath = new URL(request.url).pathname;
+        if (reqPath === "/mcp/oauth/callback" || reqPath === "/api/mcp/oauth/callback") {
           return Response.json({ ok: false, error: "invalid_oauth_state" }, { status: 400, headers: { "cache-control": "no-store" } });
         }
         if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {

@@ -27,7 +27,10 @@ export const taskHandlers = {
   }),
   "task.delete": Effect.fn("Rpc.task.delete")(function* (payload: Payload<"task.delete">) {
     const tasks = yield* Tasks;
-    return { deleted: yield* tasks.delete(payload.taskId) };
+    const events = yield* DomainEvents;
+    const deleted = yield* tasks.delete(payload.taskId);
+    if (deleted) yield* events.announce("domain.changed", { domain: "tasks", action: "delete", id: payload.taskId });
+    return { deleted };
   }),
   "deliverable.list": Effect.fn("Rpc.deliverable.list")(function* (
     payload: Payload<"deliverable.list">,
@@ -45,6 +48,15 @@ export const taskHandlers = {
     payload: Payload<"deliverable.delete">,
   ) {
     const deliverables = yield* Deliverables;
-    return { deleted: yield* deliverables.delete(payload.deliverableId) };
+    const events = yield* DomainEvents;
+    const deleted = yield* deliverables.delete(payload.deliverableId);
+    if (deleted) {
+      yield* events.announce("domain.changed", {
+        domain: "deliverables",
+        action: "delete",
+        id: payload.deliverableId,
+      });
+    }
+    return { deleted };
   }),
 };
