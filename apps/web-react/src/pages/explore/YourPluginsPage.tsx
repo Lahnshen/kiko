@@ -1,4 +1,4 @@
-import { ArrowDown01Icon, ArrowRight01Icon, Delete02Icon, LinkSquare02Icon, Plug01Icon, RefreshIcon, SparklesIcon } from "@hugeicons/core-free-icons"
+import { ArrowDown01Icon, ArrowRight01Icon, Delete02Icon, LinkSquare02Icon, Plug01Icon, RefreshIcon, Search01Icon, SparklesIcon } from "@hugeicons/core-free-icons"
 import { useNavigate } from "@tanstack/react-router"
 import { KIKO_ROUTES, MAIN_THREAD_ID } from "@kiko/protocol"
 import { type ReactElement, useMemo, useState } from "react"
@@ -7,10 +7,10 @@ import { Switch } from "~/components/ui/controls"
 import { Skeleton } from "~/components/ui/skeleton"
 import { toast } from "~/components/ui/toast"
 import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
+import { cn } from "~/lib/utils"
 import { sendMessage } from "~/state/app-store"
 import {
   useCatalogExploreQuery,
-  useCatalogRefreshMutation,
   useComposioToolkitMutation,
   useMcpDeleteMutation,
   useMcpEnableMutation,
@@ -28,19 +28,19 @@ import { CatalogSourcesModal } from "./CatalogSourcesModal"
 import { ConnectModal, type ConnectModalMode } from "./ConnectModal"
 import { UploadPluginModal } from "./UploadPluginModal"
 import {
-  BackToPluginsLink,
-  CREATE_WITH_YUKI_PROMPT,
   EXPLORE_PAGE_INNER_CLASS,
   EXPLORE_PAGE_SHELL_CLASS,
-  type ExploreSegment,
+  EXPLORE_SCROLL_AREA_CLASS,
+  ExploreBreadcrumb,
   ICON_BUTTON_CLASS,
   ItemIcon,
   PRIMARY_PILL_BUTTON_CLASS,
   SECONDARY_PILL_BUTTON_CLASS,
-  SearchFilterBar,
   isMcpServerConnected,
   isMcpServerNeedsAuth,
 } from "./explore-shared"
+
+type InstalledSegment = "all" | "connector" | "skill"
 
 interface InstalledEntry {
   readonly id: string
@@ -59,10 +59,10 @@ interface InstalledEntry {
 
 /** What this list's skeleton is measured from: real rows, rendered unseen. */
 const SAMPLE_ENTRIES: readonly InstalledEntry[] = [
-  ["Google Workspace", "Connector · Connected"],
-  ["Weekly review", "3 skills · v1.2.0"],
-  ["GitHub", "Connector · Connected"],
-  ["Inbox triage", "Skill · Sorts new mail"],
+  ["Google Workspace", "Connected"],
+  ["Weekly review", "3 skills, v1.2.0"],
+  ["GitHub", "Connected"],
+  ["Inbox triage", "Sorts new mail"],
 ].map(([name, subtitle], index) => ({ id: `sample-${index}`, kind: "connector", name: name!, slug: `sample-${index}`, subtitle: subtitle!, active: true }))
 
 function isComposioEntry(entry: InstalledEntry): boolean {
@@ -72,7 +72,7 @@ function isComposioEntry(entry: InstalledEntry): boolean {
 export function YourPluginsPage(): ReactElement {
   const navigate = useNavigate()
   const [query, setQuery] = useState("")
-  const [segment, setSegment] = useState<ExploreSegment>("all")
+  const [segment, setSegment] = useState<InstalledSegment>("all")
   const [expandedPlugins, setExpandedPlugins] = useState<ReadonlySet<string>>(() => new Set())
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -97,7 +97,6 @@ export function YourPluginsPage(): ReactElement {
   const reconnectMcp = useMcpReconnectMutation()
   const composioToolkit = useComposioToolkitMutation()
   const deleteSkill = useSkillDeleteMutation()
-  const refreshCatalog = useCatalogRefreshMutation()
 
   const entries = useMemo<readonly InstalledEntry[]>(() => {
     const list: InstalledEntry[] = []
@@ -108,7 +107,7 @@ export function YourPluginsPage(): ReactElement {
         kind: "plugin",
         name: plugin.name,
         slug: plugin.slug,
-        subtitle: `Plugin · ${plugin.skills.length} skill${plugin.skills.length === 1 ? "" : "s"} · v${plugin.version}`,
+        subtitle: `Plugin, ${plugin.skills.length} skill${plugin.skills.length === 1 ? "" : "s"}, v${plugin.version}`,
         active: plugin.enabled,
         enabled: plugin.enabled,
         includedSkills: plugin.skills.map((s) => s.name),
@@ -141,7 +140,7 @@ export function YourPluginsPage(): ReactElement {
         kind: "connector",
         name: server.name,
         slug: server.name,
-        subtitle: `Connector · ${statusLabel}`,
+        subtitle: statusLabel,
         active: connected,
         enabled: server.enabled,
         url: server.url,
@@ -157,7 +156,7 @@ export function YourPluginsPage(): ReactElement {
         slug: item.slug,
         ...(item.logoUrl ? { logoUrl: item.logoUrl } : {}),
         detailId: item.id,
-        subtitle: "Connector · Connected via Composio",
+        subtitle: "Connected",
         active: true,
         url: item.connectorUrl,
       })
@@ -170,7 +169,7 @@ export function YourPluginsPage(): ReactElement {
         kind: "skill",
         name: skill.name,
         slug: skill.name,
-        subtitle: `Skill · ${skill.description || "Installed skill"}`,
+        subtitle: skill.description || "Installed skill",
         active: skill.enabled,
         enabled: skill.enabled,
       })
@@ -287,11 +286,6 @@ export function YourPluginsPage(): ReactElement {
         : `Use the ${entry.name} ${entry.kind} to help me get started.`
     void navigate({ to: "/" })
     void sendMessage(MAIN_THREAD_ID, prompt)
-  }
-
-  const handleCreateWithYuki = () => {
-    void navigate({ to: "/" })
-    void sendMessage(MAIN_THREAD_ID, CREATE_WITH_YUKI_PROMPT)
   }
 
   const togglePluginIncluded = (slug: string) => {
@@ -544,30 +538,53 @@ export function YourPluginsPage(): ReactElement {
 
   return (
     <div className={EXPLORE_PAGE_SHELL_CLASS}>
+      <ExploreBreadcrumb
+        segments={[
+          { label: "Explore", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
+          { label: "Your plugins" },
+        ]}
+      />
+      <div className={EXPLORE_SCROLL_AREA_CLASS}>
       <div className={EXPLORE_PAGE_INNER_CLASS}>
-        <BackToPluginsLink onClick={() => void navigate({ to: KIKO_ROUTES.explore() as never })} />
-        <h1 className="mt-2 mb-[22px] font-title text-display font-normal tracking-tight text-primary">
-          Your plugins
-        </h1>
-
-        <SearchFilterBar
-          query={query}
-          onQueryChange={setQuery}
-          segment={segment}
-          onSegmentChange={setSegment}
-          onOpenConnect={(mode = "oauth") => setConnectState({ open: true, mode })}
-          onOpenSources={() => setSourcesOpen(true)}
-          onUploadPlugin={() => setUploadOpen(true)}
-          onAddMarketplace={() => setAddMarketplaceOpen(true)}
-          onCreateWithYuki={handleCreateWithYuki}
-          onRefresh={() =>
-            void refreshCatalog
-              .mutateAsync({})
-              .then(() => toast.success("Catalogs refreshed"))
-              .catch((err) => toast.error(err instanceof Error ? err.message : "Refresh failed"))
-          }
-          isRefreshing={refreshCatalog.isPending}
-        />
+        <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
+          <h1 className="m-0 font-title text-display font-normal text-primary">
+            Your plugins
+          </h1>
+          <div className="flex items-center gap-2">
+            <label className="flex h-9 w-[240px] items-center gap-2 rounded-pill bg-field px-3 text-muted focus-within:shadow-[0_0_0_1px_var(--yk-n-8)]">
+              <AppIcon icon={Search01Icon} className="size-[15px] shrink-0 text-muted" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search installed"
+                aria-label="Search installed"
+                className="w-full min-w-0 bg-transparent text-base pointer-fine:text-body text-primary outline-none placeholder:text-muted"
+              />
+            </label>
+            <div className="inline-flex h-9 items-center rounded-pill bg-field p-0.5 text-body">
+              {(
+                [
+                  { id: "all", label: "All" },
+                  { id: "connector", label: "Apps" },
+                  { id: "skill", label: "Skills" },
+                ] as const
+              ).map((seg) => (
+                <button
+                  key={seg.id}
+                  type="button"
+                  onClick={() => setSegment(seg.id)}
+                  className={cn(
+                    "h-8 cursor-pointer rounded-pill px-3 text-body transition-colors duration-fast",
+                    segment === seg.id ? "bg-selected text-primary" : "text-secondary hover:text-primary",
+                  )}
+                >
+                  {seg.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </header>
 
         {isLoading ? (
           <Skeleton data={null} sample={SAMPLE_ENTRIES} label="Loading your plugins">
@@ -647,10 +664,12 @@ export function YourPluginsPage(): ReactElement {
           </>
         )}
       </div>
+      </div>
 
       <ConnectModal
         open={connectState.open}
         onOpenChange={(open) => setConnectState((prev) => ({ ...prev, open }))}
+        managedHubs={catalogQuery.data?.managedHubs}
         initialMode={connectState.mode}
         initialName={connectState.name}
         initialUrl={connectState.url}

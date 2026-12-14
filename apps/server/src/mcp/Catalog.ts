@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
@@ -13,26 +14,33 @@ import { encodeJson } from "../platform/Json.js";
 import { Mcp } from "./Mcp.js";
 import { canonicalizeCategories, matchesCategoryFilter } from "./catalog-categories.js";
 import {
+  canonicalSourceUrlKey,
   CATALOG_TTL_MS,
   COMPOSIO_CONNECT_MCP_URL,
   COMPOSIO_TOOLKITS_URL,
   type ComposioToolkitsApiResponse,
+  endpointKey,
   humanizePluginName,
+  inferToolReadOnly,
+  mapCatalogSourceRow,
   normalizeComposioToolkits,
   parseCachedItems,
   redactSecrets,
   SOURCE_COLUMNS,
+  SOURCE_META_COLUMNS,
   type SourceRow,
   validateSourceUrl,
 } from "./catalog-normalize.js";
 import { Plugins } from "./Plugins.js";
 import { makeSourceFetchers } from "./catalog-sources.js";
 import { Skills } from "../memory/Skills.js";
+import { slugifySkillName } from "../memory/skill-frontmatter.js";
 import type {
   CatalogExploreResponse,
   CatalogItem,
   CatalogSourceKind,
   CatalogSourceRecord,
+  ManagedHubSpec,
 } from "@kiko/protocol";
 import { Guards } from "../runtime/Guards.js";
 import { deleteReturningChanged } from "../lib/sql.js";
@@ -42,12 +50,18 @@ import {
   type RegistryResponse,
   registryResults,
   registrySearchUrl,
-  sameEndpoint,
 } from "./catalog-shared.js";
 
-/** A catalog request named no label, or a source that does not exist. */
+const MAX_TOOLKIT_TOOLS_CACHE = 100;
+
+/** A catalog request named no label, an invalid or duplicate URL, or a source that does not exist. */
 export class CatalogInvalid extends Schema.TaggedError<CatalogInvalid>()("CatalogInvalid", {
-  code: Schema.Literals(["catalog_source_label_required", "catalog_source_not_found"]),
+  code: Schema.Literals([
+    "catalog_source_label_required",
+    "catalog_source_not_found",
+    "invalid_source_url",
+    "duplicate_source_url",
+  ]),
   subject: Schema.String,
 }) {
   override get message(): string {
@@ -107,7 +121,7 @@ export class Catalog extends Context.Service<
     readonly fetchItemTools: (
       itemId: string,
     ) => Effect.Effect<
-      Array<{ name: string; slug?: string; description?: string }>,
+      Array<{ name: string; slug?: string; description?: string; readOnly?: boolean }>,
       CatalogFailure
     >;
     readonly searchRegistry: (
@@ -135,29 +149,43 @@ const make = Effect.gen(function* () {
   const skillStore = yield* Skills;
   const toolkitToolsCache = new Map<
     string,
-    { fetchedAt: number; tools: Array<{ name: string; slug?: string; description?: string }> }
+    {
+      fetchedAt: number;
+      tools: Array<{ name: string; slug?: string; description?: string; readOnly?: boolean }>;
+    }
   >();
+  const inFlightSources = new Map<string, Deferred.Deferred<void, CatalogFetchFailed>>();
 
   const { httpFetch, fetchSourceResult } = makeSourceFetchers({ http, guards, env });
 
   const listSources = Effect.fn("Catalog.listSources")(() =>
-    Effect.sync((): CatalogSourceRecord[] => {
-      return listSourceRows().map(({ cachedJson: _cached, ...rec }) => rec);
-    }),
+    Effect.sync((): CatalogSourceRecord[] => listSourceMetaRows()),
   );
+
+  function listSourceMetaRows(): CatalogSourceRecord[] {
+    return sql
+      .exec(`SELECT ${SOURCE_META_COLUMNS} FROM tock_catalog_sources ORDER BY id ASC`)
+      .toArray()
+      .map((r) => {
+        const { cachedJson: _cached, ...rec } = mapCatalogSourceRow(r);
+        return rec;
+      });
+  }
 
   function listSourceRows(): SourceRow[] {
     return sql
       .exec(`SELECT ${SOURCE_COLUMNS} FROM tock_catalog_sources ORDER BY id ASC`)
       .toArray()
-      .map((r) => mapRow(r));
+      .map((r) => mapCatalogSourceRow(r));
   }
 
-  function getSourceRow(id: string): SourceRow | undefined {
+  function getSourceMetaRow(id: string): CatalogSourceRecord | undefined {
     const row = sql
-      .exec(`SELECT ${SOURCE_COLUMNS} FROM tock_catalog_sources WHERE id = ?`, id)
+      .exec(`SELECT ${SOURCE_META_COLUMNS} FROM tock_catalog_sources WHERE id = ?`, id)
       .toArray()[0];
-    return row ? mapRow(row) : undefined;
+    if (!row) return undefined;
+    const { cachedJson: _cached, ...rec } = mapCatalogSourceRow(row);
+    return rec;
   }
 
   const addSource = Effect.fn("Catalog.addSource")(function* (input: {
@@ -165,10 +193,22 @@ const make = Effect.gen(function* () {
     label: string;
     url: string;
   }) {
-    const url = validateSourceUrl(input.url);
+    const url = yield* Effect.try({
+      try: () => validateSourceUrl(input.url, input.kind),
+      catch: (err) =>
+        new CatalogInvalid({
+          code: "invalid_source_url",
+          subject: err instanceof Error ? err.message : String(err),
+        }),
+    });
     const label = input.label.trim();
     if (!label)
       return yield* new CatalogInvalid({ code: "catalog_source_label_required", subject: "" });
+    const incomingKey = canonicalSourceUrlKey(url);
+    const duplicate = listSourceMetaRows().find((row) => canonicalSourceUrlKey(row.url) === incomingKey);
+    if (duplicate) {
+      return yield* new CatalogInvalid({ code: "duplicate_source_url", subject: duplicate.label });
+    }
     const id = `src:${(yield* random.uuidV4()).slice(0, 8)}`;
     const candidate: SourceRow = {
       id,
@@ -214,15 +254,14 @@ const make = Effect.gen(function* () {
       result.warningCount ?? 0,
     );
     yield* events.changed("catalog", { action: "upsert", id });
-    const { cachedJson: _cached, ...rec } = getSourceRow(id)!;
-    return { ...rec, itemCount: result.items.length };
+    return { ...getSourceMetaRow(id)!, itemCount: result.items.length };
   });
 
   const toggleSource = Effect.fn("Catalog.toggleSource")(function* (
     id: string,
     opts: boolean | { enabled?: boolean; autoSync?: boolean },
   ) {
-    const existing = getSourceRow(id);
+    const existing = getSourceMetaRow(id);
     if (!existing)
       return yield* new CatalogInvalid({ code: "catalog_source_not_found", subject: id });
     const patch = typeof opts === "boolean" ? { enabled: opts } : opts;
@@ -235,8 +274,7 @@ const make = Effect.gen(function* () {
       id,
     );
     yield* events.changed("catalog", { action: "upsert", id });
-    const { cachedJson: _cached, ...rec } = getSourceRow(id)!;
-    return rec;
+    return getSourceMetaRow(id)!;
   });
 
   const removeSource = Effect.fn("Catalog.removeSource")(function* (
@@ -289,7 +327,9 @@ const make = Effect.gen(function* () {
         !s.cachedJson ||
         !s.fetchedAt ||
         now - s.fetchedAt > CATALOG_TTL_MS ||
-        (s.kind === "composio-toolkits" && hasComposioKey && Boolean(s.lastError)),
+        (s.kind === "composio-toolkits" &&
+          hasComposioKey &&
+          (Boolean(s.lastError) || s.cachedJson === "[]")),
     );
     if (stale.length > 0) {
       yield* Effect.forEach(
@@ -300,26 +340,51 @@ const make = Effect.gen(function* () {
     }
 
     const freshRows = listSourceRows();
-    const mcpViews = yield* mcp.listServerViews();
+    const parsedBySource = new Map<string, CatalogItem[]>();
     const composioCandidateSlugs: string[] = [];
     for (const row of freshRows) {
-      if (!row.enabled || row.kind !== "composio-toolkits") continue;
-      for (const item of parseCachedItems(row.cachedJson)) {
-        if (item.id.startsWith("composio:")) composioCandidateSlugs.push(item.slug);
-        if (composioCandidateSlugs.length >= 12) break;
+      if (!row.enabled) continue;
+      const parsed = parseCachedItems(row.cachedJson);
+      parsedBySource.set(row.id, parsed);
+      if (row.kind === "composio-toolkits") {
+        for (const item of parsed) {
+          if (item.id.startsWith("composio:")) composioCandidateSlugs.push(item.slug);
+        }
       }
     }
+    const mcpViews = yield* mcp.listServerViews();
+    const mcpByEndpoint = new Map(mcpViews.map((v) => [endpointKey(v.url), v]));
+    const isServerReady = (v: (typeof mcpViews)[number] | undefined): boolean =>
+      Boolean(
+        v &&
+          v.enabled &&
+          !v.authUrl &&
+          v.connectionState !== "authenticating" &&
+          v.lastFailureKind !== "auth",
+      );
+    const composioHubView = mcpByEndpoint.get(endpointKey(COMPOSIO_CONNECT_MCP_URL));
+    const composioHubReady = isServerReady(composioHubView);
     const syncedComposio =
-      composioCandidateSlugs.length > 0
+      composioHubReady && composioCandidateSlugs.length > 0
         ? yield* mcp
             .syncComposioConnectedToolkits(composioCandidateSlugs)
-            .pipe(Effect.catchCause(() => mcp.listConnectedComposioToolkits()))
+            .pipe(
+              Effect.timeoutOrElse({
+                duration: "2 seconds",
+                orElse: () => mcp.listConnectedComposioToolkits(),
+              }),
+              Effect.catchCause(() => mcp.listConnectedComposioToolkits()),
+            )
         : yield* mcp.listConnectedComposioToolkits();
     const composioConnected = new Set(syncedComposio.map((s) => s.toLowerCase()));
     const plugins = yield* pluginStore.list();
     const skills = yield* skillStore.list();
     const pluginBySlug = new Map(plugins.map((p) => [p.slug, p]));
-    const skillByName = new Map(skills.map((s) => [s.name, s]));
+    const skillByKey = new Map<string, (typeof skills)[number]>();
+    for (const s of skills) {
+      skillByKey.set(s.name.toLowerCase(), s);
+      skillByKey.set(slugifySkillName(s.name), s);
+    }
 
     const annotateItem = (rawItem: CatalogItem): CatalogItem => {
       const item: CatalogItem = {
@@ -331,26 +396,17 @@ const make = Effect.gen(function* () {
         categories: canonicalizeCategories(rawItem.categories),
       };
       if (item.kind === "connector" && item.connectorUrl) {
-        const isReady = (v: (typeof mcpViews)[number] | undefined): boolean =>
-          Boolean(
-            v &&
-              v.enabled &&
-              !v.authUrl &&
-              v.connectionState !== "authenticating" &&
-              v.lastFailureKind !== "auth",
-          );
         if (item.id.startsWith("composio:")) {
-          const hub = mcpViews.find((v) => sameEndpoint(v.url, COMPOSIO_CONNECT_MCP_URL));
           return {
             ...item,
-            connected: Boolean(isReady(hub) && composioConnected.has(item.slug.toLowerCase())),
-            enabled: hub?.enabled,
+            connected: Boolean(composioHubReady && composioConnected.has(item.slug.toLowerCase())),
+            enabled: composioHubView?.enabled,
           };
         }
-        const match = mcpViews.find((v) => sameEndpoint(v.url, item.connectorUrl!));
+        const match = mcpByEndpoint.get(endpointKey(item.connectorUrl));
         return {
           ...item,
-          connected: isReady(match),
+          connected: isServerReady(match),
           enabled: match?.enabled,
         };
       }
@@ -364,7 +420,10 @@ const make = Effect.gen(function* () {
       }
       if (item.kind === "skill") {
         const match =
-          skillByName.get(item.slug) ?? skillByName.get(rawItem.name) ?? skillByName.get(item.name);
+          skillByKey.get(item.slug.toLowerCase()) ??
+          skillByKey.get(slugifySkillName(item.slug)) ??
+          skillByKey.get(rawItem.name.toLowerCase()) ??
+          skillByKey.get(slugifySkillName(rawItem.name));
         return {
           ...item,
           installed: Boolean(match),
@@ -378,7 +437,7 @@ const make = Effect.gen(function* () {
     const seenItemIds = new Set<string>();
     for (const row of freshRows) {
       if (!row.enabled) continue;
-      for (const item of parseCachedItems(row.cachedJson)) {
+      for (const item of parsedBySource.get(row.id) ?? []) {
         if (item.id === "composio:composio") continue;
         if (seenItemIds.has(item.id)) continue;
         seenItemIds.add(item.id);
@@ -435,56 +494,80 @@ const make = Effect.gen(function* () {
       return true;
     });
 
+    const managedHubs: ManagedHubSpec[] = MANAGED_HUBS.map((hub) => {
+      const targetEndpoint = hub.endpointUrl ?? hub.urlPlaceholder;
+      const connected = targetEndpoint
+        ? isServerReady(mcpByEndpoint.get(endpointKey(targetEndpoint)))
+        : false;
+      return { ...hub, connected };
+    });
+
     return {
       items: filtered,
       categories: [...categoryMap.values()].sort((a, b) => a.localeCompare(b)),
       sources: freshRows.map(({ cachedJson: _c, ...rec }) => rec),
-      managedHubs: [...MANAGED_HUBS],
+      managedHubs,
       fetchedAt: yield* Clock.currentTimeMillis,
     };
   });
 
   const fetchSource = Effect.fnUntraced(function* (source: SourceRow, useEtag: boolean) {
-    const now = yield* Clock.currentTimeMillis;
-    const fetched = yield* Effect.exit(fetchSourceResult(source, useEtag ? source.etag : null));
-    if (fetched._tag === "Failure") {
-      const rawMsg = causeMessage(fetched.cause);
-      const safeMsg = redactSecrets(rawMsg, [env.COMPOSIO_API_KEY, env.GITHUB_TOKEN]);
-      sql.exec(
-        `UPDATE tock_catalog_sources SET last_error = ?, warning_count = MAX(1, warning_count) WHERE id = ?`,
-        safeMsg.slice(0, 500),
-        source.id,
-      );
-      return yield* new CatalogFetchFailed({ sourceId: source.id, detail: safeMsg.slice(0, 500) });
+    const existing = inFlightSources.get(source.id);
+    if (existing) {
+      return yield* Deferred.await(existing);
     }
-    {
-      const result = fetched.value;
-      if (result.notModified) {
-        sql.exec(
-          `UPDATE tock_catalog_sources
-           SET fetched_at = ?, last_error = NULL, etag = COALESCE(?, etag), commit_sha = COALESCE(?, commit_sha), warning_count = COALESCE(?, warning_count)
-           WHERE id = ?`,
-          now,
-          result.etag,
-          result.commitSha ?? null,
-          result.warningCount ?? null,
-          source.id,
-        );
-      } else {
-        sql.exec(
-          `UPDATE tock_catalog_sources
-           SET etag = ?, cached_json = ?, fetched_at = ?, last_error = ?, commit_sha = COALESCE(?, commit_sha), warning_count = ?
-           WHERE id = ?`,
-          result.etag,
-          yield* encodeJson(result.items),
-          now,
-          result.note ?? null,
-          result.commitSha ?? null,
-          result.warningCount ?? 0,
-          source.id,
-        );
-      }
-    }
+    const deferred = yield* Deferred.make<void, CatalogFetchFailed>();
+    inFlightSources.set(source.id, deferred);
+    const outcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const fetched = yield* Effect.exit(fetchSourceResult(source, useEtag ? source.etag : null));
+        if (fetched._tag === "Failure") {
+          const rawMsg = causeMessage(fetched.cause);
+          const safeMsg = redactSecrets(rawMsg, [env.COMPOSIO_API_KEY, env.GITHUB_TOKEN]);
+          sql.exec(
+            `UPDATE tock_catalog_sources SET last_error = ?, warning_count = MAX(1, warning_count) WHERE id = ?`,
+            safeMsg.slice(0, 500),
+            source.id,
+          );
+          return yield* new CatalogFetchFailed({ sourceId: source.id, detail: safeMsg.slice(0, 500) });
+        }
+        const result = fetched.value;
+        if (result.notModified) {
+          sql.exec(
+            `UPDATE tock_catalog_sources
+             SET fetched_at = ?, last_error = NULL, etag = COALESCE(?, etag), commit_sha = COALESCE(?, commit_sha), warning_count = COALESCE(?, warning_count)
+             WHERE id = ?`,
+            now,
+            result.etag,
+            result.commitSha ?? null,
+            result.warningCount ?? null,
+            source.id,
+          );
+        } else {
+          sql.exec(
+            `UPDATE tock_catalog_sources
+             SET etag = ?, cached_json = ?, fetched_at = ?, last_error = ?, commit_sha = COALESCE(?, commit_sha), warning_count = ?
+             WHERE id = ?`,
+            result.etag,
+            yield* encodeJson(result.items),
+            now,
+            result.note ?? null,
+            result.commitSha ?? null,
+            result.warningCount ?? 0,
+            source.id,
+          );
+        }
+      }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          inFlightSources.delete(source.id);
+        }),
+      ),
+    );
+    yield* Deferred.done(deferred, outcome);
+    return yield* outcome;
   });
 
   const fetchItemTools = Effect.fn("Catalog.fetchItemTools")(function* (itemId: string) {
@@ -516,7 +599,7 @@ const make = Effect.gen(function* () {
 
       const body = (yield* Effect.promise(() => res.json())) as { items?: unknown };
       const rawItems = Array.isArray(body.items) ? body.items : [];
-      const tools: Array<{ name: string; slug?: string; description?: string }> = [];
+      const tools: Array<{ name: string; slug?: string; description?: string; readOnly?: boolean }> = [];
       for (const raw of rawItems) {
         if (!raw || typeof raw !== "object") continue;
         const rec = raw as Record<string, unknown>;
@@ -529,7 +612,12 @@ const make = Effect.gen(function* () {
           name: toolName || toolSlug,
           ...(toolSlug ? { slug: toolSlug } : {}),
           ...(description ? { description } : {}),
+          readOnly: inferToolReadOnly(toolName || toolSlug, toolSlug),
         });
+      }
+      if (toolkitToolsCache.size >= MAX_TOOLKIT_TOOLS_CACHE) {
+        const oldestKey = toolkitToolsCache.keys().next().value;
+        if (oldestKey) toolkitToolsCache.delete(oldestKey);
       }
       toolkitToolsCache.set(slug, { fetchedAt: now, tools });
       return tools;
@@ -557,32 +645,6 @@ const make = Effect.gen(function* () {
       Effect.catchCause(() => Effect.succeed([])),
     );
   });
-
-  function mapRow(r: Record<string, SqlStorageValue>): SourceRow {
-    const rawKind = String(r.kind);
-    const kind: CatalogSourceKind =
-      rawKind === "mcp-registry" ||
-      rawKind === "github-marketplace" ||
-      rawKind === "github-skills" ||
-      rawKind === "manifest-url" ||
-      rawKind === "composio-toolkits"
-        ? rawKind
-        : "manifest-url";
-    return {
-      id: String(r.id),
-      kind,
-      label: String(r.label),
-      url: String(r.url),
-      enabled: Number(r.enabled) === 1,
-      etag: r.etag ? String(r.etag) : null,
-      fetchedAt: r.fetched_at === null || r.fetched_at === undefined ? null : Number(r.fetched_at),
-      lastError: r.last_error ? String(r.last_error) : null,
-      commitSha: r.commit_sha ? String(r.commit_sha) : null,
-      autoSync: Number(r.auto_sync ?? 0) === 1,
-      warningCount: Number(r.warning_count ?? 0),
-      cachedJson: r.cached_json ? String(r.cached_json) : null,
-    };
-  }
 
   const searchRegistry = Effect.fn("Catalog.searchRegistry")(function* (
     query: string,

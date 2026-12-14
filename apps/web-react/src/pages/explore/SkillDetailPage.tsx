@@ -1,10 +1,10 @@
-import { ArrowUpRight01Icon, Delete02Icon, PlusSignIcon, SparklesIcon, Tick02Icon } from "@hugeicons/core-free-icons"
+import { ArrowUpRight01Icon, GithubIcon } from "@hugeicons/core-free-icons"
 import { useNavigate, useParams } from "@tanstack/react-router"
 import { KIKO_ROUTES, MAIN_THREAD_ID } from "@kiko/protocol"
 import { type ReactElement, useMemo, useState } from "react"
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "~/components/ui/menu"
 import { toast } from "~/components/ui/toast"
-import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
+import { AppIcon } from "~/components/ui/huge-icon"
+import { cn } from "~/lib/utils"
 import { sendMessage } from "~/state/app-store"
 import {
   useCatalogExploreQuery,
@@ -14,17 +14,19 @@ import {
 } from "~/state/queries"
 import { SkillMarkdownViewer, type SkillViewMode } from "./SkillMarkdownViewer"
 import {
-  BackToPluginsLink,
-  EXPLORE_PAGE_INNER_CLASS,
   EXPLORE_PAGE_SHELL_CLASS,
-  ICON_BUTTON_CLASS,
+  EXPLORE_SCROLL_AREA_CLASS,
+  EXPLORE_SKILL_INNER_CLASS,
+  ExploreBreadcrumb,
+  ExploreDetailSkeleton,
   ItemIcon,
   PRIMARY_PILL_BUTTON_CLASS,
   SECONDARY_PILL_BUTTON_CLASS,
-  VerifiedBadge,
+  ShimmerStatus,
   extractRepoSlug,
+  formatRelativeTime,
+  resolveItemBadge,
   slugifyCategory,
-  ExploreDetailSkeleton,
 } from "./explore-shared"
 
 function isSkillMdPath(path: string): boolean {
@@ -101,11 +103,27 @@ export function SkillDetailPage(): ReactElement {
 
   const displayName = installedSkill?.name ?? catalogItem?.name ?? rawName
   const description =
-    installedSkill?.description ??
-    catalogItem?.description ??
-    "Standalone SKILL.md instruction package."
+    installedSkill?.description ||
+    catalogItem?.description ||
+    "Instruction package that teaches Yuki a reusable workflow."
   const repoUrl = catalogItem?.repoUrl ?? ""
   const repoSlug = extractRepoSlug(repoUrl)
+  const isUserOwned = Boolean(
+    installedSkill && (installedSkill.source === "manual" || installedSkill.source === "upload"),
+  )
+  const makerLabel = isUserOwned
+    ? "You"
+    : catalogItem?.publisher ||
+      (repoUrl.toLowerCase().includes("github.com/anthropics/") ? "Anthropic" : "Community")
+  const category = catalogItem?.categories[0] ?? "Work"
+
+  const badge = resolveItemBadge({
+    kind: "skill",
+    name: displayName,
+    publisher: makerLabel,
+    sourceId: installedSkill?.source ?? catalogItem?.sourceId,
+    repoUrl,
+  })
 
   const filesMap = useMemo<Readonly<Record<string, string>>>(() => {
     const out: Record<string, string> = {}
@@ -116,13 +134,10 @@ export function SkillDetailPage(): ReactElement {
       }
       if (installedSkill.bodyMd) {
         const existingSkillMdKey = Object.keys(out).find(isSkillMdPath)
-        out[existingSkillMdKey ?? `skills/${installedSkill.name}/SKILL.md`] =
-          installedSkill.bodyMd
+        out[existingSkillMdKey ?? "SKILL.md"] = installedSkill.bodyMd
       }
     }
-    const hasInstalledSkillMd = Boolean(
-      installedSkill && Object.keys(out).some(isSkillMdPath),
-    )
+    const hasInstalledSkillMd = Boolean(installedSkill && Object.keys(out).some(isSkillMdPath))
     if (catalogItem?.files) {
       for (const [path, content] of Object.entries(catalogItem.files)) {
         if (hasInstalledSkillMd && isSkillMdPath(path)) continue
@@ -131,145 +146,168 @@ export function SkillDetailPage(): ReactElement {
     }
     if (catalogItem?.skills) {
       for (const s of catalogItem.skills) {
-        const p = s.path || `skills/${s.name}/SKILL.md`
+        const p = s.path || "SKILL.md"
         if (hasInstalledSkillMd && isSkillMdPath(p)) continue
         if (out[p] === undefined && s.bodyMd) out[p] = s.bodyMd
       }
     }
     if (Object.keys(out).length === 0) {
-      out[`skills/${displayName}/SKILL.md`] = `---\nname: ${displayName}\ndescription: ${description}\n---\n\n# ${displayName}\n\n${description}\n`
+      out["SKILL.md"] = `---\nname: ${displayName}\ndescription: ${description}\n---\n\n# ${displayName}\n\n${description}\n`
     }
     return out
   }, [installedSkill, catalogItem, displayName, description])
 
-  const handleImport = async () => {
+  const tryPrompts = useMemo<readonly string[]>(() => {
+    if (catalogItem?.tryPrompts && catalogItem.tryPrompts.length > 0) {
+      return catalogItem.tryPrompts
+    }
+    return [
+      `Use ${displayName} on my current task`,
+      `Walk me through how ${displayName} works`,
+    ]
+  }, [catalogItem?.tryPrompts, displayName])
+
+  const handleAdd = async () => {
     if (!repoUrl) {
-      toast.error("No GitHub source URL available for this skill.")
+      toast.error("No source URL available to add this skill.")
       return
     }
     try {
       await importSkill.mutateAsync({ source: repoUrl })
-      toast.success(`Imported ${displayName}`)
+      toast.success(`Added ${displayName}`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to import ${displayName}`)
+      toast.error(err instanceof Error ? err.message : `Failed to add ${displayName}`)
     }
   }
 
-  if (skillsQuery.isLoading && exploreQuery.isLoading) {
-    return <ExploreDetailSkeleton kind="skill" />
+  const handleRemove = async () => {
+    if (!installedSkill) return
+    try {
+      await deleteSkill.mutateAsync({ name: installedSkill.name })
+      toast.success(`Removed ${installedSkill.name}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `Failed to remove ${installedSkill.name}`)
+    }
   }
+
+  if (skillsQuery.isLoading && exploreQuery.isLoading && !installedSkill && !catalogItem) {
+    return <ExploreDetailSkeleton kind="skill" sectionLabel="Skills" />
+  }
+
+  const isAdded = Boolean(installedSkill)
 
   return (
     <div className={EXPLORE_PAGE_SHELL_CLASS}>
-      <div className={EXPLORE_PAGE_INNER_CLASS}>
-        <BackToPluginsLink onClick={() => void navigate({ to: KIKO_ROUTES.explore() as never })} />
+      <ExploreBreadcrumb
+        segments={[
+          { label: "Explore", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
+          { label: "Skills", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
+          { label: displayName },
+        ]}
+      />
 
-        <div className="mt-3.5 flex items-start gap-[15px]">
-          <ItemIcon name={displayName} slug={displayName} kind="skill" size="lg" />
-          <div className="min-w-0 flex-1">
-            <h1 className="-mt-px mb-0.5 flex items-center gap-2 font-title text-title font-normal text-primary">
-              <span className="truncate">{displayName}</span>
-              {catalogItem?.verified ? <VerifiedBadge /> : null}
-            </h1>
-            <div className="truncate text-footnote text-secondary">
-              {installedSkill?.source
-                ? `Source · ${installedSkill.source}`
-                : repoSlug
-                  ? repoSlug
-                  : catalogItem?.publisher ?? "Skill"}
+      <div className={EXPLORE_SCROLL_AREA_CLASS}>
+        <div className={EXPLORE_SKILL_INNER_CLASS}>
+          {/* Header */}
+          <header className="flex flex-wrap items-center gap-5">
+            <ItemIcon
+              name={displayName}
+              slug={displayName}
+              kind="skill"
+              logoUrl={catalogItem?.logoUrl}
+              size="lg"
+              badge={badge}
+            />
+            <div className="min-w-0 flex-1">
+              <h1 className="m-0 font-title text-display font-normal text-primary">
+                {displayName}
+              </h1>
+              <p className="mt-1 mb-0 text-base text-secondary">{description}</p>
             </div>
-          </div>
-
-          <div className="mt-1.5 flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                void navigate({ to: "/" })
-                void sendMessage(MAIN_THREAD_ID, `Use the ${displayName} skill to help me.`)
-              }}
-              className={SECONDARY_PILL_BUTTON_CLASS}
-            >
-              <AppIcon icon={SparklesIcon} className="size-3.5" />
-              <span>Try</span>
-            </button>
-
-            {installedSkill ? (
-              <Menu>
-                <MenuTrigger className={ICON_BUTTON_CLASS} aria-label="Skill options">
-                  <MoreDotsIcon size={17} />
-                </MenuTrigger>
-                <MenuContent align="end" width="content">
-                  <MenuItem
-                    variant="danger"
-                    onClick={() =>
-                      void deleteSkill
-                        .mutateAsync({ name: installedSkill.name })
-                        .then(() => {
-                          toast.success(`Deleted ${installedSkill.name}`)
-                          void navigate({ to: KIKO_ROUTES.explore() as never })
-                        })
-                        .catch((err) =>
-                          toast.error(
-                            err instanceof Error
-                              ? err.message
-                              : `Failed to delete ${installedSkill.name}`,
-                          ),
-                        )
-                    }
+            <div className="flex shrink-0 items-center gap-2.5">
+              {importSkill.isPending ? (
+                <ShimmerStatus label="Adding" />
+              ) : isAdded ? (
+                <>
+                  <span className="text-footnote text-muted">Added</span>
+                  <button
+                    type="button"
+                    disabled={deleteSkill.isPending}
+                    onClick={() => void handleRemove()}
+                    className={SECONDARY_PILL_BUTTON_CLASS}
                   >
-                    <AppIcon icon={Delete02Icon} className="size-4" />
-                    <span>Delete skill</span>
-                  </MenuItem>
-                </MenuContent>
-              </Menu>
-            ) : null}
+                    Remove
+                  </button>
+                </>
+              ) : repoUrl ? (
+                <button
+                  type="button"
+                  onClick={() => void handleAdd()}
+                  className={PRIMARY_PILL_BUTTON_CLASS}
+                >
+                  Add
+                </button>
+              ) : null}
+            </div>
+          </header>
 
-            {installedSkill ? (
-              <span className={SECONDARY_PILL_BUTTON_CLASS}>
-                <AppIcon icon={Tick02Icon} className="size-3.5 text-tint-green" />
-                <span>Installed</span>
-              </span>
-            ) : repoUrl ? (
-              <button
-                type="button"
-                disabled={importSkill.isPending}
-                onClick={() => void handleImport()}
-                className={PRIMARY_PILL_BUTTON_CLASS}
+          {/* Single meta line (aligned to title at 84px = 64px tile + 20px gap) */}
+          <div className="mt-4 flex flex-wrap items-center gap-x-[18px] gap-y-1.5 text-footnote text-muted sm:ml-[84px]">
+            <span>
+              By <span className="text-secondary">{makerLabel}</span>
+            </span>
+            {isUserOwned ? (
+              <span>Yours, edit it in Library</span>
+            ) : repoUrl && repoSlug ? (
+              <a
+                href={repoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-secondary transition-colors duration-fast hover:text-primary"
               >
-                <AppIcon icon={PlusSignIcon} className="size-3.5" />
-                <span>{importSkill.isPending ? "Importing…" : "Add"}</span>
-              </button>
+                <AppIcon icon={GithubIcon} className="size-[13px] shrink-0" />
+                <span>{repoSlug}</span>
+                <AppIcon icon={ArrowUpRight01Icon} className="size-[13px] shrink-0 text-muted" />
+              </a>
             ) : null}
+            {installedSkill?.updatedAt ? (
+              <span>Updated {formatRelativeTime(installedSkill.updatedAt)}</span>
+            ) : null}
+            <span>{category}</span>
           </div>
+
+          {/* Try it pill buttons (muted until added) */}
+          <div className="mt-3.5 flex flex-wrap items-center gap-1.5 sm:ml-[84px]">
+            {tryPrompts.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                disabled={!isAdded}
+                onClick={() => {
+                  void navigate({ to: "/" })
+                  void sendMessage(MAIN_THREAD_ID, prompt)
+                }}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1.5 rounded-pill bg-control px-2.5 text-footnote transition-colors duration-fast ease-out",
+                  isAdded
+                    ? "cursor-pointer text-secondary hover:bg-control-hover hover:text-primary"
+                    : "pointer-events-none text-muted opacity-55",
+                )}
+              >
+                <span>{prompt}</span>
+                <AppIcon icon={ArrowUpRight01Icon} className="size-3 shrink-0" />
+              </button>
+            ))}
+          </div>
+
+          {/* Files beside: 216px sticky tree beside open file */}
+          <SkillMarkdownViewer
+            className="mt-9"
+            files={filesMap}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+          />
         </div>
-
-        <hr className="my-7 h-px border-0 bg-hairline" />
-
-        <p className="mt-0 mb-6 text-body text-primary">{description}</p>
-
-        <SkillMarkdownViewer
-          files={filesMap}
-          title={displayName}
-          version={installedSkill?.commitSha ? installedSkill.commitSha.slice(0, 7) : undefined}
-          syncedAt={installedSkill?.updatedAt}
-          viewMode={viewMode}
-          onViewModeChange={setViewMode}
-        />
-
-        {repoUrl ? (
-          <div className="mt-6 flex items-center gap-2 text-footnote text-secondary">
-            <span>Source repository:</span>
-            <a
-              href={repoUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-tint-blue underline underline-offset-2"
-            >
-              <span>{repoSlug ?? repoUrl}</span>
-              <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
-            </a>
-          </div>
-        ) : null}
       </div>
     </div>
   )

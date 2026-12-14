@@ -16,7 +16,7 @@ describe("running a routine now", () => {
         enabled: true,
       },
     })) as { id: string };
-    expect(await kiko.call("routine.runNow", { routineId: routine.id })).toEqual({ started: true, routineId: routine.id });
+    expect(await kiko.call("routine.runNow", { routineId: routine.id })).toMatchObject({ started: true, routineId: routine.id });
     const run = await until(async () => {
       const runs = (await kiko.call("routine.runs", { routineId: routine.id })) as Array<{ status: string; summary?: string | null }>;
       return runs.find((held) => held.status === "done");

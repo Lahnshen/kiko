@@ -135,6 +135,7 @@ export const Requests = {
     authMode: optional(AuthMode),
     allowTools: optional(Schema.NullOr(Schema.Array(NonEmpty))),
     denyTools: optional(Schema.NullOr(Schema.Array(NonEmpty))),
+    verify: optional(Schema.Boolean),
   },
   "mcp.delete": { idOrName: NonEmpty },
   "mcp.test": { idOrName: NonEmpty },

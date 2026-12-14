@@ -61,6 +61,7 @@ export interface CatalogSourceRecord {
   readonly commitSha?: string | null
   readonly autoSync?: boolean
   readonly warningCount?: number
+  readonly itemCount?: number
 }
 
 export type CatalogItemKind = "connector" | "plugin" | "skill"
@@ -74,6 +75,7 @@ export interface CatalogConnectorSpec {
   readonly capabilities: readonly string[]
   readonly verified: boolean
   readonly host: string
+  readonly logoUrl?: string
 }
 
 export interface CatalogSkillSpec {
@@ -112,7 +114,7 @@ export interface CatalogItem {
   readonly capabilities?: readonly string[]
   readonly tryPrompts?: readonly string[]
   readonly version?: string
-  readonly listedAt?: number
+  readonly listedAt?: string | number
   readonly connectors?: readonly CatalogConnectorSpec[]
   readonly skills?: readonly CatalogSkillSpec[]
   readonly files?: Readonly<Record<string, string>>
@@ -128,6 +130,12 @@ export interface ManagedHubSpec {
   readonly docsUrl: string
   readonly urlPlaceholder: string
   readonly authMode: "headers" | "oauth"
+  readonly endpointUrl?: string
+  readonly keyHeader?: string
+  readonly keyPrefix?: string
+  readonly keyLabel?: string
+  readonly logoUrl?: string
+  readonly connected?: boolean
 }
 
 export interface CatalogExploreParams {
@@ -162,6 +170,7 @@ export interface PluginRecord {
   readonly hooks?: readonly PluginHookSpec[]
   readonly categories?: readonly string[]
   readonly author?: string
+  readonly logoUrl?: string
   readonly enabled: boolean
   readonly installedAt: number
   readonly updatedAt: number
@@ -206,6 +215,7 @@ export interface McpToolInfo {
   readonly name: string
   readonly description?: string
   readonly inputSchema?: Record<string, unknown>
+  readonly readOnly?: boolean
 }
 
 export interface SkillDetailRecord {
@@ -591,6 +601,7 @@ export interface CatalogToolItem {
   readonly name: string
   readonly slug?: string
   readonly description?: string
+  readonly readOnly?: boolean
 }
 
 export function useCatalogToolsQuery(itemId: string, enabled = true) {
@@ -916,6 +927,7 @@ export function useMcpUpsertMutation() {
       readonly authMode?: "headers" | "oauth" | "sse"
       readonly allowTools?: readonly string[] | null
       readonly denyTools?: readonly string[] | null
+      readonly verify?: boolean
     }): Promise<McpServerView> => {
       const res = await callBackend("mcp.upsert", input)
       return res as McpServerView

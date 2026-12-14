@@ -1,11 +1,18 @@
 import type {
   CatalogItem,
   CatalogItemKind,
+  CatalogSourceKind,
   CatalogSourceRecord,
-  PluginRecord,
 } from "@kiko/protocol";
-import type { McpServerView, SkillRecord } from "../types.js";
-import { hostOf, isOfficialRegistryEndpoint, parseMcpJsonConnectors } from "./catalog-shared.js";
+import { publicUrl } from "../lib/http.js";
+import {
+  extractLogoUrl,
+  faviconFallbackUrl,
+  hostOf,
+  isOfficialRegistryEndpoint,
+  parseGitHubRepoUrl,
+  parseMcpJsonConnectors,
+} from "./catalog-shared.js";
 import {
   canonicalizeCategories,
   canonicalizeCategory,
@@ -15,6 +22,8 @@ import * as Schema from "effect/Schema";
 import { decodeJsonOr } from "../platform/Json.js";
 
 /** Pure normalisation of upstream catalog payloads (registries, marketplaces, Composio) into catalog items. */
+export const SOURCE_META_COLUMNS =
+  "id, kind, label, url, enabled, etag, fetched_at, last_error, commit_sha, auto_sync, warning_count";
 export const SOURCE_COLUMNS =
   "id, kind, label, url, enabled, etag, cached_json, fetched_at, last_error, commit_sha, auto_sync, warning_count";
 export const CATALOG_TTL_MS = 15 * 60_000;
@@ -169,20 +178,9 @@ export interface SourceRow extends CatalogSourceRecord {
   cachedJson: string | null;
 }
 
-export interface CatalogStoreDeps {
-  readonly listMcpViews: () => McpServerView[];
-  readonly listConnectedComposioToolkits?: () => readonly string[];
-  readonly syncComposioConnectedToolkits?: (
-    candidateSlugs: readonly string[],
-  ) => Promise<readonly string[]>;
-  readonly listPlugins: () => PluginRecord[];
-  readonly listSkills: () => SkillRecord[];
-  readonly uninstallPluginsBySource?: (sourceId: string) => number;
-}
-
 const GITHUB_SHORTHAND_RE = /^([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38}))\/([a-zA-Z0-9_.-]+?)(?:\.git)?$/;
 
-function normalizeSourceUrlInput(raw: string): string {
+export function normalizeSourceUrlInput(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed.includes("://")) {
     const short = trimmed.match(GITHUB_SHORTHAND_RE);
@@ -200,7 +198,67 @@ function normalizeSourceUrlInput(raw: string): string {
   return trimmed;
 }
 
-export function validateSourceUrl(url: string): string {
+export function mapCatalogSourceRow(r: Record<string, SqlStorageValue>): SourceRow {
+  const rawKind = String(r.kind);
+  const kind: CatalogSourceKind =
+    rawKind === "mcp-registry" ||
+    rawKind === "github-marketplace" ||
+    rawKind === "github-skills" ||
+    rawKind === "manifest-url" ||
+    rawKind === "composio-toolkits"
+      ? rawKind
+      : "manifest-url";
+  return {
+    id: String(r.id),
+    kind,
+    label: String(r.label),
+    url: String(r.url),
+    enabled: Number(r.enabled) === 1,
+    etag: r.etag ? String(r.etag) : null,
+    fetchedAt: r.fetched_at === null || r.fetched_at === undefined ? null : Number(r.fetched_at),
+    lastError: r.last_error ? String(r.last_error) : null,
+    commitSha: r.commit_sha ? String(r.commit_sha) : null,
+    autoSync: Number(r.auto_sync ?? 0) === 1,
+    warningCount: Number(r.warning_count ?? 0),
+    cachedJson: r.cached_json ? String(r.cached_json) : null,
+  };
+}
+
+export function canonicalSourceUrlKey(raw: string): string {
+  return normalizeSourceUrlInput(raw)
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .toLowerCase();
+}
+
+export function endpointKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return url.trim().toLowerCase().replace(/\/+$/, "");
+  }
+}
+
+export function inferToolReadOnly(name: string, slug?: string): boolean {
+  const text = `${name} ${slug ?? ""}`
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .toLowerCase();
+  if (
+    /\b(delete|remove|trash|purge|revoke|destroy|clear|cancel|drop|create|add|insert|send|post|append|upload|reply|draft|compose|invite|publish|schedule|submit|start|run|execute|update|edit|modify|patch|set|move|archive|restore|mark|assign|rename|toggle|enable|disable|replace|configure|write|merge|close)\b/.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  return /\b(get|list|fetch|search|find|read|query|retrieve|lookup|check|count|show|describe|inspect|download|export|view|info|status)\b/.test(
+    text,
+  );
+}
+
+export function validateSourceUrl(url: string, kind?: CatalogSourceKind): string {
   const normalized = normalizeSourceUrlInput(url);
   let parsed: URL;
   try {
@@ -211,6 +269,19 @@ export function validateSourceUrl(url: string): string {
   const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
   if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
     throw new Error("catalog_source_url_must_be_https");
+  }
+  if (!isLocal && !publicUrl(normalized)) {
+    throw new Error("catalog_source_url_must_be_public");
+  }
+  if (kind === "github-marketplace" || kind === "github-skills") {
+    if (!parseGitHubRepoUrl(normalized)) {
+      throw new Error("invalid_github_repository_url");
+    }
+  }
+  if (kind === "composio-toolkits") {
+    if (parsed.hostname.toLowerCase() !== "backend.composio.dev") {
+      throw new Error("invalid_composio_toolkits_url");
+    }
   }
   return normalized;
 }
@@ -267,6 +338,7 @@ export function normalizeRegistryServers(
       typeof srv.title === "string" && srv.title.trim()
         ? srv.title.trim()
         : srv.name.split("/").pop() || srv.name;
+    const logoUrl = extractLogoUrl(srv) ?? faviconFallbackUrl(websiteUrl, remote.url);
     items.push({
       id: `connector:${source.id}:${srv.name}`,
       slug: slugify(srv.name),
@@ -281,6 +353,7 @@ export function normalizeRegistryServers(
       sourceLabel: source.label,
       ...(repoUrl ? { repoUrl } : {}),
       ...(websiteUrl ? { websiteUrl, docsUrl: websiteUrl } : repoUrl ? { docsUrl: repoUrl } : {}),
+      ...(logoUrl ? { logoUrl } : {}),
       connectorUrl: remote.url,
       authMode: hasSecret ? "headers" : remote.type === "sse" ? "sse" : "oauth",
     });
@@ -341,8 +414,9 @@ export function normalizeMarketplacePlugins(
   ownerRepoUrl: string,
   body: Record<string, unknown>,
 ): { items: CatalogItem[]; warningCount: number } {
-  const list = Array.isArray(body.plugins)
-    ? body.plugins
+  const isPluginsSchema = Array.isArray(body.plugins);
+  const list: readonly unknown[] = isPluginsSchema
+    ? (body.plugins as unknown[])
     : Array.isArray(body.items)
       ? body.items
       : [];
@@ -372,6 +446,24 @@ export function normalizeMarketplacePlugins(
       : Array.isArray(rec.connectors)
         ? (rec.connectors as CatalogItem["connectors"])
         : undefined;
+    const hasExplicitTarget =
+      Boolean(rec.source) ||
+      (typeof rec.repoUrl === "string" && rec.repoUrl.trim().length > 0) ||
+      (typeof rec.connectorUrl === "string" && rec.connectorUrl.trim().length > 0) ||
+      Boolean(connectors && connectors.length > 0) ||
+      (Array.isArray(rec.skills) && rec.skills.length > 0);
+    const hasPluginMeta =
+      isPluginsSchema &&
+      (typeof rec.description === "string" && rec.description.trim().length > 0);
+    if (!hasExplicitTarget && !hasPluginMeta) {
+      warningCount += 1;
+      continue;
+    }
+    const websiteUrl = typeof rec.websiteUrl === "string" ? rec.websiteUrl : undefined;
+    const connectorUrl = typeof rec.connectorUrl === "string" ? rec.connectorUrl : undefined;
+    const logoUrl =
+      extractLogoUrl(rec) ??
+      (kind === "connector" ? faviconFallbackUrl(websiteUrl, connectorUrl) : undefined);
     items.push({
       id: `${kind}:${source.id}:${slug}`,
       slug,
@@ -391,8 +483,9 @@ export function normalizeMarketplacePlugins(
       repoUrl,
       ...(typeof rec.version === "string" ? { version: rec.version } : {}),
       ...(typeof rec.docsUrl === "string" ? { docsUrl: rec.docsUrl } : {}),
-      ...(typeof rec.websiteUrl === "string" ? { websiteUrl: rec.websiteUrl } : {}),
-      ...(typeof rec.connectorUrl === "string" ? { connectorUrl: rec.connectorUrl } : {}),
+      ...(websiteUrl ? { websiteUrl } : {}),
+      ...(connectorUrl ? { connectorUrl } : {}),
+      ...(logoUrl ? { logoUrl } : {}),
       ...(connectors ? { connectors } : {}),
       ...(Array.isArray(rec.skills) ? { skills: rec.skills as CatalogItem["skills"] } : {}),
       ...(Array.isArray(rec.tryPrompts)

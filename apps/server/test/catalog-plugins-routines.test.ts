@@ -118,13 +118,9 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
       const store = catalogWith(state, { GITHUB_TOKEN: "ghp_test_token" }, mockFetch);
 
       const initial = store.listSources();
-      expect(initial.map((s) => s.id)).toEqual([
-        "default:anthropic-skills",
-        "default:composio-toolkits",
-      ]);
+      expect(initial.map((s) => s.id)).toEqual(["default:composio-toolkits"]);
 
       // A removed default source is never re-seeded on a later wake.
-      expect(store.removeSource("default:anthropic-skills")).toBe(true);
       expect(store.removeSource("default:composio-toolkits")).toBe(true);
       expect(
         catalogWith(state, { GITHUB_TOKEN: "ghp_test_token" }, mockFetch).listSources(),
@@ -369,13 +365,10 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
     expect(typeof found?.nextRunAt).toBe("number");
 
     const ran = await kiko.call("routine.runNow", { routineId: created.id });
-    expect(ran).toEqual({ started: true, routineId: created.id });
+    expect(ran).toMatchObject({ started: true, routineId: created.id });
 
     const sources = await kiko.call("catalog.sources.list");
-    expect(sources.map((s) => s.id)).toEqual([
-      "default:anthropic-skills",
-      "default:composio-toolkits",
-    ]);
+    expect(sources.map((s) => s.id)).toEqual(["default:composio-toolkits"]);
 
     const pluginList = await kiko.call("plugin.list");
     expect(pluginList).toEqual([]);
@@ -400,7 +393,7 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
       const composioSourceNoKey = emptyExplore.sources.find(
         (s) => s.id === "default:composio-toolkits",
       );
-      expect(composioSourceNoKey?.lastError).toContain("COMPOSIO_API_KEY");
+      expect(composioSourceNoKey?.lastError).toBeNull();
 
       // 2. With COMPOSIO_API_KEY: fetches 2 pages, maps fields, and supports live search.
       const requestedUrls: string[] = [];
@@ -1344,7 +1337,7 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
       })) as { id: string };
 
       const runDisabled = await client.call("routine.runNow", { routineId: disabled.id });
-      expect(runDisabled).toEqual({ started: true, routineId: disabled.id });
+      expect(runDisabled).toMatchObject({ started: true, routineId: disabled.id });
 
       const active = (await client.call("routine.upsert", {
         routine: {
@@ -2395,6 +2388,121 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
       const recovered = woken.listServers().find((s) => s.name === "composio");
       expect(recovered?.lastError).toBeNull();
       expect(recovered?.lastFailureKind).toBeNull();
+    });
+  });
+
+  it("rejects SSRF, spoofed GitHub URLs, duplicate sources, arbitrary JSON items, extracts real logos, and coalesces concurrent explore fetches", async () => {
+    const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("catalog-validation-hardening@test"));
+    await runInDurableObject(stub, async (_instance, state) => {
+      let registryFetchCount = 0;
+      const mockFetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("registry.modelcontextprotocol.io")) {
+          registryFetchCount += 1;
+          return jsonResponse({
+            servers: [
+              {
+                server: {
+                  name: "io.github.linear/linear",
+                  title: "Linear",
+                  description: "Issue tracking",
+                  websiteUrl: "https://linear.app",
+                  icons: [{ src: "https://linear.app/static/logo.svg" }],
+                  remotes: [{ type: "streamable-http", url: "https://mcp.linear.app/mcp" }],
+                },
+              },
+              {
+                server: {
+                  name: "com.acme/tool",
+                  title: "Acme",
+                  description: "Acme workspace",
+                  websiteUrl: "https://acme.dev",
+                  remotes: [{ type: "streamable-http", url: "https://mcp.acme.dev/mcp" }],
+                },
+              },
+            ],
+          });
+        }
+        if (url.includes("random-api.example.com/search")) {
+          return jsonResponse({
+            total_count: 1,
+            items: [{ id: 123, name: "unrelated-repo", stargazers_count: 42 }],
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      }) as typeof fetch;
+
+      const store = catalogWith(state, {}, mockFetch);
+
+      // New users do not receive default slop skills.
+      expect(store.listSources().some((s) => s.id === "default:anthropic-skills")).toBe(false);
+
+      // SSRF private/metadata URL is rejected.
+      await expect(
+        store.addSource({
+          kind: "manifest-url",
+          label: "Metadata",
+          url: "https://169.254.169.254/latest/meta-data",
+        }),
+      ).rejects.toThrow("catalog_source_url_must_be_public");
+
+      // Spoofed GitHub URL on another host is rejected.
+      await expect(
+        store.addSource({
+          kind: "github-marketplace",
+          label: "Spoof",
+          url: "https://evil.example.com/github.com/org/repo",
+        }),
+      ).rejects.toThrow("invalid_github_repository_url");
+
+      // Bogus URL for composio-toolkits is rejected.
+      await expect(
+        store.addSource({
+          kind: "composio-toolkits",
+          label: "Fake Composio",
+          url: "https://evil.example.com/fake",
+        }),
+      ).rejects.toThrow("invalid_composio_toolkits_url");
+
+      // Arbitrary JSON REST API with items[{name}] but no plugin/connector target is rejected.
+      await expect(
+        store.addSource({
+          kind: "manifest-url",
+          label: "Random API",
+          url: "https://random-api.example.com/search",
+        }),
+      ).rejects.toThrow(/Could not find any plugins/);
+
+      // Valid MCP registry extracts explicit icons[0].src AND /api/link/icon?host=... fallback.
+      const added = await store.addSource({
+        kind: "mcp-registry",
+        label: "Official MCP Registry",
+        url: "https://registry.modelcontextprotocol.io/v0/servers?limit=50",
+      });
+      expect(added.itemCount).toBe(2);
+
+      // Duplicate source URL is rejected before hitting upstream again.
+      const fetchesBeforeDup = registryFetchCount;
+      await expect(
+        store.addSource({
+          kind: "mcp-registry",
+          label: "Duplicate Registry",
+          url: "https://registry.modelcontextprotocol.io/v0/servers?limit=50/",
+        }),
+      ).rejects.toThrow("duplicate_source_url");
+      expect(registryFetchCount).toBe(fetchesBeforeDup);
+
+      // Concurrent explore(forceRefresh: true) calls coalesce into ONE upstream fetch.
+      registryFetchCount = 0;
+      const [first, second] = await Promise.all([
+        store.explore({ forceRefresh: true }),
+        store.explore({ forceRefresh: true }),
+      ]);
+      expect(registryFetchCount).toBe(1);
+      const linear = first.items.find((i) => i.name === "Linear");
+      const acme = second.items.find((i) => i.name === "Acme");
+      expect(linear?.logoUrl).toBe("https://linear.app/static/logo.svg");
+      expect(acme?.logoUrl).toBe("/api/link/icon?host=acme.dev");
     });
   });
 });

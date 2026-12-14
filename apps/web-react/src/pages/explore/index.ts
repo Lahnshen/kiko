@@ -1,6 +1,7 @@
 export { ConnectorDetailPage } from "./ConnectorDetailPage"
 export { ExploreCategoryPage } from "./ExploreCategoryPage"
 export { ExplorePage } from "./ExplorePage"
+export { ExploreRoutineDetailPage } from "./ExploreRoutineDetailPage"
 export { PluginDetailPage } from "./PluginDetailPage"
 export { SkillDetailPage } from "./SkillDetailPage"
 export { YourPluginsPage } from "./YourPluginsPage"

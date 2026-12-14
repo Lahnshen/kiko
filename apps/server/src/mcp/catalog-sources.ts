@@ -2,6 +2,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { decodeJsonOr } from "../platform/Json.js";
 import { frontmatterOrUndefined } from "../memory/skill-frontmatter.js";
+import { publicUrl } from "../lib/http.js";
+import { getFollowingPublicRedirects } from "../lib/public-fetch.js";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientError from "effect/http/HttpClientError";
@@ -22,7 +24,14 @@ import {
   slugify,
   type SourceRow,
 } from "./catalog-normalize.js";
-import { githubHeaders, parseGitHubRepoUrl, parseMcpJsonConnectors } from "./catalog-shared.js";
+import {
+  extractLogoUrl,
+  githubHeaders,
+  parseGitHubRepoUrl,
+  parseMcpJsonConnectors,
+} from "./catalog-shared.js";
+
+const MAX_CATALOG_RESPONSE_CHARS = 4 * 1024 * 1024;
 
 /** The skill paths a Claude plugin marketplace lists (`plugins[].skills`, e.g. `./skills/pdf`). */
 const decodeMarketplaceSkills = decodeJsonOr(
@@ -35,6 +44,26 @@ const decodeManifestObject = decodeJsonOr(
   null,
 );
 
+const decodeTree = decodeJsonOr(
+  Schema.Struct({
+    tree: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          path: Schema.optional(Schema.String),
+          type: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+  }),
+  {},
+);
+
+function parseJsonObject(text: string, errorCode: string): Record<string, unknown> {
+  const parsed = decodeManifestObject(text);
+  if (!parsed) throw new Error(errorCode);
+  return parsed;
+}
+
 /** Upstream fetchers for every catalog source kind, over the outbound HttpClient and the subrequest budget. */
 export function makeSourceFetchers({
   http,
@@ -45,17 +74,27 @@ export function makeSourceFetchers({
   readonly guards: Guards["Service"];
   readonly env: Env;
 }) {
-  /** A GET through the outbound HttpClient, as a web Response so the upstream parsers read status, headers and body. */
+  /** A GET through the outbound HttpClient, with public redirect validation and a body byte cap. */
   const httpFetch = Effect.fnUntraced(function* (
     url: string,
-    init: { headers?: Record<string, string>; redirect?: "error" } = {},
+    init: { headers?: Record<string, string>; redirect?: "error" | "public" } = {},
   ) {
+    if (init.redirect === "public") {
+      const checked = publicUrl(url);
+      if (checked) {
+        const fetched = yield* getFollowingPublicRedirects(http, checked, init.headers ?? {});
+        if (!fetched.ok) throw new Error(fetched.reason);
+        const res = fetched.response;
+        const body = res.status === 204 || res.status === 304 ? null : (yield* res.text).slice(0, MAX_CATALOG_RESPONSE_CHARS);
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+    }
     const request = http.get(url, { headers: init.headers ?? {} });
     // An API key must never follow a redirect to another host.
     const res = yield* init.redirect === "error"
       ? Effect.provideService(request, FetchHttpClient.RequestInit, { redirect: "error" })
       : request;
-    const body = res.status === 204 || res.status === 304 ? null : yield* res.text;
+    const body = res.status === 204 || res.status === 304 ? null : (yield* res.text).slice(0, MAX_CATALOG_RESPONSE_CHARS);
     return new Response(body, { status: res.status, headers: res.headers });
   });
 
@@ -82,17 +121,26 @@ export function makeSourceFetchers({
     etag: string | null,
   ): Effect.fn.Return<FetchSourceResult, HttpClientError.HttpClientError> {
     if (!(yield* guards.recordSubrequest(1)).allowed) throw new Error("subrequest_budget_exceeded");
-    const sep = source.url.includes("?") ? "&" : "?";
-    const res = yield* httpFetch(`${source.url}${sep}limit=50`, {
+    const targetUrl = (() => {
+      try {
+        const parsed = new URL(source.url);
+        if (!parsed.searchParams.has("limit")) parsed.searchParams.set("limit", "50");
+        return parsed.toString();
+      } catch {
+        return source.url;
+      }
+    })();
+    const res = yield* httpFetch(targetUrl, {
       headers: {
         accept: "application/json",
         "user-agent": "kiko-agent",
         ...(etag ? { "if-none-match": etag } : {}),
       },
+      redirect: "public",
     });
     if (res.status === 304) return { notModified: true, etag: res.headers.get("etag") };
     if (!res.ok) throw new Error(`mcp_registry_http_${res.status}`);
-    const body = (yield* Effect.promise(() => res.json())) as {
+    const body = parseJsonObject(yield* Effect.promise(() => res.text()), "mcp_registry_invalid_json") as {
       servers?: Array<{ server?: Record<string, unknown> }>;
     };
     return {
@@ -106,15 +154,18 @@ export function makeSourceFetchers({
     owner: string,
     repo: string,
     ref: string,
+    etag: string | null,
   ) {
+    // Skip repeat commit probes when an ETag is already held and no GitHub token is set.
+    if (etag && !env.GITHUB_TOKEN?.trim()) return null;
     if (!(yield* guards.recordSubrequest(1)).allowed) return null;
     return yield* Effect.gen(function* () {
       const res = yield* httpFetch(`https://api.github.com/repos/${owner}/${repo}/commits/${ref}`, {
         headers: githubHeaders(env),
       });
       if (!res.ok) return null;
-      const body = (yield* Effect.promise(() => res.json())) as { sha?: unknown };
-      return typeof body.sha === "string" && body.sha.trim() ? body.sha.trim() : null;
+      const body = decodeManifestObject(yield* Effect.promise(() => res.text()));
+      return typeof body?.sha === "string" && body.sha.trim() ? body.sha.trim() : null;
     }).pipe(Effect.catchCause(() => Effect.succeed(null)));
   });
 
@@ -124,7 +175,7 @@ export function makeSourceFetchers({
   ): Effect.fn.Return<FetchSourceResult, HttpClientError.HttpClientError> {
     const gh = parseGitHubRepoUrl(source.url);
     if (!gh) throw new Error("invalid_github_marketplace_url");
-    const commitSha = yield* fetchGitHubCommitSha(gh.owner, gh.repo, gh.ref);
+    const commitSha = yield* fetchGitHubCommitSha(gh.owner, gh.repo, gh.ref, etag);
     const basePrefix = gh.subpath ? `${gh.subpath}/` : "";
     const rawRoot = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${gh.ref}/${basePrefix}`;
 
@@ -144,7 +195,10 @@ export function makeSourceFetchers({
       if (res.status === 304)
         return { notModified: true, etag: res.headers.get("etag"), commitSha };
       if (res.ok) {
-        const body = (yield* Effect.promise(() => res.json())) as Record<string, unknown>;
+        const body = parseJsonObject(
+          yield* Effect.promise(() => res.text()),
+          "github_marketplace_invalid_json",
+        );
         const normalized = normalizeMarketplacePlugins(source, source.url, body);
         return {
           notModified: false,
@@ -181,7 +235,10 @@ export function makeSourceFetchers({
         return { notModified: true, etag: pRes.headers.get("etag"), commitSha };
       if (pRes.status === 404) continue;
       if (!pRes.ok) throw new Error(`github_marketplace_plugin_http_${pRes.status}`);
-      const manifest = (yield* Effect.promise(() => pRes.json())) as Record<string, unknown>;
+      const manifest = parseJsonObject(
+        yield* Effect.promise(() => pRes.text()),
+        "github_marketplace_plugin_invalid_json",
+      );
       const fallbackSlug = gh.subpath ? (gh.subpath.split("/").pop() ?? gh.repo) : gh.repo;
       const rawName =
         typeof manifest.name === "string" && manifest.name.trim()
@@ -195,6 +252,7 @@ export function makeSourceFetchers({
       const connectors = manifest.mcpServers
         ? parseMcpJsonConnectors({ mcpServers: manifest.mcpServers })
         : undefined;
+      const logoUrl = extractLogoUrl(manifest);
       const item: CatalogItem = {
         id: `plugin:${source.id}:${slug}`,
         slug,
@@ -208,6 +266,7 @@ export function makeSourceFetchers({
         sourceId: source.id,
         sourceLabel: source.label,
         repoUrl: source.url,
+        ...(logoUrl ? { logoUrl } : {}),
         ...(typeof manifest.version === "string" && manifest.version.trim()
           ? { version: manifest.version.trim() }
           : {}),
@@ -222,47 +281,77 @@ export function makeSourceFetchers({
       };
     }
 
+    // Discover plugin manifests in subdirectories in 1 subrequest via Git Trees API, falling back to /contents only if needed.
     if (!(yield* guards.recordSubrequest(1)).allowed) throw new Error("subrequest_budget_exceeded");
-    const contentsPath = gh.subpath ? `/${gh.subpath}` : "";
-    const apiRes = yield* httpFetch(
-      `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents${contentsPath}?ref=${gh.ref}`,
-      {
-        headers: githubHeaders(env, etag),
-      },
+    const treeRef = commitSha ?? gh.ref;
+    const treeRes = yield* httpFetch(
+      `https://api.github.com/repos/${gh.owner}/${gh.repo}/git/trees/${treeRef}?recursive=1`,
+      { headers: githubHeaders(env, etag) },
     );
-    if (apiRes.status === 304)
-      return { notModified: true, etag: apiRes.headers.get("etag"), commitSha };
-    if (!apiRes.ok) throw new Error(`github_marketplace_http_${apiRes.status}`);
-    const entries = (yield* Effect.promise(() => apiRes.json())) as Array<{
-      name: string;
-      type: string;
-    }>;
-    const dirs = Array.isArray(entries)
-      ? entries.filter((e) => e.type === "dir" && !e.name.startsWith(".")).slice(0, 12)
-      : [];
+    if (treeRes.status === 304) {
+      return { notModified: true, etag: treeRes.headers.get("etag"), commitSha };
+    }
+    let manifestHits: Array<{ readonly dir: string; readonly candidate: string }> = [];
+    let listingEtag: string | null = null;
+    if (treeRes.ok) {
+      listingEtag = treeRes.headers.get("etag");
+      const treeEntries = decodeTree(yield* Effect.promise(() => treeRes.text())).tree ?? [];
+      const seenDirs = new Set<string>();
+      for (const entry of treeEntries) {
+        if (entry.type !== "blob" || typeof entry.path !== "string") continue;
+        if (basePrefix && !entry.path.startsWith(basePrefix)) continue;
+        const rel = basePrefix ? entry.path.slice(basePrefix.length) : entry.path;
+        const slash = rel.indexOf("/");
+        if (slash <= 0) continue;
+        const dir = rel.slice(0, slash);
+        if (dir.startsWith(".") || seenDirs.has(dir)) continue;
+        const tail = rel.slice(slash + 1);
+        if ((pluginManifestCandidates as readonly string[]).includes(tail)) {
+          seenDirs.add(dir);
+          manifestHits.push({ dir, candidate: tail });
+          if (manifestHits.length >= 12) break;
+        }
+      }
+    } else {
+      if (!(yield* guards.recordSubrequest(1)).allowed) throw new Error("subrequest_budget_exceeded");
+      const contentsPath = gh.subpath ? `/${gh.subpath}` : "";
+      const apiRes = yield* httpFetch(
+        `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents${contentsPath}?ref=${gh.ref}`,
+        { headers: githubHeaders(env, etag) },
+      );
+      if (apiRes.status === 304)
+        return { notModified: true, etag: apiRes.headers.get("etag"), commitSha };
+      if (!apiRes.ok) throw new Error(`github_marketplace_http_${apiRes.status}`);
+      listingEtag = apiRes.headers.get("etag");
+      const rawEntries = decodeJsonOr(
+        Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String })),
+        [],
+      )(yield* Effect.promise(() => apiRes.text()));
+      manifestHits = rawEntries
+        .filter((e) => e.type === "dir" && !e.name.startsWith("."))
+        .slice(0, 8)
+        .map((e) => ({ dir: e.name, candidate: ".claude-plugin/plugin.json" }));
+    }
     const items: CatalogItem[] = [];
     let warningCount = 0;
     const fetched = yield* Effect.forEach(
-      dirs,
-      (dir) =>
+      manifestHits,
+      ({ dir, candidate }) =>
         Effect.gen(function* () {
-          for (const candidate of pluginManifestCandidates) {
-            if (!(yield* guards.recordSubrequest(1)).allowed) {
-              throw new Error("subrequest_budget_exceeded");
-            }
-            const pRes = yield* httpFetch(`${rawRoot}${dir.name}/${candidate}`, {
-              headers: { "user-agent": "kiko-agent" },
-            });
-            if (pRes.status === 404) continue;
-            if (!pRes.ok) throw new Error(`github_marketplace_plugin_http_${pRes.status}`);
-            const manifest = decodeManifestObject(yield* Effect.promise(() => pRes.text()));
-            if (!manifest) {
-              warningCount += 1;
-              return null;
-            }
-            return { dir: dir.name, manifest };
+          if (!(yield* guards.recordSubrequest(1)).allowed) {
+            return null;
           }
-          return null;
+          const pRes = yield* httpFetch(`${rawRoot}${dir}/${candidate}`, {
+            headers: { "user-agent": "kiko-agent" },
+          });
+          if (pRes.status === 404) return null;
+          if (!pRes.ok) throw new Error(`github_marketplace_plugin_http_${pRes.status}`);
+          const manifest = decodeManifestObject(yield* Effect.promise(() => pRes.text()));
+          if (!manifest) {
+            warningCount += 1;
+            return null;
+          }
+          return { dir, manifest };
         }),
       { concurrency: 4 },
     );
@@ -273,6 +362,7 @@ export function makeSourceFetchers({
         typeof hit.manifest.name === "string" && hit.manifest.name.trim()
           ? hit.manifest.name.trim()
           : hit.dir;
+      const logoUrl = extractLogoUrl(hit.manifest);
       items.push({
         id: `plugin:${source.id}:${slug}`,
         slug,
@@ -289,36 +379,48 @@ export function makeSourceFetchers({
         sourceId: source.id,
         sourceLabel: source.label,
         repoUrl: `https://github.com/${gh.owner}/${gh.repo}/tree/${gh.ref}/${basePrefix}${hit.dir}`,
+        ...(logoUrl ? { logoUrl } : {}),
         ...(typeof hit.manifest.version === "string" ? { version: hit.manifest.version } : {}),
       });
     }
-    return { notModified: false, items, etag: apiRes.headers.get("etag"), commitSha, warningCount };
+    return { notModified: false, items, etag: listingEtag, commitSha, warningCount };
   });
 
   /**
    * The skill folders under `skillsRoot` that the repo's `.claude-plugin/marketplace.json` lists, read from
-   * raw.githubusercontent.com. Empty when the repo has no marketplace. Cloudflare's shared egress IPs exhaust GitHub's
-   * unauthenticated API limit (measured: 5 of 6 calls answered 403), so a listing the API isn't needed for is read raw.
+   * raw.githubusercontent.com with ETag support so unchanged repos short-circuit with 304.
    */
   const listMarketplaceSkillDirs = Effect.fnUntraced(function* (
     gh: { readonly owner: string; readonly repo: string; readonly ref: string },
     skillsRoot: string,
+    etag: string | null,
   ) {
-    if (!(yield* guards.recordSubrequest(1)).allowed) return [];
+    if (!(yield* guards.recordSubrequest(1)).allowed) {
+      return { notModified: false as const, etag: null as string | null, dirs: [] as Array<{ readonly name: string; readonly path: string }> };
+    }
     const res = yield* httpFetch(
       `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${gh.ref}/.claude-plugin/marketplace.json`,
-      { headers: { "user-agent": "kiko-agent" } },
+      { headers: { "user-agent": "kiko-agent", ...(etag ? { "if-none-match": etag } : {}) } },
     );
-    if (!res.ok) return [];
+    if (res.status === 304) {
+      return { notModified: true as const, etag: res.headers.get("etag"), dirs: [] as Array<{ readonly name: string; readonly path: string }> };
+    }
+    if (!res.ok) {
+      return { notModified: false as const, etag: null as string | null, dirs: [] as Array<{ readonly name: string; readonly path: string }> };
+    }
     const marketplace = decodeMarketplaceSkills(yield* Effect.promise(() => res.text()));
     const paths = new Set(
       marketplace.plugins.flatMap((plugin) =>
         (plugin.skills ?? []).map((path) => path.replace(/^\.\//, "").replace(/\/+$/, "")),
       ),
     );
-    return [...paths]
-      .filter((path) => path.startsWith(`${skillsRoot}/`) && !path.slice(skillsRoot.length + 1).includes("/"))
-      .map((path) => ({ name: path.slice(skillsRoot.length + 1), path }));
+    return {
+      notModified: false as const,
+      etag: res.headers.get("etag"),
+      dirs: [...paths]
+        .filter((path) => path.startsWith(`${skillsRoot}/`) && !path.slice(skillsRoot.length + 1).includes("/"))
+        .map((path) => ({ name: path.slice(skillsRoot.length + 1), path })),
+    };
   });
 
   const fetchGitHubSkills = Effect.fnUntraced(function* (
@@ -327,13 +429,16 @@ export function makeSourceFetchers({
   ): Effect.fn.Return<FetchSourceResult, HttpClientError.HttpClientError> {
     const gh = parseGitHubRepoUrl(source.url);
     if (!gh) throw new Error("invalid_github_skills_url");
-    const commitSha = yield* fetchGitHubCommitSha(gh.owner, gh.repo, gh.ref);
+    const commitSha = yield* fetchGitHubCommitSha(gh.owner, gh.repo, gh.ref, etag);
     const skillsRoot = gh.subpath || "skills";
-    const listed = yield* listMarketplaceSkillDirs(gh, skillsRoot);
-    let listEtag: string | null = null;
+    const listed = yield* listMarketplaceSkillDirs(gh, skillsRoot, etag);
+    if (listed.notModified) {
+      return { notModified: true, etag: listed.etag, commitSha };
+    }
+    let listEtag: string | null = listed.etag;
     let dirs: ReadonlyArray<{ readonly name: string; readonly path: string }>;
-    if (listed.length > 0) {
-      dirs = listed.slice(0, 16);
+    if (listed.dirs.length > 0) {
+      dirs = listed.dirs.slice(0, 16);
     } else {
       if (!(yield* guards.recordSubrequest(1)).allowed) throw new Error("subrequest_budget_exceeded");
       const listRes = yield* httpFetch(
@@ -343,13 +448,12 @@ export function makeSourceFetchers({
       if (listRes.status === 304)
         return { notModified: true, etag: listRes.headers.get("etag"), commitSha };
       if (!listRes.ok) throw new Error(`github_skills_http_${listRes.status}`);
-      const entries = (yield* Effect.promise(() => listRes.json())) as Array<{
-        name: string;
-        type: string;
-        path: string;
-      }>;
+      const entries = decodeJsonOr(
+        Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String, path: Schema.String })),
+        [],
+      )(yield* Effect.promise(() => listRes.text()));
       listEtag = listRes.headers.get("etag");
-      dirs = Array.isArray(entries) ? entries.filter((e) => e.type === "dir").slice(0, 16) : [];
+      dirs = entries.filter((e) => e.type === "dir").slice(0, 16);
     }
     let warningCount = 0;
     const loaded = yield* Effect.forEach(
@@ -420,10 +524,14 @@ export function makeSourceFetchers({
         "user-agent": "kiko-agent",
         ...(etag ? { "if-none-match": etag } : {}),
       },
+      redirect: "public",
     });
     if (res.status === 304) return { notModified: true, etag: res.headers.get("etag") };
     if (!res.ok) throw new Error(`manifest_http_${res.status}`);
-    const body = (yield* Effect.promise(() => res.json())) as Record<string, unknown>;
+    const body = parseJsonObject(
+      yield* Effect.promise(() => res.text()),
+      "manifest_invalid_json",
+    );
     const normalized = normalizeMarketplacePlugins(source, source.url, body);
     return {
       notModified: false,
@@ -442,7 +550,6 @@ export function makeSourceFetchers({
         notModified: false,
         items: [],
         etag: null,
-        note: "COMPOSIO_API_KEY not configured; set it in Worker secrets to browse Composio Toolkits.",
       };
     }
 
@@ -468,7 +575,10 @@ export function makeSourceFetchers({
         redirect: "error",
       });
       if (!res.ok) throw new Error(`composio_toolkits_http_${res.status}`);
-      const body = (yield* Effect.promise(() => res.json())) as ComposioToolkitsApiResponse;
+      const body = parseJsonObject(
+        yield* Effect.promise(() => res.text()),
+        "composio_toolkits_invalid_json",
+      ) as ComposioToolkitsApiResponse;
       for (const item of normalizeComposioToolkits(source, body)) {
         if (seenIds.has(item.id)) continue;
         seenIds.add(item.id);

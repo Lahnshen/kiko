@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.15",
+    releasedAt: "2026-12-14",
+    headline: "Redesigned Explore with real brand logos, strict source validation, and faster catalog sync",
+    summary: "Explore now opens dedicated App, Plugin, Skill (Files beside), and Routine pages with a unified two-column Filter, real upstream and brand logos, zero default slop skills for new workspaces, live MCP connector verification, and single-subrequest GitHub marketplace sync.",
+    unwrappedTitle: "What’s new in 0.3.15",
+    highlights: [
+      { title: "Cleaner Explore home & dedicated detail pages", detail: "Replaced side sheets with breadcrumb detail pages for Apps, Plugins, Skills (sticky file tree beside viewer), and Routines, plus a unified two-column Filter popover and corner source badges", icon: "sparkles" },
+      { title: "Real logos & zero default slop skills", detail: "Fixed substring logo collisions, wired all local brand marks plus upstream registry icons and favicon fallbacks, unified server-owned hub metadata, and stopped seeding unwanted default skills on fresh workspaces", icon: "flash" },
+      { title: "Strict validation & Cloudflare/DO speedups", detail: "Validated GitHub repos, SSRF boundaries, plugin manifests, and live MCP endpoints before saving with automatic rollback, added singleflight coalescing and ETag 304 caching, and cut GitHub marketplace probes to a single Git Trees request", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.14",
     releasedAt: "2026-12-14",
     headline: "Fixed home thread model picker & literally instant timeline minimap jumping",

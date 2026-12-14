@@ -141,9 +141,11 @@ export function parseComposioSearchConnectionStatuses(raw: unknown): Map<string,
 export function isComposioEndpoint(url: string): boolean {
   try {
     const parsed = new URL(url);
-    return parsed.hostname.toLowerCase() === "connect.composio.dev";
+    const host = parsed.hostname.toLowerCase();
+    return host === "connect.composio.dev" || host === "mcp.composio.dev";
   } catch {
-    return url.trim().toLowerCase().startsWith("https://connect.composio.dev");
+    const lower = url.trim().toLowerCase();
+    return lower.startsWith("https://connect.composio.dev") || lower.startsWith("https://mcp.composio.dev");
   }
 }
 

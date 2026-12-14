@@ -1,1047 +1,1021 @@
-import { ArrowDown01Icon, ArrowUpRight01Icon, Copy01Icon, Delete02Icon, Plug01Icon, RefreshIcon, Search01Icon, Tick02Icon, UserAdd01Icon } from "@hugeicons/core-free-icons"
-import { useFlash } from "~/hooks/useFlash"
+import {
+  ArrowUpRight01Icon,
+  Cancel01Icon,
+  Copy01Icon,
+  LinkSquare02Icon,
+  PlusSignIcon,
+  RefreshIcon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons"
 import { useNavigate, useParams } from "@tanstack/react-router"
 import { KIKO_ROUTES, MAIN_THREAD_ID } from "@kiko/protocol"
-import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react"
+import { type FormEvent, type ReactElement, useEffect, useMemo, useState } from "react"
+import { Input } from "~/components/ui/controls"
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "~/components/ui/menu"
-import { Skeleton } from "~/components/ui/skeleton"
 import { toast } from "~/components/ui/toast"
 import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
+import { callBackend } from "~/backend/calls"
 import { cn } from "~/lib/utils"
 import { sendMessage } from "~/state/app-store"
 import {
   type CatalogItem,
+  type ManagedHubSpec,
   useCatalogExploreQuery,
   useCatalogToolsQuery,
   useComposioToolkitMutation,
+  useMcpConnectOAuthMutation,
   useMcpDeleteMutation,
   useMcpReconnectMutation,
   useMcpServersQuery,
   useMcpToolsQuery,
+  useMcpUpsertMutation,
+  useVaultSetMutation,
 } from "~/state/queries"
-import { ConnectModal, type ConnectModalMode, resolveHubPreset, toConnectorAuth } from "./ConnectModal"
+import { ConnectModal, type ConnectModalMode, toConnectorAuth } from "./ConnectModal"
 import {
-  BackToPluginsLink,
   COMPOSIO_CONNECT_MCP_URL,
-  CatalogGrid,
-  EXPLORE_PAGE_INNER_CLASS,
+  EXPLORE_DETAIL_INNER_CLASS,
   EXPLORE_PAGE_SHELL_CLASS,
+  EXPLORE_SCROLL_AREA_CLASS,
+  ExploreBreadcrumb,
+  ExploreDetailSkeleton,
+  ExploreRow,
   ICON_BUTTON_CLASS,
   ItemIcon,
   PRIMARY_PILL_BUTTON_CLASS,
   SECONDARY_PILL_BUTTON_CLASS,
-  VerifiedBadge,
+  ShimmerStatus,
   extractHost,
+  formatExploreError,
   isComposioCatalogItem,
   isMcpServerConnected,
-  ExploreDetailSkeleton,
+  resolveItemBadge,
 } from "./explore-shared"
-import { isRequestError, unless } from "~/lib/expected"
 import { NO_ITEMS } from "~/lib/no-items"
 
 const COMPOSIO_DASHBOARD_URL = "https://connect.composio.dev"
 
-const HUB_ID_ALIASES: Readonly<Record<string, "composio" | "monid" | "flovia">> = {
-  composio: "composio",
-  "composio:composio": "composio",
-  monid: "monid",
-  flovia: "flovia",
+interface ToolEntry {
+  readonly name: string
+  readonly description: string
+  readonly readOnly: boolean
 }
 
-function formatAuthScheme(scheme: string): string {
-  switch (scheme.toUpperCase()) {
-    case "OAUTH2":
-      return "OAuth 2.0"
-    case "OAUTH1":
-      return "OAuth 1.0"
-    case "API_KEY":
-      return "API Key"
-    case "BEARER_TOKEN":
-      return "Bearer Token"
-    case "BASIC":
-      return "Basic Auth"
-    case "BASIC_WITH_JWT":
-      return "Basic / JWT"
-    case "NO_AUTH":
-    case "NONE":
-      return "No auth"
-    default:
-      return scheme.replace(/_/g, " ")
-  }
-}
-
-type ToolGroupName =
-  | "Read & Search"
-  | "Create & Send"
-  | "Update & Manage"
-  | "Delete & Remove"
-  | "Other"
-
-const TOOL_GROUP_ORDER: readonly ToolGroupName[] = [
-  "Read & Search",
-  "Create & Send",
-  "Update & Manage",
-  "Delete & Remove",
-  "Other",
-]
-
-function classifyToolGroup(name: string, key: string): ToolGroupName {
-  const text = `${name} ${key}`
+function inferReadOnly(name: string, slug?: string): boolean {
+  const text = `${name} ${slug ?? ""}`
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .replace(/[_-]+/g, " ")
     .toLowerCase()
-  if (/\b(delete|remove|trash|purge|revoke|destroy|clear|cancel|drop|unassign|unsubscribe)\b/.test(text)) {
-    return "Delete & Remove"
+  if (
+    /\b(delete|remove|trash|purge|revoke|destroy|clear|cancel|drop|create|add|insert|send|post|append|upload|reply|draft|compose|invite|publish|schedule|submit|start|run|execute|update|edit|modify|patch|set|move|archive|restore|mark|assign|rename|toggle|enable|disable|replace|configure|write|merge|close)\b/.test(
+      text,
+    )
+  ) {
+    return false
   }
-  if (/\b(create|add|insert|send|post|append|upload|reply|draft|compose|duplicate|invite|publish|schedule|submit|start|run|execute)\b/.test(text)) {
-    return "Create & Send"
-  }
-  if (/\b(update|edit|modify|patch|set|move|archive|restore|mark|assign|rename|toggle|enable|disable|sync|batch|change|replace|configure)\b/.test(text)) {
-    return "Update & Manage"
-  }
-  if (/\b(get|list|fetch|search|find|read|query|retrieve|lookup|check|count|show|describe|inspect|download|export|view)\b/.test(text)) {
-    return "Read & Search"
-  }
-  return "Other"
+  return /\b(get|list|fetch|search|find|read|query|retrieve|lookup|check|count|show|describe|inspect|download|export|view|info|status)\b/.test(
+    text,
+  )
 }
 
+function shortHashHex(input: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0").slice(0, 6).toUpperCase()
+}
 
-const SAMPLE_TOOLS = [
-  { name: "gmail_search_messages", description: "Find messages matching a query" },
-  { name: "calendar_list_events", description: "List events between two dates" },
-  { name: "drive_find_files", description: "Search files by name or content" },
-]
+function toSecretKeyName(serverName: string, endpointUrl = ""): string {
+  const slug = serverName
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 80)
+  return `MCP_${slug || "CUSTOM"}_${shortHashHex(`${serverName}\0${endpointUrl}`)}_API_KEY`
+}
+
+interface SourceOption {
+  readonly id: string // "direct" or hub id
+  readonly kind: "direct" | "hub"
+  readonly label: string
+  readonly hub?: ManagedHubSpec
+  readonly connected: boolean
+}
 
 export function ConnectorDetailPage(): ReactElement {
   const navigate = useNavigate()
   const params = useParams({ strict: false }) as { readonly id?: string }
   const rawId = params.id ?? ""
-  const normalizedHubId = HUB_ID_ALIASES[rawId.trim().toLowerCase()] ?? null
-  const isHubDetail = normalizedHubId !== null
 
-  const [activeTab, setActiveTab] = useState<"overview" | "tools">("overview")
   const [toolSearch, setToolSearch] = useState("")
-  const [connectorExpanded, setConnectorExpanded] = useState(true)
-  const [connectOpen, setConnectOpen] = useState(false)
-  const [connectMode, setConnectMode] = useState<ConnectModalMode>("oauth")
-  const [copiedUrl, flashCopiedUrl] = useFlash(1800)
-  const [awaitingToolkitAuth, setAwaitingToolkitAuth] = useState(false)
+  const [toolFilter, setToolFilter] = useState<"all" | "read" | "write">("all")
+  const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null)
+  const [connectModal, setConnectModal] = useState<{
+    readonly open: boolean
+    readonly mode: ConnectModalMode
+    readonly hubId?: string
+  }>({ open: false, mode: "oauth" })
+  const [inlineWorking, setInlineWorking] = useState<string | null>(null)
+  const [connectError, setConnectError] = useState<string | null>(null)
+  const [inlineKeyOpen, setInlineKeyOpen] = useState(false)
+  const [inlineApiKey, setInlineApiKey] = useState("")
+  const [inlineKeyInvalid, setInlineKeyInvalid] = useState(false)
+  const [composioAccounts, setComposioAccounts] = useState<
+    readonly { readonly id: string; readonly label?: string }[]
+  >(NO_ITEMS)
   const [toolkitConnectedOverride, setToolkitConnectedOverride] = useState<boolean | null>(null)
 
   const exploreQuery = useCatalogExploreQuery({})
   const mcpQuery = useMcpServersQuery()
+  const connectOAuth = useMcpConnectOAuthMutation()
+  const upsertMcp = useMcpUpsertMutation()
+  const vaultSet = useVaultSetMutation()
   const reconnectMcp = useMcpReconnectMutation()
   const deleteMcp = useMcpDeleteMutation()
   const composioToolkit = useComposioToolkitMutation()
-  const runComposioToolkit = composioToolkit.mutateAsync
 
-  const hubPreset = useMemo(
-    () =>
-      normalizedHubId
-        ? resolveHubPreset(normalizedHubId, exploreQuery.data?.managedHubs)
-        : null,
-    [normalizedHubId, exploreQuery.data?.managedHubs],
-  )
+  const managedHubs = exploreQuery.data?.managedHubs ?? NO_ITEMS
+  const allItems = exploreQuery.data?.items ?? NO_ITEMS
 
-  const cachedCatalogItem = useMemo<CatalogItem | undefined>(() => {
-    if (isHubDetail) return undefined
-    const items = exploreQuery.data?.items ?? NO_ITEMS
-    return items.find(
+  const catalogItem = useMemo<CatalogItem | undefined>(() => {
+    const lower = rawId.toLowerCase()
+    return allItems.find(
       (i) =>
         i.kind === "connector" &&
         (i.id === rawId ||
-          i.slug === rawId ||
-          i.name.toLowerCase() === rawId.toLowerCase()),
+          i.slug.toLowerCase() === lower ||
+          i.name.toLowerCase() === lower),
     )
-  }, [exploreQuery.data?.items, isHubDetail, rawId])
+  }, [allItems, rawId])
 
-  const composioLookupSlug =
-    !isHubDetail && rawId.startsWith("composio:") ? rawId.slice("composio:".length) : ""
-  const composioLookupQuery = useCatalogExploreQuery(
-    { query: composioLookupSlug, kind: "connector" },
-    Boolean(!isHubDetail && composioLookupSlug && !cachedCatalogItem && !exploreQuery.isLoading),
-  )
-
-  const catalogItem = useMemo<CatalogItem | undefined>(() => {
-    if (isHubDetail) return undefined
-    if (cachedCatalogItem) return cachedCatalogItem
-    const items = composioLookupQuery.data?.items ?? NO_ITEMS
-    return items.find(
-      (i) => i.kind === "connector" && (i.id === rawId || i.slug === composioLookupSlug),
-    )
-  }, [isHubDetail, cachedCatalogItem, composioLookupQuery.data?.items, rawId, composioLookupSlug])
-
-  const isComposioToolkit =
-    !isHubDetail && (rawId.startsWith("composio:") || Boolean(catalogItem?.id.startsWith("composio:")))
-
-  const composioHubServer = useMemo(() => {
-    const servers = mcpQuery.data ?? NO_ITEMS
-    return servers.find(
-      (s) => s.url.trim().replace(/\/+$/, "").toLowerCase() === COMPOSIO_CONNECT_MCP_URL,
-    )
-  }, [mcpQuery.data])
-
-  const liveServer = useMemo(() => {
-    if (isComposioToolkit) return undefined
-    const servers = mcpQuery.data ?? NO_ITEMS
-    if (isHubDetail && hubPreset) {
-      const targetUrl = hubPreset.endpointUrl.trim().replace(/\/+$/, "").toLowerCase()
-      return servers.find(
-        (s) =>
-          s.name.toLowerCase() === hubPreset.name.toLowerCase() ||
-          s.name.toLowerCase() === hubPreset.id.toLowerCase() ||
-          (targetUrl.length > 0 &&
-            s.url.trim().replace(/\/+$/, "").toLowerCase() === targetUrl),
-      )
-    }
+  const directServer = useMemo(() => {
+    const servers = mcpQuery.data ?? []
+    const itemUrl = catalogItem?.connectorUrl?.trim().replace(/\/+$/, "").toLowerCase()
     return servers.find(
       (s) =>
         s.name.toLowerCase() === rawId.toLowerCase() ||
         (catalogItem && s.name.toLowerCase() === catalogItem.name.toLowerCase()) ||
-        (catalogItem?.connectorUrl && s.url === catalogItem.connectorUrl),
+        (itemUrl &&
+          itemUrl !== COMPOSIO_CONNECT_MCP_URL &&
+          s.url.trim().replace(/\/+$/, "").toLowerCase() === itemUrl),
     )
-  }, [isComposioToolkit, isHubDetail, hubPreset, mcpQuery.data, rawId, catalogItem])
+  }, [mcpQuery.data, rawId, catalogItem])
 
-  const isHubConnected = isMcpServerConnected(composioHubServer)
-  const isConnected = isComposioToolkit
-    ? isHubConnected && (toolkitConnectedOverride ?? Boolean(catalogItem?.connected))
-    : isMcpServerConnected(liveServer)
-
-  const toolsQuery = useMcpToolsQuery(
-    liveServer?.name ?? "",
-    Boolean(!isComposioToolkit && liveServer?.name && isConnected),
+  const composioHubServer = useMemo(
+    () =>
+      (mcpQuery.data ?? []).find((s) =>
+        s.url.trim().replace(/\/+$/, "").toLowerCase().startsWith("https://connect.composio.dev"),
+      ),
+    [mcpQuery.data],
   )
-  const catalogToolsItemId = isComposioToolkit ? (catalogItem?.id ?? rawId) : ""
-  const catalogToolsQuery = useCatalogToolsQuery(catalogToolsItemId, isComposioToolkit)
 
-  const name =
-    hubPreset?.name ??
-    catalogItem?.name ??
-    liveServer?.name ??
-    (isComposioToolkit ? composioLookupSlug : rawId)
-  const slug =
-    hubPreset?.id ??
-    catalogItem?.slug ??
-    (isComposioToolkit ? composioLookupSlug : liveServer?.name ?? rawId)
-  const publisher =
-    hubPreset?.name ?? catalogItem?.publisher ?? extractHost(liveServer?.url) ?? "Custom MCP"
+  const isComposioItem = Boolean(
+    catalogItem && isComposioCatalogItem(catalogItem),
+  ) || rawId.startsWith("composio:")
+  const composioSlug = isComposioItem
+    ? (catalogItem?.slug ?? rawId.replace(/^composio:/, ""))
+    : ""
+
+  const composioHubConnected = isMcpServerConnected(composioHubServer)
+  const directConnected = isMcpServerConnected(directServer)
+  const isConnected =
+    toolkitConnectedOverride ??
+    (isComposioItem ? Boolean(composioHubConnected && catalogItem?.connected) : directConnected)
+
+  // Poll Composio toolkit status once when hub is connected so accounts & live state stay accurate.
+  const runComposioToolkit = composioToolkit.mutateAsync
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- hydrate live Composio toolkit accounts when viewing an app
+  useEffect(() => {
+    if (!isComposioItem || !composioSlug || !composioHubConnected) return
+    let active = true
+    void runComposioToolkit({ slug: composioSlug, action: "status" })
+      .then((res) => {
+        if (!active) return
+        setToolkitConnectedOverride(res.connected)
+        if (res.accounts && res.accounts.length > 0) setComposioAccounts(res.accounts)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [isComposioItem, composioSlug, composioHubConnected, runComposioToolkit])
+
+  const name = catalogItem?.name ?? directServer?.name ?? rawId
+  const slug = catalogItem?.slug ?? directServer?.name ?? rawId
   const description =
-    hubPreset?.description ??
-    catalogItem?.longDescription ??
-    catalogItem?.description ??
-    "Remote MCP connector registered with Yuki."
-  const headerSummary = hubPreset?.description ?? catalogItem?.description
-  const connectorUrl =
-    hubPreset?.endpointUrl ??
-    catalogItem?.connectorUrl ??
-    liveServer?.url ??
-    (isComposioToolkit ? COMPOSIO_CONNECT_MCP_URL : "")
-  const isComposio =
-    normalizedHubId === "composio" ||
-    isComposioCatalogItem({
-      id: catalogItem?.id ?? rawId,
-      connectorUrl,
-    })
-  const host = extractHost(connectorUrl)
-  const authMode = hubPreset
-    ? hubPreset.authKind === "oauth-with-consumer-key"
-      ? "oauth"
-      : "headers"
-    : (catalogItem?.authMode ?? liveServer?.authMode ?? "oauth")
-  const authSchemes = hubPreset
-    ? hubPreset.authKind === "oauth-with-consumer-key"
-      ? ["OAUTH2", "API_KEY"]
-      : ["API_KEY"]
-    : (catalogItem?.authSchemes ?? [])
-  const docsUrl = hubPreset?.docsUrl ?? catalogItem?.docsUrl
-  const signInLabel =
-    authSchemes.length > 0
-      ? authSchemes.map(formatAuthScheme).join(" · ")
-      : authMode === "oauth"
-        ? "Required (OAuth)"
-        : authMode === "headers"
-          ? "API Key"
-          : "No authentication required"
+    catalogItem?.description ||
+    (directServer ? `Connected MCP endpoint at ${extractHost(directServer.url) ?? directServer.url}.` : "Connect this app to use its tools in Yuki.")
+  const connectorUrl = catalogItem?.connectorUrl ?? directServer?.url ?? ""
+  const authKind = toConnectorAuth(catalogItem?.authMode ?? directServer?.authMode)
 
-  interface ToolDisplayItem {
-    readonly key: string
-    readonly name: string
-    readonly description?: string
-  }
+  const sourceOptions = useMemo<readonly SourceOption[]>(() => {
+    const out: SourceOption[] = []
+    if (!isComposioItem && (connectorUrl || directServer)) {
+      out.push({
+        id: "direct",
+        kind: "direct",
+        label: `${name} itself`,
+        connected: directConnected,
+      })
+    }
+    if (isComposioItem) {
+      const composioHub = managedHubs.find((h) => h.id === "composio")
+      out.push({
+        id: "composio",
+        kind: "hub",
+        label: composioHub?.name ?? "Composio",
+        ...(composioHub ? { hub: composioHub } : {}),
+        connected: composioHubConnected,
+      })
+    }
+    if (out.length === 0) {
+      out.push({
+        id: "direct",
+        kind: "direct",
+        label: `${name} itself`,
+        connected: directConnected,
+      })
+    }
+    return out
+  }, [isComposioItem, connectorUrl, directServer, name, directConnected, managedHubs, composioHubConnected])
 
-  const discoveredTools = useMemo<readonly ToolDisplayItem[]>(() => {
-    if (isComposioToolkit && catalogToolsQuery.data && catalogToolsQuery.data.length > 0) {
-      return catalogToolsQuery.data.map((t) => ({
-        key: t.slug ?? t.name,
+  const activeSource = useMemo(() => {
+    if (selectedSourceId) {
+      const found = sourceOptions.find((s) => s.id === selectedSourceId)
+      if (found) return found
+    }
+    return sourceOptions.find((s) => s.connected) ?? sourceOptions[0]!
+  }, [selectedSourceId, sourceOptions])
+
+  const liveToolsQuery = useMcpToolsQuery(
+    directServer?.name ?? "",
+    Boolean(directServer && directConnected),
+  )
+  const catalogToolsQuery = useCatalogToolsQuery(
+    catalogItem?.id ?? rawId,
+    Boolean(isComposioItem && (catalogItem?.id || rawId)),
+  )
+
+  const tools = useMemo<readonly ToolEntry[]>(() => {
+    if (liveToolsQuery.data && liveToolsQuery.data.length > 0) {
+      return liveToolsQuery.data.map((t) => ({
         name: t.name,
-        ...(t.description ? { description: t.description } : {}),
+        description: t.description || "MCP tool",
+        readOnly: t.readOnly ?? inferReadOnly(t.name),
       }))
     }
-    if (toolsQuery.data && toolsQuery.data.length > 0) {
-      return toolsQuery.data.map((t) =>
-        typeof t === "string"
-          ? { key: t, name: t }
-          : { key: t.name, name: t.name, ...(t.description ? { description: t.description } : {}) },
-      )
+    if (catalogToolsQuery.data && catalogToolsQuery.data.length > 0) {
+      return catalogToolsQuery.data.map((t) => ({
+        name: t.slug || t.name,
+        description: t.description || t.name,
+        readOnly: t.readOnly ?? inferReadOnly(t.name, t.slug),
+      }))
     }
-    return (catalogItem?.tools ?? []).map((t) => ({ key: t, name: t }))
-  }, [isComposioToolkit, catalogToolsQuery.data, toolsQuery.data, catalogItem?.tools])
+    if (catalogItem?.tools && catalogItem.tools.length > 0) {
+      return catalogItem.tools.map((t) => ({
+        name: t,
+        description: "",
+        readOnly: inferReadOnly(t),
+      }))
+    }
+    return NO_ITEMS
+  }, [liveToolsQuery.data, catalogToolsQuery.data, catalogItem?.tools])
+
+  const readToolsCount = useMemo(() => tools.filter((t) => t.readOnly).length, [tools])
+  const writeToolsCount = tools.length - readToolsCount
 
   const filteredTools = useMemo(() => {
     const q = toolSearch.trim().toLowerCase()
-    if (!q) return discoveredTools
-    return discoveredTools.filter(
-      (t) =>
-        t.name.toLowerCase().includes(q) ||
-        t.key.toLowerCase().includes(q) ||
-        (t.description?.toLowerCase().includes(q) ?? false),
-    )
-  }, [discoveredTools, toolSearch])
+    return tools.filter((t) => {
+      if (toolFilter === "read" && !t.readOnly) return false
+      if (toolFilter === "write" && t.readOnly) return false
+      if (q && !`${t.name} ${t.description}`.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [tools, toolFilter, toolSearch])
 
   const groupedTools = useMemo(() => {
-    const buckets = new Map<ToolGroupName, ToolDisplayItem[]>()
-    for (const group of TOOL_GROUP_ORDER) buckets.set(group, [])
-    for (const tool of filteredTools) {
-      const group = classifyToolGroup(tool.name, tool.key)
-      buckets.get(group)!.push(tool)
-    }
-    return TOOL_GROUP_ORDER.map((group) => ({
-      group,
-      items: buckets.get(group) ?? [],
-    })).filter((entry) => entry.items.length > 0)
+    const reads = filteredTools.filter((t) => t.readOnly)
+    const writes = filteredTools.filter((t) => !t.readOnly)
+    return { reads, writes }
   }, [filteredTools])
-
-  const toolBadgeCount = discoveredTools.length > 0 ? discoveredTools.length : (catalogItem?.toolCount ?? 0)
 
   const tryPrompts = useMemo<readonly string[]>(() => {
     if (catalogItem?.tryPrompts && catalogItem.tryPrompts.length > 0) {
       return catalogItem.tryPrompts
     }
     return [
-      `List available actions in ${name}`,
-      `Summarize recent activity from ${name}`,
-      `Search ${name} for my latest items`,
+      `Summarize what's new in ${name} today`,
+      `Search ${name} for my most recent activity`,
     ]
   }, [catalogItem?.tryPrompts, name])
 
-  const relatedItems = useMemo(() => {
-    const all = exploreQuery.data?.items ?? NO_ITEMS
-    const cats = new Set(catalogItem?.categories ?? [])
-    return all
-      .filter((i) => i.id !== catalogItem?.id && i.slug !== slug)
-      .filter((i) => cats.size === 0 || i.categories.some((c) => cats.has(c)))
-      .slice(0, 4)
-  }, [exploreQuery.data?.items, catalogItem, slug])
-
-  const handleCopyUrl = () => {
-    if (!connectorUrl) return
-    void navigator.clipboard
-      .writeText(connectorUrl)
-      .then(() => {
-        flashCopiedUrl(true)
-        toast.success("Connector URL copied")
-      })
-      .catch(() => toast.error("Couldn't copy connector URL"))
-  }
-
-  const runComposioToolkitAction = useCallback(
-    async (action: "status" | "connect" | "reconnect" | "disconnect", silent = false, signal?: AbortSignal) => {
-      try {
-        const res = await runComposioToolkit({ slug, action }, { signal })
-        if (action === "disconnect") {
-          setAwaitingToolkitAuth(false)
-          setToolkitConnectedOverride(false)
-          if (!silent) {
-            toast.success(
-              `Disconnected ${name} in Kiko. You can also revoke upstream access in Composio Connect.`,
-            )
-          }
-          return
-        }
-        if (!res.hubConnected) {
-          setConnectMode("hub")
-          setConnectOpen(true)
-          return
-        }
-        setToolkitConnectedOverride(res.connected)
-        if (res.connected) {
-          setAwaitingToolkitAuth(false)
-          if (!silent) toast.success(`${name} is connected via Composio`)
-          return
-        }
-        if (action !== "status" && res.redirectUrl) {
-          window.open(res.redirectUrl, "_blank", "noopener,noreferrer")
-          setAwaitingToolkitAuth(true)
-          toast.info(
-            action === "reconnect"
-              ? `Link another ${name} account in the opened Composio tab.`
-              : `Finish authorizing ${name} in the opened Composio tab.`,
-          )
-          return
-        }
-        if (!silent) {
-          toast.info(res.message ?? `${name} is not connected yet in Composio.`)
-        }
-      } catch (err) {
-        if (signal?.aborted) return
-        if (!silent) {
-          toast.error(err instanceof Error ? err.message : `Failed to connect ${name}`)
-        }
-      }
-    },
-    [runComposioToolkit, name, slug],
+  const relatedPlugins = useMemo(
+    () =>
+      allItems.filter(
+        (item) =>
+          item.kind === "plugin" &&
+          item.connectors?.some(
+            (c) =>
+              c.name.toLowerCase() === name.toLowerCase() ||
+              c.name.toLowerCase() === slug.toLowerCase(),
+          ),
+      ),
+    [allItems, name, slug],
   )
 
-  const handleReconnectServer = useCallback(async () => {
-    if (!liveServer) return
-    try {
-      const res = await reconnectMcp.mutateAsync({
-        idOrName: liveServer.name,
-        callbackHost: window.location.origin,
-      })
-      if (res?.authUrl) {
-        window.open(res.authUrl, "_blank", "noopener,noreferrer")
-        toast.info(`Continue OAuth sign-in for ${liveServer.name} in the opened tab.`)
-      } else if (res?.lastError || res?.connectionState === "failed" || !isMcpServerConnected(res)) {
-        toast.error(res?.lastError || `Failed to reconnect ${liveServer.name}`)
-      } else {
-        toast.success(`Reconnected ${liveServer.name}`)
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to reconnect ${liveServer.name}`)
-    }
-  }, [liveServer, reconnectMcp])
+  const badge = resolveItemBadge(
+    {
+      kind: "connector",
+      id: catalogItem?.id ?? rawId,
+      name,
+      connectorUrl,
+    },
+    managedHubs,
+    activeSource.kind === "hub" ? activeSource.id : null,
+  )
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- checks the toolkit connection status with the hub once connected, cancelling a check that went stale
-  useEffect(() => {
-    if (!isComposioToolkit || !isHubConnected || !slug) return
-    const controller = new AbortController()
-    void runComposioToolkit({ slug, action: "status" }, { signal: controller.signal })
-      .then((res) => {
-        if (res.hubConnected) setToolkitConnectedOverride(res.connected)
-      })
-      .catch(unless((error) => controller.signal.aborted || isRequestError(error)))
-    return () => controller.abort()
-  }, [isComposioToolkit, isHubConnected, runComposioToolkit, slug])
+  const primaryButtonLabel = useMemo(() => {
+    if (activeSource.kind === "hub") {
+      return activeSource.connected ? "Turn on" : `Connect ${activeSource.label}`
+    }
+    if (authKind === "key") return `Connect ${name}`
+    return `Sign in with ${name}`
+  }, [activeSource, authKind, name])
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- window focus and visibility listeners recheck auth when the user returns from the OAuth tab
-  useEffect(() => {
-    if (!awaitingToolkitAuth || !isComposioToolkit || !isHubConnected) return
-    const controller = new AbortController()
-    let inFlight = false
-    const checkOnReturn = () => {
-      if (inFlight) return
-      inFlight = true
-      void runComposioToolkitAction("status", true, controller.signal).finally(() => {
-        inFlight = false
-      })
-    }
-    const onFocus = () => checkOnReturn()
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") checkOnReturn()
-    }
-    window.addEventListener("focus", onFocus)
-    document.addEventListener("visibilitychange", onVisibility)
-    return () => {
-      controller.abort()
-      window.removeEventListener("focus", onFocus)
-      document.removeEventListener("visibilitychange", onVisibility)
-    }
-  }, [awaitingToolkitAuth, isComposioToolkit, isHubConnected, runComposioToolkitAction])
-
-  const openConnect = () => {
-    if (isHubDetail) {
-      setConnectMode("hub")
-      setConnectOpen(true)
-      return
-    }
-    if (isComposioToolkit) {
-      if (!isHubConnected) {
-        setConnectMode("hub")
-        setConnectOpen(true)
+  const handlePrimaryConnect = async () => {
+    setConnectError(null)
+    if (activeSource.kind === "hub") {
+      if (!activeSource.connected) {
+        setConnectModal({ open: true, mode: "hub", hubId: activeSource.id })
         return
       }
-      void runComposioToolkitAction(isConnected ? "reconnect" : "connect")
+      if (activeSource.id === "composio" && composioSlug) {
+        setInlineWorking("Connecting")
+        try {
+          const res = await runComposioToolkit({ slug: composioSlug, action: "connect" })
+          if (res.connected) {
+            setToolkitConnectedOverride(true)
+            if (res.accounts) setComposioAccounts(res.accounts)
+            toast.success(`${name} connected`)
+          } else if (res.redirectUrl) {
+            window.open(res.redirectUrl, "_blank", "noopener,noreferrer")
+            setInlineWorking(`Waiting for ${name}`)
+            return
+          } else {
+            setConnectError(res.message ?? `Could not connect ${name} through ${activeSource.label}.`)
+          }
+        } catch (err) {
+          setConnectError(formatExploreError(err, `Could not connect ${name}.`))
+        } finally {
+          setInlineWorking((prev) => (prev?.startsWith("Waiting") ? prev : null))
+        }
+        return
+      }
+    }
+
+    if (authKind === "key") {
+      setInlineKeyOpen(true)
       return
     }
-    setConnectMode(isComposio ? "hub" : authMode === "headers" ? "headers" : "oauth")
-    setConnectOpen(true)
+
+    if (!connectorUrl) {
+      setConnectModal({ open: true, mode: "oauth" })
+      return
+    }
+
+    setInlineWorking(`Waiting for ${name}`)
+    try {
+      const res = await connectOAuth.mutateAsync({
+        name,
+        url: connectorUrl,
+        callbackHost: window.location.origin,
+      })
+      if (res && typeof res === "object" && "authUrl" in res && typeof res.authUrl === "string" && res.authUrl) {
+        window.open(res.authUrl, "_blank", "noopener,noreferrer")
+      } else {
+        setInlineWorking(null)
+        toast.success(`Connected ${name}`)
+      }
+    } catch (err) {
+      setInlineWorking(null)
+      setConnectError(
+        formatExploreError(err, "Sign-in was cancelled in the other tab. Nothing was connected."),
+      )
+    }
   }
 
-  const handleTryPrompt = (prompt: string) => {
-    void navigate({ to: "/" })
-    void sendMessage(MAIN_THREAD_ID, prompt)
+  const handleInlineKeySubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    const key = inlineApiKey.trim()
+    if (!key || !connectorUrl) return
+    setConnectError(null)
+    setInlineKeyInvalid(false)
+    setInlineWorking("Connecting")
+    const secretKey = toSecretKeyName(name, connectorUrl)
+    try {
+      let origin = ""
+      try {
+        const parsed = new URL(connectorUrl)
+        if (parsed.protocol === "https:") origin = parsed.origin
+      } catch {
+        origin = ""
+      }
+      await vaultSet.mutateAsync({
+        name: secretKey,
+        value: key,
+        description: `API key for ${name}`,
+        ...(origin ? { origin } : {}),
+      })
+      await upsertMcp.mutateAsync({
+        name,
+        url: connectorUrl,
+        authMode: "headers",
+        headers: { Authorization: `Bearer {{secret:${secretKey}}}` },
+        verify: true,
+      })
+      setInlineKeyOpen(false)
+      setInlineApiKey("")
+      toast.success(`Connected ${name}`)
+    } catch (err) {
+      await callBackend("vault.delete", { name: secretKey }).catch(() => undefined)
+      setInlineKeyInvalid(true)
+      const detail = err instanceof Error ? err.message : ""
+      setConnectError(
+        detail.includes("401") || detail.includes("403")
+          ? `${name} didn’t accept that key. Check it’s a live key with read access.`
+          : formatExploreError(err, `${name} didn’t accept that key. Check it’s valid and try again.`),
+      )
+    } finally {
+      setInlineWorking(null)
+    }
   }
 
-  const isResolvingDetail =
-    !isHubDetail &&
-    !catalogItem &&
-    !liveServer &&
-    (exploreQuery.isLoading || mcpQuery.isLoading || composioLookupQuery.isLoading)
-
-  if (isResolvingDetail || (exploreQuery.isLoading && mcpQuery.isLoading)) {
-    return <ExploreDetailSkeleton kind="connector" />
+  const handleCheckConnection = async () => {
+    if (isComposioItem && composioSlug) {
+      try {
+        const res = await runComposioToolkit({ slug: composioSlug, action: "status" })
+        setToolkitConnectedOverride(res.connected)
+        toast.success(res.connected ? `${name} connection is healthy` : `${name} needs sign-in`)
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Connection check failed")
+      }
+      return
+    }
+    if (!directServer) return
+    try {
+      await reconnectMcp.mutateAsync({
+        idOrName: directServer.name,
+        callbackHost: window.location.origin,
+      })
+      toast.success(`${name} connection checked`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Connection check failed")
+    }
   }
 
-  if (
-    !isHubDetail &&
-    !catalogItem &&
-    !liveServer &&
-    (exploreQuery.isError || mcpQuery.isError || composioLookupQuery.isError)
-  ) {
-    return (
-      <div className={EXPLORE_PAGE_SHELL_CLASS}>
-        <div className={EXPLORE_PAGE_INNER_CLASS}>
-          <BackToPluginsLink onClick={() => void navigate({ to: KIKO_ROUTES.explore() as never })} />
-          <div className="mt-8 flex flex-col items-center rounded-[12px] bg-fill-ghost-hover px-6 py-10 text-center">
-            <div className="text-body text-primary">Couldn’t load connector details.</div>
-            <div className="mt-1 text-footnote text-secondary">
-              Please check your connection and try again.
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (exploreQuery.isError) void exploreQuery.refetch()
-                if (mcpQuery.isError) void mcpQuery.refetch()
-                if (composioLookupQuery.isError) void composioLookupQuery.refetch()
-              }}
-              className={cn(SECONDARY_PILL_BUTTON_CLASS, "mt-4")}
-            >
-              <AppIcon icon={RefreshIcon} className="size-3.5" />
-              <span>Retry</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    )
+  const handleDisconnect = async () => {
+    if (isComposioItem && composioSlug) {
+      try {
+        await runComposioToolkit({ slug: composioSlug, action: "disconnect" })
+        setToolkitConnectedOverride(false)
+        toast.success(`Disconnected ${name}`)
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to disconnect")
+      }
+      return
+    }
+    if (!directServer) return
+    try {
+      await deleteMcp.mutateAsync({ idOrName: directServer.name })
+      toast.success(`Disconnected ${name}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to disconnect")
+    }
   }
 
-  if (!rawId.trim() || (!isHubDetail && !catalogItem && !liveServer)) {
-    return (
-      <div className={EXPLORE_PAGE_SHELL_CLASS}>
-        <div className={EXPLORE_PAGE_INNER_CLASS}>
-          <BackToPluginsLink onClick={() => void navigate({ to: KIKO_ROUTES.explore() as never })} />
-          <div className="mt-8 flex flex-col items-center rounded-[12px] bg-fill-ghost-hover px-6 py-10 text-center">
-            <div className="text-body text-primary">Connector not found</div>
-            <div className="mt-1 text-footnote text-secondary">
-              This connector may have been removed or the link is no longer valid.
-            </div>
-            <button
-              type="button"
-              onClick={() => void navigate({ to: KIKO_ROUTES.explore() as never })}
-              className={cn(SECONDARY_PILL_BUTTON_CLASS, "mt-4")}
-            >
-              <span>Back to Explore</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    )
+  const handleCopyUrl = async () => {
+    if (!connectorUrl) return
+    try {
+      await navigator.clipboard.writeText(connectorUrl)
+      toast.success("Copied connector URL")
+    } catch {
+      toast.error("Could not copy URL")
+    }
   }
+
+  if (exploreQuery.isLoading && mcpQuery.isLoading && !catalogItem && !directServer) {
+    return <ExploreDetailSkeleton kind="connector" sectionLabel="Apps" />
+  }
+
+  const signInDescription =
+    activeSource.kind === "hub"
+      ? `Through ${activeSource.label}`
+      : authKind === "key"
+        ? "API key, kept in your Vault"
+        : authKind === "none"
+          ? "No sign-in required"
+          : "Required, with OAuth"
+
+  const accounts =
+    composioAccounts.length > 0
+      ? composioAccounts.map((a, idx) => ({
+          id: a.id,
+          label: a.label || a.id,
+          isDefault: idx === 0,
+        }))
+      : isConnected
+        ? [{ id: "default", label: extractHost(connectorUrl) ?? name, isDefault: true }]
+        : []
 
   return (
     <div className={EXPLORE_PAGE_SHELL_CLASS}>
-      <div className={EXPLORE_PAGE_INNER_CLASS}>
-        <BackToPluginsLink onClick={() => void navigate({ to: KIKO_ROUTES.explore() as never })} />
+      <ExploreBreadcrumb
+        segments={[
+          { label: "Explore", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
+          { label: "Apps", onClick: () => void navigate({ to: KIKO_ROUTES.explore() as never }) },
+          { label: name },
+        ]}
+      />
 
-        <div className="mt-3.5 flex items-start gap-[15px]">
-          <ItemIcon name={name} slug={slug} kind="connector" logoUrl={catalogItem?.logoUrl} size="lg" />
-          <div className="min-w-0 flex-1">
-            <h1 className="-mt-px mb-0.5 flex items-center gap-2 font-title text-title font-normal text-primary">
-              <span className="truncate">{name}</span>
-              {catalogItem?.verified ? <VerifiedBadge /> : null}
-            </h1>
-            <div className="truncate text-footnote text-secondary">
-              By {publisher}
-              {headerSummary ? ` · ${headerSummary}` : ""}
+      <div className={EXPLORE_SCROLL_AREA_CLASS}>
+        <div className={EXPLORE_DETAIL_INNER_CLASS}>
+          {/* Header */}
+          <header className="flex flex-wrap items-center gap-5">
+            <ItemIcon
+              name={name}
+              slug={slug}
+              kind="connector"
+              logoUrl={catalogItem?.logoUrl}
+              websiteUrl={catalogItem?.websiteUrl ?? connectorUrl}
+              size="lg"
+              badge={badge}
+            />
+
+            <div className="min-w-0 flex-1">
+              <h1 className="m-0 font-title text-display font-normal text-primary">{name}</h1>
+              <p className="mt-1 mb-0 truncate text-base text-secondary">{description}</p>
             </div>
-          </div>
 
-          <div className="mt-1.5 flex shrink-0 items-center gap-1.5">
-            <Menu>
-              <MenuTrigger className={ICON_BUTTON_CLASS} aria-label="Connector options">
-                <MoreDotsIcon size={17} />
-              </MenuTrigger>
-              <MenuContent align="end" width="content">
-                {connectorUrl ? (
-                  <MenuItem onClick={handleCopyUrl}>
-                    <AppIcon icon={Copy01Icon} className="size-4" />
-                    <span>Copy connector URL</span>
-                  </MenuItem>
-                ) : null}
-                {isComposioToolkit && isHubConnected ? (
-                  <>
-                    <MenuItem onClick={() => void runComposioToolkitAction("reconnect")}>
-                      <AppIcon icon={UserAdd01Icon} className="size-4" />
-                      <span>{isConnected ? "Add another account" : "Connect in Composio"}</span>
-                    </MenuItem>
-                    <MenuItem onClick={() => void runComposioToolkitAction("status")}>
-                      <AppIcon icon={RefreshIcon} className="size-4" />
-                      <span>Check connection status</span>
-                    </MenuItem>
-                    <MenuItem
-                      onClick={() =>
-                        window.open(COMPOSIO_DASHBOARD_URL, "_blank", "noopener,noreferrer")
-                      }
-                    >
-                      <AppIcon icon={ArrowUpRight01Icon} className="size-4" />
-                      <span>Manage &amp; revoke in Composio</span>
-                    </MenuItem>
-                    {isConnected ? (
-                      <>
-                        <MenuSeparator />
-                        <MenuItem
-                          variant="danger"
-                          onClick={() => void runComposioToolkitAction("disconnect")}
-                        >
-                          <AppIcon icon={Delete02Icon} className="size-4" />
-                          <span>Disconnect</span>
-                        </MenuItem>
-                      </>
-                    ) : null}
-                  </>
-                ) : null}
-                {liveServer ? (
-                  <>
-                    <MenuItem
-                      disabled={reconnectMcp.isPending}
-                      onClick={() => void handleReconnectServer()}
-                    >
-                      <AppIcon icon={RefreshIcon} className="size-4" />
-                      <span>Reconnect</span>
-                    </MenuItem>
-                    <MenuSeparator />
-                    <MenuItem
-                      variant="danger"
-                      onClick={() =>
-                        void deleteMcp
-                          .mutateAsync({ idOrName: liveServer.name })
-                          .then(() => toast.success(`Disconnected ${liveServer.name}`))
-                          .catch((err) =>
-                            toast.error(
-                              err instanceof Error
-                                ? err.message
-                                : `Failed to disconnect ${liveServer.name}`,
-                            ),
-                          )
-                      }
-                    >
-                      <AppIcon icon={Delete02Icon} className="size-4" />
-                      <span>Disconnect</span>
-                    </MenuItem>
-                  </>
-                ) : null}
-              </MenuContent>
-            </Menu>
-
-            <button
-              type="button"
-              disabled={composioToolkit.isPending}
-              onClick={
-                isComposioToolkit && awaitingToolkitAuth && !isConnected
-                  ? () => void runComposioToolkitAction("status")
-                  : openConnect
-              }
-              className={
-                isConnected ? SECONDARY_PILL_BUTTON_CLASS : PRIMARY_PILL_BUTTON_CLASS
-              }
-            >
-              {isConnected ? (
+            <div className="flex shrink-0 items-center gap-3">
+              {inlineWorking ? (
+                <ShimmerStatus label={inlineWorking} />
+              ) : isConnected ? (
                 <>
-                  <AppIcon icon={Tick02Icon} className="size-3.5 text-tint-green" />
-                  <span>Connected</span>
-                </>
-              ) : composioToolkit.isPending ? (
-                <span>Connecting…</span>
-              ) : isComposioToolkit && awaitingToolkitAuth ? (
-                <>
-                  <AppIcon icon={RefreshIcon} className="size-3.5" />
-                  <span>Verify connection</span>
-                </>
-              ) : (
-                <>
-                  <AppIcon icon={Plug01Icon} className="size-3.5" />
-                  <span>Connect</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        <div
-          role="tablist"
-          className="mt-6 mb-6 flex items-center gap-1 border-b border-hairline pb-2.5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "overview"}
-            onClick={() => setActiveTab("overview")}
-            className={cn(
-              "h-7 cursor-pointer rounded-[7px] px-3 text-footnote transition-colors duration-fast ease-out",
-              activeTab === "overview"
-                ? "bg-fill-ghost-selected text-primary"
-                : "text-secondary hover:bg-fill-ghost-hover hover:text-primary",
-            )}
-          >
-            Overview
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "tools"}
-            onClick={() => setActiveTab("tools")}
-            className={cn(
-              "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-3 text-footnote transition-colors duration-fast ease-out",
-              activeTab === "tools"
-                ? "bg-fill-ghost-selected text-primary"
-                : "text-secondary hover:bg-fill-ghost-hover hover:text-primary",
-            )}
-          >
-            <span>Tools</span>
-            {toolBadgeCount > 0 ? (
-              <span className="rounded-[5px] bg-fill-ghost-hover px-1.5 py-px text-2xs text-secondary">
-                {toolBadgeCount}
-              </span>
-            ) : null}
-          </button>
-        </div>
-
-        {activeTab === "tools" ? (
-          <div>
-            <div className="mb-4 flex items-center gap-2.5">
-              <div className="flex h-8 flex-1 items-center gap-2 rounded-[9px] bg-fill-ghost-hover px-3 text-body text-primary focus-within:shadow-focus">
-                <AppIcon icon={Search01Icon} className="size-3.5 shrink-0 text-secondary" />
-                <input
-                  type="text"
-                  value={toolSearch}
-                  onChange={(e) => setToolSearch(e.target.value)}
-                  placeholder={`Search ${name} tools…`}
-                  className="w-full border-0 bg-transparent text-base pointer-fine:text-footnote text-primary outline-none placeholder:text-secondary"
-                />
-                {toolSearch ? (
+                  <span className="text-footnote text-muted">Connected</span>
                   <button
                     type="button"
-                    onClick={() => setToolSearch("")}
-                    className="cursor-pointer bg-transparent p-0 text-caption text-secondary hover:text-primary"
+                    onClick={() => {
+                      void navigate({ to: "/" })
+                      void sendMessage(MAIN_THREAD_ID, `Help me with ${name}.`)
+                    }}
+                    className={SECONDARY_PILL_BUTTON_CLASS}
                   >
-                    Clear
+                    Start a chat
                   </button>
-                ) : null}
-              </div>
-              <span className="shrink-0 text-caption text-secondary">
-                {filteredTools.length}
-                {discoveredTools.length !== filteredTools.length
-                  ? ` of ${discoveredTools.length}`
-                  : ""}{" "}
-                tools
-              </span>
-            </div>
-
-            {catalogToolsQuery.isLoading || toolsQuery.isLoading ? (
-              <Skeleton data={null} sample={SAMPLE_TOOLS} label="Loading tools">
-                {(tools) => (
-                  <ul className="m-0 list-none space-y-1.5 p-0 py-4">
-                    {tools.map((tool) => (
-                      <li key={tool.name} className="rounded-[9px] bg-fill-ghost-hover px-3 py-2">
-                        <div className="font-mono text-caption text-primary">{tool.name}</div>
-                        <div className="mt-0.5 text-caption text-secondary">{tool.description}</div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Skeleton>
-            ) : groupedTools.length > 0 ? (
-              <div className="max-h-[max(260px,min(560px,calc(100dvh-300px)))] space-y-5 overflow-y-auto pr-1">
-                {groupedTools.map(({ group, items: groupItems }) => (
-                  <div key={group}>
-                    <div className="mb-2 flex items-center justify-between px-0.5 text-caption font-medium text-secondary">
-                      <span>{group}</span>
-                      <span>{groupItems.length}</span>
-                    </div>
-                    <ul className="m-0 list-none space-y-1.5 p-0">
-                      {groupItems.map((tool) => (
-                        <li
-                          key={tool.key}
-                          className="rounded-[9px] bg-fill-ghost-hover px-3 py-2"
+                  <Menu>
+                    <MenuTrigger className={ICON_BUTTON_CLASS} aria-label="Connector options">
+                      <MoreDotsIcon size={17} />
+                    </MenuTrigger>
+                    <MenuContent align="end" width="content">
+                      <MenuItem onClick={() => void handleCheckConnection()}>
+                        <AppIcon icon={RefreshIcon} className="size-4 text-secondary" />
+                        <span>Check the connection</span>
+                      </MenuItem>
+                      {connectorUrl ? (
+                        <MenuItem onClick={() => void handleCopyUrl()}>
+                          <AppIcon icon={Copy01Icon} className="size-4 text-secondary" />
+                          <span>Copy connector URL</span>
+                        </MenuItem>
+                      ) : null}
+                      {activeSource.kind === "hub" ? (
+                        <MenuItem
+                          onClick={() =>
+                            window.open(
+                              activeSource.hub?.docsUrl ?? COMPOSIO_DASHBOARD_URL,
+                              "_blank",
+                              "noopener,noreferrer",
+                            )
+                          }
                         >
-                          <div className="font-mono text-caption text-primary">{tool.name}</div>
-                          {tool.description ? (
-                            <div className="mt-0.5 text-caption text-secondary">
-                              {tool.description}
-                            </div>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="rounded-[10px] bg-fill-ghost-hover px-4 py-6 text-center text-footnote text-secondary">
-                {toolSearch
-                  ? `No tools matching "${toolSearch}".`
-                  : isConnected || isComposioToolkit
-                    ? "No tools advertised by upstream yet."
-                    : "Connect this connector to discover its live tools."}
-              </div>
-            )}
-          </div>
-        ) : (
-          <>
-        <p className="m-0 text-body text-primary">{description}</p>
+                          <AppIcon icon={LinkSquare02Icon} className="size-4 text-secondary" />
+                          <span>Manage and revoke in {activeSource.label}</span>
+                        </MenuItem>
+                      ) : null}
+                      <MenuSeparator />
+                      <MenuItem onClick={() => void handleDisconnect()}>
+                        <AppIcon icon={Cancel01Icon} className="size-4 text-danger" />
+                        <span className="text-primary">Disconnect</span>
+                      </MenuItem>
+                    </MenuContent>
+                  </Menu>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handlePrimaryConnect()}
+                  className={PRIMARY_PILL_BUTTON_CLASS}
+                >
+                  {primaryButtonLabel}
+                </button>
+              )}
+            </div>
+          </header>
 
-        <h2 className="mt-[34px] mb-3.5 text-heading font-medium text-primary">Connectors</h2>
-        <div className="rounded-[12px] bg-fill-ghost-hover py-1">
-          <div className="flex h-9 items-center gap-2 px-3 text-body text-primary">
-            <button
-              type="button"
-              aria-expanded={connectorExpanded}
-              onClick={() => setConnectorExpanded((v) => !v)}
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-[11px] rounded-[6px] bg-transparent py-1 text-left text-body text-primary outline-hidden focus-visible:shadow-focus"
+          {/* Inline API key entry & error surface in the header area */}
+          {inlineKeyOpen && !isConnected ? (
+            <form
+              onSubmit={(e) => void handleInlineKeySubmit(e)}
+              className="mt-4 flex flex-wrap items-center gap-2 pl-[84px]"
             >
-              <ItemIcon name={name} slug={slug} kind="connector" logoUrl={catalogItem?.logoUrl} size="sm" />
-              <span className="shrink-0 text-body text-primary">{name}</span>
-              {host ? (
-                <span className="hidden truncate text-footnote text-secondary sm:inline">
-                  {host}
-                </span>
-              ) : null}
-              <span
+              <Input
+                type="password"
+                value={inlineApiKey}
+                onChange={(e) => {
+                  setInlineApiKey(e.target.value)
+                  if (inlineKeyInvalid) setInlineKeyInvalid(false)
+                }}
+                placeholder={`Paste your ${name} API key`}
+                aria-invalid={inlineKeyInvalid || undefined}
                 className={cn(
-                  "ml-auto mr-1 text-footnote",
-                  isConnected ? "text-tint-green" : "text-muted",
-                )}
-              >
-                {isConnected
-                  ? "Connected"
-                  : isComposioToolkit && awaitingToolkitAuth
-                    ? "Awaiting sign-in"
-                    : isComposioToolkit && !isHubConnected
-                      ? "Connect Composio first"
-                      : "Not connected"}
-              </span>
-              <AppIcon icon={ArrowDown01Icon}
-                className={cn(
-                  "size-[15px] shrink-0 text-secondary transition-transform duration-fast ease-out",
-                  connectorExpanded && "rotate-180",
+                  "h-9 w-[280px] text-base pointer-fine:text-body",
+                  inlineKeyInvalid && "border-danger shadow-field-invalid",
                 )}
               />
-            </button>
-            <button
-              type="button"
-              disabled={composioToolkit.isPending || reconnectMcp.isPending}
-              onClick={() => {
-                if (isComposioToolkit) {
-                  if (!isHubConnected) {
-                    setConnectMode("hub")
-                    setConnectOpen(true)
-                  } else if (awaitingToolkitAuth && !isConnected) {
-                    void runComposioToolkitAction("status")
-                  } else {
-                    void runComposioToolkitAction(isConnected ? "reconnect" : "connect")
-                  }
-                } else if (liveServer) {
-                  void handleReconnectServer()
-                } else {
-                  openConnect()
-                }
-              }}
-              className={cn(SECONDARY_PILL_BUTTON_CLASS, "h-6 text-footnote")}
-            >
-              {composioToolkit.isPending
-                ? "Connecting…"
-                : reconnectMcp.isPending
-                  ? "Reconnecting…"
-                  : isConnected
-                    ? isComposioToolkit
-                      ? "Add account"
-                      : "Reconnect"
-                    : isComposioToolkit && awaitingToolkitAuth
-                      ? "Verify"
-                      : "Connect"}
-            </button>
-          </div>
-
-          {connectorExpanded ? (
-            <div className="px-3 pt-0.5 pb-2.5 pl-[39px]">
-              <dl className="m-0 grid grid-cols-1 gap-x-6 gap-y-2.5 text-footnote sm:grid-cols-[110px_1fr]">
-                <dt className="text-secondary">Connector URL</dt>
-                <dd className="m-0 flex flex-wrap items-center gap-1.5 text-primary">
-                  <span className="break-all font-mono text-caption">
-                    {connectorUrl || "Configure on connect"}
-                  </span>
-                  {connectorUrl ? (
-                    <button
-                      type="button"
-                      onClick={handleCopyUrl}
-                      aria-label="Copy connector URL"
-                      className="grid size-6 cursor-pointer place-items-center rounded-[6px] text-secondary transition-colors duration-fast ease-out hover:bg-fill-ghost-selected hover:text-primary focus-visible:shadow-focus"
-                    >
-                      {copiedUrl ? (
-                        <AppIcon icon={Tick02Icon} className="size-3.5 text-tint-green" />
-                      ) : (
-                        <AppIcon icon={Copy01Icon} className="size-3.5" />
-                      )}
-                    </button>
-                  ) : null}
-                </dd>
-
-                <dt className="text-secondary">Sign-in</dt>
-                <dd className="m-0 text-primary">{signInLabel}</dd>
-
-                <dt className="text-secondary">Tools</dt>
-                <dd className="m-0 text-primary">
-                  {toolBadgeCount > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("tools")}
-                      className="cursor-pointer bg-transparent p-0 text-footnote text-secondary underline-offset-2 hover:text-primary hover:underline"
-                    >
-                      Browse {toolBadgeCount} available tools →
-                    </button>
-                  ) : (
-                    <span className="text-secondary">
-                      {isConnected ? "No tools advertised yet" : "Connect to discover available tools"}
-                    </span>
-                  )}
-                </dd>
-              </dl>
-            </div>
+              <button
+                type="submit"
+                disabled={!inlineApiKey.trim() || Boolean(inlineWorking)}
+                className={PRIMARY_PILL_BUTTON_CLASS}
+              >
+                Save key
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInlineKeyOpen(false)
+                  setConnectError(null)
+                  setInlineKeyInvalid(false)
+                }}
+                className={SECONDARY_PILL_BUTTON_CLASS}
+              >
+                Cancel
+              </button>
+            </form>
           ) : null}
-        </div>
 
-        <h2 className="mt-[34px] mb-3.5 text-heading font-medium text-primary">Try it</h2>
-        <div className="flex flex-wrap gap-2">
-          {tryPrompts.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              onClick={() => handleTryPrompt(prompt)}
-              className="grid h-[26px] cursor-pointer place-items-center rounded-[7px] bg-fill-ghost-hover px-2.5 text-footnote text-secondary transition-colors duration-fast ease-out hover:bg-fill-ghost-selected hover:text-primary"
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
+          {connectError ? (
+            <p role="alert" className="mt-3 mb-0 pl-[84px] text-footnote text-primary">
+              <span className="mr-1.5 inline-block size-2 rounded-full bg-fill-danger align-middle" />
+              {connectError}
+            </p>
+          ) : null}
 
-        <div className="mt-9 grid grid-cols-1 gap-x-[38px] md:grid-cols-2">
-          <div>
-            <div className="mb-1 text-footnote text-secondary">Developer</div>
-            <div className="mb-[22px] flex flex-wrap items-center gap-2 text-body text-primary">
-              <span>{publisher}</span>
-              {catalogItem?.verified ? <VerifiedBadge pill /> : null}
-            </div>
+          {/* Two-column body */}
+          <div className="mt-10 grid grid-cols-1 gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_280px]">
+            {/* Main column */}
+            <div className="min-w-0">
+              {/* Tools section */}
+              <section>
+                <div className="mb-2.5 flex flex-wrap items-center gap-2">
+                  <h2 className="m-0 text-footnote font-normal text-muted">Tools</h2>
+                  <span className="text-footnote text-muted tabular-nums">
+                    {tools.length || catalogItem?.toolCount || 0}
+                  </span>
 
-            <div className="mb-1 text-footnote text-secondary">Safety and access</div>
-            <div className="mb-[22px] text-body text-primary">
-              {host ? `Can send data to ${host}` : "Remote MCP server access"}
-            </div>
+                  <div className="flex-1" />
 
-            <div className="mb-1 text-footnote text-secondary">Authorization</div>
-            <div className="mb-[22px] text-body text-primary">{signInLabel}</div>
-          </div>
+                  {tools.length > 6 ? (
+                    <label className="flex h-7 w-40 items-center gap-1.5 rounded-pill bg-field px-2 text-muted focus-within:shadow-[0_0_0_1px_var(--yk-n-8)]">
+                      <AppIcon icon={Search01Icon} className="size-3.5 shrink-0 text-muted" />
+                      <input
+                        type="text"
+                        value={toolSearch}
+                        onChange={(e) => setToolSearch(e.target.value)}
+                        placeholder="Find a tool"
+                        aria-label="Find a tool"
+                        className="w-full min-w-0 bg-transparent text-base pointer-fine:text-footnote text-primary outline-none placeholder:text-muted"
+                      />
+                    </label>
+                  ) : null}
 
-          <div>
-            {catalogItem?.categories && catalogItem.categories.length > 0 ? (
-              <>
-                <div className="mb-1 text-footnote text-secondary">Category</div>
-                <div className="mb-[22px] flex flex-wrap gap-1.5">
-                  {catalogItem.categories.map((cat) => (
-                    <span
-                      key={cat}
-                      className="inline-grid h-6 place-items-center rounded-[7px] bg-fill-ghost-selected px-2 text-footnote text-primary"
+                  {tools.length > 0 ? (
+                    <div className="inline-flex items-center rounded-pill bg-field p-0.5 text-caption">
+                      {(
+                        [
+                          { id: "all", label: "All" },
+                          { id: "read", label: `Read ${readToolsCount}` },
+                          { id: "write", label: `Write ${writeToolsCount}` },
+                        ] as const
+                      ).map((seg) => (
+                        <button
+                          key={seg.id}
+                          type="button"
+                          onClick={() => setToolFilter(seg.id)}
+                          className={cn(
+                            "h-6 cursor-pointer rounded-pill px-2.5 text-caption transition-colors duration-fast ease-out",
+                            toolFilter === seg.id
+                              ? "bg-selected text-primary"
+                              : "text-secondary hover:text-primary",
+                          )}
+                        >
+                          {seg.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                {tools.length === 0 ? (
+                  <p className="py-3 text-body text-muted">
+                    {isConnected
+                      ? "No tools reported by this connector yet."
+                      : "Yuki checks the live tool list when you connect."}
+                  </p>
+                ) : filteredTools.length === 0 ? (
+                  <p className="py-4 text-body text-muted">No tool matches “{toolSearch}”.</p>
+                ) : (
+                  <div className={cn(tools.length > 8 && "yk-tools-fade")}>
+                    {groupedTools.reads.length > 0 ? (
+                      <div>
+                        <div className="sticky top-0 z-10 flex items-center gap-2 bg-canvas py-2 text-caption text-muted">
+                          <span>Reads and searches</span>
+                          <span className="tabular-nums">{groupedTools.reads.length}</span>
+                        </div>
+                        {groupedTools.reads.map((tool) => (
+                          <div
+                            key={tool.name}
+                            className="flex items-baseline gap-4 py-[7px] text-body"
+                          >
+                            <code className="w-[200px] shrink-0 truncate font-mono text-footnote text-secondary">
+                              {tool.name}
+                            </code>
+                            <span className="min-w-0 flex-1 text-primary">
+                              {tool.description || "Read tool"}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {groupedTools.writes.length > 0 ? (
+                      <div>
+                        <div className="sticky top-0 z-10 flex items-center gap-2 bg-canvas py-2 text-caption text-muted">
+                          <span>Changes things, asks first</span>
+                          <span className="tabular-nums">{groupedTools.writes.length}</span>
+                        </div>
+                        {groupedTools.writes.map((tool) => (
+                          <div
+                            key={tool.name}
+                            className="flex items-baseline gap-4 py-[7px] text-body"
+                          >
+                            <code className="w-[200px] shrink-0 truncate font-mono text-footnote text-secondary">
+                              {tool.name}
+                            </code>
+                            <span className="min-w-0 flex-1 text-primary">
+                              {tool.description || "Write tool"}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
+                {!isConnected && tools.length > 0 ? (
+                  <p className="mt-2 mb-0 text-footnote text-muted">
+                    From the catalog. Yuki checks the live list when you connect.
+                  </p>
+                ) : null}
+              </section>
+
+              {/* Try it */}
+              <section className="mt-9">
+                <h2 className="m-0 mb-2 text-footnote font-normal text-muted">Try it</h2>
+                <div className="space-y-0.5">
+                  {tryPrompts.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      disabled={!isConnected}
+                      onClick={() => {
+                        void navigate({ to: "/" })
+                        void sendMessage(MAIN_THREAD_ID, prompt)
+                      }}
+                      className={cn(
+                        "-mx-2.5 flex w-[calc(100%+20px)] items-center justify-between gap-3 rounded-panel px-2.5 py-[9px] text-left text-body transition-colors duration-fast ease-out",
+                        isConnected
+                          ? "cursor-pointer text-primary hover:bg-hover active:bg-pressed"
+                          : "pointer-events-none text-muted",
+                      )}
                     >
-                      {cat}
-                    </span>
+                      <span className="min-w-0 flex-1">{prompt}</span>
+                      <AppIcon icon={ArrowUpRight01Icon} className="size-[15px] shrink-0 text-muted" />
+                    </button>
                   ))}
                 </div>
-              </>
-            ) : null}
+              </section>
 
-            <div className="mb-1 text-footnote text-secondary">Source</div>
-            <div className="mb-[22px] text-body text-primary">
-              {hubPreset ? "Managed hub" : (catalogItem?.sourceLabel ?? "User configured")}
+              {/* In these plugins */}
+              {relatedPlugins.length > 0 ? (
+                <section className="mt-9">
+                  <h2 className="m-0 mb-2 text-footnote font-normal text-muted">In these plugins</h2>
+                  <div className="grid grid-cols-1 gap-x-4 md:grid-cols-2">
+                    {relatedPlugins.map((plugin) => (
+                      <ExploreRow
+                        key={plugin.id}
+                        compact
+                        tile={
+                          <ItemIcon
+                            name={plugin.name}
+                            slug={plugin.slug}
+                            kind="plugin"
+                            logoUrl={plugin.logoUrl}
+                            size="sm"
+                            badge={resolveItemBadge(plugin, managedHubs)}
+                          />
+                        }
+                        name={plugin.name}
+                        subtitle={plugin.description || "Plugin"}
+                        onClick={() =>
+                          void navigate({ to: KIKO_ROUTES.explorePlugin(plugin.slug) as never })
+                        }
+                      />
+                    ))}
+                  </div>
+                </section>
+              ) : null}
             </div>
 
-            {catalogItem?.websiteUrl || docsUrl || catalogItem?.privacyUrl ? (
-              <>
-                <div className="mb-1 text-footnote text-secondary">More info</div>
-                <div className="mb-[22px] flex flex-wrap items-center gap-3 text-body">
-                  {catalogItem?.websiteUrl ? (
-                    <a
-                      href={catalogItem.websiteUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-tint-blue underline underline-offset-2"
-                    >
-                      <span>Developer website</span>
-                      <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
-                    </a>
-                  ) : null}
-                  {docsUrl ? (
-                    <a
-                      href={docsUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-tint-blue underline underline-offset-2"
-                    >
-                      <span>Documentation</span>
-                      <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
-                    </a>
-                  ) : null}
-                  {catalogItem?.privacyUrl ? (
-                    <a
-                      href={catalogItem.privacyUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-tint-blue underline underline-offset-2"
-                    >
-                      <span>Privacy policy</span>
-                      <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
-                    </a>
-                  ) : null}
+            {/* Side column (280px) */}
+            <aside className="min-w-0 space-y-8">
+              {/* Connect through / Comes from / Connected through */}
+              <section>
+                <h2 className="m-0 mb-2 text-footnote font-normal text-muted">
+                  {isConnected
+                    ? "Connected through"
+                    : sourceOptions.length > 1
+                      ? "Connect through"
+                      : "Comes from"}
+                </h2>
+                <div className="space-y-1">
+                  {sourceOptions.map((opt) => {
+                    const selected = activeSource.id === opt.id
+                    const sub = isConnected && selected
+                      ? "Connected"
+                      : opt.kind === "direct"
+                        ? `Sign in with ${name}. Made and kept up by them.`
+                        : opt.connected
+                          ? `You’re connected to ${opt.label}, so this is one step.`
+                          : `Connect ${opt.label} first. After that, ${name} is one step.`
+                    const showRadio = !isConnected && sourceOptions.length > 1
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          if (!isConnected) setSelectedSourceId(opt.id)
+                        }}
+                        className={cn(
+                          "-mx-2.5 flex w-[calc(100%+20px)] items-start gap-3 rounded-panel px-2.5 py-2 text-left transition-colors duration-fast ease-out",
+                          !isConnected && sourceOptions.length > 1 && "cursor-pointer hover:bg-hover",
+                        )}
+                      >
+                        {opt.kind === "direct" ? (
+                          <ItemIcon
+                            name={name}
+                            slug={slug}
+                            logoUrl={catalogItem?.logoUrl}
+                            websiteUrl={catalogItem?.websiteUrl ?? connectorUrl}
+                            kind="connector"
+                            size="sm"
+                            className="size-7 rounded-modal"
+                          />
+                        ) : (
+                          <ItemIcon
+                            name={opt.label}
+                            slug={opt.id}
+                            logoUrl={opt.hub?.logoUrl}
+                            kind="connector"
+                            size="sm"
+                            className="size-7 rounded-modal"
+                          />
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-body text-primary">{opt.label}</span>
+                          <span className="mt-0.5 block text-footnote text-muted">{sub}</span>
+                        </span>
+                        {showRadio ? (
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "mt-1 size-4 shrink-0 rounded-full transition-shadow duration-fast",
+                              selected
+                                ? "shadow-[inset_0_0_0_5px_var(--yk-text-primary)]"
+                                : "shadow-[inset_0_0_0_1.5px_var(--yk-n-8)]",
+                            )}
+                          />
+                        ) : null}
+                      </button>
+                    )
+                  })}
                 </div>
-              </>
-            ) : null}
+              </section>
+
+              {/* Accounts (connected only) */}
+              {isConnected && accounts.length > 0 ? (
+                <section>
+                  <h2 className="m-0 mb-2 text-footnote font-normal text-muted">Accounts</h2>
+                  <div className="space-y-1">
+                    {accounts.map((acc) => (
+                      <div key={acc.id} className="flex h-8 items-center gap-2.5 text-body">
+                        <span className="grid size-[22px] shrink-0 place-items-center rounded-full bg-control text-caption text-primary">
+                          {(acc.label.charAt(0) || "A").toUpperCase()}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-primary">{acc.label}</span>
+                        {acc.isDefault ? (
+                          <span className="text-caption text-muted">Default</span>
+                        ) : null}
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => void handlePrimaryConnect()}
+                      className="flex h-8 cursor-pointer items-center gap-2 text-body text-secondary transition-colors duration-fast hover:text-primary"
+                    >
+                      <AppIcon icon={PlusSignIcon} className="size-3.5" />
+                      <span>Add another account</span>
+                    </button>
+                  </div>
+                </section>
+              ) : null}
+
+              {/* Safety and access */}
+              <section>
+                <h2 className="m-0 mb-2.5 text-footnote font-normal text-muted">
+                  Safety and access
+                </h2>
+                <dl className="m-0 grid grid-cols-[88px_1fr] gap-y-2 text-body">
+                  <dt className="text-muted">Sign-in</dt>
+                  <dd className="m-0 text-primary">{signInDescription}</dd>
+                  <dt className="text-muted">Asks first</dt>
+                  <dd className="m-0 text-primary">Before anything that changes things</dd>
+                  <dt className="text-muted">Category</dt>
+                  <dd className="m-0 text-primary">
+                    {catalogItem?.categories[0] ?? "Developer tools"}
+                  </dd>
+                </dl>
+
+                {catalogItem?.websiteUrl || catalogItem?.docsUrl || catalogItem?.privacyUrl ? (
+                  <div className="mt-3.5 flex flex-col gap-1.5">
+                    {catalogItem.websiteUrl || catalogItem.docsUrl ? (
+                      <a
+                        href={catalogItem.websiteUrl ?? catalogItem.docsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-body text-secondary transition-colors duration-fast hover:text-primary"
+                      >
+                        <span>Developer website</span>
+                        <AppIcon icon={ArrowUpRight01Icon} className="size-3.5 text-muted" />
+                      </a>
+                    ) : null}
+                    {catalogItem.privacyUrl ? (
+                      <a
+                        href={catalogItem.privacyUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-body text-secondary transition-colors duration-fast hover:text-primary"
+                      >
+                        <span>Privacy policy</span>
+                        <AppIcon icon={ArrowUpRight01Icon} className="size-3.5 text-muted" />
+                      </a>
+                    ) : null}
+                  </div>
+                ) : null}
+              </section>
+            </aside>
           </div>
         </div>
-
-        {relatedItems.length > 0 ? (
-          <>
-            <h2 className="mt-[34px] mb-3.5 text-heading font-medium text-primary">
-              Related plugins
-            </h2>
-            <CatalogGrid
-              items={relatedItems}
-              onSelect={(item) => {
-                if (item.kind === "connector") {
-                  void navigate({ to: KIKO_ROUTES.exploreConnector(item.id) as never })
-                } else if (item.kind === "plugin") {
-                  void navigate({ to: KIKO_ROUTES.explorePlugin(item.slug) as never })
-                } else {
-                  void navigate({ to: KIKO_ROUTES.exploreSkill(item.slug) as never })
-                }
-              }}
-            />
-          </>
-        ) : null}
-          </>
-        )}
       </div>
 
       <ConnectModal
-        open={connectOpen}
-        onOpenChange={setConnectOpen}
-        managedHubs={exploreQuery.data?.managedHubs}
-        initialMode={connectMode}
-        initialHubId={isHubDetail ? normalizedHubId : isComposio ? "composio" : undefined}
-        initialName={name}
+        open={connectModal.open}
+        onOpenChange={(open) => setConnectModal((prev) => ({ ...prev, open }))}
+        managedHubs={managedHubs}
+        initialMode={connectModal.mode}
+        initialHubId={connectModal.hubId}
+        initialName={connectModal.hubId ? activeSource.label : name}
         initialSlug={slug}
-        initialUrl={connectorUrl}
-        initialAuth={toConnectorAuth(authMode)}
-        initialDocsUrl={docsUrl ?? catalogItem?.websiteUrl}
+        initialUrl={
+          connectModal.hubId
+            ? (activeSource.hub?.endpointUrl ?? activeSource.hub?.urlPlaceholder ?? "")
+            : connectorUrl
+        }
+        initialAuth={authKind}
+        initialDocsUrl={catalogItem?.docsUrl ?? catalogItem?.websiteUrl}
       />
     </div>
   )

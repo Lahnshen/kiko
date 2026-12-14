@@ -42,6 +42,7 @@ const LazyYourPluginsPage = lazyChunk(loadExplore, (m) => m.YourPluginsPage)
 const LazyConnectorDetailPage = lazyChunk(loadExplore, (m) => m.ConnectorDetailPage)
 const LazyPluginDetailPage = lazyChunk(loadExplore, (m) => m.PluginDetailPage)
 const LazySkillDetailPage = lazyChunk(loadExplore, (m) => m.SkillDetailPage)
+const LazyExploreRoutineDetailPage = lazyChunk(loadExplore, (m) => m.ExploreRoutineDetailPage)
 const LazyScheduledTasksPage = lazyChunk(loadRoutines, (m) => m.ScheduledTasksPage)
 const LazyRoutineDetailPage = lazyChunk(() =>
   loadRoutineDetail().then((m) => ({ default: m.RoutineDetailPage })),
@@ -313,6 +314,17 @@ const exploreSkillRoute = createRoute({
   ),
 })
 
+const exploreRoutineRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/explore/routines/$id",
+  remountDeps: ({ params }) => params,
+  component: () => (
+    <PageSuspense>
+      <LazyExploreRoutineDetailPage />
+    </PageSuspense>
+  ),
+})
+
 const connectCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/connect/callback",
@@ -392,6 +404,7 @@ const routeTree = rootRoute.addChildren([
   exploreConnectorRoute,
   explorePluginRoute,
   exploreSkillRoute,
+  exploreRoutineRoute,
   connectCallbackRoute,
   routinesRoute,
   routineDetailRoute,

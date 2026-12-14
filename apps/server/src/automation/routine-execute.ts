@@ -10,6 +10,8 @@ import * as Stream from "effect/Stream";
 import { Threads } from "../channels/Threads.js";
 import { Workspace } from "../files/Workspace.js";
 import { concatBytes, sha256Hex } from "../lib/crypto.js";
+import { publicUrl } from "../lib/http.js";
+import { getFollowingPublicRedirects } from "../lib/public-fetch.js";
 import { Mcp } from "../mcp/Mcp.js";
 import { DoSessions } from "../platform/DoSessions.js";
 import { DoTasks } from "../platform/DoTasks.js";
@@ -108,10 +110,18 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
   const workspace = yield* Workspace;
   const http = yield* HttpClient.HttpClient;
 
-  /** The URL's body, at most WATCH_URL_MAX_BYTES, within the watch timeout. */
+  /** The URL's body, at most WATCH_URL_MAX_BYTES, within the watch timeout (SSRF-protected). */
   const fetchWatchUrl = Effect.fnUntraced(
     function* (url: string) {
-      const res = yield* http.get(url);
+      const parsed = publicUrl(url);
+      if (!parsed) {
+        return yield* new RoutineWatchFailed({ reason: "watch_url_failed", detail: "private_or_invalid_url" });
+      }
+      const fetched = yield* getFollowingPublicRedirects(http, parsed, { "user-agent": "kiko-agent" });
+      if (!fetched.ok) {
+        return yield* new RoutineWatchFailed({ reason: "watch_url_failed", detail: fetched.reason });
+      }
+      const res = fetched.response;
       if (res.status < 200 || res.status >= 300) {
         return yield* new RoutineWatchFailed({ reason: "watch_url_http", detail: String(res.status) });
       }

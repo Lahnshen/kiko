@@ -124,6 +124,7 @@ const ResponseSchemas = {
         name: Schema.String,
         slug: Schema.optionalKey(Schema.String),
         description: Schema.optionalKey(Schema.String),
+        readOnly: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   }),
@@ -140,7 +141,11 @@ const ResponseSchemas = {
   }),
   "routine.list": RoutineRecords,
   "routine.upsert": RoutineRecordSchema,
-  "routine.runNow": Schema.Struct({ started: Schema.Boolean, routineId: Schema.String }),
+  "routine.runNow": Schema.Struct({
+    started: Schema.Boolean,
+    routineId: Schema.String,
+    runId: Schema.optionalKey(Schema.String),
+  }),
   "skill.list": SkillRecords,
   "mcp.list": McpServerViews,
   "mcp.composioToolkit": Schema.Struct({

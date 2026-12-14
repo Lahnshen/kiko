@@ -1,14 +1,23 @@
-import { ArrowDown01Icon, ArrowRight01Icon, CodeIcon, Copy01Icon, Folder01Icon, RefreshIcon, Tick02Icon, ViewIcon } from "@hugeicons/core-free-icons"
+import {
+  ArrowRight01Icon,
+  Copy01Icon,
+  Download04Icon,
+  File01Icon,
+  FileScriptIcon,
+  Folder01Icon,
+  FolderOpenIcon,
+  LicenseIcon,
+  Pdf02Icon,
+} from "@hugeicons/core-free-icons"
 import { useFlash } from "~/hooks/useFlash"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { type ReactElement, useMemo, useState } from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { Skeleton } from "~/components/ui/skeleton"
 import { toast } from "~/components/ui/toast"
 import { cn } from "~/lib/utils"
 import { type QueryKey, useBackendQuery } from "~/state/query-atoms"
-import { ICON_BUTTON_CLASS, formatShortDate } from "./explore-shared"
+import { ICON_BUTTON_CLASS } from "./explore-shared"
 
 export type SkillViewMode = "md" | "raw"
 
@@ -26,6 +35,25 @@ interface TreeFileNode {
 }
 
 type TreeNode = TreeFolderNode | TreeFileNode
+
+const BINARY_EXT_RE = /\.(pdf|png|jpe?g|gif|webp|ico|woff2?|ttf|otf|zip|tar|gz|bin|exe|wasm|mp3|mp4)$/i
+const SCRIPT_EXT_RE = /\.(py|ts|tsx|js|jsx|mjs|cjs|sh|bash|zsh|rb|go|rs|sql|json|ya?ml|toml)$/i
+
+function isSkillMd(path: string): boolean {
+  const clean = path.replace(/^\/+/, "").toLowerCase()
+  return clean === "skill.md" || clean.endsWith("/skill.md")
+}
+
+function isBinaryPath(path: string): boolean {
+  return BINARY_EXT_RE.test(path)
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const kb = bytes / 1024
+  if (kb < 1024) return `${kb.toFixed(kb >= 10 ? 0 : 1)} KB`
+  return `${(kb / 1024).toFixed(1)} MB`
+}
 
 function buildFileTree(paths: readonly string[]): TreeNode[] {
   const root: TreeFolderNode = { kind: "folder", name: "", path: "", children: [] }
@@ -56,26 +84,47 @@ function buildFileTree(paths: readonly string[]): TreeNode[] {
     }
   }
 
-  const sortNodes = (nodes: TreeNode[]) => {
+  const sortNodes = (nodes: TreeNode[], isRoot: boolean) => {
     nodes.sort((a, b) => {
+      if (isRoot) {
+        const aSkill = a.kind === "file" && isSkillMd(a.path)
+        const bSkill = b.kind === "file" && isSkillMd(b.path)
+        if (aSkill !== bSkill) return aSkill ? -1 : 1
+      }
       if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1
       return a.name.localeCompare(b.name)
     })
     for (const node of nodes) {
-      if (node.kind === "folder") sortNodes(node.children)
+      if (node.kind === "folder") sortNodes(node.children, false)
     }
   }
-  sortNodes(root.children)
+  sortNodes(root.children, true)
   return root.children
 }
 
-function stripYamlFrontmatter(markdown: string): string {
+function parseFrontmatterTable(markdown: string): {
+  readonly entries: readonly (readonly [string, string])[]
+  readonly body: string
+} {
   const trimmed = markdown.replace(/^\uFEFF/, "")
-  if (!trimmed.startsWith("---\n") && !trimmed.startsWith("---\r\n")) return markdown
+  if (!trimmed.startsWith("---\n") && !trimmed.startsWith("---\r\n")) {
+    return { entries: [], body: markdown }
+  }
   const end = trimmed.indexOf("\n---", 4)
-  if (end === -1) return markdown
+  if (end === -1) return { entries: [], body: markdown }
+  const rawFm = trimmed.slice(4, end).trim()
   const after = trimmed.indexOf("\n", end + 4)
-  return after === -1 ? "" : trimmed.slice(after + 1)
+  const body = after === -1 ? "" : trimmed.slice(after + 1)
+
+  const entries: [string, string][] = []
+  for (const line of rawFm.split(/\r?\n/)) {
+    const match = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line.trim())
+    if (!match) continue
+    const key = match[1]!
+    const val = match[2]!.trim().replace(/^["']|["']$/g, "")
+    if (val) entries.push([key, val])
+  }
+  return { entries, body }
 }
 
 function collectAncestorFolders(filePath: string): string[] {
@@ -87,145 +136,81 @@ function collectAncestorFolders(filePath: string): string[] {
   return folders
 }
 
-function renderHighlightedRawLine(line: string, inFrontmatter: boolean): ReactElement {
-  if (inFrontmatter) {
-    const match = /^([a-zA-Z0-9_-]+)(\s*:\s*)(.*)$/.exec(line)
-    if (match) {
-      return (
-        <>
-          <span className="text-tint-red">{match[1]}</span>
-          <span>{match[2]}</span>
-          <span className="text-tint-green">{match[3]}</span>
-        </>
-      )
+function renderCodeLine(line: string, isMarkdown: boolean, inFrontmatter: boolean): ReactElement {
+  if (isMarkdown) {
+    if (inFrontmatter) {
+      const m = /^([a-zA-Z0-9_-]+)(\s*:\s*)(.*)$/.exec(line)
+      if (m) {
+        return (
+          <>
+            <span className="text-muted">{m[1]}</span>
+            <span className="text-muted">{m[2]}</span>
+            <span className="text-primary">{m[3]}</span>
+          </>
+        )
+      }
+      return <span className="text-muted">{line || " "}</span>
     }
+    if (/^#{1,6}\s/.test(line)) {
+      return <span className="font-semibold text-primary">{line}</span>
+    }
+    return <>{line || " "}</>
   }
-  if (/^#{1,6}\s/.test(line)) {
-    return <span className="text-tint-violet">{line}</span>
+
+  // Lightweight token-only syntax coloring for scripts (uses tokens.css tint classes)
+  const trimmed = line.trimStart()
+  if (trimmed.startsWith("#") || trimmed.startsWith("//") || trimmed.startsWith("--")) {
+    return <span className="text-muted">{line}</span>
   }
-  return <>{line || " "}</>
+  const tokens = line.split(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:import|from|export|default|const|let|var|function|return|if|else|for|while|def|class|async|await|try|except|catch|with|as|in|not|and|or|true|false|null|None|True|False)\b|\b[a-zA-Z_][a-zA-Z0-9_]*(?=\s*\())/g)
+  return (
+    <>
+      {tokens.map((tok, i) => {
+        if (!tok) return null
+        if ((tok.startsWith('"') && tok.endsWith('"')) || (tok.startsWith("'") && tok.endsWith("'"))) {
+          return <span key={i} className="text-tint-green">{tok}</span>
+        }
+        if (/^(?:import|from|export|default|const|let|var|function|return|if|else|for|while|def|class|async|await|try|except|catch|with|as|in|not|and|or|true|false|null|None|True|False)$/.test(tok)) {
+          return <span key={i} className="text-tint-violet">{tok}</span>
+        }
+        const nextTok = tokens[i + 1] ?? ""
+        if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(tok) && nextTok.trimStart().startsWith("(")) {
+          return <span key={i} className="text-tint-blue">{tok}</span>
+        }
+        return <span key={i}>{tok}</span>
+      })}
+    </>
+  )
+}
+
+function fileTypeIcon(name: string): ReactElement {
+  const lower = name.toLowerCase()
+  const cls = "size-[15px] shrink-0 text-muted"
+  if (lower.endsWith(".pdf")) return <AppIcon icon={Pdf02Icon} className={cls} />
+  if (lower.startsWith("license")) return <AppIcon icon={LicenseIcon} className={cls} />
+  if (SCRIPT_EXT_RE.test(lower)) return <AppIcon icon={FileScriptIcon} className={cls} />
+  return <AppIcon icon={File01Icon} className={cls} />
 }
 
 export interface SkillMarkdownViewerProps {
   readonly files: Readonly<Record<string, string>>
   readonly filePaths?: readonly string[]
-  /** Reads a file the inline `files` map lacks; `key` names the source and version it reads from. */
   readonly readFile?: { readonly key: QueryKey; readonly read: (path: string) => Promise<string> }
-  readonly title: string
-  readonly version?: string
-  readonly commitSha?: string | null
-  readonly syncedFromRepo?: boolean
-  readonly syncedAt?: number | null
   readonly selectedFile?: string
   readonly onSelectFile?: (path: string) => void
   readonly viewMode?: SkillViewMode
   readonly onViewModeChange?: (mode: SkillViewMode) => void
-  readonly onRefresh?: () => void
-  readonly isRefreshing?: boolean
   readonly className?: string
 }
-
-const MARKDOWN_COMPONENTS: Components = {
-  h1: ({ children }) => (
-    <h3 className="mt-2 mb-2.5 text-heading font-semibold text-primary">
-      {children}
-    </h3>
-  ),
-  h2: ({ children }) => (
-    <h4 className="mt-4 mb-2 text-body font-semibold text-primary">{children}</h4>
-  ),
-  h3: ({ children }) => (
-    <h5 className="mt-3.5 mb-1.5 text-footnote font-semibold text-primary">
-      {children}
-    </h5>
-  ),
-  p: ({ children }) => <p className="mt-0 mb-2 text-footnote text-primary">{children}</p>,
-  blockquote: ({ children }) => (
-    <blockquote className="mt-0 mb-2.5 border-l-2 border-strong pl-3.5 text-caption text-muted">
-      {children}
-    </blockquote>
-  ),
-  ul: ({ children }) => (
-    <ul className="mt-0 mb-2 list-disc pl-5 text-footnote text-primary">
-      {children}
-    </ul>
-  ),
-  ol: ({ children }) => (
-    <ol className="mt-0 mb-2 list-decimal pl-5 text-footnote text-primary">
-      {children}
-    </ol>
-  ),
-  li: ({ children }) => <li className="my-0.5">{children}</li>,
-  strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-  code: ({ className: codeClass, children }) => {
-    const text =
-      typeof children === "string"
-        ? children
-        : Array.isArray(children)
-          ? children.map((c) => (typeof c === "string" ? c : "")).join("")
-          : ""
-    const isBlock = Boolean(codeClass) || text.includes("\n")
-    if (isBlock) {
-      return <code className="font-mono text-caption">{children}</code>
-    }
-    return (
-      <code className="rounded bg-fill-ghost-hover px-1 py-0.5 font-mono text-caption text-primary">
-        {children}
-      </code>
-    )
-  },
-  pre: ({ children }) => (
-    <pre className="mt-0 mb-2 overflow-x-auto rounded-[9px] px-3 py-3 font-mono text-caption text-primary shadow-card-ring [&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0">
-      {children}
-    </pre>
-  ),
-  table: ({ children }) => (
-    <table className="mt-0.5 mb-2.5 w-full border-collapse text-caption">
-      {children}
-    </table>
-  ),
-  th: ({ children }) => (
-    <th className="border-b border-strong py-1.5 pr-2 text-left font-medium text-primary">
-      {children}
-    </th>
-  ),
-  td: ({ children }) => (
-    <td className="border-b border-hairline py-1.5 pr-2 align-top text-primary">
-      {children}
-    </td>
-  ),
-  a: ({ href, children }) => {
-    const isExternal = Boolean(href && /^https?:\/\//i.test(href))
-    return (
-      <a
-        href={href}
-        target={isExternal ? "_blank" : undefined}
-        rel={isExternal ? "noopener noreferrer" : undefined}
-        className="text-tint-blue underline underline-offset-2"
-      >
-        {children}
-      </a>
-    )
-  },
-}
-
-const SAMPLE_SKILL_MD = "# Weekly review\n\nUse this skill when the owner asks what happened this week and what still needs them.\n\n## Steps\n\n- Collect what changed since the last review, grouped by project.\n- Flag anything waiting on the owner, newest first.\n- Keep each line short.\n\n```\nreview --since monday --group project\n```\n\nEnd with the one thing that matters most this week."
 
 export function SkillMarkdownViewer({
   files,
   filePaths: externalFilePaths,
   readFile,
-  title,
-  version,
-  commitSha,
-  syncedFromRepo = false,
-  syncedAt,
   selectedFile: controlledFile,
   onSelectFile,
   viewMode: controlledView,
   onViewModeChange,
-  onRefresh,
-  isRefreshing = false,
   className,
 }: SkillMarkdownViewerProps): ReactElement {
   const allFilePaths = useMemo(() => {
@@ -241,14 +226,14 @@ export function SkillMarkdownViewer({
   const allFilePathSet = useMemo(() => new Set(allFilePaths), [allFilePaths])
 
   const defaultFile = useMemo(() => {
-    const skillMd = allFilePaths.find((p) => p.endsWith("SKILL.md"))
+    const skillMd = allFilePaths.find(isSkillMd)
     const readmeMd = allFilePaths.find((p) => /^readme\.md$/i.test(p.replace(/^\/+/, "")))
     return skillMd ?? readmeMd ?? allFilePaths[0] ?? ""
   }, [allFilePaths])
 
   const [internalFile, setInternalFile] = useState(defaultFile)
   const [internalView, setInternalView] = useState<SkillViewMode>("md")
-  const [copied, flashCopied] = useFlash(1800)
+  const [copied, flashCopied] = useFlash(1400)
 
   const activeFile =
     controlledFile && (allFilePathSet.has(controlledFile) || Boolean(readFile))
@@ -259,10 +244,11 @@ export function SkillMarkdownViewer({
   const viewMode = controlledView ?? internalView
 
   const hasInlineContent = activeFile !== "" && files[activeFile] !== undefined
+  const isBinary = isBinaryPath(activeFile)
   const fileQuery = useBackendQuery({
     queryKey: [...(readFile?.key ?? ["catalog"]), "file", activeFile],
     queryFn: () => readFile!.read(activeFile),
-    enabled: activeFile !== "" && !hasInlineContent && readFile !== undefined,
+    enabled: activeFile !== "" && !isBinary && !hasInlineContent && readFile !== undefined,
   })
 
   const [openFolders, setOpenFolders] = useState<ReadonlySet<string>>(
@@ -277,11 +263,7 @@ export function SkillMarkdownViewer({
 
   const tree = useMemo(() => buildFileTree(allFilePaths), [allFilePaths])
   const activeContent = files[activeFile] ?? fileQuery.data ?? ""
-  const activeLoadError = fileQuery.error?.message ?? null
-  const isLoadingActive = fileQuery.isLoading
   const isMarkdownFile = activeFile.toLowerCase().endsWith(".md")
-  const shortSha = commitSha?.trim() ? commitSha.trim().slice(0, 7) : null
-  const showRepoReadOnly = syncedFromRepo || Boolean(shortSha)
 
   const handleSelectFile = (path: string) => {
     setInternalFile(path)
@@ -302,236 +284,331 @@ export function SkillMarkdownViewer({
     })
   }
 
-  const handleCopy = () => {
-    if (isLoadingActive || !activeContent) return
-    void navigator.clipboard
-      .writeText(activeContent)
-      .then(() => {
-        flashCopied(true)
-      })
-      .catch(() => toast.error("Couldn't copy file contents"))
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(activeContent)
+      flashCopied(true)
+    } catch {
+      toast.error("Could not copy file contents")
+    }
   }
 
-  const rawLines = useMemo(() => activeContent.split("\n"), [activeContent])
-  const frontmatterEndLine = useMemo(() => {
-    if (rawLines[0]?.trim() !== "---") return -1
-    for (let i = 1; i < rawLines.length; i += 1) {
-      if (rawLines[i]?.trim() === "---") return i
-    }
-    return -1
-  }, [rawLines])
+  const handleDownload = () => {
+    const blob = new Blob([activeContent], { type: "application/octet-stream" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = activeFile.split("/").pop() || "file"
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const resolveInternalLink = (href: string | undefined): string | null => {
+    if (!href || /^https?:\/\//i.test(href) || href.startsWith("#")) return null
+    const cleanHref = href.replace(/^\.\//, "").replace(/^\/+/, "").split("#")[0] ?? ""
+    if (!cleanHref) return null
+    if (allFilePathSet.has(cleanHref)) return cleanHref
+    const dir = activeFile.includes("/") ? activeFile.slice(0, activeFile.lastIndexOf("/") + 1) : ""
+    const joined = `${dir}${cleanHref}`
+    if (allFilePathSet.has(joined)) return joined
+    const suffixMatch = allFilePaths.find((p) => p.endsWith(`/${cleanHref}`) || p === cleanHref)
+    return suffixMatch ?? null
+  }
+
+  const markdownComponents: Components = useMemo(
+    () => ({
+      h1: ({ children }) => (
+        <h1 className="mt-0 mb-3 font-title text-title font-normal text-primary">{children}</h1>
+      ),
+      h2: ({ children }) => (
+        <h2 className="mt-6 mb-1.5 text-heading font-medium text-primary">{children}</h2>
+      ),
+      h3: ({ children }) => (
+        <h3 className="mt-4 mb-1 text-body font-medium text-primary">{children}</h3>
+      ),
+      p: ({ children }) => <p className="mt-0 mb-2.5 text-base text-primary">{children}</p>,
+      ul: ({ children }) => (
+        <ul className="mt-0 mb-2.5 list-disc pl-5 text-base text-primary">{children}</ul>
+      ),
+      ol: ({ children }) => (
+        <ol className="mt-0 mb-2.5 list-decimal pl-5 text-base text-primary">{children}</ol>
+      ),
+      li: ({ children }) => <li className="my-1">{children}</li>,
+      blockquote: ({ children }) => (
+        <blockquote className="mt-0 mb-3 pl-3.5 text-body text-secondary shadow-[inset_2px_0_0_var(--yk-n-6)]">
+          {children}
+        </blockquote>
+      ),
+      code: ({ className: codeClass, children }) => {
+        const text =
+          typeof children === "string"
+            ? children
+            : Array.isArray(children)
+              ? children.map((c) => (typeof c === "string" ? c : "")).join("")
+              : ""
+        const isBlock = Boolean(codeClass) || text.includes("\n")
+        if (isBlock) {
+          return <code className="font-mono text-footnote">{children}</code>
+        }
+        return (
+          <code className="rounded-control bg-control px-1.5 py-px font-mono text-footnote text-primary">
+            {children}
+          </code>
+        )
+      },
+      pre: ({ children }) => (
+        <pre className="mt-0 mb-3 overflow-x-auto rounded-panel bg-sunken px-3.5 py-3 font-mono text-footnote text-primary [&>code]:bg-transparent [&>code]:p-0">
+          {children}
+        </pre>
+      ),
+      a: ({ href, children }) => {
+        const internalTarget = resolveInternalLink(href)
+        if (internalTarget) {
+          return (
+            <button
+              type="button"
+              onClick={() => handleSelectFile(internalTarget)}
+              className="cursor-pointer text-primary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:decoration-primary"
+            >
+              {children}
+            </button>
+          )
+        }
+        return (
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:decoration-primary"
+          >
+            {children}
+          </a>
+        )
+      },
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allFilePaths, activeFile],
+  )
 
   const renderTreeNodes = (nodes: readonly TreeNode[], depth: number): ReactElement[] =>
-    nodes.map((node) => {
-      const paddingLeft = 12 + depth * 12
+    nodes.flatMap((node) => {
       if (node.kind === "folder") {
-        const expanded = openFolders.has(node.path)
-        return (
+        const isOpen = openFolders.has(node.path)
+        return [
           <div key={`folder:${node.path}`}>
             <button
               type="button"
               onClick={() => toggleFolder(node.path)}
-              style={{ paddingLeft }}
-              className="flex h-[24px] w-full cursor-pointer items-center gap-[7px] rounded-[7px] pr-1.5 text-left text-footnote text-primary transition-colors duration-fast ease-out hover:bg-fill-ghost-hover"
+              style={{ paddingLeft: `${8 + depth * 16}px` }}
+              className="relative flex h-7 w-full cursor-pointer items-center gap-[7px] rounded-card pr-2 text-left text-footnote text-secondary transition-colors duration-fast hover:bg-hover hover:text-primary"
             >
-              <AppIcon icon={Folder01Icon} className="size-[14px] shrink-0 text-secondary" />
-              <span className="min-w-0 flex-1 truncate">{node.name}</span>
-              <span className="grid shrink-0 place-items-center text-secondary">
-                {expanded ? (
-                  <AppIcon icon={ArrowDown01Icon} className="size-3" />
-                ) : (
-                  <AppIcon icon={ArrowRight01Icon} className="size-3" />
+              {depth > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 bottom-0 left-[15px] w-px bg-hairline"
+                />
+              ) : null}
+              <AppIcon
+                icon={ArrowRight01Icon}
+                className={cn(
+                  "-ml-0.5 size-3 shrink-0 text-muted transition-transform duration-base ease-out",
+                  isOpen && "rotate-90",
                 )}
-              </span>
+              />
+              <AppIcon
+                icon={isOpen ? FolderOpenIcon : Folder01Icon}
+                className="size-[15px] shrink-0 text-muted"
+              />
+              <span className="min-w-0 flex-1 truncate">{node.name}</span>
             </button>
-            {expanded ? renderTreeNodes(node.children, depth + 1) : null}
-          </div>
-        )
+            {isOpen ? renderTreeNodes(node.children, depth + 1) : null}
+          </div>,
+        ]
       }
 
       const selected = node.path === activeFile
-      return (
+      const rawContent = files[node.path]
+      const sizeStr = rawContent !== undefined ? formatByteSize(new Blob([rawContent]).size) : null
+      const pinnedSkill = isSkillMd(node.path)
+
+      return [
         <button
           key={`file:${node.path}`}
           type="button"
           onClick={() => handleSelectFile(node.path)}
-          style={{ paddingLeft }}
+          style={{ paddingLeft: `${8 + depth * 16}px` }}
           className={cn(
-            "flex h-[24px] w-full cursor-pointer items-center gap-[7px] rounded-[7px] pr-1.5 text-left text-footnote text-primary transition-colors duration-fast ease-out hover:bg-fill-ghost-hover",
-            selected && "bg-fill-ghost-selected",
+            "group relative flex h-7 w-full cursor-pointer items-center gap-[7px] rounded-card pr-2 text-left text-footnote transition-colors duration-fast",
+            selected
+              ? "bg-selected text-primary"
+              : pinnedSkill
+                ? "text-primary hover:bg-hover"
+                : "text-secondary hover:bg-hover hover:text-primary",
           )}
         >
+          {depth > 0 ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 bottom-0 left-[15px] w-px bg-hairline"
+            />
+          ) : null}
+          {fileTypeIcon(node.name)}
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
-        </button>
-      )
+          {sizeStr ? (
+            <span
+              className={cn(
+                "shrink-0 text-caption text-muted tabular-nums transition-opacity duration-fast",
+                selected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+              )}
+            >
+              {sizeStr}
+            </span>
+          ) : null}
+        </button>,
+      ]
     })
 
-  if (allFilePaths.length === 0) {
-    return (
-      <div
-        className={cn(
-          "rounded-[12px] bg-fill-ghost-hover px-4 py-8 text-center text-footnote text-secondary",
-          className,
-        )}
-      >
-        No files available for this package yet.
-      </div>
-    )
-  }
+  const pathParts = activeFile.replace(/^\/+/, "").split("/").filter(Boolean)
+  const { entries: frontmatterEntries, body: markdownBody } = useMemo(
+    () => (isMarkdownFile ? parseFrontmatterTable(activeContent) : { entries: [], body: "" }),
+    [isMarkdownFile, activeContent],
+  )
+  const sourceLines = useMemo(() => activeContent.split(/\r?\n/), [activeContent])
 
   return (
-    <div className={className}>
-      <div className="-mt-1.5 mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex h-[26px] items-center rounded-[7px] bg-fill-ghost-hover px-2 text-footnote text-primary">
-            <span>{title}</span>
-            {version ? (
-              <>
-                <span className="px-1 text-secondary">·</span>
-                <span className="text-secondary">{version}</span>
-              </>
-            ) : null}
-            {shortSha && shortSha !== version ? (
-              <>
-                <span className="px-1 text-secondary">·</span>
-                <span className="font-mono text-caption text-secondary">{shortSha}</span>
-              </>
-            ) : null}
-            {syncedAt ? (
-              <>
-                <span className="px-1 text-secondary">·</span>
-                <span className="text-secondary">synced {formatShortDate(syncedAt)}</span>
-              </>
-            ) : null}
-            <span className="px-1 text-secondary">·</span>
-            <span className="text-secondary">current</span>
+    <div
+      className={cn(
+        "grid grid-cols-1 gap-x-7 gap-y-6 md:grid-cols-[216px_minmax(0,1fr)]",
+        className,
+      )}
+    >
+      {/* Left sticky tree (216px, no box/border) */}
+      <aside className="min-w-0 md:sticky md:top-3 md:self-start">
+        <div className="flex items-center justify-between px-2 pb-2 text-caption text-muted">
+          <span>Files</span>
+          <span className="tabular-nums">{allFilePaths.length}</span>
+        </div>
+        <div className="space-y-0.5">{renderTreeNodes(tree, 0)}</div>
+      </aside>
+
+      {/* Right open file pane */}
+      <div className="min-w-0">
+        {/* File header */}
+        <div className="mb-3 flex h-10 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-footnote text-muted">
+            {pathParts.map((part, idx) => {
+              const isLast = idx === pathParts.length - 1
+              return (
+                <span key={`${part}-${idx}`} className="flex min-w-0 items-center gap-1.5">
+                  {idx > 0 ? <AppIcon icon={ArrowRight01Icon} className="size-[11px] shrink-0" /> : null}
+                  <span className={cn("truncate", isLast && "text-primary")}>{part}</span>
+                </span>
+              )
+            })}
           </div>
-          {showRepoReadOnly ? (
-            <span className="text-caption text-secondary">
-              Synced from a repository · read-only
-            </span>
-          ) : null}
-        </div>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={handleCopy}
-            disabled={isLoadingActive || !activeContent}
-            title="Copy file contents"
-            aria-label="Copy file contents"
-            className={ICON_BUTTON_CLASS}
-          >
-            {copied ? <AppIcon icon={Tick02Icon} className="size-4 text-tint-green" /> : <AppIcon icon={Copy01Icon} className="size-4" />}
-          </button>
-          {onRefresh ? (
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={isRefreshing}
-              title="Refresh files"
-              aria-label="Refresh files"
-              className={ICON_BUTTON_CLASS}
-            >
-              <AppIcon icon={RefreshIcon} className={cn("size-4", isRefreshing && "animate-spin")} />
-            </button>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="flex h-[428px] min-h-[360px] overflow-hidden rounded-[12px] shadow-card-ring max-sm:h-auto max-sm:flex-col">
-        <div className="w-[212px] shrink-0 overflow-auto border-r border-hairline p-1.5 tk-scroll max-sm:max-h-[140px] max-sm:w-full max-sm:border-r-0 max-sm:border-b">
-          {renderTreeNodes(tree, 0)}
-        </div>
-
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col max-sm:min-h-[300px] max-sm:max-h-[420px]">
-          <div className="flex items-center justify-between gap-2 px-3 pt-2 pb-1">
-            <span className="truncate font-mono text-caption text-muted">
-              /{activeFile.replace(/^\/+/, "")}
-            </span>
-            {isMarkdownFile ? (
-            <div className="flex shrink-0 items-center rounded-[8px] bg-fill-ghost-hover p-0.5">
+          {isMarkdownFile ? (
+            <div className="inline-flex items-center rounded-pill bg-field p-0.5 text-caption">
               <button
                 type="button"
-                aria-label="Rendered markdown view"
-                aria-pressed={viewMode === "md"}
                 onClick={() => handleViewChange("md")}
                 className={cn(
-                  "grid h-6 w-6 cursor-pointer place-items-center rounded-[7px] text-secondary transition-colors duration-fast ease-out hover:text-primary",
-                  viewMode === "md" && "bg-fill-ghost-selected text-primary shadow-card-ring",
+                  "h-6 cursor-pointer rounded-pill px-2.5 text-caption transition-colors duration-fast",
+                  viewMode === "md" ? "bg-selected text-primary" : "text-secondary hover:text-primary",
                 )}
               >
-                <AppIcon icon={ViewIcon} className="size-3.5" />
+                Read
               </button>
               <button
                 type="button"
-                aria-label="Raw source view"
-                aria-pressed={viewMode === "raw"}
                 onClick={() => handleViewChange("raw")}
                 className={cn(
-                  "grid h-6 w-6 cursor-pointer place-items-center rounded-[7px] text-secondary transition-colors duration-fast ease-out hover:text-primary",
-                  viewMode === "raw" && "bg-fill-ghost-selected text-primary shadow-card-ring",
+                  "h-6 cursor-pointer rounded-pill px-2.5 text-caption transition-colors duration-fast",
+                  viewMode === "raw" ? "bg-selected text-primary" : "text-secondary hover:text-primary",
                 )}
               >
-                <AppIcon icon={CodeIcon} className="size-3.5" />
+                Source
               </button>
             </div>
-            ) : null}
-          </div>
+          ) : null}
 
-          <div className="flex-1 overflow-auto px-[15px] pt-0.5 pb-5 tk-scroll">
-            {isLoadingActive ? (
-              <Skeleton data={null} sample={SAMPLE_SKILL_MD} label="Loading file contents">
-                {(markdown) => (
-                  <div className="text-footnote text-primary">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
-                      {markdown}
-                    </ReactMarkdown>
-                  </div>
-                )}
-              </Skeleton>
-            ) : activeLoadError ? (
-              <div className="mt-2 rounded-[10px] bg-fill-ghost-hover px-3.5 py-3 text-footnote text-secondary">
-                <p className="m-0 text-primary">Could not load this file.</p>
-                <p className="mt-1 mb-0 text-caption text-secondary">{activeLoadError}</p>
-                {readFile ? (
-                  <button
-                    type="button"
-                    onClick={fileQuery.refetch}
-                    className="mt-2.5 inline-flex h-6 cursor-pointer items-center rounded-[6px] bg-fill-ghost-selected px-2.5 text-caption text-primary transition-colors duration-fast ease-out hover:bg-fill-secondary-hover"
-                  >
-                    Retry
-                  </button>
-                ) : null}
-              </div>
-            ) : viewMode === "md" && isMarkdownFile ? (
-              <div className="text-footnote text-primary">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={MARKDOWN_COMPONENTS}
-                >
-                  {stripYamlFrontmatter(activeContent)}
-                </ReactMarkdown>
-              </div>
-            ) : (
-              <div className="-ml-1 font-mono text-caption text-primary">
-                {rawLines.map((line, index) => {
-                  const inFm = frontmatterEndLine > 0 && index > 0 && index < frontmatterEndLine
-                  return (
-                    <div key={index} className="flex gap-3">
-                      <span className="min-w-7 shrink-0 select-none text-right tabular-nums text-muted">
-                        {index + 1}
-                      </span>
-                      <span className="min-w-0 break-words whitespace-pre-wrap">
-                        {renderHighlightedRawLine(line, inFm)}
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+          {isBinary ? (
+            <button
+              type="button"
+              onClick={handleDownload}
+              aria-label={`Download ${activeFile}`}
+              title="Download file"
+              className={ICON_BUTTON_CLASS}
+            >
+              <AppIcon icon={Download04Icon} className="size-4" />
+            </button>
+          ) : copied ? (
+            <span className="px-2 text-caption text-secondary">Copied</span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              aria-label={`Copy ${activeFile}`}
+              title="Copy file"
+              className={ICON_BUTTON_CLASS}
+            >
+              <AppIcon icon={Copy01Icon} className="size-4" />
+            </button>
+          )}
         </div>
+
+        {/* File body */}
+        {fileQuery.isLoading ? (
+          <p className="py-6 text-footnote text-muted">Loading file…</p>
+        ) : fileQuery.error ? (
+          <p className="py-6 text-footnote text-secondary">{fileQuery.error.message}</p>
+        ) : isBinary ? (
+          <div className="flex flex-col items-center justify-center gap-1.5 py-16 text-center">
+            <AppIcon icon={Pdf02Icon} className="size-7 text-muted" />
+            <div className="text-body font-normal text-primary">
+              {activeFile.split("/").pop() || activeFile}
+            </div>
+            <div className="text-footnote text-muted">
+              {formatByteSize(new Blob([activeContent]).size)}. Binary file included in this skill.
+            </div>
+          </div>
+        ) : isMarkdownFile && viewMode === "md" ? (
+          <div className="max-w-[640px]">
+            {frontmatterEntries.length > 0 ? (
+              <dl className="mt-1 mb-5 grid grid-cols-[96px_1fr] gap-y-1 border-b border-hairline pb-4">
+                {frontmatterEntries.map(([k, v]) => (
+                  <div key={k} className="contents">
+                    <dt className="font-mono text-footnote text-muted">{k}</dt>
+                    <dd className="m-0 text-body text-secondary">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+              {markdownBody}
+            </ReactMarkdown>
+          </div>
+        ) : (
+          <div className="grid grid-cols-[auto_1fr] gap-x-4 overflow-x-auto font-mono text-footnote">
+            {(() => {
+              let fmFenceCount = 0
+              return sourceLines.map((line, idx) => {
+                if (isMarkdownFile && line.trim() === "---") fmFenceCount += 1
+                const inFm = isMarkdownFile && fmFenceCount === 1
+                return (
+                  <div key={idx} className="contents">
+                    <span className="select-none text-right text-muted tabular-nums">
+                      {idx + 1}
+                    </span>
+                    <span className="whitespace-pre text-primary">
+                      {renderCodeLine(line, isMarkdownFile, inFm)}
+                    </span>
+                  </div>
+                )
+              })
+            })()}
+          </div>
+        )}
       </div>
     </div>
   )

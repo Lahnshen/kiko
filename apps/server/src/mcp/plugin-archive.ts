@@ -25,7 +25,7 @@ import {
   skillFallbackName,
 } from "./plugin-bundle.js";
 
-const decodeManifest = decodeJsonOr(Schema.Record(Schema.String, Schema.Unknown), {});
+const decodeManifest = decodeJsonOr(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)), null);
 
 /**
  * The files beside a SKILL.md, keyed relative to its folder. A root SKILL.md takes every other file when
@@ -78,10 +78,12 @@ export function archiveBundle(
     skillPaths.filter((p) => p !== "SKILL.md").length > 1;
   if (!isPluginArchive) return undefined;
 
-  const manifest: PluginManifestShape =
-    manifestPath && files[manifestPath]
-      ? (decodeManifest(files[manifestPath]) as PluginManifestShape)
-      : {};
+  let manifest: PluginManifestShape = {};
+  if (manifestPath && files[manifestPath]) {
+    const parsed = decodeManifest(files[manifestPath]);
+    if (!parsed) throw new Error(`invalid_plugin_manifest_json:${manifestPath}`);
+    manifest = parsed as PluginManifestShape;
+  }
   const slug = normalizeSlug(manifest.name || fileStem(filename)) || newPluginId();
   const connectors = [
     ...parseMcpJsonConnectors(files[".mcp.json"]),
