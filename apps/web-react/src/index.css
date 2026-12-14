@@ -1670,6 +1670,59 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   color: inherit;
 }
 
+/* Explore: working-state shimmer text, tools scroll fade mask, and popover rise */
+@keyframes yk-shimmer-sweep {
+  from {
+    background-position: 110% 0;
+  }
+  to {
+    background-position: -110% 0;
+  }
+}
+
+.yk-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--yk-text-muted) 0%,
+    var(--yk-text-primary) 45%,
+    var(--yk-text-muted) 90%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: yk-shimmer-sweep 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yk-shimmer {
+    animation: none;
+    background: none;
+    color: var(--yk-text-secondary);
+  }
+}
+
+.yk-tools-fade {
+  max-height: 328px;
+  overflow-y: auto;
+  padding-bottom: 28px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--yk-n-6) transparent;
+  mask-image: linear-gradient(180deg, var(--yk-black) 0, var(--yk-black) calc(100% - 36px), transparent);
+  -webkit-mask-image: linear-gradient(180deg, var(--yk-black) 0, var(--yk-black) calc(100% - 36px), transparent);
+}
+
+@keyframes yk-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.yk-pop-in {
+  animation: yk-pop-in 160ms var(--yk-ease-out) both;
+}
+
 /* Zero focus rings or outlines on any interaction (pointer or keyboard). */
 :focus:not(:focus-visible) {
   outline: none !important;

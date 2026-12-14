@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 import { Catalog } from "../../mcp/Catalog.js";
 import { Plugins } from "../../mcp/Plugins.js";
-import { DomainEvents } from "../../platform/DomainEvents.js";
 import { asRpcFailure } from "./failure.js";
 import type { Payload } from "./types.js";
 
@@ -32,20 +31,7 @@ export const catalogHandlers = {
     payload: Payload<"catalog.sources.remove">,
   ) {
     const catalog = yield* Catalog;
-    const plugins = yield* Plugins;
-    const events = yield* DomainEvents;
-    const deleted = yield* catalog.removeSource(payload.id);
-    if (deleted && payload.uninstallPlugins !== false) {
-      const removed = yield* plugins.uninstallBySource(payload.id);
-      if (removed > 0) {
-        yield* events.announce("domain.changed", {
-          domain: "plugins",
-          action: "delete",
-          id: payload.id,
-        });
-        yield* events.announce("domain.changed", { domain: "skills", action: "refresh" });
-      }
-    }
+    const deleted = yield* catalog.removeSource(payload.id, payload.uninstallPlugins !== false);
     return { deleted };
   }),
   "catalog.explore": Effect.fn("Rpc.catalog.explore")(function* (

@@ -10,29 +10,25 @@ import { DomainEvents } from "../platform/DomainEvents.js";
 import { decodeJsonOr, encodeJson } from "../platform/Json.js";
 import { newSkillId } from "@kiko/protocol";
 import { sha256Hex } from "../lib/crypto.js";
+import { publicUrl } from "../lib/http.js";
+import { getFollowingPublicRedirects } from "../lib/public-fetch.js";
 import { deleteReturningChanged, parseJsonStringList } from "../lib/sql.js";
 import { Guards, SubrequestBudgetError } from "../runtime/Guards.js";
 import type { SkillRecord } from "../types.js";
 import {
+  frontmatterOrUndefined,
+  GIT_SHA_RE,
+  isHtmlSkillBody,
   isPrefixedId,
+  isSafeSkillRelativePath,
+  isTextSkillContentType,
+  MAX_SKILL_BODY_CHARS,
   parseFrontmatter,
   parseGitHubSkillTarget,
   slugifySkillName,
 } from "./skill-frontmatter.js";
 
 const USER_AGENT: Record<string, string> = { "user-agent": "kiko-agent" };
-
-const isTextContentType = (contentType: string): boolean => {
-  const ct = contentType.toLowerCase();
-  return (
-    !ct ||
-    ct.startsWith("text/") ||
-    ct.includes("json") ||
-    ct.includes("yaml") ||
-    ct.includes("xml") ||
-    ct.includes("javascript")
-  );
-};
 
 const decodeFiles = decodeJsonOr(Schema.Record(Schema.String, Schema.String), {});
 const decodeCommit = decodeJsonOr(
@@ -88,6 +84,8 @@ export class SkillImportFailed extends Schema.TaggedError<SkillImportFailed>()(
       "skill_fetch",
       "well_known",
       "digest_mismatch",
+      "invalid_content",
+      "invalid_frontmatter",
     ]),
     status: Schema.Number,
     detail: Schema.String,
@@ -107,6 +105,10 @@ export class SkillImportFailed extends Schema.TaggedError<SkillImportFailed>()(
         return `well_known_skills_failed_${this.status}`;
       case "digest_mismatch":
         return `skill_digest_mismatch:${this.detail}`;
+      case "invalid_content":
+        return `invalid_skill_content:${this.detail}`;
+      case "invalid_frontmatter":
+        return `invalid_skill_frontmatter:${this.detail}`;
     }
   }
 }
@@ -388,28 +390,76 @@ const make = Effect.gen(function* () {
     return yield* new SkillImportFailed({ reason: "unsupported_source", status: 0, detail: "" });
   });
 
-  /** GET `url` as text; a non-2xx answer is `null` so the caller decides whether it is fatal. */
+  /** GET `url` as text, verifying public redirects when non-loopback and capping size. */
   const fetchText = Effect.fn("Skills.fetchText")(
     function* (url: string, headers: Record<string, string> = USER_AGENT) {
+      const checkedPublic = publicUrl(url);
+      if (checkedPublic) {
+        const fetched = yield* getFollowingPublicRedirects(http, checkedPublic, headers);
+        if (!fetched.ok) {
+          return yield* new SkillImportFailed({
+            reason: "unsupported_source",
+            status: fetched.status,
+            detail: fetched.reason,
+          });
+        }
+        const res = fetched.response;
+        if (res.status < 200 || res.status >= 300)
+          return { status: res.status, text: null, contentType: "" };
+        const text = (yield* res.text).slice(0, MAX_SKILL_BODY_CHARS);
+        return { status: res.status, text, contentType: res.headers["content-type"] ?? "" } as {
+          readonly status: number;
+          readonly text: string | null;
+          readonly contentType: string;
+        };
+      }
       const res = yield* http.get(url, { headers });
       if (res.status < 200 || res.status >= 300)
         return { status: res.status, text: null, contentType: "" };
-      const text = yield* res.text;
+      const text = (yield* res.text).slice(0, MAX_SKILL_BODY_CHARS);
       return { status: res.status, text, contentType: res.headers["content-type"] ?? "" } as {
         readonly status: number;
         readonly text: string | null;
         readonly contentType: string;
       };
     },
-    Effect.mapError(
-      (cause) =>
-        new SkillImportFailed({
-          reason: "unreachable",
-          status: 0,
-          detail: cause.message.slice(0, 200),
-        }),
+    Effect.mapError((cause) =>
+      Schema.is(SkillImportFailed)(cause)
+        ? cause
+        : new SkillImportFailed({
+            reason: "unreachable",
+            status: 0,
+            detail: cause.message.slice(0, 200),
+          }),
     ),
   );
+
+  const validateImportedMarkdown = (
+    text: string,
+    contentType: string,
+  ): Effect.Effect<string, SkillImportFailed> => {
+    if (!text.trim() || text.includes("\u0000") || isHtmlSkillBody(contentType, text)) {
+      return Effect.fail(
+        new SkillImportFailed({
+          reason: "invalid_content",
+          status: 0,
+          detail: "expected_markdown_skill",
+        }),
+      );
+    }
+    return Effect.try({
+      try: () => {
+        parseFrontmatter(text);
+        return text.slice(0, MAX_SKILL_BODY_CHARS);
+      },
+      catch: (err) =>
+        new SkillImportFailed({
+          reason: "invalid_frontmatter",
+          status: 0,
+          detail: err instanceof Error ? err.message : String(err),
+        }),
+    });
+  };
 
   const importGitHub = Effect.fnUntraced(function* (target: {
     owner: string;
@@ -429,12 +479,13 @@ const make = Effect.gen(function* () {
       `https://api.github.com/repos/${target.owner}/${target.repo}/commits/${target.ref}`,
       apiHeaders,
     );
-    const commitSha =
-      (commit.text === null ? undefined : decodeCommit(commit.text)?.sha) ?? target.ref;
+    const resolvedSha = commit.text === null ? undefined : decodeCommit(commit.text)?.sha;
+    const commitRef = resolvedSha ?? target.ref;
+    const persistedSha = resolvedSha && GIT_SHA_RE.test(resolvedSha) ? resolvedSha : null;
 
     const skillPath = target.path ? `${target.path}/SKILL.md` : "SKILL.md";
     const skill = yield* fetchText(
-      `https://raw.githubusercontent.com/${target.owner}/${target.repo}/${commitSha}/${skillPath}`,
+      `https://raw.githubusercontent.com/${target.owner}/${target.repo}/${commitRef}/${skillPath}`,
     );
     if (skill.text === null)
       return yield* new SkillImportFailed({
@@ -442,12 +493,12 @@ const make = Effect.gen(function* () {
         status: skill.status,
         detail: "",
       });
-    const bodyMd = skill.text;
+    const bodyMd = yield* validateImportedMarkdown(skill.text, skill.contentType);
 
     const files: Record<string, string> = {};
     if ((yield* guards.recordSubrequest(1)).allowed) {
       const listing = yield* fetchText(
-        `https://api.github.com/repos/${target.owner}/${target.repo}/contents/${target.path || ""}?ref=${commitSha}`,
+        `https://api.github.com/repos/${target.owner}/${target.repo}/contents/${target.path || ""}?ref=${commitRef}`,
         apiHeaders,
       );
       const candidates = (listing.text === null ? [] : decodeContents(listing.text))
@@ -463,7 +514,7 @@ const make = Effect.gen(function* () {
           fetchText(entry.download_url!).pipe(
             Effect.map((file) =>
               file.text === null ||
-              !isTextContentType(file.contentType) ||
+              !isTextSkillContentType(file.contentType) ||
               file.text.includes("\u0000")
                 ? null
                 : { name: entry.name, text: file.text.slice(0, 64_000) },
@@ -476,9 +527,9 @@ const make = Effect.gen(function* () {
 
     const fallbackName = target.path.split("/").pop() || target.repo;
     return yield* upsert({
-      name: parseFrontmatter(bodyMd).name || fallbackName,
+      name: frontmatterOrUndefined(bodyMd)?.name || fallbackName,
       source: `github:${target.owner}/${target.repo}/${target.path}`,
-      commitSha,
+      commitSha: persistedSha,
       bodyMd,
       files,
     });
@@ -487,7 +538,19 @@ const make = Effect.gen(function* () {
   const importWellKnownOrRaw = Effect.fnUntraced(function* (url: string) {
     const check = yield* guards.recordSubrequest(1);
     if (!check.allowed) return yield* new SubrequestBudgetError({ limit: check.limit });
-    const parsedUrl = new URL(url);
+    const parsedUrl = yield* Effect.try({
+      try: () => new URL(url),
+      catch: () =>
+        new SkillImportFailed({ reason: "unsupported_source", status: 0, detail: "invalid_url" }),
+    });
+    const isLocal = parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1";
+    if (!isLocal && !publicUrl(url)) {
+      return yield* new SkillImportFailed({
+        reason: "unsupported_source",
+        status: 0,
+        detail: "private_url_blocked",
+      });
+    }
     if (parsedUrl.pathname.endsWith(".md")) {
       const raw = yield* fetchText(url, {});
       if (raw.text === null)
@@ -496,7 +559,7 @@ const make = Effect.gen(function* () {
           status: raw.status,
           detail: "",
         });
-      const bodyMd = raw.text;
+      const bodyMd = yield* validateImportedMarkdown(raw.text, raw.contentType);
       return [yield* upsert({ source: url, bodyMd })];
     }
 
@@ -534,7 +597,8 @@ const make = Effect.gen(function* () {
               });
             }
           }
-          return { item, skillUrl, bodyMd: r.text };
+          const bodyMd = yield* validateImportedMarkdown(r.text, r.contentType);
+          return { item, skillUrl, bodyMd };
         }),
       { concurrency: 6 },
     )).filter((entry) => entry !== null);
@@ -543,6 +607,7 @@ const make = Effect.gen(function* () {
     for (let i = 0; i < loaded.length; i++) {
       const { item, skillUrl } = loaded[i]!;
       for (const rel of (item.files ?? []).slice(0, 5)) {
+        if (!isSafeSkillRelativePath(rel)) continue;
         const fileUrl = new URL(rel, skillUrl);
         if (fileUrl.origin !== parsedUrl.origin) continue;
         fileRequests.push({ skillIndex: i, rel, fileUrl: fileUrl.toString() });
@@ -555,7 +620,9 @@ const make = Effect.gen(function* () {
       (req) =>
         fetchText(req.fileUrl, {}).pipe(
           Effect.map((file) =>
-            file.text === null
+            file.text === null ||
+            !isTextSkillContentType(file.contentType) ||
+            file.text.includes("\u0000")
               ? null
               : { skillIndex: req.skillIndex, rel: req.rel, text: file.text.slice(0, 64_000) },
           ),

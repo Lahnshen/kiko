@@ -422,6 +422,7 @@ export const CatalogSourceRecord = Open({
   commitSha: LenientOptional(Schema.NullOr(Schema.String)),
   autoSync: LenientOptional(Schema.Boolean),
   warningCount: LenientOptional(Schema.Int),
+  itemCount: LenientOptional(Schema.Int),
 })
 export type CatalogSourceRecord = typeof CatalogSourceRecord.Type
 export const CatalogSourceRecords = LenientArray(CatalogSourceRecord)
@@ -441,6 +442,7 @@ export const CatalogConnectorSpec = Open({
   capabilities: Fallback(Schema.Array(Schema.String), []),
   verified: Fallback(Schema.Boolean, false),
   host: Fallback(Schema.String, ""),
+  logoUrl: LenientOptional(Schema.String),
 })
 export type CatalogConnectorSpec = typeof CatalogConnectorSpec.Type
 
@@ -498,6 +500,12 @@ export const ManagedHubSpec = Open({
   docsUrl: Schema.String,
   urlPlaceholder: Schema.String,
   authMode: Schema.Literals(["oauth", "headers"]),
+  endpointUrl: LenientOptional(Schema.String),
+  keyHeader: LenientOptional(Schema.String),
+  keyPrefix: LenientOptional(Schema.String),
+  keyLabel: LenientOptional(Schema.String),
+  logoUrl: LenientOptional(Schema.String),
+  connected: LenientOptional(Schema.Boolean),
 })
 export type ManagedHubSpec = typeof ManagedHubSpec.Type
 
@@ -553,6 +561,7 @@ export const PluginRecord = Open({
   hooks: LenientOptional(LenientArray(PluginHookSpec)),
   categories: LenientOptional(Schema.Array(Schema.String)),
   author: LenientOptional(Schema.String),
+  logoUrl: LenientOptional(Schema.String),
   enabled: Fallback(Schema.Boolean, true),
   installedAt: Fallback(Schema.Number, 0),
   updatedAt: Fallback(Schema.Number, 0),
@@ -566,6 +575,8 @@ export type RoutineRunStatus = typeof RoutineRunStatus.Type
 export const RoutineRecordSchema = Open({
   id: Schema.String,
   name: Schema.String,
+  description: LenientOptionalNullOr(Schema.String, null),
+  triggerKind: LenientOptionalNullOr(Schema.Literals(["schedule", "event", "telegram", "webhook", "builtin"]), null),
   schedule: Schema.String,
   scheduleType: Schema.Literals(["cron", "interval", "delayed", "daily", "rrule"]),
   prompt: Schema.String,

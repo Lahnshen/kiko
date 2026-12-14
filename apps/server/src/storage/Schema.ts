@@ -560,12 +560,6 @@ const ensure = Effect.fn("Schema.ensure")(function* () {
 
   const defaults: readonly (readonly [string, string, string, string])[] = [
     [
-      "default:anthropic-skills",
-      "github-skills",
-      "Anthropic Skills",
-      "https://github.com/anthropics/skills",
-    ],
-    [
       "default:composio-toolkits",
       "composio-toolkits",
       "Composio Toolkits",

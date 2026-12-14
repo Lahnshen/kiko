@@ -242,6 +242,10 @@ const make = Effect.gen(function* () {
       hooks: bundle.hooks,
       files: bundle.files,
     };
+    if (remoteInspectCache.size >= 50) {
+      const oldest = remoteInspectCache.keys().next().value;
+      if (oldest) remoteInspectCache.delete(oldest);
+    }
     remoteInspectCache.set(cacheKey, { at: now, data });
     return data;
   });
@@ -442,15 +446,27 @@ const make = Effect.gen(function* () {
     if (!cleanFilename)
       return yield* new PluginInvalid({ code: "upload_filename_required", subject: "" });
     const lowerName = cleanFilename.toLowerCase();
-    const bytes = decodeBase64(contentBase64);
+    const bytes = yield* Effect.try({
+      try: () => decodeBase64(contentBase64),
+      catch: (err) =>
+        new PluginInvalid({
+          code: "invalid_upload_archive",
+          subject: err instanceof Error ? err.message : cleanFilename,
+        }),
+    });
     const decoder = new TextDecoder();
 
     if (lowerName.endsWith(".md")) {
       const text = decoder.decode(bytes);
-      if (text.includes("\u0000"))
+      if (!text.trim() || text.includes("\u0000"))
         return yield* new PluginInvalid({ code: "invalid_markdown_upload", subject: "" });
-      // Unparseable frontmatter falls back to the file name.
       const fm = frontmatterOrUndefined(text);
+      if (!fm && text.trimStart().startsWith("---")) {
+        return yield* new PluginInvalid({
+          code: "invalid_markdown_upload",
+          subject: "invalid_frontmatter",
+        });
+      }
       const parsedName = fm?.name;
       const parsedDesc = fm?.description;
       const fallbackName = normalizeSlug(fileStem(cleanFilename)) || newSkillId();
@@ -480,7 +496,14 @@ const make = Effect.gen(function* () {
           !name.includes("/__MACOSX/") &&
           !name.split("/").some((part) => part === ".DS_Store"),
     }).pipe(Effect.mapError(() => new PluginInvalid({ code: "invalid_upload_archive", subject: cleanFilename })));
-    const entries = stripCommonTopFolder(rawEntries);
+    const entries = yield* Effect.try({
+      try: () => stripCommonTopFolder(rawEntries),
+      catch: (err) =>
+        new PluginInvalid({
+          code: "invalid_upload_archive",
+          subject: err instanceof Error ? err.message : cleanFilename,
+        }),
+    });
     const filePaths = Object.keys(entries).sort();
     if (filePaths.length === 0) {
       return yield* new PluginInvalid({
@@ -498,7 +521,14 @@ const make = Effect.gen(function* () {
     }
 
     const skillPaths = filePaths.filter(isSkillMdPath);
-    const bundle = archiveBundle(files, filePaths, cleanFilename);
+    const bundle = yield* Effect.try({
+      try: () => archiveBundle(files, filePaths, cleanFilename),
+      catch: (err) =>
+        new PluginInvalid({
+          code: "invalid_upload_archive",
+          subject: err instanceof Error ? err.message : cleanFilename,
+        }),
+    });
 
     if (bundle) {
       const saved = yield* persistPlugin({

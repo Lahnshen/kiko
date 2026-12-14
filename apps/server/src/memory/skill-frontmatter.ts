@@ -69,6 +69,37 @@ export function parseFrontmatter(md: string): ParsedSkillFrontmatter {
 export const frontmatterOrUndefined = (md: string): ParsedSkillFrontmatter | undefined =>
   Result.getOrUndefined(decodeFrontmatter(md));
 
+export const MAX_SKILL_BODY_CHARS = 256_000;
+export const GIT_SHA_RE = /^[0-9a-f]{40}$/i;
+
+export function isHtmlSkillBody(contentType: string, text: string): boolean {
+  const ct = contentType.toLowerCase();
+  if (ct.includes("text/html") || ct.includes("application/xhtml")) return true;
+  const trimmed = text.trimStart().toLowerCase();
+  return trimmed.startsWith("<!doctype html") || trimmed.startsWith("<html");
+}
+
+export function isSafeSkillRelativePath(rel: string): boolean {
+  return (
+    rel.length > 0 &&
+    !rel.startsWith("/") &&
+    !rel.includes("\\") &&
+    !rel.split("/").some((part) => part === "" || part === "." || part === "..")
+  );
+}
+
+export function isTextSkillContentType(contentType: string): boolean {
+  const ct = contentType.toLowerCase();
+  return (
+    !ct ||
+    ct.startsWith("text/") ||
+    ct.includes("json") ||
+    ct.includes("yaml") ||
+    ct.includes("xml") ||
+    ct.includes("javascript")
+  );
+}
+
 export function parseGitHubSkillTarget(
   input: string,
 ): { owner: string; repo: string; ref: string; path: string } | null {
@@ -77,23 +108,50 @@ export function parseGitHubSkillTarget(
     .replace(/^npx\s+skills\s+add\s+/, "")
     .trim();
   const skillFlag = cleaned.match(/--skill\s+([a-zA-Z0-9_.-]+)/)?.[1];
-  const urlMatch = cleaned.match(
-    /github\.com\/([^/\s]+)\/([^/\s#?]+)(?:\/tree\/([^/\s]+)\/([^\s#?]+))?/,
-  );
-  if (urlMatch) {
-    const owner = urlMatch[1]!;
-    const repo = urlMatch[2]!.replace(/\.git$/, "");
-    const ref = urlMatch[3] || "main";
-    const path = urlMatch[4] || (skillFlag ? `skills/${skillFlag}` : "");
-    return { owner, repo, ref, path: path.replace(/\/$/, "") };
+  const primaryToken = cleaned.split(/\s+/)[0] ?? "";
+  if (primaryToken.includes("://") || primaryToken.startsWith("github.com/")) {
+    const candidate = primaryToken.includes("://") ? primaryToken : `https://${primaryToken}`;
+    try {
+      const parsed = new URL(candidate);
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol !== "https:" || (host !== "github.com" && host !== "www.github.com")) {
+        return null;
+      }
+      const segs = parsed.pathname.split("/").filter(Boolean);
+      if (segs.length < 2) return null;
+      const owner = segs[0]!;
+      const repo = segs[1]!.replace(/\.git$/i, "");
+      if (!owner || !repo || owner === "." || owner === ".." || repo === "." || repo === "..") {
+        return null;
+      }
+      let ref = "main";
+      let path = skillFlag ? `skills/${skillFlag}` : "";
+      if ((segs[2] === "tree" || segs[2] === "blob") && segs[3]) {
+        ref = segs[3];
+        let sub = segs.slice(4).join("/");
+        if (segs[2] === "blob" && /(?:^|\/)skill\.md$/i.test(sub)) {
+          const idx = sub.lastIndexOf("/");
+          sub = idx >= 0 ? sub.slice(0, idx) : "";
+        }
+        path = sub;
+      }
+      return { owner, repo, ref, path: path.replace(/^\/+|\/+$/g, "") };
+    } catch {
+      return null;
+    }
   }
-  const shortMatch = cleaned.match(/^([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)(?:\/([^\s]+))?/);
+  // GitHub owner usernames never contain dots, preventing domains like example.com/foo.md from matching.
+  const shortMatch = primaryToken.match(/^([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38}))\/([a-zA-Z0-9_.-]+)(?:\/([^\s]+))?$/);
   if (shortMatch) {
+    const owner = shortMatch[1]!;
+    const repo = shortMatch[2]!.replace(/\.git$/i, "");
+    if (owner.toLowerCase() === "localhost" || repo === "." || repo === "..") return null;
+    const rawPath = shortMatch[3] || (skillFlag ? `skills/${skillFlag}` : "");
     return {
-      owner: shortMatch[1]!,
-      repo: shortMatch[2]!,
+      owner,
+      repo,
       ref: "main",
-      path: (shortMatch[3] || (skillFlag ? `skills/${skillFlag}` : "")).replace(/\/$/, ""),
+      path: rawPath.replace(/(?:^|\/)SKILL\.md$/i, "").replace(/^\/+|\/+$/g, ""),
     };
   }
   return null;

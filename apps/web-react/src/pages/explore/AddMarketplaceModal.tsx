@@ -80,7 +80,7 @@ const CURATED_SOURCES: readonly CuratedSourcePreset[] = [
     id: "mcp-registry",
     label: "Official MCP Registry",
     displayUrl: "registry.modelcontextprotocol.io",
-    url: "https://registry.modelcontextprotocol.io/v0/servers?limit=50",
+    url: "https://registry.modelcontextprotocol.io/v0/servers",
     kind: "mcp-registry",
     description: "Public Model Context Protocol remote server registry",
   },
@@ -104,18 +104,30 @@ function validateRepoUrl(raw: string, kind: CatalogSourceKind): string | null {
   const trimmed = raw.trim()
   if (!trimmed) return "Enter a GitHub repository (owner/repo) or URL."
   if (/\s/.test(trimmed)) return "Enter a valid URL or owner/repo shorthand without spaces."
-  if (/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(trimmed)) return null
-  if (kind === "manifest-url" && !/^https?:\/\//i.test(trimmed)) {
-    return "Enter a valid http(s) manifest URL or owner/repo shorthand."
+  if (/^[a-z0-9](?:[a-z0-9-]{0,38})\/[a-z0-9_.-]+$/i.test(trimmed)) {
+    if (kind === "manifest-url") {
+      return "Enter a valid https:// manifest URL."
+    }
+    return null
   }
   const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
   try {
     const parsed = new URL(candidate)
-    if (!parsed.hostname || (!parsed.hostname.includes(".") && parsed.hostname !== "localhost")) {
+    const host = parsed.hostname.toLowerCase()
+    const isLocal = host === "localhost" || host === "127.0.0.1"
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
+      return "URL must start with https://."
+    }
+    if (!host || (!host.includes(".") && !isLocal)) {
       return "Enter a valid URL (for example https://github.com/owner/repo) or owner/repo."
     }
-    if ((kind === "github-marketplace" || kind === "github-skills") && parsed.pathname.split("/").filter(Boolean).length < 2 && !candidate.includes("github.com") === false) {
-      return "Enter a GitHub repository URL with owner and repo (for example https://github.com/owner/repo) or owner/repo."
+    if (kind === "github-marketplace" || kind === "github-skills") {
+      if (host !== "github.com" && host !== "www.github.com") {
+        return "GitHub sources must point to github.com/owner/repo."
+      }
+      if (parsed.pathname.split("/").filter(Boolean).length < 2) {
+        return "Enter a GitHub repository URL with owner and repo (for example https://github.com/owner/repo)."
+      }
     }
     return null
   } catch {

@@ -172,6 +172,7 @@ export const KIKO_ROUTES = {
   exploreConnector: (connectorId: string) => `/explore/connectors/${encodeURIComponent(connectorId)}`,
   explorePlugin: (pluginId: string) => `/explore/plugins/${encodeURIComponent(pluginId)}`,
   exploreSkill: (skillId: string) => `/explore/skills/${encodeURIComponent(skillId)}`,
+  exploreRoutine: (routineId: string) => `/explore/routines/${encodeURIComponent(routineId)}`,
 } as const
 
 /** Canonical API v1 path builders (all backend HTTP paths in one place). */

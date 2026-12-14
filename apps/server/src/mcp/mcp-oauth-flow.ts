@@ -92,9 +92,20 @@ export function makeOAuthFlow<E>({
     url: string,
     callbackHost: string,
   ) {
+    const callbackOrigin = yield* Effect.try({
+      try: () => {
+        const parsed = new URL(callbackHost);
+        if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
+          throw new Error("invalid_callback_origin");
+        }
+        return parsed.origin;
+      },
+      catch: () =>
+        new McpServerError({ code: "invalid_url", server: name, detail: "invalid callbackHost" }),
+    });
     const server = yield* upsertServer(name, url, {}, "oauth");
     const serverId = server.managerServerId ?? server.id;
-    const callbackUrl = `${callbackHost.replace(/\/$/, "")}/mcp/oauth/callback`;
+    const callbackUrl = `${callbackOrigin}/mcp/oauth/callback`;
     yield* Effect.promise(async () =>
       (await client.load()).registerServer(serverId, {
         url: server.url,

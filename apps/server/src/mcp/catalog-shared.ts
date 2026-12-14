@@ -20,24 +20,39 @@ export const MANAGED_HUBS: readonly ManagedHubSpec[] = [
     name: "Composio",
     description: "Managed OAuth & 250+ app connectors via a single MCP endpoint",
     docsUrl: "https://docs.composio.dev",
-    urlPlaceholder: "https://mcp.composio.dev/...",
-    authMode: "headers",
+    urlPlaceholder: "https://connect.composio.dev/mcp",
+    endpointUrl: "https://connect.composio.dev/mcp",
+    authMode: "oauth",
+    keyHeader: "x-consumer-api-key",
+    keyPrefix: "",
+    keyLabel: "Consumer API key",
+    logoUrl: "/brand/logos/logos_composio.svg",
   },
   {
     id: "monid",
     name: "Monid",
     description: "Unified MCP hub for enterprise SaaS & workspace tools",
     docsUrl: "https://monid.ai",
-    urlPlaceholder: "https://mcp.monid.ai/...",
-    authMode: "oauth",
+    urlPlaceholder: "https://mcp.monid.ai/v1",
+    endpointUrl: "https://mcp.monid.ai/v1",
+    authMode: "headers",
+    keyHeader: "Authorization",
+    keyPrefix: "Bearer ",
+    keyLabel: "API key",
+    logoUrl: "/brand/logos/logos_monid.svg",
   },
   {
     id: "flovia",
     name: "Flovia",
     description: "Managed connector hub with automatic token refresh",
-    docsUrl: "https://flovia.io",
-    urlPlaceholder: "https://mcp.flovia.io/...",
-    authMode: "oauth",
+    docsUrl: "https://flovia.dev",
+    urlPlaceholder: "https://api.flovia.dev/mcp",
+    endpointUrl: "https://api.flovia.dev/mcp",
+    authMode: "headers",
+    keyHeader: "Authorization",
+    keyPrefix: "Bearer ",
+    keyLabel: "API key",
+    logoUrl: "/brand/logos/logos_flovia.png",
   },
 ];
 
@@ -62,16 +77,74 @@ export interface ParsedGitHubRepo {
 }
 
 export function parseGitHubRepoUrl(url: string): ParsedGitHubRepo | null {
-  const m = url
-    .trim()
-    .match(/github\.com\/([^/\s]+)\/([^/\s#?]+)(?:\/tree\/([^/\s]+)(?:\/([^\s#?]+))?)?/);
-  if (!m) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return null;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  const owner = segments[0]!;
+  const repo = segments[1]!.replace(/\.git$/i, "");
+  if (!owner || !repo || owner === "." || owner === ".." || repo === "." || repo === "..") {
+    return null;
+  }
+  let ref = "main";
+  let subpath = "";
+  if ((segments[2] === "tree" || segments[2] === "blob") && segments[3]) {
+    ref = segments[3];
+    subpath = segments.slice(4).join("/");
+    if (segments[2] === "blob" && subpath.toLowerCase().endsWith(".md")) {
+      const idx = subpath.lastIndexOf("/");
+      subpath = idx >= 0 ? subpath.slice(0, idx) : "";
+    }
+  }
   return {
-    owner: m[1]!,
-    repo: m[2]!.replace(/\.git$/, ""),
-    ref: m[3] || "main",
-    subpath: (m[4] || "").replace(/^\/+|\/+$/g, ""),
+    owner,
+    repo,
+    ref,
+    subpath: subpath.replace(/^\/+|\/+$/g, ""),
   };
+}
+
+export function extractLogoUrl(obj: Readonly<Record<string, unknown>>): string | undefined {
+  for (const field of ["logoUrl", "logo", "iconUrl", "icon"] as const) {
+    const val = obj[field];
+    if (typeof val === "string" && val.trim().startsWith("https://")) {
+      return val.trim();
+    }
+  }
+  const icons = obj.icons;
+  if (Array.isArray(icons)) {
+    for (const entry of icons) {
+      if (typeof entry === "string" && entry.trim().startsWith("https://")) {
+        return entry.trim();
+      }
+      if (entry && typeof entry === "object") {
+        const src = (entry as { src?: unknown; url?: unknown }).src ?? (entry as { url?: unknown }).url;
+        if (typeof src === "string" && src.trim().startsWith("https://")) {
+          return src.trim();
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+export function faviconFallbackUrl(...urls: readonly (string | undefined)[]): string | undefined {
+  for (const candidate of urls) {
+    if (!candidate) continue;
+    const host = hostOf(candidate).toLowerCase();
+    if (!host || !host.includes(".") || host === "github.com" || host === "connect.composio.dev") {
+      continue;
+    }
+    return `/api/link/icon?host=${encodeURIComponent(host)}`;
+  }
+  return undefined;
 }
 
 export function hostOf(url: string): string {
