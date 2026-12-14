@@ -1,4 +1,4 @@
-import type { OAuthNeedsData, ThreadSubagentBadge } from "@kiko/protocol";
+import { MAIN_THREAD_ID, type OAuthNeedsData, type ThreadMeta, type ThreadSubagentBadge } from "@kiko/protocol";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -42,7 +42,7 @@ export class SessionList extends Context.Service<
       asks?: ReadonlyMap<string, PendingAskRecord>,
     ) => Effect.Effect<ListedThread[]>;
     /** Every chat but the settled ones older than the cut, after settling idle chats and summarizing unsummarized ones. */
-    readonly list: Effect.Effect<{ threads: ListedThread[]; olderSettled: { before: number; count: number } | null }>;
+    readonly list: Effect.Effect<{ threads: ListedThread[]; olderSettled: { before: number; count: number } | null; mainMeta: ThreadMeta | null }>;
   }
 >()("@kiko/server/do/SessionList") {}
 
@@ -146,7 +146,8 @@ export const layer = Layer.effect(
       }
       const cut = yield* threads.settledCut();
       const rows = yield* threads.list(cut?.before);
-      return { threads: yield* listed(rows, busy, asks), olderSettled: cut };
+      const mainMeta = (yield* threads.meta(MAIN_THREAD_ID)) ?? null;
+      return { threads: yield* listed(rows, busy, asks), olderSettled: cut, mainMeta };
     }).pipe(Effect.withSpan("SessionList.list"));
 
     return SessionList.of({ busySessions, listed, list });

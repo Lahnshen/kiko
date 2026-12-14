@@ -427,9 +427,16 @@ export const layer = Layer.effect(
           const parsed = patch.model ? parseModelSpec(patch.model) : undefined;
           if (patch.model !== undefined) {
             state.syncedModels.clear();
+            const mainCfg = yield* threads.channelConfig(MAIN_THREAD_ID);
+            if (mainCfg?.model) {
+              yield* threads.configureChannel(MAIN_THREAD_ID, { model: null });
+              const mainMeta = yield* threads.meta(MAIN_THREAD_ID);
+              if (mainMeta) yield* hub.announce("thread.meta", { threadId: MAIN_THREAD_ID, meta: mainMeta });
+            }
           }
           if (parsed) {
-            yield* pi(() => harness.session(ROOT_SESSION).setModel(parsed));
+            const mainSession = (yield* threads.session(MAIN_THREAD_ID)) ?? ROOT_SESSION;
+            yield* pi(() => harness.session(mainSession).setModel(parsed));
           }
           if (patch.proactiveHeartbeat !== undefined || patch.morningBriefTime !== undefined || patch.timezone !== undefined) {
             yield* routines.syncBuiltins(updated, patch.timezone !== undefined);

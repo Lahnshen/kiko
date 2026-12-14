@@ -1,4 +1,4 @@
-import { newChatId } from "@kiko/protocol";
+import { MAIN_THREAD_ID, newChatId } from "@kiko/protocol";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { connect } from "./support/rpc.js";
@@ -27,6 +27,17 @@ describe("thread.configure", () => {
     expect(row?.meta.config).toEqual({
       model: "opencode-go/claude-haiku-5-5",
       thinkingLevel: "low",
+    });
+
+    await kiko.call("chat.send", { sessionId: MAIN_THREAD_ID, text: "hello main" });
+    await kiko.call("thread.configure", {
+      threadId: MAIN_THREAD_ID,
+      patch: { model: "opencode-go/claude-haiku-5-5", thinkingLevel: "medium" },
+    });
+    const afterMain = await kiko.call("session.list", {});
+    expect(afterMain.mainMeta?.config).toEqual({
+      model: "opencode-go/claude-haiku-5-5",
+      thinkingLevel: "medium",
     });
     kiko.close();
   });

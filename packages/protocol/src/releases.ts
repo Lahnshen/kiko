@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.14",
+    releasedAt: "2026-12-14",
+    headline: "Fixed home (main) thread model picker & instant model switching",
+    summary: "The unlisted home Yuki thread now syncs its saved model metadata through session.list and thread.meta, persists picker changes via session.configure, and stays in sync when changing default models in Settings.",
+    unwrappedTitle: "What’s new in 0.3.14",
+    highlights: [
+      { title: "Home thread model sync", detail: "session.list now carries mainMeta so the composer picker on the home Yuki chat always displays the exact model running on the backend", icon: "sparkles" },
+      { title: "Working picker on the home thread", detail: "Fixed ComposerModelPicker skipping session.configure on the main thread because main is omitted from the sidebar thread list", icon: "flash" },
+      { title: "Settings default model sync", detail: "Updating your default model in Settings now clears stale per-thread overrides on the main thread and updates its live pi session", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.13",
     releasedAt: "2026-12-14",
     headline: "True thread model sync, real @tock/ui app-shell artifacts, and CSP fixes",

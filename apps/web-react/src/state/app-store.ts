@@ -295,6 +295,8 @@ export interface AppStoreState {
   owner: OwnerProfile | null
   sessions: readonly Session[]
   sessionsLoaded: boolean
+  /** Metadata for the unlisted MAIN_THREAD_ID (holds its per-thread model/thinking config). */
+  mainMeta: ThreadMeta | null
   activeThreadId: string
   committed: Readonly<Record<string, ThreadCommitted>>
   live: Readonly<Record<string, ThreadLive>>
@@ -321,6 +323,7 @@ export const useAppStore = create<AppStoreState>()(() => ({
   owner: null,
   sessions: [],
   sessionsLoaded: false,
+  mainMeta: null,
   activeThreadId: MAIN_THREAD_ID,
   committed: {},
   live: {},
@@ -342,6 +345,8 @@ export const useSessions = () => useAppStore((s) => s.sessions)
 export const useActiveThreadId = () => useAppStore((s) => s.activeThreadId)
 export const useSessionById = (id: string) =>
   useAppStore((s) => s.sessions.find((session) => session.id === id))
+export const useThreadMeta = (id: string): ThreadMeta | null =>
+  useAppStore((s) => (id === MAIN_THREAD_ID ? s.mainMeta : (s.sessions.find((session) => session.id === id)?.meta ?? null)))
 export const useThreadCommitted = (id: string) =>
   useAppStore((s) => s.committed[id] ?? EMPTY_COMMITTED)
 export const useThreadLiveStructure = (id: string) =>
@@ -1160,6 +1165,7 @@ const fetchSessionsOnce: Effect.Effect<void, RequestError> = Effect.gen(function
     return {
       sessions: merged,
       sessionsLoaded: true,
+      ...(list.mainMeta !== undefined ? { mainMeta: list.mainMeta ? { ...noMeta, ...list.mainMeta } : null } : {}),
       sidebarSubagentsByParent,
       ...(pendingOAuthByThread !== prev.pendingOAuthByThread ? { pendingOAuthByThread } : {}),
     }
@@ -1190,6 +1196,9 @@ function refreshSessions(): Promise<void> {
 
 function setMeta(threadId: string, patch: Partial<ThreadMeta>): void {
   useAppStore.setState((prev) => {
+    if (threadId === MAIN_THREAD_ID) {
+      return { mainMeta: { ...(prev.mainMeta ?? noMeta), ...patch } }
+    }
     const idx = prev.sessions.findIndex((s) => s.id === threadId)
     if (idx < 0) return prev
     const next = [...prev.sessions]

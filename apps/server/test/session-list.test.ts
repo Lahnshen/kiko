@@ -58,6 +58,7 @@ function makeList(script: Script) {
           markSummaryAttempted: (threadId: string) => Effect.sync(() => void attempted.push(threadId)),
           autoSettle: () => Effect.sync(() => { sweeps++; return []; }),
           settledCut: () => Effect.succeed(null),
+          meta: () => Effect.undefined,
           list: () => Effect.succeed([]),
         } as never),
         Layer.succeed(Subagents, {

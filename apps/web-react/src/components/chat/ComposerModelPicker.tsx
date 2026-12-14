@@ -15,9 +15,11 @@ import { toast } from "~/components/ui/toast"
 import { ProviderLogo } from "~/components/ui/provider-logo"
 import { useWorkspaceStore } from "~/state/workspace-store"
 import { cn } from "~/lib/utils"
+import { MAIN_THREAD_ID } from "@kiko/protocol"
 import {
   setThreadModelOverride,
   useSessionById,
+  useThreadMeta,
   useThreadModelOverride,
 } from "~/state/app-store"
 import {
@@ -245,10 +247,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   } = useModelsQuery()
   const { data: settings } = useSettingsQuery()
   const session = useSessionById(sessionId)
+  const threadMeta = useThreadMeta(sessionId)
   const override = useThreadModelOverride(sessionId)
   const sessionConfigure = useSessionConfigureMutation()
 
-  const sessionConfig = useMemo(() => readSessionConfig(session?.meta), [session?.meta])
+  const sessionConfig = useMemo(() => readSessionConfig(threadMeta), [threadMeta])
 
   const activeModelSpec = override?.model || sessionConfig?.model || settings?.model || ""
   const activeThinking = override?.thinkingLevel || sessionConfig?.thinkingLevel || ""
@@ -373,7 +376,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
 
   const persistConfiguration = useCallback(
     (nextModel: string | undefined, nextThinking: string | undefined) => {
-      if (!session) return
+      if (!session && sessionId !== MAIN_THREAD_ID) return
       sessionConfigure.mutate(
         {
           sessionId,

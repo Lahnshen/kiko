@@ -281,8 +281,12 @@ export type OlderSettled = typeof OlderSettled.Type
 export const ThreadPage = Schema.Struct({ threads: ThreadRows })
 export type ThreadPage = typeof ThreadPage.Type
 
-/** session.list: every chat but the settled ones older than the cut. */
-export const SessionList = Schema.Struct({ threads: ThreadRows, olderSettled: Fallback(Schema.NullOr(OlderSettled), null) })
+/** session.list: every chat but the settled ones older than the cut, plus main thread metadata. */
+export const SessionList = Schema.Struct({
+  threads: ThreadRows,
+  olderSettled: Fallback(Schema.NullOr(OlderSettled), null),
+  mainMeta: LenientOptional(Schema.NullOr(ThreadMeta)),
+})
 export type SessionList = typeof SessionList.Type
 
 /** A file the owner has, as the server lists it. */
