@@ -104,25 +104,6 @@
   --yk-viz-6: #A3CF7A;
   --yk-viz-7: #F2A66B;
   --yk-viz-8: #F08CB5;
-
-  /* Explore brand tile grounds (monochrome white marks sit on their brand hue) */
-  --yk-brand-vercel: #000000;
-  --yk-brand-cloudflare: #F38020;
-  --yk-brand-sentry: #362D59;
-  --yk-brand-posthog: #000000;
-  --yk-brand-notion: #000000;
-  --yk-brand-github: #24292F;
-  --yk-brand-linear: #5E6AD2;
-  --yk-brand-stripe: #635BFF;
-  --yk-brand-npm: #CB3837;
-  --yk-brand-x: #000000;
-  --yk-brand-openai: #000000;
-  --yk-brand-reddit: #FF4500;
-  --yk-brand-substack: #FF6719;
-  --yk-brand-ycombinator: #FF6600;
-  --yk-brand-techcrunch: #0A9E01;
-  --yk-brand-arxiv: #B31B1B;
-  --yk-brand-anthropic: #F0EEE6;
 }
 
 /* =================================================================================================================

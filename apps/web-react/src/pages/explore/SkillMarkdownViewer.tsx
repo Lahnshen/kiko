@@ -1,5 +1,7 @@
 import {
+  ArrowExpand01Icon,
   ArrowRight01Icon,
+  ArrowShrink01Icon,
   Copy01Icon,
   Download04Icon,
   File01Icon,
@@ -8,6 +10,7 @@ import {
   FolderOpenIcon,
   LicenseIcon,
   Pdf02Icon,
+  RefreshIcon,
 } from "@hugeicons/core-free-icons"
 import { useFlash } from "~/hooks/useFlash"
 import { AppIcon } from "~/components/ui/huge-icon"
@@ -200,6 +203,8 @@ export interface SkillMarkdownViewerProps {
   readonly onSelectFile?: (path: string) => void
   readonly viewMode?: SkillViewMode
   readonly onViewModeChange?: (mode: SkillViewMode) => void
+  readonly onRefresh?: () => void
+  readonly isRefreshing?: boolean
   readonly className?: string
 }
 
@@ -211,6 +216,8 @@ export function SkillMarkdownViewer({
   onSelectFile,
   viewMode: controlledView,
   onViewModeChange,
+  onRefresh,
+  isRefreshing = false,
   className,
 }: SkillMarkdownViewerProps): ReactElement {
   const allFilePaths = useMemo(() => {
@@ -233,6 +240,7 @@ export function SkillMarkdownViewer({
 
   const [internalFile, setInternalFile] = useState(defaultFile)
   const [internalView, setInternalView] = useState<SkillViewMode>("md")
+  const [expanded, setExpanded] = useState(false)
   const [copied, flashCopied] = useFlash(1400)
 
   const activeFile =
@@ -357,7 +365,7 @@ export function SkillMarkdownViewer({
         )
       },
       pre: ({ children }) => (
-        <pre className="mt-0 mb-3 overflow-x-auto rounded-panel bg-sunken px-3.5 py-3 font-mono text-footnote text-primary [&>code]:bg-transparent [&>code]:p-0">
+        <pre className="mt-0 mb-3 overflow-x-auto rounded-panel border border-hairline bg-field px-3.5 py-3 font-mono text-footnote text-primary [&>code]:bg-transparent [&>code]:p-0">
           {children}
         </pre>
       ),
@@ -478,12 +486,13 @@ export function SkillMarkdownViewer({
   return (
     <div
       className={cn(
-        "grid grid-cols-1 gap-x-7 gap-y-6 md:grid-cols-[216px_minmax(0,1fr)]",
+        "grid grid-cols-1 overflow-hidden rounded-panel border border-hairline bg-subtle shadow-edge md:grid-cols-[220px_minmax(0,1fr)]",
+        expanded ? "min-h-[560px]" : "md:h-[560px]",
         className,
       )}
     >
-      {/* Left sticky tree (216px, no box/border) */}
-      <aside className="min-w-0 md:sticky md:top-3 md:self-start">
+      {/* Left file tree pane */}
+      <aside className="min-w-0 overflow-y-auto border-b border-hairline px-1.5 py-3 tk-scroll max-md:max-h-[180px] md:border-r md:border-b-0">
         <div className="flex items-center justify-between px-2 pb-2 text-caption text-muted">
           <span>Files</span>
           <span className="tabular-nums">{allFilePaths.length}</span>
@@ -492,23 +501,35 @@ export function SkillMarkdownViewer({
       </aside>
 
       {/* Right open file pane */}
-      <div className="min-w-0">
-        {/* File header */}
-        <div className="mb-3 flex h-10 items-center gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-footnote text-muted">
-            {pathParts.map((part, idx) => {
-              const isLast = idx === pathParts.length - 1
+      <div className="flex min-h-0 min-w-0 flex-col max-md:min-h-[360px]">
+        {/* Fixed file header bar */}
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-4">
+          <div
+            title={activeFile}
+            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden font-mono text-footnote text-muted"
+          >
+            {(pathParts.length > 3
+              ? ["…", pathParts[pathParts.length - 2]!, pathParts[pathParts.length - 1]!]
+              : pathParts
+            ).map((part, idx, arr) => {
+              const isLast = idx === arr.length - 1
               return (
-                <span key={`${part}-${idx}`} className="flex min-w-0 items-center gap-1.5">
+                <span
+                  key={`${part}-${idx}`}
+                  className={cn(
+                    "flex items-center gap-1.5",
+                    isLast ? "shrink-0" : "min-w-0",
+                  )}
+                >
                   {idx > 0 ? <AppIcon icon={ArrowRight01Icon} className="size-[11px] shrink-0" /> : null}
-                  <span className={cn("truncate", isLast && "text-primary")}>{part}</span>
+                  <span className={cn(isLast ? "text-primary" : "truncate")}>{part}</span>
                 </span>
               )
             })}
           </div>
 
           {isMarkdownFile ? (
-            <div className="inline-flex items-center rounded-pill bg-field p-0.5 text-caption">
+            <div className="inline-flex items-center rounded-pill bg-control p-0.5 text-caption">
               <button
                 type="button"
                 onClick={() => handleViewChange("md")}
@@ -530,6 +551,19 @@ export function SkillMarkdownViewer({
                 Source
               </button>
             </div>
+          ) : null}
+
+          {onRefresh ? (
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={onRefresh}
+              aria-label="Refresh files"
+              title="Refresh files"
+              className={ICON_BUTTON_CLASS}
+            >
+              <AppIcon icon={RefreshIcon} className={cn("size-4", isRefreshing && "animate-spin")} />
+            </button>
           ) : null}
 
           {isBinary ? (
@@ -555,60 +589,72 @@ export function SkillMarkdownViewer({
               <AppIcon icon={Copy01Icon} className="size-4" />
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-label={expanded ? "Collapse viewer height" : "Expand viewer height"}
+            title={expanded ? "Collapse viewer" : "Expand viewer"}
+            className={cn(ICON_BUTTON_CLASS, "max-md:hidden")}
+          >
+            <AppIcon icon={expanded ? ArrowShrink01Icon : ArrowExpand01Icon} className="size-3.5" />
+          </button>
         </div>
 
-        {/* File body */}
-        {fileQuery.isLoading ? (
-          <p className="py-6 text-footnote text-muted">Loading file…</p>
-        ) : fileQuery.error ? (
-          <p className="py-6 text-footnote text-secondary">{fileQuery.error.message}</p>
-        ) : isBinary ? (
-          <div className="flex flex-col items-center justify-center gap-1.5 py-16 text-center">
-            <AppIcon icon={Pdf02Icon} className="size-7 text-muted" />
-            <div className="text-body font-normal text-primary">
-              {activeFile.split("/").pop() || activeFile}
+        {/* Scrollable file body inside the block */}
+        <div className="min-h-0 flex-1 overflow-auto px-5 py-4 pb-6 tk-scroll">
+          {fileQuery.isLoading ? (
+            <p className="py-6 text-footnote text-muted">Loading file…</p>
+          ) : fileQuery.error ? (
+            <p className="py-6 text-footnote text-secondary">{fileQuery.error.message}</p>
+          ) : isBinary ? (
+            <div className="flex flex-col items-center justify-center gap-1.5 py-16 text-center">
+              <AppIcon icon={Pdf02Icon} className="size-7 text-muted" />
+              <div className="text-body font-normal text-primary">
+                {activeFile.split("/").pop() || activeFile}
+              </div>
+              <div className="text-footnote text-muted">
+                {formatByteSize(new Blob([activeContent]).size)}. Binary file included in this package.
+              </div>
             </div>
-            <div className="text-footnote text-muted">
-              {formatByteSize(new Blob([activeContent]).size)}. Binary file included in this skill.
+          ) : isMarkdownFile && viewMode === "md" ? (
+            <div className="max-w-[640px]">
+              {frontmatterEntries.length > 0 ? (
+                <dl className="mt-0.5 mb-5 grid grid-cols-[96px_1fr] gap-y-1 border-b border-hairline pb-4">
+                  {frontmatterEntries.map(([k, v]) => (
+                    <div key={k} className="contents">
+                      <dt className="font-mono text-footnote text-muted">{k}</dt>
+                      <dd className="m-0 text-body text-secondary">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                {markdownBody}
+              </ReactMarkdown>
             </div>
-          </div>
-        ) : isMarkdownFile && viewMode === "md" ? (
-          <div className="max-w-[640px]">
-            {frontmatterEntries.length > 0 ? (
-              <dl className="mt-1 mb-5 grid grid-cols-[96px_1fr] gap-y-1 border-b border-hairline pb-4">
-                {frontmatterEntries.map(([k, v]) => (
-                  <div key={k} className="contents">
-                    <dt className="font-mono text-footnote text-muted">{k}</dt>
-                    <dd className="m-0 text-body text-secondary">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-            ) : null}
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-              {markdownBody}
-            </ReactMarkdown>
-          </div>
-        ) : (
-          <div className="grid grid-cols-[auto_1fr] gap-x-4 overflow-x-auto font-mono text-footnote">
-            {(() => {
-              let fmFenceCount = 0
-              return sourceLines.map((line, idx) => {
-                if (isMarkdownFile && line.trim() === "---") fmFenceCount += 1
-                const inFm = isMarkdownFile && fmFenceCount === 1
-                return (
-                  <div key={idx} className="contents">
-                    <span className="select-none text-right text-muted tabular-nums">
-                      {idx + 1}
-                    </span>
-                    <span className="whitespace-pre text-primary">
-                      {renderCodeLine(line, isMarkdownFile, inFm)}
-                    </span>
-                  </div>
-                )
-              })
-            })()}
-          </div>
-        )}
+          ) : (
+            <div className="grid grid-cols-[auto_1fr] gap-x-4 overflow-x-auto font-mono text-footnote">
+              {(() => {
+                let fmFenceCount = 0
+                return sourceLines.map((line, idx) => {
+                  if (isMarkdownFile && line.trim() === "---") fmFenceCount += 1
+                  const inFm = isMarkdownFile && fmFenceCount === 1
+                  return (
+                    <div key={idx} className="contents">
+                      <span className="select-none text-right text-muted tabular-nums">
+                        {idx + 1}
+                      </span>
+                      <span className="whitespace-pre text-primary">
+                        {renderCodeLine(line, isMarkdownFile, inFm)}
+                      </span>
+                    </div>
+                  )
+                })
+              })()}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )

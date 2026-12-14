@@ -28,32 +28,6 @@ export const MANAGED_HUBS: readonly ManagedHubSpec[] = [
     keyLabel: "Consumer API key",
     logoUrl: "/brand/logos/logos_composio.svg",
   },
-  {
-    id: "monid",
-    name: "Monid",
-    description: "Unified MCP hub for enterprise SaaS & workspace tools",
-    docsUrl: "https://monid.ai",
-    urlPlaceholder: "https://mcp.monid.ai/v1",
-    endpointUrl: "https://mcp.monid.ai/v1",
-    authMode: "headers",
-    keyHeader: "Authorization",
-    keyPrefix: "Bearer ",
-    keyLabel: "API key",
-    logoUrl: "/brand/logos/logos_monid.svg",
-  },
-  {
-    id: "flovia",
-    name: "Flovia",
-    description: "Managed connector hub with automatic token refresh",
-    docsUrl: "https://flovia.dev",
-    urlPlaceholder: "https://api.flovia.dev/mcp",
-    endpointUrl: "https://api.flovia.dev/mcp",
-    authMode: "headers",
-    keyHeader: "Authorization",
-    keyPrefix: "Bearer ",
-    keyLabel: "API key",
-    logoUrl: "/brand/logos/logos_flovia.png",
-  },
 ];
 
 export function githubHeaders(
@@ -111,28 +85,99 @@ export function parseGitHubRepoUrl(url: string): ParsedGitHubRepo | null {
   };
 }
 
-export function extractLogoUrl(obj: Readonly<Record<string, unknown>>): string | undefined {
+function scoreRegistryIcon(entry: {
+  readonly src: string;
+  readonly mimeType?: string;
+  readonly sizes?: readonly string[];
+}): number {
+  const mime = (entry.mimeType ?? "").toLowerCase();
+  if (mime === "image/svg+xml" || /\.svg(?:$|\?)/i.test(entry.src)) return 1000;
+  let maxDim = 0;
+  for (const s of entry.sizes ?? []) {
+    const m = /^(\d+)x(\d+)$/i.exec(s.trim());
+    if (m) maxDim = Math.max(maxDim, Math.min(Number(m[1]), Number(m[2])));
+  }
+  return maxDim > 0 ? 100 + Math.min(maxDim, 512) : 100;
+}
+
+const SAFE_LOGO_IMAGE_EXT = /\.(?:svg|png|jpe?g|webp|avif|gif|ico)$/i;
+
+function resolveRelativeLogoUrl(raw: string, baseRawUrl?: string): string | undefined {
+  if (!baseRawUrl) return undefined;
+  const cleaned = raw.trim().replace(/^\.\//, "");
+  if (
+    !cleaned ||
+    cleaned.startsWith("/") ||
+    cleaned.includes("://") ||
+    cleaned.includes("..") ||
+    cleaned.includes("\\") ||
+    !SAFE_LOGO_IMAGE_EXT.test(cleaned)
+  ) {
+    return undefined;
+  }
+  const base = baseRawUrl.endsWith("/") ? baseRawUrl : `${baseRawUrl}/`;
+  return `${base}${cleaned
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/")}`;
+}
+
+export function extractLogoUrl(
+  obj: Readonly<Record<string, unknown>>,
+  baseRawUrl?: string,
+): string | undefined {
   for (const field of ["logoUrl", "logo", "iconUrl", "icon"] as const) {
     const val = obj[field];
-    if (typeof val === "string" && val.trim().startsWith("https://")) {
-      return val.trim();
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.startsWith("https://")) return trimmed;
+      const resolved = resolveRelativeLogoUrl(trimmed, baseRawUrl);
+      if (resolved) return resolved;
     }
   }
   const icons = obj.icons;
   if (Array.isArray(icons)) {
+    let best: { src: string; score: number } | null = null;
     for (const entry of icons) {
-      if (typeof entry === "string" && entry.trim().startsWith("https://")) {
-        return entry.trim();
-      }
-      if (entry && typeof entry === "object") {
-        const src = (entry as { src?: unknown; url?: unknown }).src ?? (entry as { url?: unknown }).url;
-        if (typeof src === "string" && src.trim().startsWith("https://")) {
-          return src.trim();
-        }
+      if (typeof entry === "string") {
+        const trimmed = entry.trim();
+        const src = trimmed.startsWith("https://")
+          ? trimmed
+          : resolveRelativeLogoUrl(trimmed, baseRawUrl);
+        if (!src) continue;
+        const score = scoreRegistryIcon({ src });
+        if (!best || score > best.score) best = { src, score };
+      } else if (entry && typeof entry === "object") {
+        const rec = entry as { src?: unknown; url?: unknown; mimeType?: unknown; sizes?: unknown };
+        const rawSrc = typeof rec.src === "string" ? rec.src : typeof rec.url === "string" ? rec.url : "";
+        const trimmed = rawSrc.trim();
+        const src = trimmed.startsWith("https://")
+          ? trimmed
+          : resolveRelativeLogoUrl(trimmed, baseRawUrl);
+        if (!src) continue;
+        const sizes = Array.isArray(rec.sizes)
+          ? rec.sizes.filter((s): s is string => typeof s === "string")
+          : undefined;
+        const score = scoreRegistryIcon({
+          src,
+          ...(typeof rec.mimeType === "string" ? { mimeType: rec.mimeType } : {}),
+          ...(sizes ? { sizes } : {}),
+        });
+        if (!best || score > best.score) best = { src, score };
       }
     }
+    if (best) return best.src;
   }
   return undefined;
+}
+
+export function inferReverseDnsHost(serverName: string): string | undefined {
+  const ns = (serverName.split("/")[0] ?? "").trim().toLowerCase();
+  const parts = ns.split(".").filter(Boolean);
+  if (parts.length < 2) return undefined;
+  const host = [...parts].reverse().join(".");
+  if (host === "github.io" || host.endsWith(".github.io") || host === "github.com") return undefined;
+  return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host) ? host : undefined;
 }
 
 export function faviconFallbackUrl(...urls: readonly (string | undefined)[]): string | undefined {

@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.16",
+    releasedAt: "2026-12-14",
+    headline: "Explore unslop pass: strict Tock tokens, smart auth, full-bleed icons, and bounded file viewer",
+    summary: "Removed hardcoded placeholder hubs, fake routines, and fabricated metadata from Explore, introduced a bounded elevated Skill/Plugin file viewer, smart default auth for single- and dual-auth MCPs, full-bleed raster logos with relative GitHub plugin asset resolution, and clearer BYO plugin/MCP workflows.",
+    unwrappedTitle: "What’s new in 0.3.16",
+    highlights: [
+      { title: "Strict Tock tokens & honest upstream UI", detail: "Removed custom raw brand hexes, fake Monid/Flovia hubs, fabricated routines/prompts, fake verified badges, and broken direct-MCP account rows; raster app and plugin logos now fill rounded tiles cleanly edge-to-edge", icon: "sparkles" },
+      { title: "Bounded file viewer & complete plugin controls", detail: "Rebuilt Skill and Plugin file viewing into a bounded bg-subtle workspace block with collapsed breadcrumbs, full lazy-loaded file trees, Read/Source toggle, skill search, and restored Enable/Disable, Check for updates, and compact Your plugins views", icon: "flash" },
+      { title: "Smart default auth & full BYO support", detail: "Composio connects cleanly via OAuth without exposing raw URLs or API keys, known connectors show only their upstream-supported auth schemes (including dual OAuth + API key), and BYO custom MCP, GitHub plugin/subfolder import, and upload flows are all front-and-center", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.15",
     releasedAt: "2026-12-14",
     headline: "Redesigned Explore with real brand logos, strict source validation, and faster catalog sync",

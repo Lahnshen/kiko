@@ -1,11 +1,12 @@
 import {
+  Alert02Icon,
   Delete02Icon,
   PlusSignIcon,
   PowerServiceIcon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons"
 import { type ReactElement, useState } from "react"
-import { Switch } from "~/components/ui/controls"
+import { Badge, Switch } from "~/components/ui/controls"
 import {
   Dialog,
   DialogDescription,
@@ -54,11 +55,11 @@ export function CatalogSourcesModal({
   const refreshCatalog = useCatalogRefreshMutation()
   const [refreshingId, setRefreshingId] = useState<string | null>(null)
 
-  const handleRefresh = async (sourceId: string) => {
-    setRefreshingId(sourceId)
+  const handleRefresh = async (sourceId?: string) => {
+    setRefreshingId(sourceId ?? "__all__")
     try {
-      await refreshCatalog.mutateAsync({ sourceId })
-      toast.success("Source refreshed")
+      await refreshCatalog.mutateAsync(sourceId ? { sourceId } : {})
+      toast.success(sourceId ? "Source refreshed" : "All catalogs refreshed")
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Refresh failed")
     } finally {
@@ -102,7 +103,11 @@ export function CatalogSourcesModal({
             <div>
               {sources.map((src) => {
                 const isRefreshingThis = refreshingId === src.id
+                const warnings = typeof src.warningCount === "number" ? src.warningCount : 0
                 const metaParts: string[] = [src.url]
+                if (typeof src.itemCount === "number" && src.itemCount > 0) {
+                  metaParts.push(`${src.itemCount} ${src.itemCount === 1 ? "item" : "items"}`)
+                }
                 if (src.fetchedAt) metaParts.push(`synced ${formatRelativeTime(src.fetchedAt)}`)
                 if (!src.enabled) metaParts.push("disabled")
 
@@ -115,7 +120,20 @@ export function CatalogSourcesModal({
                     )}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-body font-normal text-primary">{src.label}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-body font-normal text-primary">{src.label}</span>
+                        {src.lastError ? (
+                          <Badge variant="danger" title={src.lastError}>
+                            <AppIcon icon={Alert02Icon} className="size-3" />
+                            <span>Error</span>
+                          </Badge>
+                        ) : warnings > 0 ? (
+                          <Badge variant="warning">
+                            <AppIcon icon={Alert02Icon} className="size-3" />
+                            <span>{warnings} warning{warnings === 1 ? "" : "s"}</span>
+                          </Badge>
+                        ) : null}
+                      </div>
                       <div className="truncate text-footnote text-muted">
                         {src.lastError ? src.lastError : metaParts.join(", ")}
                       </div>
@@ -205,21 +223,35 @@ export function CatalogSourcesModal({
         </DialogPanel>
 
         <DialogFooter className="sm:items-center sm:justify-between">
-          {onAddMarketplace ? (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenChange(false)
-                onAddMarketplace()
-              }}
-              className={SECONDARY_PILL_BUTTON_CLASS}
-            >
-              <AppIcon icon={PlusSignIcon} className="size-3.5" />
-              <span>Add a source</span>
-            </button>
-          ) : (
-            <span />
-          )}
+          <div className="flex items-center gap-2">
+            {onAddMarketplace ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenChange(false)
+                  onAddMarketplace()
+                }}
+                className={SECONDARY_PILL_BUTTON_CLASS}
+              >
+                <AppIcon icon={PlusSignIcon} className="size-3.5" />
+                <span>Add a source</span>
+              </button>
+            ) : null}
+            {sources.length > 0 ? (
+              <button
+                type="button"
+                disabled={refreshingId !== null}
+                onClick={() => void handleRefresh()}
+                className={SECONDARY_PILL_BUTTON_CLASS}
+              >
+                <AppIcon
+                  icon={RefreshIcon}
+                  className={cn("size-3.5", refreshingId === "__all__" && "animate-spin")}
+                />
+                <span>{refreshingId === "__all__" ? "Refreshing…" : "Refresh all"}</span>
+              </button>
+            ) : null}
+          </div>
 
           <button
             type="button"

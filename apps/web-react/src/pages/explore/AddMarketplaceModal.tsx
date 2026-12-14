@@ -95,8 +95,8 @@ const CURATED_SOURCES: readonly CuratedSourcePreset[] = [
 ]
 
 const REPO_KIND_OPTIONS = [
-  { value: "github-marketplace", label: "GitHub Marketplace" },
-  { value: "github-skills", label: "GitHub Skills" },
+  { value: "github-marketplace", label: "GitHub plugin or marketplace" },
+  { value: "github-skills", label: "GitHub skills repo" },
   { value: "manifest-url", label: "Manifest URL" },
 ] as const
 
@@ -146,7 +146,7 @@ function normalizeSourceUrl(raw: string): string {
 function resolveRepoInput(
   rawInput: string,
   kind: CatalogSourceKind,
-): { readonly url: string; readonly label: string } {
+): { readonly url: string; readonly label: string; readonly summary?: string } {
   const trimmed = rawInput.trim()
   const shorthand = trimmed.match(/^([a-z0-9_.-]+)\/([a-z0-9_.-]+)$/i)
   if (shorthand) {
@@ -155,6 +155,7 @@ function resolveRepoInput(
     return {
       url: `https://github.com/${owner}/${repo}`,
       label: formatRepoLabel(repo),
+      summary: `${owner}/${repo}`,
     }
   }
   const url =
@@ -167,6 +168,36 @@ function resolveRepoInput(
       .split("/")
       .filter(Boolean)
       .map((part) => part.replace(/\.git$/i, ""))
+    const host = parsed.hostname.toLowerCase()
+    const isGitHub = host === "github.com" || host === "www.github.com"
+    if (isGitHub && parts.length >= 2) {
+      const owner = parts[0]!
+      const repo = parts[1]!
+      if ((parts[2] === "tree" || parts[2] === "blob") && parts[3]) {
+        const ref = parts[3]
+        const subpathParts = parts.slice(4)
+        const targetSegment = subpathParts[subpathParts.length - 1]
+        const labelSource =
+          targetSegment && !targetSegment.toLowerCase().endsWith(".md")
+            ? targetSegment
+            : subpathParts.length >= 2
+              ? subpathParts[subpathParts.length - 2]!
+              : repo
+        return {
+          url,
+          label: formatRepoLabel(labelSource),
+          summary:
+            subpathParts.length > 0
+              ? `${owner}/${repo} · subfolder ${subpathParts.join("/")} (${ref})`
+              : `${owner}/${repo} (${ref})`,
+        }
+      }
+      return {
+        url,
+        label: formatRepoLabel(repo),
+        summary: `${owner}/${repo}`,
+      }
+    }
     const repoName = parts.length >= 2 ? parts[1]! : parts[0] || parsed.hostname
     return {
       url,
@@ -201,6 +232,7 @@ export interface AddMarketplaceModalProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly initialStep?: ModalStep
+  readonly onAdded?: (info: { readonly kind: CatalogSourceKind; readonly label: string }) => void
 }
 
 export function AddMarketplaceModal({ open, ...form }: AddMarketplaceModalProps): ReactElement {
@@ -217,6 +249,7 @@ export function AddMarketplaceModal({ open, ...form }: AddMarketplaceModalProps)
 function AddMarketplaceModalForm({
   onOpenChange,
   initialStep = "choose",
+  onAdded,
 }: Omit<AddMarketplaceModalProps, "open">): ReactElement {
   const { data: sources = [] } = useCatalogSourcesQuery()
   const addSource = useCatalogSourceAddMutation()
@@ -242,6 +275,7 @@ function AddMarketplaceModalForm({
         url: preset.url,
       })
       toast.success(`Added ${preset.label}`)
+      onAdded?.({ kind: preset.kind, label: preset.label })
     } catch (err) {
       const msg = extractErrorMessage(err, `Failed to add ${preset.label}`)
       setErrorMessage(msg)
@@ -266,7 +300,8 @@ function AddMarketplaceModalForm({
         label: resolved.label,
         url: resolved.url,
       })
-      toast.success(`Synced marketplace ${resolved.label}`)
+      toast.success(`Synced ${resolved.label}`)
+      onAdded?.({ kind: repoKind, label: resolved.label })
       onOpenChange(false)
     } catch (err) {
       setErrorMessage(extractErrorMessage(err, "Failed to sync marketplace."))
@@ -279,10 +314,10 @@ function AddMarketplaceModalForm({
         <>
           <DialogHeader>
             <DialogTitle className="font-title font-normal text-title">
-              Add marketplace
+              Add a plugin or marketplace
             </DialogTitle>
             <DialogDescription>
-              Choose a curated plugin marketplace or sync directly from a Git repository.
+              Choose a curated source or paste a GitHub plugin, subfolder, or marketplace URL.
             </DialogDescription>
           </DialogHeader>
 
@@ -322,10 +357,10 @@ function AddMarketplaceModalForm({
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-body font-medium text-primary">
-                  Add from a repository
+                  Add from GitHub or URL
                 </span>
                 <span className="mt-0.5 block text-footnote text-secondary">
-                  Sync a plugin marketplace from a GitHub repository or Git URL
+                  Single plugin repo or subfolder, marketplace repo, or SKILL.md repo
                 </span>
               </span>
               <AppIcon icon={ArrowRight01Icon} className="size-4 shrink-0 text-secondary" />
@@ -443,11 +478,12 @@ function AddMarketplaceModalForm({
               <span>Back</span>
             </button>
             <DialogTitle className="font-title font-normal text-title">
-              Add from a repository
+              Add from GitHub or URL
             </DialogTitle>
             <DialogDescription>
-              Sync a GitHub marketplace repo, single plugin repo or subfolder (.claude-plugin or
-              .cursor-plugin), SKILL.md repo, or manifest URL.
+              Paste a single plugin URL (e.g. a GitHub repo or subfolder with .cursor-plugin or
+              .claude-plugin), a marketplace repo, a SKILL.md repo, or a manifest URL. Yuki verifies
+              the manifest before adding.
             </DialogDescription>
           </DialogHeader>
 
@@ -480,7 +516,7 @@ function AddMarketplaceModalForm({
                     setRepoUrl(e.target.value)
                     setErrorMessage(null)
                   }}
-                  placeholder="owner/repo or https://github.com/owner/repo"
+                  placeholder="https://github.com/owner/repo/tree/main/plugin or owner/repo"
                   className="text-base pointer-fine:text-body"
                   autoFocus
                   aria-invalid={errorMessage ? true : undefined}
@@ -491,12 +527,22 @@ function AddMarketplaceModalForm({
                     if (validationError) setErrorMessage(validationError)
                   }}
                 />
-                <p className="mt-1.5 text-caption text-secondary">
-                  GitHub marketplace repos, single plugin repos or subfolders (
-                  <span className="font-mono">.claude-plugin</span> or{" "}
-                  <span className="font-mono">.cursor-plugin</span>), and{" "}
-                  <span className="font-mono">SKILL.md</span> repos are all supported.
-                </p>
+                {repoUrl.trim() && !validateRepoUrl(repoUrl, repoKind) ? (() => {
+                  const preview = resolveRepoInput(repoUrl, repoKind)
+                  return preview.summary ? (
+                    <p className="mt-1.5 font-mono text-caption text-secondary">
+                      {preview.summary}
+                    </p>
+                  ) : null
+                })() : (
+                  <p className="mt-1.5 text-caption text-secondary">
+                    Supports <span className="font-mono">.cursor-plugin</span>,{" "}
+                    <span className="font-mono">.claude-plugin</span>,{" "}
+                    <span className="font-mono">plugin.json</span>,{" "}
+                    <span className="font-mono">marketplace.json</span>, and{" "}
+                    <span className="font-mono">SKILL.md</span> repos.
+                  </p>
+                )}
               </div>
 
               <div>

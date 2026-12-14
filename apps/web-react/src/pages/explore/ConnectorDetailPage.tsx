@@ -31,7 +31,11 @@ import {
   useMcpUpsertMutation,
   useVaultSetMutation,
 } from "~/state/queries"
-import { ConnectModal, type ConnectModalMode, toConnectorAuth } from "./ConnectModal"
+import {
+  ConnectModal,
+  type ConnectModalMode,
+  resolveSupportedAuths,
+} from "./ConnectModal"
 import {
   COMPOSIO_CONNECT_MCP_URL,
   EXPLORE_DETAIL_INNER_CLASS,
@@ -122,6 +126,7 @@ export function ConnectorDetailPage(): ReactElement {
   }>({ open: false, mode: "oauth" })
   const [inlineWorking, setInlineWorking] = useState<string | null>(null)
   const [connectError, setConnectError] = useState<string | null>(null)
+  const [oauthFailedFallback, setOauthFailedFallback] = useState(false)
   const [inlineKeyOpen, setInlineKeyOpen] = useState(false)
   const [inlineApiKey, setInlineApiKey] = useState("")
   const [inlineKeyInvalid, setInlineKeyInvalid] = useState(false)
@@ -153,9 +158,23 @@ export function ConnectorDetailPage(): ReactElement {
     )
   }, [allItems, rawId])
 
+  const embeddedPluginConnector = useMemo(() => {
+    if (catalogItem) return undefined
+    const lower = rawId.toLowerCase()
+    for (const item of allItems) {
+      if (item.kind !== "plugin" || !item.connectors) continue
+      const match = item.connectors.find((c) => c.name.toLowerCase() === lower)
+      if (match) return { connector: match, pluginName: item.name }
+    }
+    return undefined
+  }, [allItems, catalogItem, rawId])
+
   const directServer = useMemo(() => {
     const servers = mcpQuery.data ?? []
-    const itemUrl = catalogItem?.connectorUrl?.trim().replace(/\/+$/, "").toLowerCase()
+    const itemUrl = (catalogItem?.connectorUrl ?? embeddedPluginConnector?.connector.url)
+      ?.trim()
+      .replace(/\/+$/, "")
+      .toLowerCase()
     return servers.find(
       (s) =>
         s.name.toLowerCase() === rawId.toLowerCase() ||
@@ -164,7 +183,7 @@ export function ConnectorDetailPage(): ReactElement {
           itemUrl !== COMPOSIO_CONNECT_MCP_URL &&
           s.url.trim().replace(/\/+$/, "").toLowerCase() === itemUrl),
     )
-  }, [mcpQuery.data, rawId, catalogItem])
+  }, [mcpQuery.data, rawId, catalogItem, embeddedPluginConnector])
 
   const composioHubServer = useMemo(
     () =>
@@ -205,10 +224,16 @@ export function ConnectorDetailPage(): ReactElement {
     }
   }, [isComposioItem, composioSlug, composioHubConnected, runComposioToolkit])
 
-  const name = catalogItem?.name ?? directServer?.name ?? rawId
-  const slug = catalogItem?.slug ?? directServer?.name ?? rawId
+  const name =
+    catalogItem?.name ?? directServer?.name ?? embeddedPluginConnector?.connector.name ?? rawId
+  const slug =
+    catalogItem?.slug ?? directServer?.name ?? embeddedPluginConnector?.connector.name ?? rawId
+  const composioHubName = managedHubs.find((h) => h.id === "composio")?.name ?? "Composio"
   const activeWorking =
-    isConnected && inlineWorking?.startsWith("Waiting") ? null : inlineWorking
+    (isConnected && inlineWorking?.startsWith("Waiting")) ||
+    (composioHubConnected && inlineWorking === `Waiting for ${composioHubName}`)
+      ? null
+      : inlineWorking
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- window focus/visibility listeners re-check Composio OAuth status after external tab returns
   useEffect(() => {
@@ -240,9 +265,22 @@ export function ConnectorDetailPage(): ReactElement {
 
   const description =
     catalogItem?.description ||
-    (directServer ? `Connected MCP endpoint at ${extractHost(directServer.url) ?? directServer.url}.` : "Connect this app to use its tools in Yuki.")
-  const connectorUrl = catalogItem?.connectorUrl ?? directServer?.url ?? ""
-  const authKind = toConnectorAuth(catalogItem?.authMode ?? directServer?.authMode)
+    embeddedPluginConnector?.connector.description ||
+    (directServer ? `MCP endpoint at ${extractHost(directServer.url) ?? directServer.url}.` : "")
+  const connectorUrl =
+    catalogItem?.connectorUrl ??
+    directServer?.url ??
+    embeddedPluginConnector?.connector.url ??
+    ""
+  const rawAuthMode =
+    catalogItem?.authMode ??
+    directServer?.authMode ??
+    embeddedPluginConnector?.connector.authMode
+  const supportedAuths = useMemo(
+    () => resolveSupportedAuths(rawAuthMode, catalogItem?.authSchemes),
+    [rawAuthMode, catalogItem?.authSchemes],
+  )
+  const authKind = supportedAuths[0] ?? "oauth"
 
   const sourceOptions = useMemo<readonly SourceOption[]>(() => {
     const out: SourceOption[] = []
@@ -250,7 +288,7 @@ export function ConnectorDetailPage(): ReactElement {
       out.push({
         id: "direct",
         kind: "direct",
-        label: `${name} itself`,
+        label: extractHost(connectorUrl) || name,
         connected: directConnected,
       })
     }
@@ -268,7 +306,7 @@ export function ConnectorDetailPage(): ReactElement {
       out.push({
         id: "direct",
         kind: "direct",
-        label: `${name} itself`,
+        label: name,
         connected: directConnected,
       })
     }
@@ -282,6 +320,11 @@ export function ConnectorDetailPage(): ReactElement {
     }
     return sourceOptions.find((s) => s.connected) ?? sourceOptions[0]!
   }, [selectedSourceId, sourceOptions])
+
+  const supportsDirectDualAuth =
+    activeSource.kind === "direct" &&
+    supportedAuths.includes("oauth") &&
+    supportedAuths.includes("key")
 
   const liveToolsQuery = useMcpToolsQuery(
     directServer?.name ?? "",
@@ -340,11 +383,8 @@ export function ConnectorDetailPage(): ReactElement {
     if (catalogItem?.tryPrompts && catalogItem.tryPrompts.length > 0) {
       return catalogItem.tryPrompts
     }
-    return [
-      `Summarize what's new in ${name} today`,
-      `Search ${name} for my most recent activity`,
-    ]
-  }, [catalogItem?.tryPrompts, name])
+    return NO_ITEMS
+  }, [catalogItem?.tryPrompts])
 
   const relatedPlugins = useMemo(
     () =>
@@ -366,6 +406,8 @@ export function ConnectorDetailPage(): ReactElement {
       id: catalogItem?.id ?? rawId,
       name,
       connectorUrl,
+      verified: catalogItem?.verified,
+      official: catalogItem?.official,
     },
     managedHubs,
     activeSource.kind === "hub" ? activeSource.id : null,
@@ -375,7 +417,7 @@ export function ConnectorDetailPage(): ReactElement {
     if (activeSource.kind === "hub") {
       return activeSource.connected ? "Turn on" : `Connect ${activeSource.label}`
     }
-    if (authKind === "key") return `Connect ${name}`
+    if (authKind === "key" || authKind === "none") return `Connect ${name}`
     return `Sign in with ${name}`
   }, [activeSource, authKind, name])
 
@@ -383,6 +425,35 @@ export function ConnectorDetailPage(): ReactElement {
     setConnectError(null)
     if (activeSource.kind === "hub") {
       if (!activeSource.connected) {
+        const hub = activeSource.hub
+        const hubEndpoint = (hub?.endpointUrl ?? hub?.urlPlaceholder ?? "").trim()
+        if (hub && hub.authMode === "oauth" && hubEndpoint) {
+          setInlineWorking(`Waiting for ${hub.name}`)
+          try {
+            const res = await connectOAuth.mutateAsync({
+              name: hub.name,
+              url: hubEndpoint,
+              callbackHost: window.location.origin,
+            })
+            if (
+              res &&
+              typeof res === "object" &&
+              "authUrl" in res &&
+              typeof res.authUrl === "string" &&
+              res.authUrl
+            ) {
+              window.open(res.authUrl, "_blank", "noopener,noreferrer")
+              toast.info(`Continue sign-in for ${hub.name} in the opened tab.`)
+            } else {
+              setInlineWorking(null)
+              toast.success(`Connected ${hub.name}`)
+            }
+          } catch (err) {
+            setInlineWorking(null)
+            setConnectError(formatExploreError(err, `Could not connect ${hub.name}.`))
+          }
+          return
+        }
         setConnectModal({ open: true, mode: "hub", hubId: activeSource.id })
         return
       }
@@ -420,7 +491,27 @@ export function ConnectorDetailPage(): ReactElement {
       return
     }
 
+    if (authKind === "none") {
+      setInlineWorking("Connecting")
+      try {
+        await upsertMcp.mutateAsync({
+          name,
+          url: connectorUrl,
+          authMode: "headers",
+          headers: {},
+          verify: true,
+        })
+        toast.success(`Connected ${name}`)
+      } catch (err) {
+        setConnectError(formatExploreError(err, `Could not connect to ${name}.`))
+      } finally {
+        setInlineWorking(null)
+      }
+      return
+    }
+
     setInlineWorking(`Waiting for ${name}`)
+    setOauthFailedFallback(false)
     try {
       const res = await connectOAuth.mutateAsync({
         name,
@@ -435,6 +526,7 @@ export function ConnectorDetailPage(): ReactElement {
       }
     } catch (err) {
       setInlineWorking(null)
+      setOauthFailedFallback(true)
       setConnectError(
         formatExploreError(err, "Sign-in was cancelled in the other tab. Nothing was connected."),
       )
@@ -544,25 +636,44 @@ export function ConnectorDetailPage(): ReactElement {
     return <ExploreDetailSkeleton kind="connector" sectionLabel="Apps" />
   }
 
-  const signInDescription =
-    activeSource.kind === "hub"
-      ? `Through ${activeSource.label}`
-      : authKind === "key"
-        ? "API key, kept in your Vault"
-        : authKind === "none"
-          ? "No sign-in required"
-          : "Required, with OAuth"
+  const signInDescription = useMemo(() => {
+    if (activeSource.kind === "hub") {
+      const schemes = catalogItem?.authSchemes ?? NO_ITEMS
+      if (schemes.length > 0) {
+        if (schemes.every((s) => s === "NO_AUTH" || s === "NONE")) {
+          return `No sign-in via ${activeSource.label}`
+        }
+        const hasOAuth = schemes.some((s) => s === "OAUTH2" || s === "OAUTH1")
+        const hasKey = schemes.some(
+          (s) => s === "API_KEY" || s === "BEARER_TOKEN" || s === "BASIC",
+        )
+        if (hasOAuth && hasKey) return `OAuth or API key via ${activeSource.label}`
+        if (hasOAuth) return `OAuth via ${activeSource.label}`
+        if (hasKey) return `API key via ${activeSource.label}`
+      }
+      return `Through ${activeSource.label}`
+    }
+    if (!rawAuthMode) return "Not configured"
+    if (supportsDirectDualAuth) return "OAuth or API key"
+    if (authKind === "key") return "API key, kept in your Vault"
+    if (authKind === "none") return "No sign-in required"
+    return "OAuth"
+  }, [activeSource.kind, activeSource.label, catalogItem?.authSchemes, rawAuthMode, supportsDirectDualAuth, authKind])
 
   const accounts =
-    composioAccounts.length > 0
+    isComposioItem && composioAccounts.length > 0
       ? composioAccounts.map((a, idx) => ({
           id: a.id,
           label: a.label || a.id,
           isDefault: idx === 0,
         }))
-      : isConnected
-        ? [{ id: "default", label: extractHost(connectorUrl) ?? name, isDefault: true }]
-        : []
+      : NO_ITEMS
+
+  const showSourceSection = activeSource.kind === "hub" || sourceOptions.length > 1
+  const sourceOriginLabel =
+    catalogItem?.sourceLabel ||
+    (embeddedPluginConnector ? `${embeddedPluginConnector.pluginName} plugin` : null) ||
+    (directServer ? "Custom connector" : null)
 
   return (
     <div className={EXPLORE_PAGE_SHELL_CLASS}>
@@ -629,7 +740,31 @@ export function ConnectorDetailPage(): ReactElement {
                         <AppIcon icon={RefreshIcon} className="size-4 text-secondary" />
                         <span>Check the connection</span>
                       </MenuItem>
-                      {connectorUrl ? (
+                      {isComposioItem && composioSlug ? (
+                        <MenuItem
+                          onClick={() => {
+                            setInlineWorking(`Waiting for ${name}`)
+                            void runComposioToolkit({ slug: composioSlug, action: "reconnect" })
+                              .then((res) => {
+                                if (res.redirectUrl) {
+                                  window.open(res.redirectUrl, "_blank", "noopener,noreferrer")
+                                } else {
+                                  setInlineWorking(null)
+                                  setToolkitConnectedOverride(res.connected)
+                                  toast.success(res.connected ? `Reconnected ${name}` : (res.message ?? `Checked ${name}`))
+                                }
+                              })
+                              .catch((err) => {
+                                setInlineWorking(null)
+                                toast.error(formatExploreError(err, `Failed to reconnect ${name}`))
+                              })
+                          }}
+                        >
+                          <AppIcon icon={RefreshIcon} className="size-4 text-secondary" />
+                          <span>Reconnect {name}</span>
+                        </MenuItem>
+                      ) : null}
+                      {connectorUrl && activeSource.kind === "direct" ? (
                         <MenuItem onClick={() => void handleCopyUrl()}>
                           <AppIcon icon={Copy01Icon} className="size-4 text-secondary" />
                           <span>Copy connector URL</span>
@@ -658,13 +793,27 @@ export function ConnectorDetailPage(): ReactElement {
                   </Menu>
                 </>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => void handlePrimaryConnect()}
-                  className={PRIMARY_PILL_BUTTON_CLASS}
-                >
-                  {primaryButtonLabel}
-                </button>
+                <>
+                  {supportsDirectDualAuth && !inlineKeyOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConnectError(null)
+                        setInlineKeyOpen(true)
+                      }}
+                      className={SECONDARY_PILL_BUTTON_CLASS}
+                    >
+                      Use API key
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => void handlePrimaryConnect()}
+                    className={PRIMARY_PILL_BUTTON_CLASS}
+                  >
+                    {primaryButtonLabel}
+                  </button>
+                </>
               )}
             </div>
           </header>
@@ -711,10 +860,25 @@ export function ConnectorDetailPage(): ReactElement {
           ) : null}
 
           {connectError ? (
-            <p role="alert" className="mt-3 mb-0 pl-[84px] text-footnote text-primary">
-              <span className="mr-1.5 inline-block size-2 rounded-full bg-fill-danger align-middle" />
-              {connectError}
-            </p>
+            <div role="alert" className="mt-3 pl-[84px] text-footnote text-primary">
+              <p className="m-0">
+                <span className="mr-1.5 inline-block size-2 rounded-full bg-fill-danger align-middle" />
+                {connectError}
+              </p>
+              {oauthFailedFallback && activeSource.kind === "direct" && !inlineKeyOpen && connectorUrl ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConnectError(null)
+                    setOauthFailedFallback(false)
+                    setInlineKeyOpen(true)
+                  }}
+                  className="mt-1.5 cursor-pointer border-0 bg-transparent p-0 text-footnote text-secondary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:text-primary"
+                >
+                  Use an API key instead
+                </button>
+              ) : null}
+            </div>
           ) : null}
 
           {/* Two-column body */}
@@ -835,32 +999,34 @@ export function ConnectorDetailPage(): ReactElement {
                 ) : null}
               </section>
 
-              {/* Try it */}
-              <section className="mt-9">
-                <h2 className="m-0 mb-2 text-footnote font-normal text-muted">Try it</h2>
-                <div className="space-y-0.5">
-                  {tryPrompts.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      disabled={!isConnected}
-                      onClick={() => {
-                        void navigate({ to: "/" })
-                        void sendMessage(MAIN_THREAD_ID, prompt)
-                      }}
-                      className={cn(
-                        "-mx-2.5 flex w-[calc(100%+20px)] items-center justify-between gap-3 rounded-panel px-2.5 py-[9px] text-left text-body transition-colors duration-fast ease-out",
-                        isConnected
-                          ? "cursor-pointer text-primary hover:bg-hover active:bg-pressed"
-                          : "pointer-events-none text-muted",
-                      )}
-                    >
-                      <span className="min-w-0 flex-1">{prompt}</span>
-                      <AppIcon icon={ArrowUpRight01Icon} className="size-[15px] shrink-0 text-muted" />
-                    </button>
-                  ))}
-                </div>
-              </section>
+              {/* Try it (only when upstream provides real prompts) */}
+              {tryPrompts.length > 0 ? (
+                <section className="mt-9">
+                  <h2 className="m-0 mb-2 text-footnote font-normal text-muted">Try it</h2>
+                  <div className="space-y-0.5">
+                    {tryPrompts.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        disabled={!isConnected}
+                        onClick={() => {
+                          void navigate({ to: "/" })
+                          void sendMessage(MAIN_THREAD_ID, prompt)
+                        }}
+                        className={cn(
+                          "-mx-2.5 flex w-[calc(100%+20px)] items-center justify-between gap-3 rounded-panel px-2.5 py-[9px] text-left text-body transition-colors duration-fast ease-out",
+                          isConnected
+                            ? "cursor-pointer text-primary hover:bg-hover active:bg-pressed"
+                            : "pointer-events-none text-muted",
+                        )}
+                      >
+                        <span className="min-w-0 flex-1">{prompt}</span>
+                        <AppIcon icon={ArrowUpRight01Icon} className="size-[15px] shrink-0 text-muted" />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
 
               {/* In these plugins */}
               {relatedPlugins.length > 0 ? (
@@ -895,81 +1061,85 @@ export function ConnectorDetailPage(): ReactElement {
 
             {/* Side column (280px) */}
             <aside className="min-w-0 space-y-8">
-              {/* Connect through / Comes from / Connected through */}
-              <section>
-                <h2 className="m-0 mb-2 text-footnote font-normal text-muted">
-                  {isConnected
-                    ? "Connected through"
-                    : sourceOptions.length > 1
-                      ? "Connect through"
-                      : "Comes from"}
-                </h2>
-                <div className="space-y-1">
-                  {sourceOptions.map((opt) => {
-                    const selected = activeSource.id === opt.id
-                    const sub = isConnected && selected
-                      ? "Connected"
-                      : opt.kind === "direct"
-                        ? `Sign in with ${name}. Made and kept up by them.`
-                        : opt.connected
-                          ? `You’re connected to ${opt.label}, so this is one step.`
-                          : `Connect ${opt.label} first. After that, ${name} is one step.`
-                    const showRadio = !isConnected && sourceOptions.length > 1
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          if (!isConnected) setSelectedSourceId(opt.id)
-                        }}
-                        className={cn(
-                          "-mx-2.5 flex w-[calc(100%+20px)] items-start gap-3 rounded-panel px-2.5 py-2 text-left transition-colors duration-fast ease-out",
-                          !isConnected && sourceOptions.length > 1 && "cursor-pointer hover:bg-hover",
-                        )}
-                      >
-                        {opt.kind === "direct" ? (
-                          <ItemIcon
-                            name={name}
-                            slug={slug}
-                            logoUrl={catalogItem?.logoUrl}
-                            websiteUrl={catalogItem?.websiteUrl ?? connectorUrl}
-                            kind="connector"
-                            size="sm"
-                            className="size-7 rounded-modal"
-                          />
-                        ) : (
-                          <ItemIcon
-                            name={opt.label}
-                            slug={opt.id}
-                            logoUrl={opt.hub?.logoUrl}
-                            kind="connector"
-                            size="sm"
-                            className="size-7 rounded-modal"
-                          />
-                        )}
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-body text-primary">{opt.label}</span>
-                          <span className="mt-0.5 block text-footnote text-muted">{sub}</span>
-                        </span>
-                        {showRadio ? (
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              "mt-1 size-4 shrink-0 rounded-full transition-shadow duration-fast",
-                              selected
-                                ? "shadow-[inset_0_0_0_5px_var(--yk-text-primary)]"
-                                : "shadow-[inset_0_0_0_1.5px_var(--yk-n-8)]",
-                            )}
-                          />
-                        ) : null}
-                      </button>
-                    )
-                  })}
-                </div>
-              </section>
+              {/* Connect through / Connected through (only for hubs or multi-source apps) */}
+              {showSourceSection ? (
+                <section>
+                  <h2 className="m-0 mb-2 text-footnote font-normal text-muted">
+                    {isConnected
+                      ? "Connected through"
+                      : sourceOptions.length > 1
+                        ? "Connect through"
+                        : "Comes from"}
+                  </h2>
+                  <div className="space-y-1">
+                    {sourceOptions.map((opt) => {
+                      const selected = activeSource.id === opt.id
+                      const sub = isConnected && selected
+                        ? "Connected"
+                        : opt.kind === "direct"
+                          ? catalogItem?.official
+                            ? `Official ${name} MCP endpoint.`
+                            : "Direct MCP connection."
+                          : opt.connected
+                            ? `Connected to ${opt.label}.`
+                            : `Connect ${opt.label} first.`
+                      const showRadio = !isConnected && sourceOptions.length > 1
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            if (!isConnected) setSelectedSourceId(opt.id)
+                          }}
+                          className={cn(
+                            "-mx-2.5 flex w-[calc(100%+20px)] items-start gap-3 rounded-panel px-2.5 py-2 text-left transition-colors duration-fast ease-out",
+                            !isConnected && sourceOptions.length > 1 && "cursor-pointer hover:bg-hover",
+                          )}
+                        >
+                          {opt.kind === "direct" ? (
+                            <ItemIcon
+                              name={name}
+                              slug={slug}
+                              logoUrl={catalogItem?.logoUrl}
+                              websiteUrl={catalogItem?.websiteUrl ?? connectorUrl}
+                              kind="connector"
+                              size="sm"
+                              className="size-7 rounded-modal"
+                            />
+                          ) : (
+                            <ItemIcon
+                              name={opt.label}
+                              slug={opt.id}
+                              logoUrl={opt.hub?.logoUrl}
+                              kind="connector"
+                              size="sm"
+                              className="size-7 rounded-modal"
+                            />
+                          )}
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-body text-primary">{opt.label}</span>
+                            <span className="mt-0.5 block text-footnote text-muted">{sub}</span>
+                          </span>
+                          {showRadio ? (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "mt-1 size-4 shrink-0 rounded-full transition-shadow duration-fast",
+                                selected
+                                  ? "shadow-[inset_0_0_0_5px_var(--yk-text-primary)]"
+                                  : "shadow-[inset_0_0_0_1.5px_var(--yk-n-8)]",
+                              )}
+                            />
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </section>
+              ) : null}
 
-              {/* Accounts (connected only) */}
-              {isConnected && accounts.length > 0 ? (
+              {/* Accounts (only when Composio actually reports live connected accounts) */}
+              {isComposioItem && isConnected && accounts.length > 0 ? (
                 <section>
                   <h2 className="m-0 mb-2 text-footnote font-normal text-muted">Accounts</h2>
                   <div className="space-y-1">
@@ -986,30 +1156,46 @@ export function ConnectorDetailPage(): ReactElement {
                     ))}
                     <button
                       type="button"
-                      onClick={() => void handlePrimaryConnect()}
+                      onClick={() =>
+                        window.open(COMPOSIO_DASHBOARD_URL, "_blank", "noopener,noreferrer")
+                      }
                       className="flex h-8 cursor-pointer items-center gap-2 text-body text-secondary transition-colors duration-fast hover:text-primary"
                     >
                       <AppIcon icon={PlusSignIcon} className="size-3.5" />
-                      <span>Add another account</span>
+                      <span>Manage accounts in Composio</span>
                     </button>
                   </div>
                 </section>
               ) : null}
 
-              {/* Safety and access */}
+              {/* Details & access */}
               <section>
                 <h2 className="m-0 mb-2.5 text-footnote font-normal text-muted">
-                  Safety and access
+                  Details
                 </h2>
                 <dl className="m-0 grid grid-cols-[88px_1fr] gap-y-2 text-body">
+                  {sourceOriginLabel ? (
+                    <>
+                      <dt className="text-muted">Source</dt>
+                      <dd className="m-0 truncate text-primary">{sourceOriginLabel}</dd>
+                    </>
+                  ) : null}
+                  {connectorUrl && activeSource.kind === "direct" ? (
+                    <>
+                      <dt className="text-muted">Endpoint</dt>
+                      <dd className="m-0 truncate font-mono text-footnote text-primary" title={connectorUrl}>
+                        {extractHost(connectorUrl) ?? connectorUrl}
+                      </dd>
+                    </>
+                  ) : null}
                   <dt className="text-muted">Sign-in</dt>
                   <dd className="m-0 text-primary">{signInDescription}</dd>
-                  <dt className="text-muted">Asks first</dt>
-                  <dd className="m-0 text-primary">Before anything that changes things</dd>
-                  <dt className="text-muted">Category</dt>
-                  <dd className="m-0 text-primary">
-                    {catalogItem?.categories[0] ?? "Developer tools"}
-                  </dd>
+                  {catalogItem?.categories[0] ? (
+                    <>
+                      <dt className="text-muted">Category</dt>
+                      <dd className="m-0 text-primary">{catalogItem.categories[0]}</dd>
+                    </>
+                  ) : null}
                 </dl>
 
                 {catalogItem?.websiteUrl || catalogItem?.docsUrl || catalogItem?.privacyUrl ? (
@@ -1058,6 +1244,7 @@ export function ConnectorDetailPage(): ReactElement {
             : connectorUrl
         }
         initialAuth={authKind}
+        initialSupportedAuths={supportedAuths}
         initialDocsUrl={catalogItem?.docsUrl ?? catalogItem?.websiteUrl}
       />
     </div>

@@ -37,6 +37,35 @@ export function toConnectorAuth(authMode?: string): ConnectorAuth {
   return "oauth"
 }
 
+const AUTH_ORDER: readonly ConnectorAuth[] = ["oauth", "key", "basic", "none"]
+
+export function resolveSupportedAuths(
+  authMode?: string,
+  authSchemes?: readonly string[],
+): readonly ConnectorAuth[] {
+  if (authSchemes && authSchemes.length > 0) {
+    const found = new Set<ConnectorAuth>()
+    for (const raw of authSchemes) {
+      const s = raw.trim().toUpperCase()
+      if (s === "OAUTH2" || s === "OAUTH1" || s === "OAUTH") found.add("oauth")
+      else if (s === "API_KEY" || s === "BEARER_TOKEN" || s === "HEADERS" || s === "KEY") found.add("key")
+      else if (s === "BASIC" || s === "BASIC_WITH_JWT") found.add("basic")
+      else if (s === "NO_AUTH" || s === "NONE") found.add("none")
+    }
+    if (found.size > 0) {
+      return AUTH_ORDER.filter((a) => found.has(a))
+    }
+  }
+  return [toConnectorAuth(authMode)]
+}
+
+const AUTH_LABELS: Readonly<Record<ConnectorAuth, string>> = {
+  none: "None",
+  oauth: "OAuth",
+  key: "API key",
+  basic: "Basic",
+}
+
 export interface ConnectModalProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
@@ -47,6 +76,9 @@ export interface ConnectModalProps {
   readonly initialSlug?: string
   readonly initialUrl?: string
   readonly initialAuth?: ConnectorAuth
+  readonly initialSupportedAuths?: readonly ConnectorAuth[]
+  readonly initialKeyHeader?: string
+  readonly initialKeyPrefix?: string
   readonly initialDocsUrl?: string
 }
 
@@ -106,17 +138,31 @@ function ConnectModalForm({
   initialMode = "oauth",
   initialHubId,
   initialName = "",
+  initialSlug = "",
   initialUrl = "",
   initialAuth,
+  initialSupportedAuths,
+  initialKeyHeader,
+  initialKeyPrefix,
   initialDocsUrl,
 }: Omit<ConnectModalProps, "open">): ReactElement {
   const [selectedHubId, setSelectedHubId] = useState<string | null>(initialHubId ?? null)
+  const resolvedAuth: ConnectorAuth =
+    initialAuth ?? initialSupportedAuths?.[0] ?? (initialMode === "headers" ? "key" : "oauth")
+  const knownSupportedAuths: readonly ConnectorAuth[] =
+    initialSupportedAuths && initialSupportedAuths.length > 0
+      ? initialSupportedAuths
+      : [resolvedAuth]
   const [signIn, setSignIn] = useState<ConnectorAuth>(
-    initialAuth ?? (initialMode === "headers" ? "key" : "oauth"),
+    knownSupportedAuths.includes(resolvedAuth) ? resolvedAuth : knownSupportedAuths[0]!,
   )
-  const [useConsumerKey, setUseConsumerKey] = useState(false)
+  const [oauthFallbackToKey, setOauthFallbackToKey] = useState(false)
   const [name, setName] = useState(initialName)
   const [url, setUrl] = useState(initialUrl)
+  const [headerName, setHeaderName] = useState(initialKeyHeader ?? "Authorization")
+  const [headerPrefix, setHeaderPrefix] = useState(
+    initialKeyPrefix ?? ((initialKeyHeader ?? "Authorization").toLowerCase() === "authorization" ? "Bearer " : ""),
+  )
   const [apiKey, setApiKey] = useState("")
   const [basicUser, setBasicUser] = useState("")
   const [basicPass, setBasicPass] = useState("")
@@ -131,6 +177,7 @@ function ConnectModalForm({
     ? managedHubs.find((h) => h.id.toLowerCase() === selectedHubId.toLowerCase()) ?? null
     : null
   const isHubPicker = !activeHub && initialMode === "hub" && managedHubs.length > 0
+  const isKnownConnector = !activeHub && !isHubPicker && Boolean(initialUrl.trim())
   const isSubmitting = connectOAuth.isPending || upsertMcp.isPending || vaultSet.isPending
 
   const runOAuthConnect = async (serverName: string, endpointUrl: string) => {
@@ -152,7 +199,7 @@ function ConnectModalForm({
     serverName,
     endpointUrl,
     secret,
-    headerName,
+    headerName: hdr,
     prefix,
     description,
   }: {
@@ -181,7 +228,7 @@ function ConnectModalForm({
         description,
         ...(origin ? { origin } : {}),
       })
-      headers[headerName] = `${prefix}{{secret:${secretKey}}}`
+      headers[hdr.trim() || "Authorization"] = `${prefix}{{secret:${secretKey}}}`
     }
     try {
       await upsertMcp.mutateAsync({
@@ -207,14 +254,14 @@ function ConnectModalForm({
     if (!activeHub) return
     setErrorMessage(null)
     setKeyInvalid(false)
-    const endpoint = (url.trim() || activeHub.endpointUrl || activeHub.urlPlaceholder).trim()
+    const endpoint = (activeHub.endpointUrl || activeHub.urlPlaceholder).trim()
     const urlError = validateEndpointUrl(endpoint)
     if (urlError) {
       setErrorMessage(urlError)
       return
     }
     try {
-      if (activeHub.authMode === "oauth" && !useConsumerKey) {
+      if (activeHub.authMode === "oauth") {
         await runOAuthConnect(activeHub.name, endpoint)
         return
       }
@@ -232,29 +279,37 @@ function ConnectModalForm({
         description: `${activeHub.keyLabel ?? "API key"} for ${activeHub.name}`,
       })
     } catch (err) {
-      setKeyInvalid(true)
+      if (activeHub.authMode !== "oauth") setKeyInvalid(true)
       setErrorMessage(formatExploreError(err, `Could not connect to ${activeHub.name}.`))
     }
   }
 
-  const handleCustomSubmit = async (e: FormEvent) => {
+  const handleConnectorSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setErrorMessage(null)
     setKeyInvalid(false)
-    const trimmedUrl = url.trim()
+    const trimmedUrl = (isKnownConnector ? initialUrl : url).trim()
     const urlError = validateEndpointUrl(trimmedUrl)
     if (urlError) {
       setErrorMessage(urlError)
       return
     }
-    const serverName = name.trim() || extractHost(trimmedUrl) || "Custom connector"
+    const serverName =
+      (isKnownConnector ? initialName : name).trim() ||
+      extractHost(trimmedUrl) ||
+      "Custom connector"
+    const effectiveAuth = isKnownConnector
+      ? knownSupportedAuths.length > 1 || oauthFallbackToKey
+        ? signIn
+        : knownSupportedAuths[0]!
+      : signIn
 
     try {
-      if (signIn === "oauth") {
+      if (effectiveAuth === "oauth") {
         await runOAuthConnect(serverName, trimmedUrl)
         return
       }
-      if (signIn === "none") {
+      if (effectiveAuth === "none") {
         await upsertMcp.mutateAsync({
           name: serverName,
           url: trimmedUrl,
@@ -266,18 +321,22 @@ function ConnectModalForm({
         onOpenChange(false)
         return
       }
-      if (signIn === "key") {
+      if (effectiveAuth === "key") {
         if (!apiKey.trim()) {
           setKeyInvalid(true)
           setErrorMessage("Enter an API key.")
           return
         }
+        const resolvedHeader = (isKnownConnector ? (initialKeyHeader ?? "Authorization") : headerName).trim() || "Authorization"
+        const resolvedPrefix = isKnownConnector
+          ? (initialKeyPrefix ?? (resolvedHeader.toLowerCase() === "authorization" ? "Bearer " : ""))
+          : headerPrefix
         await runVerifiedHeaderConnect({
           serverName,
           endpointUrl: trimmedUrl,
           secret: apiKey,
-          headerName: "Authorization",
-          prefix: "Bearer ",
+          headerName: resolvedHeader,
+          prefix: resolvedPrefix,
           description: `API key for ${serverName}`,
         })
         return
@@ -298,7 +357,10 @@ function ConnectModalForm({
         description: `Basic credentials for ${serverName}`,
       })
     } catch (err) {
-      if (signIn === "key" || signIn === "basic") setKeyInvalid(true)
+      if (effectiveAuth === "key" || effectiveAuth === "basic") setKeyInvalid(true)
+      if (isKnownConnector && effectiveAuth === "oauth" && !knownSupportedAuths.includes("key")) {
+        setOauthFallbackToKey(true)
+      }
       setErrorMessage(formatExploreError(err, `Could not connect to ${serverName}.`))
     }
   }
@@ -319,7 +381,6 @@ function ConnectModalForm({
               type="button"
               onClick={() => {
                 setSelectedHubId(hub.id)
-                setUrl(hub.endpointUrl ?? hub.urlPlaceholder)
                 setErrorMessage(null)
               }}
               className="-mx-2 flex w-[calc(100%+16px)] cursor-pointer items-center gap-3 rounded-panel px-2 py-2.5 text-left transition-colors duration-fast hover:bg-hover"
@@ -349,7 +410,6 @@ function ConnectModalForm({
   }
 
   if (activeHub) {
-    const endpointDisplay = activeHub.endpointUrl ?? activeHub.urlPlaceholder
     return (
       <>
         <DialogHeader>
@@ -374,7 +434,7 @@ function ConnectModalForm({
           onSubmit={(e) => void handleHubSubmit(e)}
         >
           <DialogPanel className="space-y-4">
-            {activeHub.authMode === "oauth" && !useConsumerKey ? (
+            {activeHub.authMode === "oauth" ? (
               <p className="m-0 text-body text-secondary">
                 Sign in with {activeHub.name} in a new tab. Once connected, apps carried by{" "}
                 {activeHub.name} turn on in one step.
@@ -397,6 +457,7 @@ function ConnectModalForm({
                   }}
                   placeholder={`Paste your ${activeHub.name} key`}
                   aria-invalid={keyInvalid || undefined}
+                  autoFocus
                   className={cn(
                     "h-9 text-base pointer-fine:text-body",
                     keyInvalid && "border-danger shadow-field-invalid",
@@ -408,33 +469,16 @@ function ConnectModalForm({
               </div>
             )}
 
-            <div className="flex items-center justify-between text-footnote text-muted">
-              <span className="truncate font-mono">{endpointDisplay}</span>
-              {activeHub.docsUrl ? (
-                <a
-                  href={activeHub.docsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex shrink-0 items-center gap-1 text-secondary hover:text-primary"
-                >
-                  <span>Docs</span>
-                  <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
-                </a>
-              ) : null}
-            </div>
-
-            {activeHub.authMode === "oauth" ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setUseConsumerKey((v) => !v)
-                  setErrorMessage(null)
-                  setKeyInvalid(false)
-                }}
-                className="cursor-pointer text-footnote text-secondary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:text-primary"
+            {activeHub.docsUrl ? (
+              <a
+                href={activeHub.docsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-footnote text-secondary hover:text-primary"
               >
-                {useConsumerKey ? "Use OAuth sign-in instead" : "Use a consumer API key instead"}
-              </button>
+                <span>{activeHub.name} docs</span>
+                <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
+              </a>
             ) : null}
 
             {errorMessage ? (
@@ -470,9 +514,205 @@ function ConnectModalForm({
                 disabled={isSubmitting}
                 className={PRIMARY_PILL_BUTTON_CLASS}
               >
-                {isSubmitting ? "Connecting…" : `Connect ${activeHub.name}`}
+                {isSubmitting
+                  ? "Connecting…"
+                  : activeHub.authMode === "oauth"
+                    ? `Sign in with ${activeHub.name}`
+                    : `Connect ${activeHub.name}`}
               </button>
             </div>
+          </DialogFooter>
+        </form>
+      </>
+    )
+  }
+
+  if (isKnownConnector) {
+    const displayName = initialName.trim() || extractHost(initialUrl) || "Connector"
+    const host = extractHost(initialUrl)
+    const activeKnownAuth: ConnectorAuth =
+      knownSupportedAuths.length > 1 || oauthFallbackToKey ? signIn : knownSupportedAuths[0]!
+    return (
+      <>
+        <DialogHeader>
+          <div className="flex items-center gap-3">
+            <ItemIcon
+              name={displayName}
+              slug={initialSlug || displayName}
+              websiteUrl={initialUrl}
+              kind="connector"
+              size="sm"
+            />
+            <div className="min-w-0">
+              <DialogTitle className="font-title text-title font-normal">
+                Connect {displayName}
+              </DialogTitle>
+              {host ? <DialogDescription>{host}</DialogDescription> : null}
+            </div>
+          </div>
+        </DialogHeader>
+        <form
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(e) => void handleConnectorSubmit(e)}
+        >
+          <DialogPanel className="space-y-4">
+            {knownSupportedAuths.length > 1 ? (
+              <div>
+                <div className="mb-1.5 text-footnote text-secondary">Sign-in</div>
+                <div className="inline-flex items-center rounded-pill bg-field p-0.5">
+                  {knownSupportedAuths.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        setSignIn(opt)
+                        setErrorMessage(null)
+                        setKeyInvalid(false)
+                      }}
+                      className={cn(
+                        "h-7 cursor-pointer rounded-pill px-3 text-footnote transition-colors duration-fast ease-out",
+                        activeKnownAuth === opt
+                          ? "bg-selected text-primary"
+                          : "text-secondary hover:text-primary",
+                      )}
+                    >
+                      {AUTH_LABELS[opt]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {activeKnownAuth === "oauth" ? (
+              <p className="m-0 text-body text-secondary">
+                Sign in with {displayName} in a new tab. Yuki connects and loads its tools
+                automatically.
+              </p>
+            ) : activeKnownAuth === "none" ? (
+              <p className="m-0 text-body text-secondary">
+                {displayName} doesn’t require sign-in. Connect to verify the server and load its
+                tools.
+              </p>
+            ) : activeKnownAuth === "key" ? (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label htmlFor="known-mcp-key" className="block text-footnote text-secondary">
+                    API key
+                  </label>
+                  {initialDocsUrl ? (
+                    <a
+                      href={initialDocsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-footnote text-secondary hover:text-primary"
+                    >
+                      <span>Docs</span>
+                      <AppIcon icon={ArrowUpRight01Icon} className="size-3.5" />
+                    </a>
+                  ) : null}
+                </div>
+                <Input
+                  id="known-mcp-key"
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => {
+                    setApiKey(e.target.value)
+                    if (keyInvalid) setKeyInvalid(false)
+                  }}
+                  placeholder={`Paste your ${displayName} API key`}
+                  aria-invalid={keyInvalid || undefined}
+                  autoFocus
+                  className={cn(
+                    "h-9 text-base pointer-fine:text-body",
+                    keyInvalid && "border-danger shadow-field-invalid",
+                  )}
+                />
+                <p className="mt-2 mb-0 text-footnote text-muted">
+                  Keys are stored encrypted in your Vault.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="known-mcp-user" className="mb-1.5 block text-footnote text-secondary">
+                    Username
+                  </label>
+                  <Input
+                    id="known-mcp-user"
+                    value={basicUser}
+                    onChange={(e) => {
+                      setBasicUser(e.target.value)
+                      if (keyInvalid) setKeyInvalid(false)
+                    }}
+                    autoFocus
+                    className={cn(
+                      "h-9 text-base pointer-fine:text-body",
+                      keyInvalid && "border-danger shadow-field-invalid",
+                    )}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="known-mcp-pass" className="mb-1.5 block text-footnote text-secondary">
+                    Password
+                  </label>
+                  <Input
+                    id="known-mcp-pass"
+                    type="password"
+                    value={basicPass}
+                    onChange={(e) => {
+                      setBasicPass(e.target.value)
+                      if (keyInvalid) setKeyInvalid(false)
+                    }}
+                    className={cn(
+                      "h-9 text-base pointer-fine:text-body",
+                      keyInvalid && "border-danger shadow-field-invalid",
+                    )}
+                  />
+                </div>
+              </div>
+            )}
+
+            {errorMessage ? (
+              <div role="alert" className="space-y-1.5 text-footnote text-primary">
+                <p className="m-0">
+                  <span className="mr-1.5 inline-block size-2 rounded-full bg-fill-danger align-middle" />
+                  {errorMessage}
+                </p>
+                {oauthFallbackToKey && activeKnownAuth === "oauth" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSignIn("key")
+                      setErrorMessage(null)
+                      setKeyInvalid(false)
+                    }}
+                    className="cursor-pointer border-0 bg-transparent p-0 text-footnote text-secondary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:text-primary"
+                  >
+                    Use an API key instead
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </DialogPanel>
+          <DialogFooter>
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              className={SECONDARY_PILL_BUTTON_CLASS}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting || (activeKnownAuth === "key" && !apiKey.trim())}
+              className={PRIMARY_PILL_BUTTON_CLASS}
+            >
+              {isSubmitting
+                ? "Connecting…"
+                : activeKnownAuth === "oauth"
+                  ? `Sign in with ${displayName}`
+                  : `Connect ${displayName}`}
+            </button>
           </DialogFooter>
         </form>
       </>
@@ -486,12 +726,12 @@ function ConnectModalForm({
           Add a custom connector
         </DialogTitle>
         <DialogDescription>
-          Any remote MCP server. Yuki lists its tools after it connects.
+          Bring any remote MCP server. Yuki verifies the endpoint and lists its tools.
         </DialogDescription>
       </DialogHeader>
       <form
         className="flex min-h-0 flex-1 flex-col"
-        onSubmit={(e) => void handleCustomSubmit(e)}
+        onSubmit={(e) => void handleConnectorSubmit(e)}
       >
         <DialogPanel className="space-y-4">
           <div>
@@ -556,25 +796,61 @@ function ConnectModalForm({
           </div>
 
           {signIn === "key" ? (
-            <div>
-              <label htmlFor="custom-mcp-key" className="mb-1.5 block text-footnote text-secondary">
-                API key
-              </label>
-              <Input
-                id="custom-mcp-key"
-                type="password"
-                value={apiKey}
-                onChange={(e) => {
-                  setApiKey(e.target.value)
-                  if (keyInvalid) setKeyInvalid(false)
-                }}
-                placeholder="Paste your API key"
-                aria-invalid={keyInvalid || undefined}
-                className={cn(
-                  "h-9 text-base pointer-fine:text-body",
-                  keyInvalid && "border-danger shadow-field-invalid",
-                )}
-              />
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="custom-mcp-header" className="mb-1.5 block text-footnote text-secondary">
+                    Header name
+                  </label>
+                  <Input
+                    id="custom-mcp-header"
+                    value={headerName}
+                    onChange={(e) => {
+                      const next = e.target.value
+                      setHeaderName(next)
+                      if (next.trim().toLowerCase() === "authorization" && headerPrefix === "") {
+                        setHeaderPrefix("Bearer ")
+                      } else if (next.trim().toLowerCase() !== "authorization" && headerPrefix === "Bearer ") {
+                        setHeaderPrefix("")
+                      }
+                    }}
+                    placeholder="Authorization"
+                    className="h-9 text-base pointer-fine:text-body"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="custom-mcp-prefix" className="mb-1.5 block text-footnote text-secondary">
+                    Prefix
+                  </label>
+                  <Input
+                    id="custom-mcp-prefix"
+                    value={headerPrefix}
+                    onChange={(e) => setHeaderPrefix(e.target.value)}
+                    placeholder="Bearer "
+                    className="h-9 text-base pointer-fine:text-body"
+                  />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="custom-mcp-key" className="mb-1.5 block text-footnote text-secondary">
+                  API key
+                </label>
+                <Input
+                  id="custom-mcp-key"
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => {
+                    setApiKey(e.target.value)
+                    if (keyInvalid) setKeyInvalid(false)
+                  }}
+                  placeholder="Paste your API key"
+                  aria-invalid={keyInvalid || undefined}
+                  className={cn(
+                    "h-9 text-base pointer-fine:text-body",
+                    keyInvalid && "border-danger shadow-field-invalid",
+                  )}
+                />
+              </div>
             </div>
           ) : null}
 
@@ -624,22 +900,24 @@ function ConnectModalForm({
             </div>
           ) : null}
 
-          <p className="m-0 text-footnote text-muted">
-            Keys are stored encrypted in your Vault.
-            {initialDocsUrl ? (
-              <>
-                {" "}
-                <a
-                  href={initialDocsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-secondary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:text-primary"
-                >
-                  Connector docs
-                </a>
-              </>
-            ) : null}
-          </p>
+          {signIn === "key" || signIn === "basic" || initialDocsUrl ? (
+            <p className="m-0 text-footnote text-muted">
+              {signIn === "key" || signIn === "basic" ? "Keys are stored encrypted in your Vault." : null}
+              {initialDocsUrl ? (
+                <>
+                  {signIn === "key" || signIn === "basic" ? " " : null}
+                  <a
+                    href={initialDocsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-secondary underline decoration-[var(--yk-n-8)] underline-offset-[3px] hover:text-primary"
+                  >
+                    Connector docs
+                  </a>
+                </>
+              ) : null}
+            </p>
+          ) : null}
 
           {errorMessage ? (
             <p role="alert" className="m-0 text-footnote text-primary">

@@ -34,7 +34,24 @@ const resolve = (href: string | undefined, base: URL) => {
   }
 };
 
-const ICON_RANK = ["icon", "shortcut icon", "apple-touch-icon", "apple-touch-icon-precomposed"];
+const ICON_REL_SET = new Set(["icon", "shortcut icon", "apple-touch-icon", "apple-touch-icon-precomposed"]);
+
+function scoreIconLink(rel: string, type: string, sizes: string, href: string): number {
+  const lowerRel = rel.toLowerCase().trim();
+  if (!ICON_REL_SET.has(lowerRel)) return -1;
+  const lowerType = type.toLowerCase().trim();
+  if (lowerType === "image/svg+xml" || /\.svg(?:$|\?)/i.test(href)) return 100;
+  let maxDim = 0;
+  for (const token of sizes.toLowerCase().split(/\s+/)) {
+    const m = /^(\d+)x(\d+)$/.exec(token);
+    if (m) maxDim = Math.max(maxDim, Math.min(Number(m[1]), Number(m[2])));
+  }
+  const sizeBonus = maxDim >= 128 ? 15 : maxDim >= 64 ? 10 : maxDim >= 32 ? 5 : 0;
+  if (lowerRel === "apple-touch-icon" || lowerRel === "apple-touch-icon-precomposed") {
+    return 80 + sizeBonus;
+  }
+  return (maxDim >= 64 ? 75 : 50) + sizeBonus;
+}
 
 function capStream(
   body: ReadableStream<Uint8Array>,
@@ -130,10 +147,16 @@ async function consumeHeadResponse(
     .on("link", {
       element(el) {
         if (state.inBody) return;
-        const rank = ICON_RANK.indexOf((el.getAttribute("rel") ?? "").toLowerCase().trim());
         const href = resolve(el.getAttribute("href") ?? undefined, base);
-        if (rank >= 0 && href && (!state.icon || rank < state.icon.rank)) {
-          state.icon = { rank, href };
+        if (!href) return;
+        const score = scoreIconLink(
+          el.getAttribute("rel") ?? "",
+          el.getAttribute("type") ?? "",
+          el.getAttribute("sizes") ?? "",
+          href,
+        );
+        if (score >= 0 && (!state.icon || score > state.icon.rank)) {
+          state.icon = { rank: score, href };
         }
       },
     })
@@ -270,17 +293,18 @@ const fetchIconCandidate = Effect.fnUntraced(function* (href: string, fetcher: F
   return { body, type } satisfies Icon;
 });
 
-/** The site's icon: its /favicon.ico and the icon its page declares race, and the first one found wins. */
+/** The site's icon: prefers the page's declared high-res/SVG icon and falls back to /favicon.ico. */
 export const resolveIcon = Effect.fn("Links.resolveIcon")(function* (host: string, fetcher: Fetcher) {
   const root = publicUrl(`https://${host}/`);
   if (!root || root.hostname !== host.toLowerCase()) return null;
   const defaultFaviconHref = new URL("/favicon.ico", root).href;
-  const declared = Effect.gen(function* () {
+  const declared = yield* Effect.gen(function* () {
     const preview = yield* resolveLink(root, fetcher);
     if (!preview.favicon || preview.favicon === defaultFaviconHref) return yield* new NoIcon();
     return yield* fetchIconCandidate(preview.favicon, fetcher);
-  });
-  return yield* Effect.raceAll([fetchIconCandidate(defaultFaviconHref, fetcher), declared]).pipe(
+  }).pipe(Effect.orElseSucceed(() => null));
+  if (declared) return declared;
+  return yield* fetchIconCandidate(defaultFaviconHref, fetcher).pipe(
     Effect.map((icon): Icon | null => icon),
     Effect.orElseSucceed(() => null),
   );

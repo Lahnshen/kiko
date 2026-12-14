@@ -152,7 +152,7 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
       expect(custom.itemCount).toBe(1);
 
       const explored = await store.explore();
-      expect(explored.managedHubs.map((h) => h.id)).toEqual(["composio", "monid", "flovia"]);
+      expect(explored.managedHubs.map((h) => h.id)).toEqual(["composio"]);
       expect(explored.items.map((i) => i.name).sort()).toEqual(["Linear", "Ops Kit"]);
       expect(manifestHits).toBe(1);
 

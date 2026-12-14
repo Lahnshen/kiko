@@ -100,20 +100,17 @@ export const CREATE_WITH_YUKI_PROMPT =
 
 interface BrandTileSpec {
   readonly src: string
-  /** CSS var holding the brand tile ground; omitted means white ground with natural color mark. */
-  readonly bgVar?: string
-  /** Monochrome mark inverted to pure white on its brand color tile. */
-  readonly whiteMark?: boolean
+  /** True for monochrome `simple-icons_*.svg` marks (`fill="currentColor"`) so they render crisp white on Tock's dark surface. */
+  readonly mono?: boolean
 }
 
 const BRAND_LOGO_MAP: Readonly<Record<string, BrandTileSpec>> = {
-  anthropic: { src: "/brand/logos/simple-icons_anthropic.svg", bgVar: "var(--yk-brand-anthropic)" },
-  arxiv: { src: "/brand/logos/simple-icons_arxiv.svg", bgVar: "var(--yk-brand-arxiv)", whiteMark: true },
-  cloudflare: { src: "/brand/logos/logos_cloudflare-icon.svg", bgVar: "var(--yk-brand-cloudflare)", whiteMark: true },
+  anthropic: { src: "/brand/logos/simple-icons_anthropic.svg", mono: true },
+  arxiv: { src: "/brand/logos/simple-icons_arxiv.svg", mono: true },
+  cloudflare: { src: "/brand/logos/logos_cloudflare-icon.svg" },
   composio: { src: "/brand/logos/logos_composio.svg" },
   figma: { src: "/brand/logos/logos_figma.svg" },
-  flovia: { src: "/brand/logos/logos_flovia.png" },
-  github: { src: "/brand/logos/simple-icons_github.svg", bgVar: "var(--yk-brand-github)", whiteMark: true },
+  github: { src: "/brand/logos/simple-icons_github.svg", mono: true },
   gmail: { src: "/brand/logos/logos_google-gmail.svg" },
   "google-gmail": { src: "/brand/logos/logos_google-gmail.svg" },
   "google-calendar": { src: "/brand/logos/logos_google-calendar.svg" },
@@ -125,30 +122,29 @@ const BRAND_LOGO_MAP: Readonly<Record<string, BrandTileSpec>> = {
   "google-drive": { src: "/brand/logos/logos_google-drive.svg" },
   googledrive: { src: "/brand/logos/logos_google-drive.svg" },
   gdrive: { src: "/brand/logos/logos_google-drive.svg" },
-  "google-scholar": { src: "/brand/logos/simple-icons_googlescholar.svg" },
-  googlescholar: { src: "/brand/logos/simple-icons_googlescholar.svg" },
-  linear: { src: "/brand/logos/simple-icons_linear.svg", bgVar: "var(--yk-brand-linear)", whiteMark: true },
-  medium: { src: "/brand/logos/simple-icons_medium.svg", bgVar: "var(--yk-brand-notion)", whiteMark: true },
-  monid: { src: "/brand/logos/logos_monid.svg" },
-  notion: { src: "/brand/logos/simple-icons_notion.svg", bgVar: "var(--yk-brand-notion)", whiteMark: true },
-  npm: { src: "/brand/logos/logos_npm-icon.svg", bgVar: "var(--yk-brand-npm)", whiteMark: true },
-  openai: { src: "/brand/logos/simple-icons_openai.svg", bgVar: "var(--yk-brand-openai)", whiteMark: true },
-  posthog: { src: "/brand/logos/simple-icons_posthog.svg", bgVar: "var(--yk-brand-posthog)", whiteMark: true },
-  reddit: { src: "/brand/logos/simple-icons_reddit.svg", bgVar: "var(--yk-brand-reddit)", whiteMark: true },
-  "semantic-scholar": { src: "/brand/logos/simple-icons_semanticscholar.svg" },
-  semanticscholar: { src: "/brand/logos/simple-icons_semanticscholar.svg" },
-  sentry: { src: "/brand/logos/logos_sentry-icon.svg", bgVar: "var(--yk-brand-sentry)", whiteMark: true },
+  "google-scholar": { src: "/brand/logos/simple-icons_googlescholar.svg", mono: true },
+  googlescholar: { src: "/brand/logos/simple-icons_googlescholar.svg", mono: true },
+  linear: { src: "/brand/logos/simple-icons_linear.svg", mono: true },
+  medium: { src: "/brand/logos/simple-icons_medium.svg", mono: true },
+  notion: { src: "/brand/logos/simple-icons_notion.svg", mono: true },
+  npm: { src: "/brand/logos/logos_npm-icon.svg" },
+  openai: { src: "/brand/logos/simple-icons_openai.svg", mono: true },
+  posthog: { src: "/brand/logos/logos_posthog-icon.svg" },
+  reddit: { src: "/brand/logos/simple-icons_reddit.svg", mono: true },
+  "semantic-scholar": { src: "/brand/logos/simple-icons_semanticscholar.svg", mono: true },
+  semanticscholar: { src: "/brand/logos/simple-icons_semanticscholar.svg", mono: true },
+  sentry: { src: "/brand/logos/logos_sentry-icon.svg" },
   slack: { src: "/brand/logos/logos_slack-icon.svg" },
-  stripe: { src: "/brand/logos/logos_stripe.svg", bgVar: "var(--yk-brand-stripe)", whiteMark: true },
-  substack: { src: "/brand/logos/simple-icons_substack.svg", bgVar: "var(--yk-brand-substack)", whiteMark: true },
-  techcrunch: { src: "/brand/logos/simple-icons_techcrunch.svg", bgVar: "var(--yk-brand-techcrunch)", whiteMark: true },
-  vercel: { src: "/brand/logos/simple-icons_vercel.svg", bgVar: "var(--yk-brand-vercel)", whiteMark: true },
-  wikipedia: { src: "/brand/logos/simple-icons_wikipedia.svg" },
-  x: { src: "/brand/logos/simple-icons_x.svg", bgVar: "var(--yk-brand-x)", whiteMark: true },
-  twitter: { src: "/brand/logos/simple-icons_x.svg", bgVar: "var(--yk-brand-x)", whiteMark: true },
-  "x-twitter": { src: "/brand/logos/simple-icons_x.svg", bgVar: "var(--yk-brand-x)", whiteMark: true },
-  ycombinator: { src: "/brand/logos/simple-icons_ycombinator.svg", bgVar: "var(--yk-brand-ycombinator)", whiteMark: true },
-  "hacker-news": { src: "/brand/logos/simple-icons_ycombinator.svg", bgVar: "var(--yk-brand-ycombinator)", whiteMark: true },
+  stripe: { src: "/brand/logos/logos_stripe.svg" },
+  substack: { src: "/brand/logos/simple-icons_substack.svg", mono: true },
+  techcrunch: { src: "/brand/logos/simple-icons_techcrunch.svg", mono: true },
+  vercel: { src: "/brand/logos/simple-icons_vercel.svg", mono: true },
+  wikipedia: { src: "/brand/logos/simple-icons_wikipedia.svg", mono: true },
+  x: { src: "/brand/logos/simple-icons_x.svg", mono: true },
+  twitter: { src: "/brand/logos/simple-icons_x.svg", mono: true },
+  "x-twitter": { src: "/brand/logos/simple-icons_x.svg", mono: true },
+  ycombinator: { src: "/brand/logos/simple-icons_ycombinator.svg", mono: true },
+  "hacker-news": { src: "/brand/logos/simple-icons_ycombinator.svg", mono: true },
   youtube: { src: "/brand/logos/logos_youtube-icon.svg" },
 }
 
@@ -284,14 +280,14 @@ function CornerBadge({
   if (badge.kind === "direct") {
     return (
       <span
-        title={`Made by ${badge.label}`}
+        title={`Official ${badge.label} connector`}
         className={cn(
-          "pointer-events-auto absolute grid place-items-center rounded-full bg-white text-black",
+          "pointer-events-auto absolute grid place-items-center rounded-full bg-raised text-primary",
           posSize,
           cutout,
         )}
       >
-        <AppIcon icon={Tick02Icon} className={compact ? "size-2.5" : "size-[11px]"} strokeWidth={2.5} />
+        <AppIcon icon={Tick02Icon} className={compact ? "size-2.5" : "size-[11px]"} strokeWidth={2.4} />
       </span>
     )
   }
@@ -301,7 +297,7 @@ function CornerBadge({
       <span
         title="Made by Anthropic"
         className={cn(
-          "pointer-events-auto absolute grid place-items-center rounded-full bg-[var(--yk-brand-anthropic)] p-[3px]",
+          "pointer-events-auto absolute grid place-items-center rounded-full bg-raised p-[3px]",
           posSize,
           cutout,
         )}
@@ -309,7 +305,7 @@ function CornerBadge({
         <img
           src="/brand/logos/simple-icons_anthropic.svg"
           alt=""
-          className="size-full object-contain"
+          className="size-full object-contain brightness-0 invert"
         />
       </span>
     )
@@ -320,7 +316,7 @@ function CornerBadge({
       <span
         title="Made by you"
         className={cn(
-          "pointer-events-auto absolute grid place-items-center rounded-full bg-[var(--yk-a-500)] text-3xs font-bold text-white",
+          "pointer-events-auto absolute grid place-items-center rounded-full bg-[var(--yk-a-500)] text-3xs font-medium text-white",
           posSize,
           cutout,
         )}
@@ -336,7 +332,7 @@ function CornerBadge({
     <span
       title={`Comes through ${badge.hubName}`}
       className={cn(
-        "pointer-events-auto absolute grid place-items-center overflow-hidden rounded-full bg-white p-0.5",
+        "pointer-events-auto absolute grid place-items-center overflow-hidden rounded-full bg-raised p-0.5",
         posSize,
         cutout,
       )}
@@ -344,7 +340,7 @@ function CornerBadge({
       {hubSrc ? (
         <img src={hubSrc} alt="" className="size-full rounded-full object-contain" />
       ) : (
-        <span className="text-3xs font-bold text-black">
+        <span className="text-3xs font-medium text-primary">
           {(badge.hubName.charAt(0) || "H").toUpperCase()}
         </span>
       )}
@@ -361,6 +357,8 @@ export function resolveItemBadge(
     readonly connectorUrl?: string
     readonly sourceId?: string
     readonly repoUrl?: string
+    readonly verified?: boolean
+    readonly official?: boolean
   },
   managedHubs?: readonly ManagedHubSpec[],
   preferredHubId?: string | null,
@@ -399,7 +397,7 @@ export function resolveItemBadge(
         ...(matchedHub.logoUrl ? { logoUrl: matchedHub.logoUrl } : {}),
       }
     }
-    return { kind: "direct", label: item.name }
+    return null
   }
 
   const pub = (item.publisher ?? "").toLowerCase()
@@ -441,12 +439,13 @@ export function ItemIcon({
     host && host !== "github.com" && host !== "connect.composio.dev"
       ? `/api/link/icon?host=${encodeURIComponent(host)}`
       : null
-  const externalUrl =
-    logoUrl && !failedUrls.has(logoUrl)
+  const explicitLogoUrl =
+    logoUrl &&
+    !failedUrls.has(logoUrl) &&
+    !(kind === "plugin" && logoUrl.startsWith("https://avatars.githubusercontent.com/"))
       ? logoUrl
-      : faviconUrl && !failedUrls.has(faviconUrl)
-        ? faviconUrl
-        : null
+      : null
+  const fallbackFaviconUrl = faviconUrl && !failedUrls.has(faviconUrl) ? faviconUrl : null
 
   const dims =
     size === "xs"
@@ -456,7 +455,7 @@ export function ItemIcon({
         : size === "sm"
           ? "size-8 rounded-panel"
           : size === "lg"
-            ? "size-16 rounded-panel"
+            ? "size-14 rounded-panel"
             : "size-11 rounded-panel"
 
   const markError = (url: string) => {
@@ -471,18 +470,18 @@ export function ItemIcon({
   const compactBadge = size === "sm"
   const showBadge = Boolean(badge && (size === "sm" || size === "md" || size === "lg"))
 
+  // 1. Prefer verified local brand mark for known apps (guaranteed dark-mode legibility).
   if (brand) {
     return (
       <span
-        className={cn("relative grid shrink-0 place-items-center", dims, className)}
-        style={{ background: brand.bgVar ?? "var(--yk-white)" }}
+        className={cn("relative grid shrink-0 place-items-center bg-control", dims, className)}
       >
         <img
           src={brand.src}
           alt=""
           className={cn(
             "size-[58%] object-contain",
-            brand.whiteMark && "brightness-0 invert",
+            brand.mono && "brightness-0 invert opacity-90",
           )}
         />
         {showBadge && badge ? <CornerBadge badge={badge} compact={compactBadge} /> : null}
@@ -490,17 +489,25 @@ export function ItemIcon({
     )
   }
 
-  if (externalUrl) {
+  // 2. Real upstream logo (Composio meta.logo, MCP Registry icons[], plugin logo, or high-res site icon).
+  // Vector marks (SVG / Composio vector API) sit padded on bg-control; raster app/plugin icons fill the tile edge-to-edge.
+  const remoteLogoUrl = explicitLogoUrl ?? fallbackFaviconUrl
+  if (remoteLogoUrl) {
+    const isPaddedVector =
+      /\.svg(?:$|\?)/i.test(remoteLogoUrl) || remoteLogoUrl.includes("logos.composio.dev")
     return (
       <span
-        className={cn("relative grid shrink-0 place-items-center bg-white", dims, className)}
+        className={cn("relative grid shrink-0 place-items-center bg-control", dims, className)}
       >
         <img
-          src={externalUrl}
+          src={remoteLogoUrl}
           alt=""
           loading="lazy"
-          onError={() => markError(externalUrl)}
-          className="size-[60%] object-contain"
+          decoding="async"
+          onError={() => markError(remoteLogoUrl)}
+          className={cn(
+            isPaddedVector ? "size-[60%] object-contain" : "size-full rounded-[inherit] object-cover",
+          )}
         />
         {showBadge && badge ? <CornerBadge badge={badge} compact={compactBadge} /> : null}
       </span>
