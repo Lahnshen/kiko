@@ -1,9 +1,11 @@
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { Catalog } from "../../mcp/Catalog.js";
 import { Mcp } from "../../mcp/Mcp.js";
 import { McpServerError } from "../../mcp/mcp-errors.js";
 import { mcpServerView } from "../../mcp/policy.js";
 import { DomainEvents } from "../../platform/DomainEvents.js";
+import { decodeJsonOr } from "../../platform/Json.js";
 import { asRpcFailure } from "./failure.js";
 import type { Payload } from "./types.js";
 
@@ -45,9 +47,9 @@ export const mcpHandlers = {
   "mcp.upsert": Effect.fn("Rpc.mcp.upsert")(function* (payload: Payload<"mcp.upsert">) {
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
-    const existedBefore = payload.verify
-      ? (yield* mcp.listServerViews()).some((s) => s.name === payload.name)
-      : false;
+    const previous = payload.verify
+      ? (yield* mcp.listServers()).find((s) => s.name === payload.name)
+      : undefined;
     const saved = yield* mcp
       .upsertServer(payload.name, payload.url, payload.headers, payload.authMode, {
         allowTools: payload.allowTools,
@@ -55,12 +57,27 @@ export const mcpHandlers = {
       })
       .pipe(asRpcFailure);
     if (payload.verify) {
+      const rollback = () =>
+        previous
+          ? mcp
+              .upsertServer(
+                previous.name,
+                previous.url,
+                decodeJsonOr(Schema.Record(Schema.String, Schema.String), {})(previous.headersJson),
+                previous.authMode,
+                {
+                  allowTools: previous.allowTools,
+                  denyTools: previous.denyTools,
+                },
+              )
+              .pipe(Effect.ignore)
+          : mcp.deleteServer(saved.id).pipe(Effect.ignore);
       const checked = yield* mcp.checkServer(saved.id).pipe(
-        Effect.tapError(() => (existedBefore ? Effect.void : mcp.deleteServer(saved.id))),
+        Effect.tapError(rollback),
         asRpcFailure,
       );
       if (checked.lastError) {
-        if (!existedBefore) yield* mcp.deleteServer(saved.id);
+        yield* rollback();
         const cleanedDetail = checked.lastError
           .replace(/^mcp_[^:]+:\s*/i, "")
           .trim();

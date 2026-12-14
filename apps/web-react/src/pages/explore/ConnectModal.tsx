@@ -65,8 +65,9 @@ function toSecretKeyName(serverName: string, endpointUrl = ""): string {
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, "_")
     .replace(/^_|_$/g, "")
-    .slice(0, 80)
-  return `MCP_${slug || "CUSTOM"}_${shortHashHex(`${serverName}\0${endpointUrl}`)}_API_KEY`
+    .slice(0, 64)
+  const nonce = Date.now().toString(36).toUpperCase()
+  return `MCP_${slug || "CUSTOM"}_${shortHashHex(`${serverName}\0${endpointUrl}`)}_${nonce}_API_KEY`
 }
 
 function validateEndpointUrl(raw: string): string | null {

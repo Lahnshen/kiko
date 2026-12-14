@@ -393,20 +393,16 @@ export function makeSourceFetchers({
   const listMarketplaceSkillDirs = Effect.fnUntraced(function* (
     gh: { readonly owner: string; readonly repo: string; readonly ref: string },
     skillsRoot: string,
-    etag: string | null,
   ) {
     if (!(yield* guards.recordSubrequest(1)).allowed) {
-      return { notModified: false as const, etag: null as string | null, dirs: [] as Array<{ readonly name: string; readonly path: string }> };
+      return { etag: null as string | null, dirs: [] as Array<{ readonly name: string; readonly path: string }> };
     }
     const res = yield* httpFetch(
       `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${gh.ref}/.claude-plugin/marketplace.json`,
-      { headers: { "user-agent": "kiko-agent", ...(etag ? { "if-none-match": etag } : {}) } },
+      { headers: { "user-agent": "kiko-agent" } },
     );
-    if (res.status === 304) {
-      return { notModified: true as const, etag: res.headers.get("etag"), dirs: [] as Array<{ readonly name: string; readonly path: string }> };
-    }
     if (!res.ok) {
-      return { notModified: false as const, etag: null as string | null, dirs: [] as Array<{ readonly name: string; readonly path: string }> };
+      return { etag: null as string | null, dirs: [] as Array<{ readonly name: string; readonly path: string }> };
     }
     const marketplace = decodeMarketplaceSkills(yield* Effect.promise(() => res.text()));
     const paths = new Set(
@@ -415,7 +411,6 @@ export function makeSourceFetchers({
       ),
     );
     return {
-      notModified: false as const,
       etag: res.headers.get("etag"),
       dirs: [...paths]
         .filter((path) => path.startsWith(`${skillsRoot}/`) && !path.slice(skillsRoot.length + 1).includes("/"))
@@ -429,12 +424,12 @@ export function makeSourceFetchers({
   ): Effect.fn.Return<FetchSourceResult, HttpClientError.HttpClientError> {
     const gh = parseGitHubRepoUrl(source.url);
     if (!gh) throw new Error("invalid_github_skills_url");
-    const commitSha = yield* fetchGitHubCommitSha(gh.owner, gh.repo, gh.ref, etag);
-    const skillsRoot = gh.subpath || "skills";
-    const listed = yield* listMarketplaceSkillDirs(gh, skillsRoot, etag);
-    if (listed.notModified) {
-      return { notModified: true, etag: listed.etag, commitSha };
+    const commitSha = yield* fetchGitHubCommitSha(gh.owner, gh.repo, gh.ref, null);
+    if (etag && commitSha && source.commitSha && commitSha === source.commitSha) {
+      return { notModified: true, etag, commitSha };
     }
+    const skillsRoot = gh.subpath || "skills";
+    const listed = yield* listMarketplaceSkillDirs(gh, skillsRoot);
     let listEtag: string | null = listed.etag;
     let dirs: ReadonlyArray<{ readonly name: string; readonly path: string }>;
     if (listed.dirs.length > 0) {
@@ -443,10 +438,8 @@ export function makeSourceFetchers({
       if (!(yield* guards.recordSubrequest(1)).allowed) throw new Error("subrequest_budget_exceeded");
       const listRes = yield* httpFetch(
         `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/${skillsRoot}?ref=${gh.ref}`,
-        { headers: githubHeaders(env, etag) },
+        { headers: githubHeaders(env, null) },
       );
-      if (listRes.status === 304)
-        return { notModified: true, etag: listRes.headers.get("etag"), commitSha };
       if (!listRes.ok) throw new Error(`github_skills_http_${listRes.status}`);
       const entries = decodeJsonOr(
         Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String, path: Schema.String })),

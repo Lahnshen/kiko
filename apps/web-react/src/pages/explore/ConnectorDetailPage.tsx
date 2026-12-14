@@ -94,8 +94,9 @@ function toSecretKeyName(serverName: string, endpointUrl = ""): string {
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, "_")
     .replace(/^_|_$/g, "")
-    .slice(0, 80)
-  return `MCP_${slug || "CUSTOM"}_${shortHashHex(`${serverName}\0${endpointUrl}`)}_API_KEY`
+    .slice(0, 64)
+  const nonce = Date.now().toString(36).toUpperCase()
+  return `MCP_${slug || "CUSTOM"}_${shortHashHex(`${serverName}\0${endpointUrl}`)}_${nonce}_API_KEY`
 }
 
 interface SourceOption {
@@ -206,6 +207,37 @@ export function ConnectorDetailPage(): ReactElement {
 
   const name = catalogItem?.name ?? directServer?.name ?? rawId
   const slug = catalogItem?.slug ?? directServer?.name ?? rawId
+  const activeWorking =
+    isConnected && inlineWorking?.startsWith("Waiting") ? null : inlineWorking
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- window focus/visibility listeners re-check Composio OAuth status after external tab returns
+  useEffect(() => {
+    if (!activeWorking?.startsWith("Waiting")) return
+    if (!isComposioItem || !composioSlug || !composioHubConnected) return
+    let active = true
+    const recheck = () => {
+      if (document.visibilityState === "hidden") return
+      void runComposioToolkit({ slug: composioSlug, action: "status" })
+        .then((res) => {
+          if (!active) return
+          setToolkitConnectedOverride(res.connected)
+          if (res.accounts && res.accounts.length > 0) setComposioAccounts(res.accounts)
+          if (res.connected) {
+            setInlineWorking(null)
+            toast.success(`${name} connected`)
+          }
+        })
+        .catch(() => undefined)
+    }
+    window.addEventListener("focus", recheck)
+    document.addEventListener("visibilitychange", recheck)
+    return () => {
+      active = false
+      window.removeEventListener("focus", recheck)
+      document.removeEventListener("visibilitychange", recheck)
+    }
+  }, [activeWorking, isComposioItem, composioSlug, composioHubConnected, runComposioToolkit, name])
+
   const description =
     catalogItem?.description ||
     (directServer ? `Connected MCP endpoint at ${extractHost(directServer.url) ?? directServer.url}.` : "Connect this app to use its tools in Yuki.")
@@ -562,8 +594,19 @@ export function ConnectorDetailPage(): ReactElement {
             </div>
 
             <div className="flex shrink-0 items-center gap-3">
-              {inlineWorking ? (
-                <ShimmerStatus label={inlineWorking} />
+              {activeWorking ? (
+                <div className="flex items-center gap-3">
+                  <ShimmerStatus label={activeWorking} />
+                  {activeWorking.startsWith("Waiting") ? (
+                    <button
+                      type="button"
+                      onClick={() => setInlineWorking(null)}
+                      className="cursor-pointer border-0 bg-transparent p-0 text-footnote text-muted transition-colors duration-fast ease-out hover:text-primary"
+                    >
+                      Cancel
+                    </button>
+                  ) : null}
+                </div>
               ) : isConnected ? (
                 <>
                   <span className="text-footnote text-muted">Connected</span>
