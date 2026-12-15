@@ -140,5 +140,33 @@ describe("@kiko/protocol/visual OpenUI catalog & backend tools", () => {
     const t2 = (r2.output?.[0] as { text?: string } | undefined)?.text ?? "";
     expect(t2).toContain('"version":2');
     expect(stored.get("v1")?.code).toContain("Done");
+
+    // dryRun verifies without publishing and rejects broken charts before showing to user
+    const badDryRun = await show.execute(
+      {
+        id: "v-bad",
+        dryRun: true,
+        code: `root = FunnelChart([{label: "Visitors", value: 0}, {label: "Checkout", value: 0}], "Funnel")`,
+      },
+      { conversationId: "s1" } as never,
+      undefined as never,
+    );
+    const tBad = (badDryRun.output?.[0] as { text?: string } | undefined)?.text ?? "";
+    expect(tBad).toContain("verification failed");
+    expect(stored.has("v-bad")).toBe(false);
+
+    const okDryRun = await show.execute(
+      {
+        id: "v-ok",
+        dryRun: true,
+        code: `root = FunnelChart([{label: "Visitors", value: 100}, {label: "Checkout", value: 40}], "Funnel")`,
+      },
+      { conversationId: "s1" } as never,
+      undefined as never,
+    );
+    const tOk = (okDryRun.output?.[0] as { text?: string } | undefined)?.text ?? "";
+    expect(tOk).toContain('"dryRun":true');
+    expect(tOk).toContain('"charts":1');
+    expect(stored.has("v-ok")).toBe(false);
   });
 });

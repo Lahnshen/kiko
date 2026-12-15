@@ -1099,4 +1099,46 @@ describe("surface cards", () => {
     const after = kikoTimelineInput(source({ entries, steps: {} }));
     expect(after.visibleTurnItems.map(({ item }) => item.id)).toEqual(before.visibleTurnItems.map(({ item }) => item.id));
   });
+
+  it("does not project show_visual dry runs as chat surface cards before publication", () => {
+    const code = `root = Metric("Revenue", "$100")`;
+    const dryAndPublish: EntryRecord = {
+      id: "t-dry",
+      kind: "message",
+      model: [
+        {
+          role: "assistant",
+          timestamp: at(1),
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "dry-1", name: "show_visual", arguments: { title: "Rev", code, dryRun: true } }],
+        },
+        {
+          role: "toolResult",
+          toolCallId: "dry-1",
+          toolName: "show_visual",
+          content: [{ type: "text", text: JSON.stringify({ ok: true, dryRun: true }) }],
+          isError: false,
+          timestamp: at(2),
+        },
+        {
+          role: "assistant",
+          timestamp: at(3),
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "pub-1", name: "show_visual", arguments: { title: "Rev", code } }],
+        },
+        {
+          role: "toolResult",
+          toolCallId: "pub-1",
+          toolName: "show_visual",
+          content: [{ type: "text", text: JSON.stringify({ ok: true, id: "vis-rev", version: 1, status: "open" }) }],
+          isError: false,
+          timestamp: at(4),
+        },
+      ],
+    };
+    const input = kikoTimelineInput(source({ entries: [user, dryAndPublish], steps: {} }));
+    const items = surfaceItems(input);
+    expect(items.map((item) => item.id)).toEqual(["pub-1"]);
+    expect(cardOf(input, items[0]!)).toMatchObject({ type: "surface", surface: { id: "vis-rev", status: "open" } });
+  });
 });

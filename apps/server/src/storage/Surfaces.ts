@@ -15,6 +15,7 @@ import {
   type SurfaceDocument,
 } from "@kiko/protocol/surface";
 import type { VisualSpec } from "@kiko/protocol/visual/patch";
+import type { VisualVerificationSummary } from "@kiko/protocol/visual";
 import { deleteReturningChanged, pruneByCutoff } from "../lib/sql.js";
 import { parseStoredSpec } from "./surface-spec.js";
 
@@ -57,7 +58,12 @@ export class Surfaces extends Context.Service<
       code: string;
       state?: Readonly<Record<string, unknown>>;
     }) => Effect.Effect<
-      | { readonly ok: true; readonly surface: SurfaceRecord; readonly warnings: readonly string[] }
+      | {
+          readonly ok: true;
+          readonly surface: SurfaceRecord;
+          readonly warnings: readonly string[];
+          readonly summary?: VisualVerificationSummary;
+        }
       | {
           readonly ok: false;
           readonly problems: readonly { readonly path: string; readonly message: string }[];
@@ -72,7 +78,12 @@ export class Surfaces extends Context.Service<
       status?: "open" | "closed";
       close?: boolean;
     }) => Effect.Effect<
-      | { readonly ok: true; readonly surface: SurfaceRecord; readonly warnings: readonly string[] }
+      | {
+          readonly ok: true;
+          readonly surface: SurfaceRecord;
+          readonly warnings: readonly string[];
+          readonly summary?: VisualVerificationSummary;
+        }
       | {
           readonly ok: false;
           readonly error: string;
@@ -279,15 +290,17 @@ const make = Effect.gen(function* () {
     code: string;
     state?: Readonly<Record<string, unknown>>;
   }): Effect.fn.Return<
-    | { readonly ok: true; readonly surface: SurfaceRecord; readonly warnings: readonly string[] }
+    | {
+        readonly ok: true;
+        readonly surface: SurfaceRecord;
+        readonly warnings: readonly string[];
+        readonly summary?: VisualVerificationSummary;
+      }
     | {
         readonly ok: false;
         readonly problems: readonly { readonly path: string; readonly message: string }[];
       }
   > {
-    const checked = (yield* visual).validateOpenUI(input.code);
-    if (!checked.ok) return { ok: false, problems: checked.problems };
-
     const id = (
       input.id?.trim().replace(/[^a-zA-Z0-9._-]/g, "-") || (yield* random.uuidV4())
     ).slice(0, 64);
@@ -309,12 +322,15 @@ const make = Effect.gen(function* () {
       };
     }
 
+    const data = input.state ?? existing?.data ?? {};
+    const checked = (yield* visual).validateOpenUI(input.code, { initialState: data });
+    if (!checked.ok) return { ok: false, problems: checked.problems };
+
     const title = (input.title ?? existing?.title ?? "").trim().slice(0, 120);
     const now = yield* Clock.currentTimeMillis;
     const version = (existing?.version ?? 0) + 1;
     const channelId =
       input.channelId !== undefined ? input.channelId : (existing?.channelId ?? null);
-    const data = input.state ?? existing?.data ?? {};
     const specJson = yield* encodeJson({
       layout: [],
       data,
@@ -357,7 +373,7 @@ const make = Effect.gen(function* () {
       id: record.id,
       channelId: record.channelId,
     });
-    return { ok: true, surface: record, warnings: checked.warnings };
+    return { ok: true, surface: record, warnings: checked.warnings, summary: checked.summary };
   });
 
   const updateVisual = Effect.fn("Surfaces.updateVisual")(function* (input: {
@@ -369,7 +385,12 @@ const make = Effect.gen(function* () {
     status?: "open" | "closed";
     close?: boolean;
   }): Effect.fn.Return<
-    | { readonly ok: true; readonly surface: SurfaceRecord; readonly warnings: readonly string[] }
+    | {
+        readonly ok: true;
+        readonly surface: SurfaceRecord;
+        readonly warnings: readonly string[];
+        readonly summary?: VisualVerificationSummary;
+      }
     | {
         readonly ok: false;
         readonly error: string;
@@ -387,16 +408,19 @@ const make = Effect.gen(function* () {
 
     let nextCode = existing.openui ?? "";
     let warnings: readonly string[] = [];
+    let summary: VisualVerificationSummary | undefined;
+    const nextState = input.state ? { ...existing.data, ...input.state } : existing.data;
 
     if (input.code !== undefined) {
-      const checked = (yield* visual).validateOpenUI(input.code);
+      const checked = (yield* visual).validateOpenUI(input.code, { initialState: nextState });
       if (!checked.ok)
         return { ok: false, error: "Invalid OpenUI program.", problems: checked.problems };
       nextCode = checked.code;
       warnings = checked.warnings;
+      summary = checked.summary;
     } else if (input.patch !== undefined && input.patch.trim().length > 0) {
       const merged = (yield* visual).mergeOpenUI(nextCode, input.patch);
-      const checked = (yield* visual).validateOpenUI(merged);
+      const checked = (yield* visual).validateOpenUI(merged, { initialState: nextState });
       if (!checked.ok) {
         return {
           ok: false,
@@ -406,6 +430,7 @@ const make = Effect.gen(function* () {
       }
       nextCode = checked.code;
       warnings = checked.warnings;
+      summary = checked.summary;
     }
 
     const title =
@@ -451,7 +476,7 @@ const make = Effect.gen(function* () {
       id: record.id,
       channelId: record.channelId,
     });
-    return { ok: true, surface: record, warnings };
+    return { ok: true, surface: record, warnings, ...(summary ? { summary } : {}) };
   });
 
   const update = Effect.fn("Surfaces.update")(function* (input: {

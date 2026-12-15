@@ -87,6 +87,26 @@ describe("Surfaces visuals", () => {
     });
   });
 
+  it("verifies visual replacements against preserved state when state is omitted", async () => {
+    await inDo("surfaces-replace-state", async (domain) => {
+      const surfaces = domain.runSync(Surfaces);
+      await domain.runPromise(
+        surfaces.upsertVisual({
+          id: "funnel-card",
+          code: `$base = 100\nroot = Text("Ready")`,
+          state: { $base: 0 },
+        }),
+      );
+      const replaced = await domain.runPromise(
+        surfaces.upsertVisual({
+          id: "funnel-card",
+          code: `$base = 100\nroot = FunnelChart([{label: "Start", value: $base}, {label: "End", value: 10}], "Funnel")`,
+        }),
+      );
+      expect(replaced.ok).toBe(false);
+    });
+  });
+
   it("deletes a visual once", async () => {
     await inDo("surfaces-delete", async (domain) => {
       const surfaces = domain.runSync(Surfaces);

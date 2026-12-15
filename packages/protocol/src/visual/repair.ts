@@ -105,10 +105,165 @@ const COMPONENT_ALIASES: Readonly<Record<string, { readonly target: string; read
 }
 
 const RESERVED_CALLS = new Set(["Query", "Mutation"])
+const AGGREGATE_PLUCK_FNS = new Set(["Sum", "Avg", "Min", "Max"])
+const FUNCTION_ALIASES: Readonly<Record<string, string>> = {
+  Length: "Count",
+  Size: "Count",
+  Mean: "Avg",
+  Average: "Avg",
+  Percentage: "Percent",
+  Currency: "FormatCurrency",
+  Bytes: "FormatBytes",
+}
+const MATH_METHOD_ALIASES: Readonly<Record<string, string>> = {
+  round: "Round",
+  floor: "Floor",
+  ceil: "Ceil",
+  abs: "Abs",
+}
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 const STRING_LITERAL_RE = /^"(?:\\.|[^"\\])*"$|^'(?:\\.|[^'\\])*'$/
 const COMPONENT_CALL_RE = /^([A-Z][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/
 const FENCE_WRAPPER_RE = /^\s*(?:`{3,}|~{3,})[ \t]*(?:openui(?:-lang)?)?[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*(?:`{3,}|~{3,})[ \t]*)?$/i
+
+/**
+ * Rewrite invented `@` function aliases (`@Length` -> `@Count`, `@Mean` -> `@Avg`, etc.)
+ * and JS `Math.round/floor/ceil/abs(...)` -> `@Round/@Floor/@Ceil/@Abs(...)` outside strings.
+ */
+function rewriteFunctionAliases(source: string): string {
+  let out = ""
+  let quote: string | null = null
+  let i = 0
+  while (i < source.length) {
+    const ch = source[i]!
+    if (quote) {
+      out += ch
+      if (ch === "\\" && i + 1 < source.length) {
+        out += source[++i]!
+      } else if (ch === quote) {
+        quote = null
+      }
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      i++
+      continue
+    }
+    if (ch === "@") {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)(\s*\()/.exec(source.slice(i + 1))
+      if (m && FUNCTION_ALIASES[m[1]!]) {
+        out += `@${FUNCTION_ALIASES[m[1]!]!}${m[2]!}`
+        i += 1 + m[0].length
+        continue
+      }
+    }
+    if (ch === "M" && source.startsWith("Math.", i)) {
+      const prev = i > 0 ? source[i - 1]! : ""
+      if (!/[A-Za-z0-9_$]/.test(prev)) {
+        const m = /^Math\.(round|floor|ceil|abs)(\s*\()/.exec(source.slice(i))
+        if (m && MATH_METHOD_ALIASES[m[1]!]) {
+          out += `@${MATH_METHOD_ALIASES[m[1]!]!}${m[2]!}`
+          i += m[0].length
+          continue
+        }
+      }
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+/**
+ * Rewrite 2-argument aggregate calls `@Sum(expr, "field")` -> `@Sum(expr.field)`
+ * (and same for `@Avg`, `@Min`, `@Max`). `@openuidev/lang-core` aggregates only
+ * accept a flat `number[]` and silently ignore a 2nd field-name arg (returning 0).
+ */
+function rewriteAggregateFieldCalls(source: string): string {
+  let out = ""
+  let quote: string | null = null
+  let i = 0
+  while (i < source.length) {
+    const ch = source[i]!
+    if (quote) {
+      out += ch
+      if (ch === "\\" && i + 1 < source.length) {
+        out += source[++i]!
+      } else if (ch === quote) {
+        quote = null
+      }
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      i++
+      continue
+    }
+    if (ch === "@") {
+      const rest = source.slice(i + 1)
+      const nameMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(rest)
+      if (nameMatch && AGGREGATE_PLUCK_FNS.has(nameMatch[1]!)) {
+        const fnName = nameMatch[1]!
+        const openIdx = i + 1 + nameMatch[0].length - 1
+        let depth = 0
+        let innerQuote: string | null = null
+        let closeIdx = -1
+        for (let j = openIdx; j < source.length; j++) {
+          const c = source[j]!
+          if (innerQuote) {
+            if (c === "\\") {
+              j++
+              continue
+            }
+            if (c === innerQuote) innerQuote = null
+            continue
+          }
+          if (c === '"' || c === "'") {
+            innerQuote = c
+            continue
+          }
+          if (c === "(") depth++
+          else if (c === ")") {
+            depth--
+            if (depth === 0) {
+              closeIdx = j
+              break
+            }
+          }
+        }
+        if (closeIdx > openIdx) {
+          const inner = rewriteAggregateFieldCalls(source.slice(openIdx + 1, closeIdx))
+          const args = splitTopLevel(inner)
+          if (args.length === 2 && isStringLiteral(args[1]!)) {
+            const rawField = args[1]!.trim().slice(1, -1)
+            if (IDENT_RE.test(rawField)) {
+              const target = args[0]!.trim()
+              const safeTarget =
+                /^[A-Za-z_$][A-Za-z0-9_$.]*$/.test(target) ||
+                /^(?:@[A-Za-z_][A-Za-z0-9_]*\([\s\S]*\)|\([\s\S]*\))$/.test(target)
+                  ? target
+                  : `(${target})`
+              out += `@${fnName}(${safeTarget}.${rawField})`
+              i = closeIdx + 1
+              continue
+            }
+          }
+          out += `@${fnName}(${inner})`
+          i = closeIdx + 1
+          continue
+        }
+      }
+    }
+    out += ch
+    i++
+  }
+  return out
+}
 
 function isStringLiteral(expr: string): boolean {
   return STRING_LITERAL_RE.test(expr.trim())
@@ -484,6 +639,12 @@ export function repairOpenUIWithReport(raw: string, options: RepairOpenUIOptions
 
   // Strip line comments outside quoted strings before statement splitting or call rebuilding.
   source = stripLineComments(source)
+
+  // Normalize common invented function aliases (`@Mean`, `@Length`, `Math.round`, etc.).
+  source = rewriteFunctionAliases(source)
+
+  // Rewrite 2-arg aggregate calls `@Sum(rows, "field")` -> `@Sum(rows.field)` (same for Avg/Min/Max).
+  source = rewriteAggregateFieldCalls(source)
 
   const rawStatements = splitStatements(source)
   if (rawStatements.length === 0) return empty
