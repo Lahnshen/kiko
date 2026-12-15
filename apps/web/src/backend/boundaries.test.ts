@@ -170,6 +170,7 @@ describe("backend calls", () => {
 
   it("redial on request instead of waiting out a long backoff", async () => {
     const http = backend.http
+    backend.refuseSocket = true
     backend.http = (url, init) => (url.pathname === "/api/v1/health" ? json({}, 503, { "retry-after": "60" }) : http(url, init))
     backend.open[0]!.drop()
     const phase = () => runtime.runSync(Effect.flatMap(ConnectionSupervisor, (connection) => SubscriptionRef.get(connection.phase)))
@@ -178,6 +179,7 @@ describe("backend calls", () => {
       return now._tag === "Backoff" && now.error.reason === "backend_starting"
     })
     backend.http = http
+    backend.refuseSocket = false
     const sockets = backend.sockets.length
     reconnectNow()
     await until(() => isBackendConnected(), 1_000)
