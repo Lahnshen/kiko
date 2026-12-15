@@ -14,6 +14,8 @@ import {
   mapFileIndexRow,
   mapMemoryRow,
   mapPublicSubmissionRow,
+  mapRoutineRunRow,
+  mapTurnStepRow,
   mapWatchStateRow,
   runBatched,
   sanitizeFts5Query,
@@ -21,12 +23,15 @@ import {
   type ArchiveMemoryItemInput,
   type ArchivePublicSubmissionInput,
   type ArchiveRoutineRunInput,
+  type ArchiveTurnStepInput,
   type ArchiveWatchStateInput,
   type ArchiveWorkflowDlqInput,
   type ArchiveWriteResult,
   type ArchivedFileIndexEntry,
   type ArchivedMemoryItem,
   type ArchivedPublicSubmission,
+  type ArchivedRoutineRun,
+  type ArchivedTurnStep,
   type ArchivedWatchState,
 } from "./archive-d1-sql.js";
 
@@ -40,9 +45,12 @@ export type {
   ArchiveMemoryItemInput,
   ArchivePublicSubmissionInput,
   ArchiveRoutineRunInput,
+  ArchiveTurnStepInput,
   ArchivedFileIndexEntry,
   ArchivedMemoryItem,
   ArchivedPublicSubmission,
+  ArchivedRoutineRun,
+  ArchivedTurnStep,
   ArchivedWatchState,
   ArchiveWatchStateInput,
   ArchiveWorkflowDlqInput,
@@ -65,6 +73,20 @@ export interface ArchiveD1Client {
     ownerHash: string,
     runs: readonly ArchiveRoutineRunInput[],
   ) => Promise<ArchiveWriteResult>;
+  readonly listArchivedRoutineRuns: (
+    ownerHash: string,
+    routineId?: string,
+    limit?: number,
+  ) => Promise<readonly ArchivedRoutineRun[]>;
+  readonly archiveTurnSteps: (
+    ownerHash: string,
+    steps: readonly ArchiveTurnStepInput[],
+  ) => Promise<ArchiveWriteResult>;
+  readonly listArchivedTurnSteps: (
+    ownerHash: string,
+    sessionId: string,
+    limit?: number,
+  ) => Promise<readonly ArchivedTurnStep[]>;
   readonly recordPublicSubmission: (
     ownerHash: string,
     submission: ArchivePublicSubmissionInput,
@@ -111,6 +133,20 @@ export interface ArchiveD1Service {
     ownerHash: string,
     runs: readonly ArchiveRoutineRunInput[],
   ) => Effect.Effect<ArchiveWriteResult>;
+  readonly listArchivedRoutineRuns: (
+    ownerHash: string,
+    routineId?: string,
+    limit?: number,
+  ) => Effect.Effect<readonly ArchivedRoutineRun[]>;
+  readonly archiveTurnSteps: (
+    ownerHash: string,
+    steps: readonly ArchiveTurnStepInput[],
+  ) => Effect.Effect<ArchiveWriteResult>;
+  readonly listArchivedTurnSteps: (
+    ownerHash: string,
+    sessionId: string,
+    limit?: number,
+  ) => Effect.Effect<readonly ArchivedTurnStep[]>;
   readonly recordPublicSubmission: (
     ownerHash: string,
     submission: ArchivePublicSubmissionInput,
@@ -160,6 +196,39 @@ export function createArchiveD1(db: D1Database | undefined): ArchiveD1Client {
     if (!db) return DEGRADED_WRITE;
     const archived = await runBatched(db, statements);
     return { archived, available: true };
+  };
+
+  // The migration is authoritative, but turn-step spillover can be enabled on an archive database that has not
+  // re-run migrations yet: create its table lazily and remember a successful setup. A failed setup retries next time.
+  let turnStepsReady: Promise<void> | undefined;
+  const ensureTurnStepsTable = (): Promise<void> => {
+    if (!db) return Promise.resolve();
+    if (!turnStepsReady) {
+      turnStepsReady = db
+        .batch([
+          db
+            .prepare(
+              `CREATE TABLE IF NOT EXISTS d1_turn_steps (
+                 owner_hash TEXT NOT NULL,
+                 session_id TEXT NOT NULL,
+                 turn_id TEXT NOT NULL,
+                 steps_json TEXT NOT NULL,
+                 archived_at INTEGER NOT NULL,
+                 PRIMARY KEY (owner_hash, session_id, turn_id)
+               )`,
+            ),
+          db.prepare(
+            `CREATE INDEX IF NOT EXISTS idx_d1_turn_steps_owner_session
+               ON d1_turn_steps(owner_hash, session_id, archived_at DESC)`,
+          ),
+        ])
+        .then(() => undefined)
+        .catch((error) => {
+          turnStepsReady = undefined;
+          throw error;
+        });
+    }
+    return turnStepsReady;
   };
 
   return {
@@ -238,6 +307,65 @@ export function createArchiveD1(db: D1Database | undefined): ArchiveD1Client {
         ),
       );
       return writer(statements);
+    },
+
+    async listArchivedRoutineRuns(ownerHash, routineId, limit) {
+      if (!db) return [];
+      const bounded = clampLimit(limit, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT);
+      const result = routineId
+        ? await prepare(
+            `SELECT id, routine_id, status, started_at, ended_at, changed, woke_model,
+                    error, summary, session_id, operation_id, archived_at
+             FROM d1_routine_runs
+             WHERE owner_hash = ? AND routine_id = ?
+             ORDER BY started_at DESC, id DESC LIMIT ?`,
+            [ownerHash, routineId, bounded],
+          ).all<Record<string, unknown>>()
+        : await prepare(
+            `SELECT id, routine_id, status, started_at, ended_at, changed, woke_model,
+                    error, summary, session_id, operation_id, archived_at
+             FROM d1_routine_runs
+             WHERE owner_hash = ?
+             ORDER BY started_at DESC, id DESC LIMIT ?`,
+            [ownerHash, bounded],
+          ).all<Record<string, unknown>>();
+      return result.results.map(mapRoutineRunRow);
+    },
+
+    async archiveTurnSteps(ownerHash, steps) {
+      if (!db) return DEGRADED_WRITE;
+      if (steps.length === 0) return { archived: 0, available: true };
+      await ensureTurnStepsTable();
+      const now = Date.now();
+      const statements = steps.map((step) => {
+        const sessionId = step.sessionId ?? step.session;
+        if (!sessionId) throw new Error("archive_turn_steps_missing_session_id");
+        return prepare(
+          `INSERT OR IGNORE INTO d1_turn_steps (
+             owner_hash, session_id, turn_id, steps_json, archived_at
+           ) VALUES (?, ?, ?, ?, ?)`,
+          [ownerHash, sessionId, step.turnId, step.stepsJson, step.archivedAt ?? now],
+        );
+      });
+      return writer(statements);
+    },
+
+    async listArchivedTurnSteps(ownerHash, sessionId, limit) {
+      if (!db) return [];
+      try {
+        await ensureTurnStepsTable();
+      } catch {
+        return [];
+      }
+      const result = await prepare(
+        `SELECT session_id, turn_id, steps_json, archived_at
+         FROM d1_turn_steps
+         WHERE owner_hash = ? AND session_id = ?
+         ORDER BY archived_at ASC, rowid ASC
+         LIMIT ?`,
+        [ownerHash, sessionId, clampLimit(limit, MAX_LIST_LIMIT, MAX_LIST_LIMIT)],
+      ).all<Record<string, unknown>>();
+      return result.results.map(mapTurnStepRow);
     },
 
     async recordPublicSubmission(ownerHash, submission) {
@@ -439,6 +567,18 @@ export const layer = Layer.effect(
       (ownerHash: string, runs: readonly ArchiveRoutineRunInput[]) =>
         Effect.promise(() => client.archiveRoutineRuns(ownerHash, runs)),
     );
+    const listArchivedRoutineRuns = Effect.fn("ArchiveD1.listArchivedRoutineRuns")(
+      (ownerHash: string, routineId?: string, limit?: number) =>
+        Effect.promise(() => client.listArchivedRoutineRuns(ownerHash, routineId, limit)),
+    );
+    const archiveTurnSteps = Effect.fn("ArchiveD1.archiveTurnSteps")(
+      (ownerHash: string, steps: readonly ArchiveTurnStepInput[]) =>
+        Effect.promise(() => client.archiveTurnSteps(ownerHash, steps)),
+    );
+    const listArchivedTurnSteps = Effect.fn("ArchiveD1.listArchivedTurnSteps")(
+      (ownerHash: string, sessionId: string, limit?: number) =>
+        Effect.promise(() => client.listArchivedTurnSteps(ownerHash, sessionId, limit)),
+    );
     const recordPublicSubmission = Effect.fn("ArchiveD1.recordPublicSubmission")(
       (ownerHash: string, submission: ArchivePublicSubmissionInput) =>
         Effect.promise(() => client.recordPublicSubmission(ownerHash, submission)),
@@ -472,6 +612,9 @@ export const layer = Layer.effect(
       archiveMemoryItems,
       searchArchivedMemory,
       archiveRoutineRuns,
+      listArchivedRoutineRuns,
+      archiveTurnSteps,
+      listArchivedTurnSteps,
       recordPublicSubmission,
       listPublicSubmissions,
       upsertFileIndex,

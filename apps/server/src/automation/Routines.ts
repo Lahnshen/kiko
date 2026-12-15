@@ -4,9 +4,12 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DoTasks } from "../platform/DoTasks.js";
+import { DoSessions } from "../platform/DoSessions.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
+import { ArchiveD1, hashOwner } from "../storage/ArchiveD1.js";
 import type { OwnerSettings, RoutineRecord } from "../types.js";
 import { makeExecute } from "./routine-execute.js";
 import * as Ledger from "./routine-ledger.js";
@@ -85,6 +88,23 @@ const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
   const tasks = yield* DoTasks;
   const events = yield* DomainEvents;
+  // Resolved lazily from the operation context: ArchiveD1 is an optional sibling layer, so it is not visible while
+  // this layer is being constructed. Cached once resolved; unbound archives stay on the synchronous prune path.
+  let spillArchive:
+    | {
+        readonly archive: ArchiveD1["Service"];
+        readonly sessions: DoSessions["Service"];
+      }
+    | null
+    | undefined;
+  const resolveSpillArchive = Effect.gen(function* () {
+    if (spillArchive !== undefined) return spillArchive;
+    const archiveOpt = yield* Effect.serviceOption(ArchiveD1);
+    const sessionsOpt = yield* Effect.serviceOption(DoSessions);
+    if (Option.isNone(archiveOpt) || Option.isNone(sessionsOpt)) return (spillArchive = null);
+    if (!(yield* archiveOpt.value.isAvailable())) return (spillArchive = null);
+    return (spillArchive = { archive: archiveOpt.value, sessions: sessionsOpt.value });
+  });
   /** The settings signature and records of the last completed builtin sync, per service instance. */
   let builtinSync: {
     readonly signature: string;
@@ -421,10 +441,45 @@ const make = Effect.gen(function* () {
   const getActiveRun = Effect.fn("Routines.getActiveRun")(function* (routineId: string, runId?: string) {
     return Ledger.getActiveRun(sql, routineId, runId, yield* Clock.currentTimeMillis);
   });
+  /** Best-effort spill to D1 before deleting the hot rows; archive failures never affect the hot ledger. */
+  const archiveRuns = Effect.fn("Routines.archiveRuns")(
+    function* (
+      spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
+      rows: readonly RoutineRunRecord[],
+    ) {
+      const owner = yield* spill.sessions.owner.pipe(Effect.catchCause(() => Effect.succeed("")));
+      if (!owner) return;
+      const ownerHash = yield* Effect.promise(() => hashOwner(owner));
+      yield* spill.archive.archiveRoutineRuns(ownerHash, rows);
+    },
+    (effect) => Effect.ignoreCause(effect),
+  );
+
+  const applyRunPrune = Effect.fn("Routines.applyRunPrune")(function* (
+    spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
+    where: string | undefined,
+    params: readonly SqlStorageValue[],
+    keep: number,
+  ) {
+    const plan = Ledger.planRunPrune(sql, where, params, keep);
+    if (plan.rows.length === 0) return;
+    yield* archiveRuns(spill, plan.rows);
+    plan.deleteRows();
+  });
+
   const startRun = Effect.fn("Routines.startRun")(function* (routineId: string) {
     const id = newRunId();
-    // Prune on every insert so the cap holds across DO hibernations, where any in-memory counter resets.
-    Ledger.insertRun(sql, id, routineId, yield* Clock.currentTimeMillis, true);
+    const now = yield* Clock.currentTimeMillis;
+    const spill = yield* resolveSpillArchive;
+    if (!spill) {
+      // Prune on every insert so the cap holds across DO hibernations, where any in-memory counter resets.
+      Ledger.insertRun(sql, id, routineId, now, true);
+      return id;
+    }
+    // Two-phase spillover: insert, archive the rows about to be evicted, then delete exactly those rows.
+    Ledger.insertRun(sql, id, routineId, now, false);
+    yield* applyRunPrune(spill, "routine_id = ?", [routineId], Ledger.MAX_RUNS_PER_ROUTINE);
+    yield* applyRunPrune(spill, undefined, [], Ledger.MAX_RUNS_TOTAL);
     return id;
   });
   const attachOperation = Effect.fn("Routines.attachOperation")(
