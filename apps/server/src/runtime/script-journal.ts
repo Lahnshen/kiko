@@ -43,10 +43,20 @@ export const SCRIPT_SCHEMA_STATEMENTS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_script_runs_channel_status ON tock_script_runs(channel_id, status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_script_runs_updated ON tock_script_runs(updated_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_script_journal_run ON tock_script_journal(run_id, seq ASC)`,
 ];
 
+const ensuredScriptSchema = new WeakSet<SqlStorage>();
+
 export function ensureScriptSchema(sql: SqlStorage): void {
+  if (ensuredScriptSchema.has(sql)) return;
+  // Cold wakes on an initialized database should execute zero DDL statements.
+  try {
+    sql.exec(`SELECT 1 FROM tock_script_runs LIMIT 0`);
+    ensuredScriptSchema.add(sql);
+    return;
+  } catch {
+    // Table missing; fall through and initialize the schema.
+  }
   for (const stmt of SCRIPT_SCHEMA_STATEMENTS) {
     sql.exec(stmt);
   }
@@ -55,6 +65,7 @@ export function ensureScriptSchema(sql: SqlStorage): void {
   } catch {
     // Column already exists.
   }
+  ensuredScriptSchema.add(sql);
 }
 
 export type ScriptJournalStatus = "in_flight" | "ok" | "error" | "approved" | "denied";
@@ -257,6 +268,44 @@ const parseJournalStatus = (raw: string): ScriptJournalStatus => {
   }
 };
 
+function insertScriptRunRow(
+  sql: SqlStorage,
+  values: {
+    readonly id: string;
+    readonly channelId: string | null;
+    readonly purpose: string;
+    readonly code: string;
+    readonly inputJson: string;
+    readonly trustedJson: string;
+    readonly readOnly: boolean;
+    readonly now: number;
+  },
+): void {
+  const insert = () =>
+    sql.exec(
+      `INSERT INTO tock_script_runs
+        (id, channel_id, purpose, code, input_json, status, trusted_tools_json, pending_interrupt_json, result_json, error, read_only, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, NULL, NULL, ?, ?, ?)`,
+      values.id,
+      values.channelId,
+      values.purpose,
+      values.code,
+      values.inputJson,
+      values.trustedJson,
+      values.readOnly ? 1 : 0,
+      values.now,
+      values.now,
+    );
+  try {
+    insert();
+  } catch (cause) {
+    // Older DO schemas predate `read_only`; migrate once lazily without adding cold-wake DDL.
+    if (!(cause instanceof Error) || !/no column named read_only/i.test(cause.message)) throw cause;
+    sql.exec(`ALTER TABLE tock_script_runs ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0`);
+    insert();
+  }
+}
+
 function rowToRun(row: RawRunRow): ScriptRunRecord {
   return {
     id: row.id,
@@ -327,20 +376,16 @@ const make = Effect.gen(function* () {
     const inputJson = yield* encodeJson(input.input ?? {}).pipe(Effect.orElseSucceed(() => "{}"));
     const trustedTools = [...new Set((input.trustedTools ?? []).filter((t) => t.trim().length > 0))];
     const trustedJson = yield* encodeJson(trustedTools).pipe(Effect.orElseSucceed(() => "[]"));
-    sql.exec(
-      `INSERT INTO tock_script_runs
-        (id, channel_id, purpose, code, input_json, status, trusted_tools_json, pending_interrupt_json, result_json, error, read_only, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, NULL, NULL, ?, ?, ?)`,
+    insertScriptRunRow(sql, {
       id,
-      input.channelId ?? null,
-      input.purpose.trim() || "Durable script",
-      input.code,
+      channelId: input.channelId ?? null,
+      purpose: input.purpose.trim() || "Durable script",
+      code: input.code,
       inputJson,
       trustedJson,
-      input.readOnly ? 1 : 0,
+      readOnly: Boolean(input.readOnly),
       now,
-      now,
-    );
+    });
     return selectRun(id)!;
   });
 

@@ -7,7 +7,6 @@ import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { formatFileRef } from "../files/file-model.js";
 import { Files, type FileTooLarge } from "../files/Files.js";
-import { pruneByCutoff } from "../lib/sql.js";
 import { DoEnv } from "../platform/DoEnv.js";
 import { DoSessions } from "../platform/DoSessions.js";
 import { DoStorage } from "../platform/DoStorage.js";
@@ -92,7 +91,6 @@ const make = Effect.gen(function* () {
   const files = yield* Files;
   const sessions = yield* DoSessions;
   const random = yield* SecureRandom.SecureRandom;
-  let inserts = 0;
 
   const first = (query: string, ...params: SqlStorageValue[]) => {
     const row = sql.exec(query, ...params).toArray()[0];
@@ -155,10 +153,13 @@ const make = Effect.gen(function* () {
       input.subject,
       now,
     );
-    inserts += 1;
-    if (inserts % 64 === 0) {
-      pruneByCutoff(sql, { table: "tock_email_threads", orderColumn: "received_at", keep: 200 });
-    }
+    // Deterministic per-insert pruning survives DO hibernation and keeps the table strictly bounded.
+    sql.exec(
+      `DELETE FROM tock_email_threads
+       WHERE id NOT IN (
+         SELECT id FROM tock_email_threads ORDER BY received_at DESC, id DESC LIMIT 250
+       )`,
+    );
     return { ...input, id, receivedAt: now } satisfies EmailThreadRecord;
   });
 
@@ -185,12 +186,10 @@ const make = Effect.gen(function* () {
     });
     // Dedupe by Message-ID before storing attachments or waking the session.
     const inboundMessageId = messageId?.trim() || null;
-    const seen = inboundMessageId ? findByMessageId(inboundMessageId) : undefined;
-    if (seen) return duplicateOf(seen);
     const parsed = yield* Effect.promise(() => parseMimeEmail(rawBody));
     const effectiveMessageId = inboundMessageId ?? parsed.messageId?.trim() ?? null;
     const cleanSubject = parsed.subject || subject;
-    // Two copies can finish MIME parsing together. Recheck the ID while claiming the row.
+    // Two copies can finish MIME parsing together. Claim the row and check for a duplicate in one scan under the lock.
     const claim = yield* recordLock.withPermits(1)(Effect.gen(function* () {
       const existing = effectiveMessageId ? findByMessageId(effectiveMessageId) : undefined;
       if (existing) return { duplicate: true, record: existing } as const;
