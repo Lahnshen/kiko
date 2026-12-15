@@ -39,7 +39,7 @@ describe("storage schema", () => {
         max_subagents: 3,
       });
       expect(sql.exec("SELECT value FROM tock_meta WHERE key = 'schema_version'").one().value).toBe(
-        "1",
+        "2",
       );
     });
   });
@@ -62,9 +62,9 @@ describe("storage schema", () => {
   it("refuses a database written by another schema version", async () => {
     await runInDurableObject(stubFor("schema-unknown@test"), async (_instance, state) => {
       const sql = state.storage.sql;
+      sql.exec("UPDATE tock_meta SET value = '99' WHERE key = 'schema_version'");
+      expect(() => wake(state)).toThrow("schema_version_unsupported:99");
       sql.exec("UPDATE tock_meta SET value = '2' WHERE key = 'schema_version'");
-      expect(() => wake(state)).toThrow("schema_version_unsupported:2");
-      sql.exec("UPDATE tock_meta SET value = '1' WHERE key = 'schema_version'");
     });
   });
 });
