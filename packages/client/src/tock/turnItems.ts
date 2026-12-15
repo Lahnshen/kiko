@@ -1095,7 +1095,7 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
         }
 
         if (
-          block.name === "show_visual" ||
+          (block.name === "show_visual" && args.dryRun !== true && parsed?.dryRun !== true) ||
           (block.name === "show_surface" && (isOpenUICode(args.code) || isVisualSpec(args.spec)))
         ) {
           const openui = isOpenUICode(args.code)

@@ -17,6 +17,7 @@ import {
 import { Fragment, type ComponentType, type ReactNode } from "react"
 import type { z } from "zod/v4"
 import type { $ZodObject } from "zod/v4/core"
+import { ChartEmpty, ChartFrame } from "./charts/chart-utils"
 import {
   LazyAreaChart,
   LazyBarChart,
@@ -135,9 +136,42 @@ function makeChart<N extends keyof typeof KIKO_COMPONENT_SCHEMAS>(
 ) {
   return makeComponent(name, ({ props }) => {
     // Positional OpenUI calls use null to skip an optional argument.
-    const input = Object.fromEntries(Object.entries(props).filter(([, value]) => value != null))
+    const input: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(props)) {
+      if (value == null) continue
+      if (key === "height" && typeof value === "number" && Number.isFinite(value)) {
+        const minH = name === "Sparkline" ? 24 : 120
+        const maxH = name === "Sparkline" ? 96 : 520
+        input[key] = Math.round(Math.max(minH, Math.min(maxH, value)))
+        continue
+      }
+      if (key === "size" && typeof value === "number" && Number.isFinite(value)) {
+        input[key] = Math.round(Math.max(120, Math.min(320, value)))
+        continue
+      }
+      input[key] = value
+    }
     const result = KIKO_COMPONENT_SCHEMAS[name].safeParse(input)
-    if (!result.success) return null
+    if (!result.success) {
+      // If a reactive filter emptied the chart's array, show a clean empty state instead of collapsing the layout.
+      const hasEmptySeriesArray =
+        (Array.isArray(input.data) && input.data.length === 0) ||
+        (Array.isArray(input.stages) && input.stages.length === 0) ||
+        (Array.isArray(input.points) && input.points.length === 0) ||
+        (Array.isArray(input.rings) && input.rings.length === 0) ||
+        (Array.isArray(input.tasks) && input.tasks.length === 0)
+      if (hasEmptySeriesArray) {
+        return (
+          <ChartFrame
+            title={typeof input.title === "string" ? input.title : undefined}
+            subtitle={typeof input.subtitle === "string" ? input.subtitle : undefined}
+          >
+            <ChartEmpty />
+          </ChartFrame>
+        )
+      }
+      return null
+    }
     return <Chart key={name} {...result.data as typeof props} />
   })
 }

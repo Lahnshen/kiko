@@ -22,6 +22,7 @@ const ShowVisualParams = obj({
   title: opt(str()),
   code: str({ minLength: 1 }),
   state: opt(map(unknown())),
+  dryRun: opt(bool()),
 });
 const UpdateVisualParams = obj({
   id: str({ minLength: 1 }),
@@ -100,12 +101,28 @@ export function createUiTools(deps: KikoToolsDeps): ToolRegistration[] {
   const showVisualTool = defineTool({
     name: "show_visual",
     description:
-      "Render a live-updating OpenUI Lang visual card (charts, KPIs, forms, pipelines, tables, interactive controls, Query/Mutation dashboards) inline in chat. For streaming inline visuals that don't need later in-place updates, emit an ```openui fenced block directly in your message.",
+      "Render a verified interactive OpenUI Lang visual card (charts, KPIs, forms, pipelines, tables, interactive controls, Query/Mutation dashboards) inline in chat. Automatically parses, evaluates expressions/$state, and validates every chart before showing it to the user — never emit raw ```openui blocks in chat. Pass `dryRun: true` to verify without publishing.",
     parameters: ShowVisualParams,
     execute: (args, api) =>
       runEffect(
         deps,
         Effect.gen(function* () {
+          if (args.dryRun) {
+            const { validateOpenUI } = yield* Effect.promise(() => import("@kiko/protocol/visual"));
+            const checked = validateOpenUI(args.code, { initialState: args.state });
+            if (!checked.ok) {
+              return errText(
+                "Visual verification failed (dryRun — nothing shown to user). Fix these errors and call show_visual again:\n" +
+                  checked.problems.map((p) => `- ${p.path}: ${p.message}`).join("\n"),
+              );
+            }
+            return okJson({
+              ok: true,
+              dryRun: true,
+              verified: checked.summary,
+              ...(checked.warnings.length ? { warnings: checked.warnings } : {}),
+            });
+          }
           const channelId = (yield* deps.getChannelForSession(String(api.conversationId)))?.threadId ?? null;
           const saved = yield* deps.surfaces.upsertVisual({
             id: args.id,
@@ -116,7 +133,7 @@ export function createUiTools(deps: KikoToolsDeps): ToolRegistration[] {
           });
           if (!saved.ok) {
             return errText(
-              "Visual not shown. Fix these OpenUI validation errors and call show_visual again:\n" +
+              "Visual NOT shown to user. Fix these OpenUI verification errors and call show_visual again (do NOT fall back to a raw ```openui block):\n" +
                 saved.problems.map((p) => `- ${p.path}: ${p.message}`).join("\n"),
             );
           }
@@ -127,6 +144,7 @@ export function createUiTools(deps: KikoToolsDeps): ToolRegistration[] {
             version: saved.surface.version,
             status: saved.surface.status,
             updatedAt: saved.surface.updatedAt,
+            ...(saved.summary ? { verified: saved.summary } : {}),
             ...(saved.warnings.length ? { warnings: saved.warnings } : {}),
           });
         }),

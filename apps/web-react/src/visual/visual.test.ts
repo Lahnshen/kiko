@@ -782,4 +782,221 @@ describe("Deterministic OpenUI repair & resilience", () => {
     const validated = validateOpenUI(blank)
     expect(validated.ok).toBe(false)
   })
+
+  it("auto-repairs 2-arg aggregate calls (@Sum/@Avg/@Min/@Max) to array pluck so funnels compute real values", () => {
+    const program = [
+      `$region = "all"`,
+      `orders = [{region: "US", count: 100}, {region: "EU", count: 50}]`,
+      `filtered = $region == "all" ? orders : @Filter(orders, "region", "==", $region)`,
+      `totalOrders = @Sum(filtered, "count")`,
+      `visitors = @Round(totalOrders * 38, 0)`,
+      `views = @Round(visitors * 0.46, 0)`,
+      `carts = @Round(views * 0.34, 0)`,
+      `checkouts = @Round(carts * 0.62, 0)`,
+      `funnelChart = FunnelChart([{label: "Visitors", value: visitors}, {label: "Product views", value: views}, {label: "Add to cart", value: carts}, {label: "Checkout", value: checkouts}], "Conversion funnel", "Illustrative stages", "count")`,
+      `root = Stack([funnelChart], "vertical", "md")`,
+    ].join("\n")
+
+    const repaired = repairOpenUI(program)
+    expect(repaired).toContain("@Sum(filtered.count)")
+
+    const validated = validateOpenUI(program)
+    expect(validated.ok).toBe(true)
+    if (validated.ok) {
+      expect(validated.summary.charts).toBe(1)
+    }
+  })
+
+  it("rejects zero-base FunnelChart, mismatched BarChart series keys, and all-zero PieChart during runtime verification", () => {
+    const zeroFunnel = validateOpenUI(
+      `root = FunnelChart([{label: "Visitors", value: 0}, {label: "Checkout", value: 0}], "Funnel")`,
+    )
+    expect(zeroFunnel.ok).toBe(false)
+    if (!zeroFunnel.ok) {
+      expect(zeroFunnel.problems[0]?.message).toContain("FunnelChart")
+    }
+
+    const badSeriesKey = validateOpenUI(
+      `root = BarChart([{m: "Jan", revenue: 100}], "m", [{key: "rev", label: "Revenue"}], "Sales")`,
+    )
+    expect(badSeriesKey.ok).toBe(false)
+    if (!badSeriesKey.ok) {
+      expect(badSeriesKey.problems[0]?.message).toContain('series key "rev"')
+    }
+
+    const zeroPie = validateOpenUI(
+      `root = PieChart([{label: "A", value: 0}, {label: "B", value: 0}], "Share")`,
+    )
+    expect(zeroPie.ok).toBe(false)
+  })
+
+  it("allows Query-backed dashboards whose default rows start empty", () => {
+    const liveProgram = [
+      `routines = Query("list_routines", {}, {rows: []})`,
+      `root = Card([table], "Routines")`,
+      `table = DataTable([{key: "name", label: "Name"}], routines.rows)`,
+    ].join("\n")
+    const validated = validateOpenUI(liveProgram)
+    expect(validated.ok).toBe(true)
+    if (validated.ok) {
+      expect(validated.summary.hasQueries).toBe(true)
+    }
+  })
+
+  it("renders FunnelChart with zero values as an empty state instead of NaN%", () => {
+    const html = renderToString(
+      createElement(FunnelChart, {
+        title: "Conversion funnel",
+        stages: [
+          { label: "Visitors", value: 0 },
+          { label: "Checkout", value: 0 },
+        ],
+      }),
+    )
+    expect(html).toContain("No data")
+    expect(html).not.toContain("NaN")
+  })
+
+  it("keeps describeVisualCatalog compact (< 8 KB) to avoid system-prompt token bloat", () => {
+    const prompt = describeVisualCatalog()
+    expect(prompt.length).toBeLessThan(8000)
+  })
+
+  it("simulates interactive $state transitions and catches filter option mismatches before publishing", () => {
+    const brokenFilter = [
+      `$region = "all"`,
+      `orders = [{m: "Jan", region: "United States", rev: 100}, {m: "Feb", region: "Europe", rev: 200}]`,
+      `shown = $region == "all" ? orders : @Filter(orders, "region", "==", $region)`,
+      `seg = SegmentedControl([{value: "all", label: "All"}, {value: "US", label: "US"}], $region)`,
+      `chart = BarChart(shown, "m", [{key: "rev", label: "Revenue"}], "Revenue")`,
+      `root = Stack([seg, chart], "vertical", "md")`,
+    ].join("\n")
+
+    const res = validateOpenUI(brokenFilter)
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.problems[0]?.message).toContain('When $region = "US"')
+      expect(res.problems[0]?.message).toContain("0 data rows")
+    }
+  })
+
+  it("catches adversarial semantic errors across charts, tables, tabs, and comparisons", () => {
+    // Mismatched xKey
+    expect(
+      validateOpenUI(
+        `root = LineChart([{day: "Mon", v: 10}], "month", [{key: "v", label: "V"}])`,
+      ).ok,
+    ).toBe(false)
+
+    // Circular Sankey (would crash d3-sankey in browser)
+    expect(
+      validateOpenUI(
+        `root = SankeyChart([{id: "a", label: "A"}, {id: "b", label: "B"}], [{source: "a", target: "b", value: 10}, {source: "b", target: "a", value: 5}])`,
+      ).ok,
+    ).toBe(false)
+
+    // Heatmap out-of-bounds cell
+    expect(
+      validateOpenUI(
+        `root = HeatmapChart(["Mon"], ["AM"], [{row: 2, col: 0, value: 5}])`,
+      ).ok,
+    ).toBe(false)
+
+    // RadarChart values/axes mismatch
+    expect(
+      validateOpenUI(
+        `root = RadarChart(["A", "B", "C"], [{label: "S", values: [10, 20]}])`,
+      ).ok,
+    ).toBe(false)
+
+    // Gauge min >= max
+    expect(validateOpenUI(`root = Gauge(50, 100, 100)`).ok).toBe(false)
+
+    // GanttChart end < start
+    expect(
+      validateOpenUI(`root = GanttChart([{label: "T", start: 10, end: 2}])`).ok,
+    ).toBe(false)
+
+    // DataTable columns matching no row keys
+    expect(
+      validateOpenUI(
+        `root = DataTable([{key: "revenue", label: "Revenue"}], [{rev: 100}])`,
+      ).ok,
+    ).toBe(false)
+
+    // Tabs with orphan TabPanel
+    expect(
+      validateOpenUI(
+        `root = Tabs([{id: "overview", label: "Overview"}], [TabPanel("missing", [Text("Hi")])])`,
+      ).ok,
+    ).toBe(false)
+
+    // ComparisonCard row length mismatch
+    expect(
+      validateOpenUI(
+        `root = ComparisonCard("Compare", ["A", "B"], [{label: "Price", values: ["$10"]}])`,
+      ).ok,
+    ).toBe(false)
+
+    // SunburstChart with no positive values
+    expect(
+      validateOpenUI(
+        `root = SunburstChart({name: "Root", children: [{name: "A", value: 0}]})`,
+      ).ok,
+    ).toBe(false)
+  })
+
+  it("auto-repairs invented function aliases (@Length, @Mean) and JS Math.* calls", () => {
+    const messy = [
+      `rows = [{v: 10}, {v: 20}, {v: 30}]`,
+      `cnt = @Length(rows)`,
+      `avg = Math.round(@Mean(rows, "v"))`,
+      `root = StatGrid([{label: "Count", value: cnt}, {label: "Avg", value: avg}], 2)`,
+    ].join("\n")
+    const res = validateOpenUI(messy)
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.code).toContain("@Count(rows)")
+      expect(res.code).toContain("@Round(@Avg(rows.v))")
+    }
+  })
+
+  it("accepts clickable ListBlock row actions during runtime verification", () => {
+    const res = validateOpenUI(
+      `root = ListBlock([{title: "Review PR", subtitle: "OpenUI fixes", action: @ToAssistant("Review this PR")}], "Tasks")`,
+    )
+    expect(res.ok).toBe(true)
+  })
+
+  it("allows valid empty filter buckets with a warning when another filter option matches rows", () => {
+    const program = [
+      `$region = "all"`,
+      `orders = [{m: "Jan", region: "US", rev: 100}]`,
+      `shown = $region == "all" ? orders : @Filter(orders, "region", "==", $region)`,
+      `seg = SegmentedControl([{value: "all", label: "All"}, {value: "US", label: "US"}, {value: "EU", label: "EU"}], $region)`,
+      `chart = BarChart(shown, "m", [{key: "rev", label: "Revenue"}], "Revenue")`,
+      `root = Stack([seg, chart], "vertical", "md")`,
+    ].join("\n")
+
+    const res = validateOpenUI(program)
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.warnings.some((w) => w.includes('When $region = "EU"'))).toBe(true)
+    }
+  })
+
+  it("still enforces static chart semantic checks on dashboards that also include a live Query", () => {
+    const mixed = [
+      `routines = Query("list_routines", {}, {rows: []})`,
+      `table = DataTable([{key: "name", label: "Name"}], routines.rows)`,
+      `chart = BarChart([{m: "Jan", revenue: 100}], "m", [{key: "rev", label: "Revenue"}], "Sales")`,
+      `root = Card([table, chart], "Mixed")`,
+    ].join("\n")
+
+    const res = validateOpenUI(mixed)
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.problems[0]?.message).toContain('series key "rev"')
+    }
+  })
 })
