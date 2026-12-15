@@ -4,8 +4,11 @@ import { ensureArtifactTablesOnce } from "./artifact-schema.js";
 const MAX_SQL_ROWS = 500;
 const MAX_CACHE_VALUE_BYTES = 128 * 1024;
 const MAX_CACHE_KEY_LEN = 128;
+const CACHE_PRUNE_EVERY = 32;
 const VALID_MACRO_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,47}$/;
 const utf8 = new TextEncoder();
+/** Per-SqlStorage write counter so expired-row cleanup runs every 32nd cache write, not every write. */
+const cacheWriteCounts = new WeakMap<SqlStorage, number>();
 
 /** Deterministic SQLite table prefix scoped strictly to one artifact (`art_<8hex>_`). */
 export function artifactTablePrefix(artifactId: string): string {
@@ -342,8 +345,12 @@ export function artifactCacheSet(
     expiresAt,
     now,
   );
-  // Opportunistic expired-row cleanup
-  sql.exec(`DELETE FROM tock_artifact_cache WHERE expires_at > 0 AND expires_at <= ?`, now);
+  // Opportunistic expired-row cleanup, throttled per storage handle.
+  const writes = (cacheWriteCounts.get(sql) ?? 0) + 1;
+  cacheWriteCounts.set(sql, writes);
+  if (writes % CACHE_PRUNE_EVERY === 0) {
+    sql.exec(`DELETE FROM tock_artifact_cache WHERE expires_at > 0 AND expires_at <= ?`, now);
+  }
   return { ok: true, expiresAt };
 }
 
