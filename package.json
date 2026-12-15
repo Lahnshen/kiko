@@ -35,6 +35,8 @@
     "budget": "bun scripts/budget.ts",
     "bench:sidebar": "bun scripts/bench-sidebar.ts",
     "bench:scale": "bun scripts/bench-scale.ts",
+    "bench:cf-free": "bun scripts/cf-free-benchmark.ts",
+    "verify:cf-free": "bun scripts/cf-free-verify.ts",
     "startup-budget": "bun scripts/startup-budget.ts",
     "zone:plan": "bun scripts/cloudflare-zone.ts",
     "boot-closure": "bun scripts/boot-closure.ts",

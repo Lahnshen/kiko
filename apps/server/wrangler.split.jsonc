@@ -25,5 +25,9 @@
     { "tag": "v2", "new_sqlite_classes": ["TockActorDO"] }
   ],
   "observability": { "enabled": true },
-  "vars": { "DEFAULT_TIMEZONE": "UTC" }
+  "vars": {
+    "DEFAULT_TIMEZONE": "UTC",
+    "ACTOR_MODE": "virtual",
+    "WORKFLOW_MODES": "subagent,routine,script,package_loop"
+  }
 }
