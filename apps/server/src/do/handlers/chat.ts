@@ -1,3 +1,5 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ConversationId, EntryId } from "@earendil-works/pi-durable";
 import { RpcFailure } from "@kiko/protocol";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -11,7 +13,7 @@ import { DoState } from "../DoState.js";
 import { DoWork } from "../DoWork.js";
 import { ANSWER_SEND_WINDOW_MS, RunState } from "../RunState.js";
 import { requestedModel, SessionOps } from "../SessionOps.js";
-import { publicEntryById, publicWindow } from "../stream-diff.js";
+import { publicEntries, publicEntryById, publicWindow } from "../stream-diff.js";
 import { StreamHub } from "../StreamHub.js";
 import { boundSession, sendSession, sessionOf, takeOverAndFoldBacklog } from "./chat-session.js";
 import { asRpcFailure, promised } from "./failure.js";
@@ -37,22 +39,72 @@ const waking = <A, E, R>(state: DoState["Service"], session: string, work: Effec
     () => Effect.sync(() => state.wakingSessions.delete(session)),
   );
 
+/** The pi session bound to a session's thread, or undefined when no live thread names it. */
+const boundOf = Effect.fnUntraced(function* (session: string) {
+  const threads = yield* Threads;
+  return yield* threads.session((yield* threads.threadOfSession(session)) ?? session);
+});
+
 /** A chat's raw transcript; a session no thread names has none. */
 const transcript = Effect.fn("Rpc.chat.transcript")(function* (session: string) {
   const ctx = yield* DoInstance;
-  const threads = yield* Threads;
-  const bound = yield* threads.session((yield* threads.threadOfSession(session)) ?? session);
+  const bound = yield* boundOf(session);
   return bound === undefined ? [] : yield* promised(() => ctx.harness.session(bound).messages());
 });
 
+/**
+ * One entry by its id, decoded straight from pi's storage when the id and storage support it, so an on-demand tool
+ * body never decodes every entry in the conversation.
+ */
+const directEntry = Effect.fnUntraced(function* (session: string, entryId: string) {
+  const numeric = Number(entryId);
+  if (!Number.isSafeInteger(numeric) || numeric < 1 || String(numeric) !== entryId) return { supported: false as const };
+  const bound = yield* boundOf(session);
+  if (bound === undefined) return { supported: true as const, entry: undefined };
+  const conversationId = Number(bound);
+  if (!Number.isSafeInteger(conversationId) || conversationId < 1 || String(conversationId) !== bound) {
+    return { supported: false as const };
+  }
+  const { harness } = yield* DoInstance;
+  if (typeof harness.storage !== "function") return { supported: false as const };
+  const storage = yield* promised(() => harness.storage()).pipe(Effect.orElseSucceed(() => undefined));
+  if (!storage || typeof storage.entry !== "function") return { supported: false as const };
+  const found = yield* promised(() =>
+    storage.entry(conversationId as ConversationId, numeric as EntryId, BACKGROUND_CONTEXT),
+  );
+  return { supported: true as const, entry: found ? publicEntries([found.entry])[0] : undefined };
+});
+
+const sendLockUsers = new WeakMap<Semaphore.Semaphore, number>();
+
 /** One send at a time per session: a replay waits for the send it repeats to be accepted before it looks for it. */
-const sendLock = (state: DoState["Service"], session: string) => {
-  const known = state.sendLocks.get(session);
-  if (known) return known;
-  const lock = Semaphore.makeUnsafe(1);
-  state.sendLocks.set(session, lock);
-  return lock;
-};
+const withSendLock = <A, E, R>(
+  state: DoState["Service"],
+  session: string,
+  work: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      let lock = state.sendLocks.get(session);
+      if (!lock) {
+        lock = Semaphore.makeUnsafe(1);
+        state.sendLocks.set(session, lock);
+      }
+      sendLockUsers.set(lock, (sendLockUsers.get(lock) ?? 0) + 1);
+      return lock;
+    }),
+    (lock) => lock.withPermits(1)(work),
+    (lock) =>
+      Effect.sync(() => {
+        const remaining = (sendLockUsers.get(lock) ?? 1) - 1;
+        if (remaining > 0) {
+          sendLockUsers.set(lock, remaining);
+          return;
+        }
+        sendLockUsers.delete(lock);
+        if (state.sendLocks.get(session) === lock) state.sendLocks.delete(session);
+      }),
+  );
 
 /**
  * The receipt for a send pi has already seen under `operationId`: queued, running, or settled. pi's `pending` and
@@ -74,7 +126,9 @@ export const chatHandlers = {
     const model = yield* requestedModel(payload.model).pipe(asRpcFailure);
     yield* ops.requireConnectedModel(model).pipe(asRpcFailure);
     const session = yield* sendSession(payload.sessionId);
-    return yield* sendLock(state, session).withPermits(1)(
+    return yield* withSendLock(
+      state,
+      session,
       Effect.gen(function* () {
         if (payload.operationId !== undefined) {
           const earlier = yield* earlierReceipt(session, payload.operationId);
@@ -164,8 +218,11 @@ export const chatHandlers = {
     return publicWindow(entries, payload.before, payload.limit);
   }),
   "chat.toolOutput": Effect.fn("Rpc.chat.toolOutput")(function* (payload: Payload<"chat.toolOutput">) {
-    const entries = yield* transcript(yield* boundSession(payload.sessionId));
-    const entry = publicEntryById(entries, payload.entryId);
+    const session = yield* boundSession(payload.sessionId);
+    const direct = yield* directEntry(session, payload.entryId);
+    const entry = direct.supported
+      ? direct.entry
+      : publicEntryById(yield* transcript(session), payload.entryId);
     if (!entry) return yield* new RpcFailure({ code: "request_failed", message: "tool_output_not_found" });
     const result = entry.model?.find((message) => message.role === "toolResult");
     return { body: result?.role === "toolResult" ? result.content : [], entry };

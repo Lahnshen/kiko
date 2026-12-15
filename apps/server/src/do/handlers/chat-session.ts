@@ -45,7 +45,7 @@ export const sendSession = Effect.fn("Rpc.sendSession")(function* (chat: string 
   const known = yield* threads.session(chat);
   if (known === ROOT_SESSION) return known;
   if (known !== undefined) {
-    const lost = yield* promised(() => harness.session(known).messages()).pipe(
+    const lost = yield* promised(() => harness.conversation(known)).pipe(
       Effect.match({ onSuccess: () => false, onFailure: isMissingPiSessionError }),
     );
     if (!lost) return known;
