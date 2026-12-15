@@ -281,7 +281,8 @@ const V1_STATEMENTS: readonly string[] = [
     allowed_skills_json TEXT,
     email_alias TEXT,
     parent_thread_id TEXT,
-    thread_kind TEXT NOT NULL DEFAULT 'channel'
+    thread_kind TEXT NOT NULL DEFAULT 'channel',
+    settled_marker TEXT
   ) STRICT`,
   `CREATE TABLE IF NOT EXISTS tock_notes (
     id TEXT PRIMARY KEY,

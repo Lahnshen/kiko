@@ -22,24 +22,29 @@ import {
 } from "./channel-config.js";
 import {
   AUTO_SETTLE_AFTER_DAYS,
+  AUTO_SETTLE_AFTER_MS,
+  AUTO_SETTLE_LIMIT,
   COLUMNS,
+  type RepliedResult,
   type Row,
+  type ThreadPatch,
   type ThreadRow,
+  UPDATE_THREAD_SQL,
+  applyThreadPatch,
+  execThreadSql,
   resolveAutoSettlementAt,
+  sameWritableRow,
+  summarizedRow,
   toListed,
   toMeta,
+  writableValues,
 } from "./thread-row.js";
 
 /** Accepts `chat_…` ULIDs and `MAIN_THREAD_ID`. */
 export const isThreadId = (value: string): boolean =>
   value === MAIN_THREAD_ID || isPrefixedId(value, "chat");
 
-export type ThreadPatch = Partial<
-  Pick<
-    ThreadMeta,
-    "title" | "icon" | "tone" | "pinned" | "archived" | "unread" | "folder" | "snoozedUntil"
-  >
->;
+export type { ThreadPatch };
 
 export const NEWEST_SETTLED_KEPT = 25;
 
@@ -85,7 +90,8 @@ export class Threads extends Context.Service<
       threadId: string,
       at: number,
       summary: SessionSummary,
-    ) => Effect.Effect<ThreadMeta | null>;
+      settledMarker?: string,
+    ) => Effect.Effect<RepliedResult | null>;
     readonly read: (threadId: string, at: number) => Effect.Effect<ThreadMeta | null>;
     readonly summarize: (threadId: string, summary: SessionSummary) => Effect.Effect<void>;
     readonly sent: (
@@ -177,18 +183,23 @@ const make = Effect.gen(function* () {
     }
   };
 
-  function byId(threadId: string): Row | undefined {
-    const row = sql
-      .exec<Row>(`SELECT ${COLUMNS} FROM tock_threads WHERE id = ?`, threadId)
-      .toArray()[0];
-    if (!row) return undefined;
-    const pending = pendingSent.get(threadId);
-    return pending ? { ...row, ...pending } : { ...row };
+  function rawById(threadId: string): Row | undefined {
+    const row = execThreadSql<Row>(
+      sql,
+      `SELECT ${COLUMNS} FROM tock_threads WHERE id = ?`,
+      threadId,
+    ).toArray()[0];
+    return row ? { ...row } : undefined;
   }
 
   function applyPending(row: Row): Row {
     const pending = pendingSent.get(row.id);
     return pending ? { ...row, ...pending } : { ...row };
+  }
+
+  function byId(threadId: string): Row | undefined {
+    const row = rawById(threadId);
+    return row ? applyPending(row) : undefined;
   }
 
   const sessionOfThread = Effect.fn("Threads.session")((threadId: string) =>
@@ -336,9 +347,12 @@ const make = Effect.gen(function* () {
 
   const list = Effect.fn("Threads.list")((settledSince?: number) =>
     Effect.sync((): ThreadRow[] => {
-      const rows = sql
-        .exec<Row>(LIST_THREADS, MAIN_THREAD_ID, settledSince ?? null)
-        .toArray();
+      const rows = execThreadSql<Row>(
+        sql,
+        LIST_THREADS,
+        MAIN_THREAD_ID,
+        settledSince ?? null,
+      ).toArray();
       for (const row of rows) rememberPair(row.session, row.id);
       return rows
         .filter((row) => !isTriageSession(row.session))
@@ -378,32 +392,30 @@ const make = Effect.gen(function* () {
     Effect.sync((): ThreadRow[] => {
       const rows =
         cursor.threadId !== undefined
-          ? sql
-              .exec<Row>(
-                `SELECT ${COLUMNS} FROM tock_threads
+          ? execThreadSql<Row>(
+              sql,
+              `SELECT ${COLUMNS} FROM tock_threads
                WHERE deleted = 0 AND thread_kind = 'channel' AND archived = 1 AND id != ?
                  AND (COALESCE(settled_at, 0) < ? OR (COALESCE(settled_at, 0) = ? AND id > ?))
                ORDER BY COALESCE(settled_at, 0) DESC, id ASC
                LIMIT ?`,
-                MAIN_THREAD_ID,
-                cursor.settledAt,
-                cursor.settledAt,
-                cursor.threadId,
-                limit,
-              )
-              .toArray()
-          : sql
-              .exec<Row>(
-                `SELECT ${COLUMNS} FROM tock_threads
+              MAIN_THREAD_ID,
+              cursor.settledAt,
+              cursor.settledAt,
+              cursor.threadId,
+              limit,
+            ).toArray()
+          : execThreadSql<Row>(
+              sql,
+              `SELECT ${COLUMNS} FROM tock_threads
                WHERE deleted = 0 AND thread_kind = 'channel' AND archived = 1 AND id != ?
                  AND COALESCE(settled_at, 0) < ?
                ORDER BY COALESCE(settled_at, 0) DESC, id ASC
                LIMIT ?`,
-                MAIN_THREAD_ID,
-                cursor.settledAt,
-                limit,
-              )
-              .toArray();
+              MAIN_THREAD_ID,
+              cursor.settledAt,
+              limit,
+            ).toArray();
       return rows.map((row) => toListed(applyPending(row)));
     }),
   );
@@ -414,18 +426,18 @@ const make = Effect.gen(function* () {
       if (!needle) return [];
       const escaped = needle.replace(/[\\%_]/g, "\\$&");
       const pattern = `%${escaped}%`;
-      return sql
-        .exec<Row>(
-          `SELECT ${COLUMNS} FROM tock_threads
+      return execThreadSql<Row>(
+        sql,
+        `SELECT ${COLUMNS} FROM tock_threads
          WHERE deleted = 0 AND thread_kind = 'channel' AND id != ?
            AND (LOWER(COALESCE(title, summary_title)) LIKE ? ESCAPE '\\' OR LOWER(preview) LIKE ? ESCAPE '\\')
          ORDER BY COALESCE(updated_at, created_at) DESC
          LIMIT ?`,
-          MAIN_THREAD_ID,
-          pattern,
-          pattern,
-          limit,
-        )
+        MAIN_THREAD_ID,
+        pattern,
+        pattern,
+        limit,
+      )
         .toArray()
         .map((row) => toListed(applyPending(row)));
     }),
@@ -435,43 +447,21 @@ const make = Effect.gen(function* () {
     threadId: string,
     patch: ThreadPatch,
   ): Effect.fn.Return<ThreadMeta> {
-    const row = byId(threadId);
-    if (!row || row.deleted) throw new Error("unknown_thread");
-    const now = yield* Clock.currentTimeMillis;
-    const title = patch.title === undefined ? row.title : patch.title?.trim() || null;
-    const next: Row = {
-      ...row,
-      title,
-      title_source: patch.title === undefined ? row.title_source : title === null ? null : "user",
-      icon: patch.icon === undefined ? row.icon : patch.icon,
-      tone: patch.tone === undefined ? row.tone : patch.tone,
-      pinned: patch.pinned === undefined ? row.pinned : patch.pinned ? row.pinned || now : 0,
-      unread: patch.unread === undefined ? row.unread : Number(patch.unread),
-      read_at: patch.unread === false ? Math.max(row.read_at, row.reply_at) : row.read_at,
-      folder: patch.folder === undefined ? row.folder : patch.folder?.trim() || null,
-      snoozed_until: patch.snoozedUntil === undefined ? row.snoozed_until : patch.snoozedUntil,
-    };
-    if (patch.archived === true && row.archived === 0) {
-      Object.assign(next, {
-        archived: 1,
-        settled_at: now,
-        unsettled_at: null,
-        pinned: 0,
-        snoozed_until: null,
-      });
-    }
-    if ((patch.archived === false || patch.pinned === true) && row.archived === 1) {
-      Object.assign(next, { archived: 0, settled_at: null, unsettled_at: now });
-    }
-    return yield* write(next);
+    const raw = rawById(threadId);
+    if (!raw || raw.deleted) throw new Error("unknown_thread");
+    const row = applyPending(raw);
+    const next = applyThreadPatch(row, patch, yield* Clock.currentTimeMillis);
+    if (sameWritableRow(row, next)) return toMeta(next);
+    return yield* write(next, raw);
   });
 
   const name = Effect.fn("Threads.name")(function* (
     threadId: string,
     named: { title: string; icon: ChannelIcon; tone: ChannelTone },
   ): Effect.fn.Return<ThreadMeta | null> {
-    const row = byId(threadId);
-    if (!row || row.deleted) return null;
+    const raw = rawById(threadId);
+    if (!raw || raw.deleted) return null;
+    const row = applyPending(raw);
     const mine = row.title_source === "user";
     const next: Row = {
       ...row,
@@ -487,7 +477,7 @@ const make = Effect.gen(function* () {
       next.title_source === row.title_source
     )
       return null;
-    return yield* write(next);
+    return yield* write(next, raw);
   });
 
   const named = Effect.fn("Threads.named")((threadId: string) =>
@@ -506,34 +496,49 @@ const make = Effect.gen(function* () {
     threadId: string,
     at: number,
     summary: SessionSummary,
-  ): Effect.fn.Return<ThreadMeta | null> {
-    const row = byId(threadId);
-    if (!row || row.deleted) return null;
+    settledMarker?: string,
+  ): Effect.fn.Return<RepliedResult | null> {
+    const raw = rawById(threadId);
+    if (!raw || raw.deleted) return null;
+    const previousMarker = raw.settled_marker;
+    const alreadySettled = settledMarker !== undefined && previousMarker === settledMarker;
     pendingSent.delete(threadId);
-    const meta = yield* write({
-      ...summarized(row, summary, yield* Clock.currentTimeMillis),
-      reply_at: Math.max(row.reply_at, at),
-    });
-    return at > row.reply_at ? meta : null;
+    const meta = yield* write(
+      {
+        ...summarizedRow(raw, summary, yield* Clock.currentTimeMillis),
+        reply_at: Math.max(raw.reply_at, at),
+        settled_marker: settledMarker ?? raw.settled_marker,
+      },
+      raw,
+    );
+    return {
+      meta: at > raw.reply_at ? meta : null,
+      alreadySettled,
+      previousMarker,
+    };
   });
 
   const read = Effect.fn("Threads.read")(function* (
     threadId: string,
     at: number,
   ): Effect.fn.Return<ThreadMeta | null> {
-    const row = byId(threadId);
-    if (!row || row.deleted) return null;
+    const raw = rawById(threadId);
+    if (!raw || raw.deleted) return null;
+    const row = applyPending(raw);
     const readAt = Math.max(row.read_at, at);
     if (readAt === row.read_at && row.unread === 0) return null;
-    return yield* write({ ...row, read_at: readAt, unread: 0 });
+    return yield* write({ ...row, read_at: readAt, unread: 0 }, raw);
   });
 
   const summarize = Effect.fn("Threads.summarize")(function* (
     threadId: string,
     summary: SessionSummary,
   ): Effect.fn.Return<void> {
-    const row = byId(threadId);
-    if (row && !row.deleted) yield* write(summarized(row, summary, yield* Clock.currentTimeMillis));
+    const raw = rawById(threadId);
+    if (raw && !raw.deleted) {
+      pendingSent.delete(threadId);
+      yield* write(summarizedRow(raw, summary, yield* Clock.currentTimeMillis), raw);
+    }
   });
 
   const sent = Effect.fn("Threads.sent")(function* (
@@ -541,8 +546,9 @@ const make = Effect.gen(function* () {
     summary: Pick<SessionSummary, "title" | "preview">,
     at: number,
   ): Effect.fn.Return<ThreadMeta | null> {
-    const row = byId(threadId);
-    if (!row || row.deleted) return null;
+    const raw = rawById(threadId);
+    if (!raw || raw.deleted) return null;
+    const row = applyPending(raw);
     const nextSummary: PendingSummary = {
       summary_title: row.summary_title || summary.title,
       preview: summary.preview || row.preview,
@@ -555,38 +561,29 @@ const make = Effect.gen(function* () {
       return null;
     }
     pendingSent.delete(threadId);
-    return yield* write({
-      ...row,
-      ...nextSummary,
-      archived: 0,
-      settled_at: null,
-      unsettled_at: at,
-    });
+    return yield* write(
+      { ...row, ...nextSummary, archived: 0, settled_at: null, unsettled_at: at },
+      raw,
+    );
   });
-
-  function summarized(row: Row, summary: SessionSummary, now: number): Row {
-    return {
-      ...row,
-      summary_title: summary.title,
-      preview: summary.preview,
-      message_count: summary.messageCount,
-      updated_at: summary.updatedAt,
-      mine: Number(summary.mine),
-      summary_at: now,
-    };
-  }
 
   const autoSettle = Effect.fn("Threads.autoSettle")(function* (
     nowMs: number,
     held: (session: string) => boolean,
   ): Effect.fn.Return<{ threadId: string; meta: ThreadMeta }[]> {
-    const candidates = sql
-      .exec<Row>(
-        `SELECT ${COLUMNS} FROM tock_threads
-         WHERE deleted = 0 AND thread_kind = 'channel' AND archived = 0 AND unsettled_at IS NULL AND pinned = 0 AND id != ?`,
-        MAIN_THREAD_ID,
-      )
-      .toArray();
+    const cutoff = nowMs - AUTO_SETTLE_AFTER_MS;
+    const candidates = execThreadSql<Row>(
+      sql,
+      `SELECT ${COLUMNS} FROM tock_threads
+       WHERE deleted = 0 AND thread_kind = 'channel' AND archived = 0 AND unsettled_at IS NULL AND pinned = 0 AND id != ?
+         AND COALESCE(updated_at, created_at) < ?
+         AND (snoozed_until IS NULL OR snoozed_until < ?)
+       LIMIT ?`,
+      MAIN_THREAD_ID,
+      cutoff,
+      cutoff,
+      AUTO_SETTLE_LIMIT,
+    ).toArray();
     const changed: { threadId: string; meta: ThreadMeta }[] = [];
     for (const raw of candidates) {
       const row = applyPending(raw);
@@ -599,7 +596,10 @@ const make = Effect.gen(function* () {
       if (settledAt === null) continue;
       changed.push({
         threadId: row.id,
-        meta: yield* write({ ...row, archived: 1, settled_at: settledAt, unsettled_at: null }),
+        meta: yield* write(
+          { ...row, archived: 1, settled_at: settledAt, unsettled_at: null },
+          raw,
+        ),
       });
     }
     return changed;
@@ -626,32 +626,11 @@ const make = Effect.gen(function* () {
     return true;
   });
 
-  const write = Effect.fnUntraced(function* (next: Row) {
-    sql.exec(
-      `UPDATE tock_threads SET title = ?, title_source = ?, icon = ?, tone = ?, pinned = ?, archived = ?, unread = ?, read_at = ?, reply_at = ?, folder = ?, snoozed_until = ?,
-        settled_at = ?, unsettled_at = ?, summary_title = ?, preview = ?, message_count = ?, updated_at = ?, mine = ?, summary_at = ? WHERE id = ?`,
-      next.title,
-      next.title_source,
-      next.icon,
-      next.tone,
-      next.pinned,
-      next.archived,
-      next.unread,
-      next.read_at,
-      next.reply_at,
-      next.folder,
-      next.snoozed_until,
-      next.settled_at,
-      next.unsettled_at,
-      next.summary_title,
-      next.preview,
-      next.message_count,
-      next.updated_at,
-      next.mine,
-      next.summary_at,
-      next.id,
-    );
+  const write = Effect.fnUntraced(function* (next: Row, prev: Row) {
     rememberPair(next.session, next.id);
+    if (sameWritableRow(prev, next)) return toMeta(next);
+    execThreadSql(sql, UPDATE_THREAD_SQL, ...writableValues(next), next.id);
+    pendingSent.delete(next.id);
     if (!isTriageSession(next.session) && next.thread_kind === "channel") {
       yield* events.changed("threads", { action: "upsert", id: next.id });
     }
