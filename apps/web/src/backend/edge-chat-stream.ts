@@ -69,6 +69,8 @@ export interface EdgeChatStreamFallbackResult {
   readonly reason: EdgeChatStreamFallbackReason
   readonly status?: number
   readonly fallbackPayload?: unknown
+  /** True when the server already executed the turn, so callers must not replay it via `chat.send`. */
+  readonly alreadyExecuted: boolean
 }
 
 export interface EdgeChatStreamAbortedResult {
@@ -215,7 +217,7 @@ export async function streamChatViaEdge(
     })
   } catch (error) {
     if (isAbortFailure(error, signal)) return abortedEmpty()
-    return { kind: "fallback", reason: "network_error" }
+    return { kind: "fallback", reason: "network_error", alreadyExecuted: false }
   }
 
   const leaseId = response.headers.get("x-kiko-lease-id")
@@ -235,6 +237,7 @@ export async function streamChatViaEdge(
   const fallbackResult = async (
     reason: EdgeChatStreamFallbackReason,
     status: number,
+    alreadyExecuted: boolean,
   ): Promise<EdgeChatStreamResult> => {
     const fallbackPayload = await readFallbackPayload(response)
     if (signal?.aborted) return abortedResponse()
@@ -242,24 +245,27 @@ export async function streamChatViaEdge(
       kind: "fallback",
       reason,
       status,
+      alreadyExecuted,
       ...(fallbackPayload !== undefined ? { fallbackPayload } : {}),
     }
   }
 
   if (response.status === 404 || response.status === 501) {
-    return fallbackResult(`http_${response.status}`, response.status)
+    return fallbackResult(`http_${response.status}`, response.status, false)
   }
   if (fallbackSignal === "fallback") {
-    return fallbackResult("server_fallback", response.status)
+    // The server already ran `stub.chatPrompt` and returned its payload; the caller must consume it
+    // instead of replaying `chat.send`.
+    return fallbackResult("server_fallback", response.status, true)
   }
   if (!response.ok) {
-    return fallbackResult(`http_${response.status}`, response.status)
+    return fallbackResult(`http_${response.status}`, response.status, false)
   }
   if (!isEventStream) {
-    return fallbackResult("not_event_stream", response.status)
+    return fallbackResult("not_event_stream", response.status, true)
   }
   if (!response.body) {
-    return { kind: "fallback", reason: "missing_body", status: response.status }
+    return { kind: "fallback", reason: "missing_body", status: response.status, alreadyExecuted: true }
   }
 
   const textChunks: string[] = []
@@ -313,9 +319,17 @@ export async function streamChatViaEdge(
 
   const mergeUsage = (raw: unknown): void => {
     if (!isRecord(raw)) return
-    const inputTokens = asNumber(raw.prompt_tokens) ?? asNumber(raw.input_tokens) ?? usage?.inputTokens
-    const outputTokens = asNumber(raw.completion_tokens) ?? asNumber(raw.output_tokens) ?? usage?.outputTokens
-    const totalTokens = asNumber(raw.total_tokens) ?? usage?.totalTokens
+    const inputTokens =
+      asNumber(raw.prompt_tokens) ??
+      asNumber(raw.input_tokens) ??
+      asNumber(raw.promptTokenCount) ??
+      usage?.inputTokens
+    const outputTokens =
+      asNumber(raw.completion_tokens) ??
+      asNumber(raw.output_tokens) ??
+      asNumber(raw.candidatesTokenCount) ??
+      usage?.outputTokens
+    const totalTokens = asNumber(raw.total_tokens) ?? asNumber(raw.totalTokenCount) ?? usage?.totalTokens
     if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) return
     usage = {
       ...(inputTokens !== undefined ? { inputTokens } : {}),
@@ -359,6 +373,27 @@ export async function streamChatViaEdge(
         const argsDelta = isRecord(fn) ? asString(fn.arguments) : undefined
         appendToolArgs(call, argsDelta)
       }
+    }
+    return true
+  }
+
+  const handleGeminiEvent = (parsed: Record<string, unknown>): boolean => {
+    const candidates = parsed.candidates
+    if (!Array.isArray(candidates)) return false
+    if (parsed.usageMetadata !== undefined) mergeUsage(parsed.usageMetadata)
+
+    const first = candidates[0]
+    if (!isRecord(first)) return true
+    setFinishReason(asString(first.finishReason))
+
+    const content = first.content
+    if (!isRecord(content) || !Array.isArray(content.parts)) return true
+    for (const part of content.parts) {
+      if (!isRecord(part)) continue
+      const text = asString(part.text)
+      if (!text) continue
+      if (part.thought === true) appendReasoning(text)
+      else appendText(text)
     }
     return true
   }
@@ -453,10 +488,12 @@ export async function streamChatViaEdge(
     }
   }
 
-  const processLine = (rawLine: string): void => {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
-    if (!line.startsWith("data:")) return
-    const payload = line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5)
+  let dataLines: string[] = []
+
+  const dispatchEvent = (): void => {
+    if (dataLines.length === 0) return
+    const payload = dataLines.join("\n")
+    dataLines = []
     if (!payload || payload === "[DONE]") return
     let parsed: unknown
     try {
@@ -465,7 +502,18 @@ export async function streamChatViaEdge(
       return
     }
     if (!isRecord(parsed)) return
-    if (!handleOpenAiChatEvent(parsed)) handleTypedEvent(parsed)
+    if (!handleOpenAiChatEvent(parsed) && !handleGeminiEvent(parsed)) handleTypedEvent(parsed)
+  }
+
+  const processLine = (rawLine: string): void => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
+    if (line === "") {
+      dispatchEvent()
+      return
+    }
+    if (line.startsWith(":")) return
+    if (!line.startsWith("data:")) return
+    dataLines.push(line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5))
   }
 
   let lineBuffer = ""
@@ -517,6 +565,7 @@ export async function streamChatViaEdge(
         processLine(lineBuffer)
         lineBuffer = ""
       }
+      dispatchEvent()
       completed = true
     }
   } finally {
@@ -531,7 +580,7 @@ export async function streamChatViaEdge(
     return { kind: "aborted", text, reasoning, leaseId, turnId }
   }
   if (readFailed) {
-    return { kind: "fallback", reason: "stream_error", status: response.status }
+    return { kind: "fallback", reason: "stream_error", status: response.status, alreadyExecuted: true }
   }
 
   const toolCalls = Array.from(toolCallsByIndex.values())

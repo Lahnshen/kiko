@@ -294,6 +294,39 @@ describe("lazy localDb handling", () => {
     expect(handler.initialized).toBe(false)
   })
 
+  it("locks localDb namespaces to the frame artifactId and rejects cross-artifact access", async () => {
+    const factory = vi.fn(() => createOpfsSqliteClient({ useWorker: false, backend: "memory" }))
+    const handler = new LazyLocalDbHandler(factory)
+    try {
+      await handler.handle(
+        "localDb.put",
+        { collection: "items", records: [{ id: "mine", owner: "art_1" }] },
+        "art_1",
+      )
+
+      for (const [method, params] of [
+        ["localDb.query", { namespace: "art_1", collection: "items" }],
+        ["localDb.put", { namespace: "art_1", collection: "items", records: [{ id: "stolen" }] }],
+        ["localDb.clear", { namespace: "art_1" }],
+        ["localDb.flushSync", { namespace: "art_1" }],
+      ] as const) {
+        await expect(handler.handle(method, params, "art_2")).rejects.toThrow(
+          "localDb namespace mismatch: cross-artifact access denied",
+        )
+      }
+
+      expect(
+        await handler.handle("localDb.query", { namespace: "art_1", collection: "items" }, "art_1"),
+      ).toMatchObject({ records: [{ id: "mine", owner: "art_1" }], total: 1 })
+      expect(await handler.handle("localDb.query", { collection: "items" }, "art_2")).toMatchObject({
+        records: [],
+        total: 0,
+      })
+    } finally {
+      handler.dispose()
+    }
+  })
+
   it("parses raw compute and localDb bridge RPC requests while rejecting unrelated methods", () => {
     const computeMessage = {
       protocol: ARTIFACT_BRIDGE_PROTOCOL,

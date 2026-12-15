@@ -77,11 +77,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-/** Coalesces rapid object patches in-order while allowing scalar/non-object values to replace. */
-export function mergeStatePatchValues(previous: unknown, next: unknown): unknown {
-  if (isPlainRecord(previous) && isPlainRecord(next)) {
-    return { ...previous, ...next }
-  }
+/**
+ * Server `patchState` replaces `value` verbatim rather than shallow-merging, so coalescing keeps the
+ * latest object/value instead of spreading earlier patches over it (which resurrects deleted keys).
+ */
+export function mergeStatePatchValues(_previous: unknown, next: unknown): unknown {
   return next
 }
 
@@ -100,6 +100,7 @@ interface StatePatchQueueEntry {
   pending: PendingStatePatchBatch | null
   timer: ReturnType<typeof setTimeout> | undefined
   inFlight: Promise<void> | null
+  latestVersion: number | undefined
 }
 
 export type StatePatchFn = (
@@ -130,7 +131,7 @@ export class ArtifactStatePatchCoalescer {
     const key = `${artifactId}\u0000${scope}`
     let entry = this.queues.get(key)
     if (!entry) {
-      entry = { artifactId, scope, pending: null, timer: undefined, inFlight: null }
+      entry = { artifactId, scope, pending: null, timer: undefined, inFlight: null, latestVersion: undefined }
       this.queues.set(key, entry)
     }
     let pending = entry.pending
@@ -176,6 +177,15 @@ export class ArtifactStatePatchCoalescer {
     const previous = entry.inFlight
     const task = (async () => {
       if (previous) await previous
+      // A batch queued against a version that an earlier in-flight patch already advanced would
+      // otherwise fail with a bogus 409 and drop the user's queued edits.
+      if (
+        batch.expectedVersion !== undefined &&
+        entry.latestVersion !== undefined &&
+        batch.expectedVersion < entry.latestVersion
+      ) {
+        batch.expectedVersion = entry.latestVersion
+      }
       let result: ArtifactStatePatchResult
       try {
         result = await this.patch(entry.artifactId, entry.scope, batch.value, batch.expectedVersion)
@@ -183,13 +193,17 @@ export class ArtifactStatePatchCoalescer {
         for (const waiter of batch.waiters) waiter.reject(error)
         return
       }
-      if (
-        result.ok &&
-        batch.expectedVersion !== undefined &&
-        entry.pending !== null &&
-        entry.pending.expectedVersion === batch.expectedVersion
-      ) {
-        entry.pending.expectedVersion = result.version
+      if (result.ok) {
+        if (typeof result.version === "number" && Number.isFinite(result.version)) {
+          entry.latestVersion = result.version
+          if (
+            entry.pending !== null &&
+            entry.pending.expectedVersion !== undefined &&
+            entry.pending.expectedVersion < result.version
+          ) {
+            entry.pending.expectedVersion = result.version
+          }
+        }
       }
       for (const waiter of batch.waiters) waiter.resolve(result)
     })()
@@ -822,9 +836,23 @@ function requireCollection(record: Record<string, unknown>, method: string): str
 }
 
 function resolveNamespace(record: Record<string, unknown>, defaultNamespace: string | undefined, method: string): string {
-  const namespace = record.namespace ?? defaultNamespace
+  const requested = record.namespace
+  if (requested !== undefined) {
+    if (typeof requested !== "string" || requested.length === 0) {
+      throw new TypeError(`${method} namespace must be a non-empty string`)
+    }
+    if (defaultNamespace !== undefined && requested !== defaultNamespace) {
+      throw new Error("localDb namespace mismatch: cross-artifact access denied")
+    }
+  }
+  // Artifact iframes always carry their own artifactId as defaultNamespace; lock them to it even
+  // if they omit `namespace` entirely.
+  const namespace = defaultNamespace ?? requested
   if (typeof namespace !== "string" || namespace.length === 0) {
     throw new TypeError(`${method} requires a namespace`)
+  }
+  if (defaultNamespace !== undefined && namespace !== defaultNamespace) {
+    throw new Error("localDb namespace mismatch: cross-artifact access denied")
   }
   return namespace
 }
@@ -859,11 +887,16 @@ export class LazyLocalDbHandler {
       return this.getClient().backendKind()
     }
     if (op === "flush" || op === "flushSync") {
-      const namespace =
-        typeof record.namespace === "string" && record.namespace.length > 0 ? record.namespace : undefined
-      if (record.namespace !== undefined && namespace === undefined) {
-        throw new TypeError(`${method} namespace must be a non-empty string`)
+      const requested = record.namespace
+      if (requested !== undefined) {
+        if (typeof requested !== "string" || requested.length === 0) {
+          throw new TypeError(`${method} namespace must be a non-empty string`)
+        }
+        if (defaultNamespace !== undefined && requested !== defaultNamespace) {
+          throw new Error("localDb namespace mismatch: cross-artifact access denied")
+        }
       }
+      const namespace = defaultNamespace ?? (typeof requested === "string" ? requested : undefined)
       return this.getClient().flushSync(namespace)
     }
     if (op === "clear") {

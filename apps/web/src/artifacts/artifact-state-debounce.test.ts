@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { ArtifactStateEntry, ArtifactStateScope } from "@kiko/protocol/artifacts"
+import type { ArtifactStateEntry, ArtifactStatePatchResult, ArtifactStateScope } from "@kiko/protocol/artifacts"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   ArtifactStateCache,
@@ -22,9 +22,8 @@ afterEach(() => {
 })
 
 describe("mergeStatePatchValues", () => {
-  it("merges plain object patches in order and replaces with non-object values", () => {
+  it("replaces earlier values with the latest patch so removed keys are not resurrected", () => {
     expect(mergeStatePatchValues({ title: "A", count: 1 }, { count: 2, draft: "B" })).toEqual({
-      title: "A",
       count: 2,
       draft: "B",
     })
@@ -36,7 +35,7 @@ describe("mergeStatePatchValues", () => {
 })
 
 describe("ArtifactStatePatchCoalescer", () => {
-  it("debounces rapid patches per artifact+scope into one merged PATCH and resolves every waiter", async () => {
+  it("debounces rapid patches per artifact+scope into one latest-value PATCH and resolves every waiter", async () => {
     vi.useFakeTimers()
     const calls: PatchCall[] = []
     const coalescer = new ArtifactStatePatchCoalescer({
@@ -61,12 +60,79 @@ describe("ArtifactStatePatchCoalescer", () => {
       {
         artifactId: "art_1",
         scope: "personal",
-        value: { title: "C", draft: "B" },
+        value: { title: "C" },
         expectedVersion: 3,
       },
     ])
-    const expected = okPatch(4, { title: "C", draft: "B" })
+    const expected = okPatch(4, { title: "C" })
     expect(await Promise.all([first, second, third])).toEqual([expected, expected, expected])
+  })
+
+  it("keeps removed object keys removed when coalescing sequential patches", async () => {
+    vi.useFakeTimers()
+    const calls: PatchCall[] = []
+    const coalescer = new ArtifactStatePatchCoalescer({
+      patch: async (artifactId, scope, value, expectedVersion) => {
+        calls.push({ artifactId, scope, value, expectedVersion })
+        return okPatch(2, value)
+      },
+    })
+
+    const first = coalescer.enqueue("art_1", "personal", { title: "A", obsolete: true }, 1)
+    const second = coalescer.enqueue("art_1", "personal", { title: "B" }, 1)
+    await vi.advanceTimersByTimeAsync(STATE_PATCH_DEBOUNCE_MS)
+
+    expect(calls).toEqual([
+      {
+        artifactId: "art_1",
+        scope: "personal",
+        value: { title: "B" },
+        expectedVersion: 1,
+      },
+    ])
+    expect(calls[0]!.value).not.toHaveProperty("obsolete")
+    await Promise.all([first, second])
+  })
+
+  it("advances a waiting batch's stale expectedVersion to the in-flight result version", async () => {
+    vi.useFakeTimers()
+    const calls: PatchCall[] = []
+    let resolveFirst!: (result: ArtifactStatePatchResult) => void
+    const coalescer = new ArtifactStatePatchCoalescer({
+      debounceMs: 10,
+      patch: (artifactId, scope, value, expectedVersion) => {
+        calls.push({ artifactId, scope, value, expectedVersion })
+        if (calls.length === 1) {
+          return new Promise<ArtifactStatePatchResult>((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return Promise.resolve(okPatch(5, value))
+      },
+    })
+
+    const first = coalescer.enqueue("art_1", "personal", { title: "A" }, 3)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(calls).toEqual([
+      { artifactId: "art_1", scope: "personal", value: { title: "A" }, expectedVersion: 3 },
+    ])
+
+    const second = coalescer.enqueue("art_1", "personal", { title: "B" }, 3)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(calls).toHaveLength(1)
+
+    resolveFirst(okPatch(4, { title: "A" }))
+    expect(await first).toEqual(okPatch(4, { title: "A" }))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual({
+      artifactId: "art_1",
+      scope: "personal",
+      value: { title: "B" },
+      expectedVersion: 4,
+    })
+    expect(await second).toEqual(okPatch(5, { title: "B" }))
   })
 
   it("debounces independent artifact and scope keys separately", async () => {

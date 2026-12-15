@@ -2,7 +2,8 @@ import { isTimeZone, type CloudflareAccount } from "@kiko/protocol"
 import * as Effect from "effect/Effect"
 import { ControlPlane, ControlPlaneError } from "~/backend/ControlPlane"
 import { runtime } from "~/lib/runtime"
-import { forgetBackend, getAuthToken, refreshBackend } from "~/backend/actions"
+import { getAuthToken, refreshBackend, forgetBackend as forgetStoredBackend } from "~/backend/actions"
+import { clearSlotBundleCache } from "../packages/runtime/SandboxedSlotFrame"
 import { getBackendConfig } from "./backend-config"
 import * as Schema from "effect/Schema"
 import { storedJson, withStorage } from "./web-storage"
@@ -191,6 +192,15 @@ export async function deployCloudflareBackend(
     plane.deploy(clerkToken, { ...rest, ...(cfAccessToken?.trim() ? { cfAccessToken } : {}), timezone: browserTimeZone() }),
   )
   await refreshBackend()
+}
+
+/** Forgets the backend and drops client caches keyed by package/assets from the previous backend. */
+export async function forgetBackend(): Promise<void> {
+  await forgetStoredBackend()
+  clearSlotBundleCache()
+  if (typeof navigator !== "undefined") {
+    navigator.serviceWorker?.controller?.postMessage({ type: "clear-package-cache" })
+  }
 }
 
 export async function disconnectBackend(clerkToken: string): Promise<void> {

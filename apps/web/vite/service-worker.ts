@@ -42,6 +42,7 @@ const PACKAGE_VERSION_SEGMENT_RE = /^\\d+\\.\\d+\\.\\d+(?:[-+%][0-9A-Za-z.+%-]+)
 const PACKAGE_ASSET_PATH_RE = /^\\/api\\/packages\\/pkg\\/((?:@[^/]+\\/)?[^/]+)\\/([^/]+)\\/(.+)$/
 const STATIC_PREFIXES = ["/brand/", "/fonts/", "/vendor/"]
 const SIGN_OUT_PATH = "/api/control/signout"
+const BACKEND_CONTROL_PATH = "/api/control/backend"
 const CLEAR_ALL_MESSAGE_TYPES = new Set([
   "clear-cache",
   "cache-clear",
@@ -159,8 +160,12 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
 
-  // Signing out ends the session that authorized cached package assets; drop the shared bucket before the next user.
-  if (request.method === "POST" && url.pathname === SIGN_OUT_PATH) {
+  // Signing out or disconnecting/switching the backend ends the session that authorized cached
+  // package assets; drop the shared bucket before the next user or backend reads from it.
+  if (
+    (request.method === "POST" && url.pathname === SIGN_OUT_PATH) ||
+    (request.method === "DELETE" && url.pathname === BACKEND_CONTROL_PATH)
+  ) {
     event.waitUntil(clearPackageCache())
     return
   }

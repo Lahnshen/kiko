@@ -243,6 +243,71 @@ describe("streamChatViaEdge SSE formats", () => {
       { type: "text", text: "lo" },
     ])
   })
+
+  it("streams Google Gemini candidates text, finishReason, and usageMetadata", async () => {
+    const response = eventStream([
+      sseLine({
+        candidates: [{ content: { parts: [{ text: "Hel" }], role: "model" } }],
+      }),
+      sseLine({
+        candidates: [
+          {
+            content: { parts: [{ text: "lo" }], role: "model" },
+            finishReason: "STOP",
+          },
+        ],
+        usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 },
+      }),
+      "data: [DONE]\n\n",
+    ])
+    const deltas: EdgeChatStreamDelta[] = []
+
+    const result = await streamChatViaEdge(request, {
+      baseUrl: BASE,
+      token: "jwt",
+      fetch: fetcherAnswering(response),
+      onDelta: (delta) => void deltas.push(delta),
+    })
+
+    expect(result).toEqual({
+      kind: "streamed",
+      text: "Hello",
+      reasoning: "",
+      toolCalls: [],
+      finishReason: "STOP",
+      usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+      leaseId: null,
+      turnId: null,
+    })
+    expect(deltas.filter((delta) => delta.type === "text")).toEqual([
+      { type: "text", text: "Hel" },
+      { type: "text", text: "lo" },
+    ])
+    expect(deltas).toContainEqual({ type: "finish", finishReason: "STOP" })
+    expect(deltas).toContainEqual({
+      type: "usage",
+      usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+    })
+  })
+
+  it("concatenates multi-line data fields and dispatches on blank lines or EOF", async () => {
+    const response = eventStream([
+      'data: {"choices":\ndata: [{"delta":{"content":"joined"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{"content":" !"},"finish_reason":"stop"}]}',
+    ])
+
+    const result = await streamChatViaEdge(request, {
+      baseUrl: BASE,
+      token: "jwt",
+      fetch: fetcherAnswering(response),
+    })
+
+    expect(result).toMatchObject({
+      kind: "streamed",
+      text: "joined !",
+      finishReason: "stop",
+    })
+  })
 })
 
 describe("streamChatViaEdge tool calls", () => {
@@ -406,6 +471,7 @@ describe("streamChatViaEdge fallback detection", () => {
         reason: `http_${status}`,
         status,
         fallbackPayload: { ok: false, error: "not_found" },
+        alreadyExecuted: false,
       })
     }
   })
@@ -422,6 +488,7 @@ describe("streamChatViaEdge fallback detection", () => {
       reason: "server_fallback",
       status: 200,
       fallbackPayload: payload,
+      alreadyExecuted: true,
     })
   })
 
@@ -437,6 +504,7 @@ describe("streamChatViaEdge fallback detection", () => {
       reason: "not_event_stream",
       status: 200,
       fallbackPayload: payload,
+      alreadyExecuted: true,
     })
   })
 
@@ -451,6 +519,7 @@ describe("streamChatViaEdge fallback detection", () => {
       reason: "http_503",
       status: 503,
       fallbackPayload: { error: "boom" },
+      alreadyExecuted: false,
     })
 
     const offline = await streamChatViaEdge(request, {
@@ -460,7 +529,32 @@ describe("streamChatViaEdge fallback detection", () => {
         throw new TypeError("offline")
       },
     })
-    expect(offline).toEqual({ kind: "fallback", reason: "network_error" })
+    expect(offline).toEqual({ kind: "fallback", reason: "network_error", alreadyExecuted: false })
+  })
+
+  it("marks mid-stream read failures as already executed so callers do not duplicate the turn", async () => {
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(sseLine({ choices: [{ delta: { content: "part" } }] })))
+        controller.error(new Error("connection reset"))
+      },
+    })
+    const response = new Response(body, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    })
+    const result = await streamChatViaEdge(request, {
+      baseUrl: BASE,
+      token: "jwt",
+      fetch: fetcherAnswering(response),
+    })
+    expect(result).toEqual({
+      kind: "fallback",
+      reason: "stream_error",
+      status: 200,
+      alreadyExecuted: true,
+    })
   })
 })
 

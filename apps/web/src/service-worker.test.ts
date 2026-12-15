@@ -2,6 +2,25 @@ import { createContext, runInContext } from "node:vm"
 import { describe, expect, it, vi } from "vitest"
 import { buildServiceWorkerSource } from "../vite/service-worker"
 
+const onboardingMocks = vi.hoisted(() => ({
+  forgetBackend: vi.fn(async () => undefined),
+  clearSlotBundleCache: vi.fn(),
+}))
+
+vi.mock("./packages/runtime/SandboxedSlotFrame", () => ({
+  clearSlotBundleCache: onboardingMocks.clearSlotBundleCache,
+}))
+vi.mock("~/backend/actions", () => ({
+  forgetBackend: onboardingMocks.forgetBackend,
+  getAuthToken: vi.fn(async () => null),
+  refreshBackend: vi.fn(async () => null),
+}))
+vi.mock("~/lib/runtime", () => ({
+  runtime: { runPromise: vi.fn() },
+}))
+
+import { forgetBackend } from "./lib/cloudflare-onboarding"
+
 const ORIGIN = "https://app.kiko.test"
 
 interface FakeRequest {
@@ -185,6 +204,31 @@ describe("generated service worker caches", () => {
     expect(harness.stores.has("yuki-shell-build-1")).toBe(false)
   })
 
+  it("drops the package cache when the backend is switched via DELETE /api/control/backend", async () => {
+    const fetchMock = vi.fn(async () => new Response("ok", { status: 200 }))
+    const harness = createHarness(fetchMock)
+    const assetPath = "/api/packages/pkg/%40alex%2Fwidget/1.2.3/dist/ui.js"
+
+    await harness.dispatch("fetch", { request: request(assetPath) })
+    await harness.dispatch("fetch", { request: request("/brand/yuki-fuji.svg") })
+    expect(harness.stores.has("yuki-package-assets")).toBe(true)
+
+    const deleted = await harness.dispatch("fetch", {
+      request: request("/api/control/backend", "DELETE", "cors"),
+    })
+    expect(deleted.response).toBeUndefined()
+    expect(harness.stores.has("yuki-package-assets")).toBe(false)
+    expect(harness.stores.has("yuki-static-build-1")).toBe(true)
+
+    await harness.dispatch("fetch", { request: request(assetPath) })
+    expect(harness.stores.has("yuki-package-assets")).toBe(true)
+    const getBackend = await harness.dispatch("fetch", {
+      request: request("/api/control/backend", "GET", "cors"),
+    })
+    expect(getBackend.response).toBeUndefined()
+    expect(harness.stores.has("yuki-package-assets")).toBe(true)
+  })
+
   it("prunes stale shell and static caches on activate but preserves package assets", async () => {
     const fetchMock = vi.fn(async () => new Response("ok", { status: 200 }))
     const harness = createHarness(fetchMock)
@@ -204,5 +248,24 @@ describe("generated service worker caches", () => {
     expect(harness.stores.has("yuki-package-assets")).toBe(true)
     expect(harness.self.registration.navigationPreload.enable).toHaveBeenCalled()
     expect(harness.self.clients.claim).toHaveBeenCalled()
+  })
+})
+
+describe("forgetting a backend clears client caches", () => {
+  it("clears the in-memory slot bundle cache and asks the service worker to drop package assets", async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal("navigator", {
+      serviceWorker: { controller: { postMessage } },
+    })
+    onboardingMocks.forgetBackend.mockClear()
+    onboardingMocks.clearSlotBundleCache.mockClear()
+    try {
+      await forgetBackend()
+      expect(onboardingMocks.forgetBackend).toHaveBeenCalledTimes(1)
+      expect(onboardingMocks.clearSlotBundleCache).toHaveBeenCalledTimes(1)
+      expect(postMessage).toHaveBeenCalledWith({ type: "clear-package-cache" })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
