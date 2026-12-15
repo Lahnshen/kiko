@@ -3,18 +3,23 @@ import { AlertCircleIcon, ArrowDown01Icon, ArrowRight01Icon, Brain01Icon, Bubble
 import { AppIcon } from "~/components/ui/huge-icon"
 import {
   createContext,
+  createElement,
   useContext,
   useId,
   useLayoutEffect,
   useRef,
+  type ComponentType,
   type KeyboardEvent,
   type ReactNode,
 } from "react"
 import type { ToolActivityIcon } from "@kiko/client/contracts/index"
 import type { WorkEntryIconName } from "@kiko/client/timeline/TimelineToolActivityIcon"
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "@kiko/client/timeline/timestampFormat"
+import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip"
 import { cn } from "~/lib/utils"
+import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
+import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 
 /**
  * t3code's work log parts (ported verbatim from apps/web/src/components/chat/timeline-work-log.tsx)
@@ -162,6 +167,82 @@ export function WorkLogButton(
   )
 }
 
+type ToolCallViewComponent = ComponentType<{
+  readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+  readonly slot: TockSlotEntryDescriptor["slot"]
+  readonly props: Readonly<Record<string, unknown>>
+  readonly defaultContent?: ReactNode
+}>
+
+function selectToolCallView(
+  entries: readonly TockSlotEntryDescriptor[],
+  toolName: string,
+  crashed: ReadonlyMap<string, string>,
+): TockSlotEntryDescriptor | undefined {
+  const target = toolName.trim().toLowerCase()
+  if (!target) return undefined
+  let wildcard: TockSlotEntryDescriptor | undefined
+  for (const entry of entries) {
+    if (crashed.has(entry.packageId)) continue
+    if (!entry.component || !entry.sdk) continue
+    const single = entry.config.tool
+    const list = entry.config.tools
+    const hasSingle = typeof single === "string" && single.trim().length > 0
+    const hasList = Array.isArray(list)
+    if (!hasSingle && !hasList) {
+      wildcard ??= entry
+      continue
+    }
+    if (hasSingle) {
+      const normalized = single.trim().toLowerCase()
+      if (normalized === target) return entry
+      if (normalized === "*") wildcard ??= entry
+    }
+    if (hasList) {
+      for (const item of list) {
+        if (typeof item !== "string") continue
+        const normalized = item.trim().toLowerCase()
+        if (normalized === target) return entry
+        if (normalized === "*") wildcard ??= entry
+      }
+    }
+  }
+  return wildcard
+}
+
+function PackageToolCallView({
+  entries,
+  toolName,
+  slotProps,
+  fallback,
+}: {
+  readonly entries: readonly TockSlotEntryDescriptor[]
+  readonly toolName: string
+  readonly slotProps: Readonly<Record<string, unknown>>
+  readonly fallback: ReactNode
+}): ReactNode {
+  const { crashed } = usePackageSlotSnapshot()
+  const matched = selectToolCallView(entries, toolName, crashed)
+  if (!matched || !matched.component || !matched.sdk) return fallback
+  const ComponentFn = matched.component as ToolCallViewComponent
+  const key = `${matched.packageId}@${matched.version}:${matched.exportName}`
+  return (
+    <PackageErrorBoundary
+      packageId={matched.packageId}
+      slot="tool.callView"
+      resetKey={key}
+      fallback={fallback}
+    >
+      {createElement(ComponentFn, {
+        sdk: matched.sdk,
+        slot: "tool.callView",
+        props: slotProps,
+        defaultContent: fallback,
+      })}
+    </PackageErrorBoundary>
+  )
+}
+
 /**
  * Div disclosure permits selectable detail and nested actions. `toggle` goes on
  * the header line only: assistive tech hides a button's children.
@@ -174,13 +255,19 @@ export function WorkLogRow(
     readonly entryId?: string
     readonly itemType?: string
     readonly visibility?: string
+    readonly toolName?: string
+    readonly toolInput?: unknown
+    readonly toolOutput?: unknown
+    readonly toolStatus?: string
     readonly role?: "group"
     readonly "aria-label"?: string
   },
 ) {
   const grouped = useContext(GroupedRows)
   const detailsId = useId()
-  return (
+  const toolCallEntries = useAdditiveSlotEntries("tool.callView")
+
+  const defaultRow = (
     <div
       role={props.role}
       aria-label={props["aria-label"]}
@@ -200,6 +287,27 @@ export function WorkLogRow(
       />
       {props.toggle ? <div id={detailsId}>{props.children}</div> : props.children}
     </div>
+  )
+
+  if (toolCallEntries.length === 0) return defaultRow
+  const resolvedToolName = props.toolName ?? props.itemType ?? ""
+  if (!resolvedToolName) return defaultRow
+
+  return (
+    <PackageToolCallView
+      entries={toolCallEntries}
+      toolName={resolvedToolName}
+      slotProps={{
+        toolName: resolvedToolName,
+        entryId: props.entryId,
+        itemType: props.itemType,
+        visibility: props.visibility,
+        toolInput: props.toolInput,
+        toolOutput: props.toolOutput,
+        toolStatus: props.toolStatus,
+      }}
+      fallback={defaultRow}
+    />
   )
 }
 

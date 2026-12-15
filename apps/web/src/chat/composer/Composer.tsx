@@ -161,6 +161,7 @@ import {
 } from "./mention"
 import { editorAdapter, PROGRAM_EDIT, type EditorAdapter } from "./mention-input"
 import { QueueStrip } from "./QueueStrip"
+import { AdditiveSlot } from "~/packages/SlotOutlet"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { NO_ITEMS } from "~/lib/no-items"
@@ -2559,6 +2560,7 @@ export function Composer({
               </MenuItem>
             </MenuContent>
           </Menu>
+          <AdditiveSlot name="composer.action" props={{ sessionId, empty }} />
           <ComposerModelPicker sessionId={sessionId} />
         </div>
 

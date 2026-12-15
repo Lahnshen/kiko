@@ -47,7 +47,7 @@ import { dirOf } from "~/lib/dir"
 import { cn } from "~/lib/utils"
 import { plainText, pushAppToast, titleOf, useSessions } from "~/state/app-store"
 import { useStoredFilesQuery } from "~/state/queries"
-import { ExclusiveSlot } from "~/packages/SlotOutlet"
+import { AdditiveSlot, ExclusiveSlot } from "~/packages/SlotOutlet"
 import type { MarkdownRenderProps, MessageAttachment, OpenFileTarget } from "./types"
 
 export interface UserMessageBubbleProps {
@@ -412,6 +412,10 @@ function MuseActionBar({
     >
       {side === "me" ? (
         <>
+          <AdditiveSlot
+            name="message.action"
+            props={{ side, role: "user", sessionId, messageRef, text: copyText, timestamp }}
+          />
           {moreButton}
           {replyButton}
           {reactButton}
@@ -421,6 +425,10 @@ function MuseActionBar({
           {reactButton}
           {replyButton}
           {moreButton}
+          <AdditiveSlot
+            name="message.action"
+            props={{ side, role: "assistant", sessionId, messageRef, text: copyText, timestamp }}
+          />
         </>
       )}
     </div>

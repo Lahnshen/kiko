@@ -1,7 +1,8 @@
 import { KeyboardIcon, PaintBoardIcon, PencilEdit02Icon, Search01Icon, Settings01Icon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { MAIN_THREAD_ID } from "@kiko/protocol"
-import { useEffect, useMemo, useState } from "react"
+import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
+import { createElement, Fragment, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react"
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "~/components/ui/command"
 import { Orb } from "~/components/ui/orb"
 import { MAIN_CHAT_NAME, getChatDisplayTitle, isEmptyDraftChat } from "~/lib/chat-identity"
@@ -9,6 +10,8 @@ import { dirOf } from "~/lib/dir"
 import { glyphOf } from "~/lib/glyph"
 import { shortTime } from "~/lib/time"
 import { applyBubbleStrength, getStoredBubbleStrength } from "~/lib/theme"
+import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
+import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 import {
   createChannel,
   openThread,
@@ -35,11 +38,92 @@ const FOOTER_HINTS: readonly (readonly [readonly string[], string])[] = [
   [["Esc"], "Close"],
 ]
 
+type CommandPaletteActionComponent = ComponentType<{
+  readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+  readonly slot: TockSlotEntryDescriptor["slot"]
+  readonly props: Readonly<Record<string, unknown>>
+}>
+
+function PackageCommandGroup({
+  entries,
+  query,
+  onClose,
+}: {
+  readonly entries: readonly TockSlotEntryDescriptor[]
+  readonly query: string
+  readonly onClose: () => void
+}): ReactNode {
+  const { crashed } = usePackageSlotSnapshot()
+  const active = entries.filter((entry) => !crashed.has(entry.packageId))
+  if (active.length === 0) return null
+  return (
+    <CommandGroup heading="Packages">
+      {active.map((entry) => {
+        const key = `${entry.packageId}@${entry.version}:${entry.exportName}`
+        const label =
+          entry.title ??
+          (typeof entry.config.label === "string"
+            ? entry.config.label
+            : typeof entry.config.title === "string"
+              ? entry.config.title
+              : entry.packageId)
+        const shortcut = typeof entry.config.shortcut === "string" ? entry.config.shortcut : undefined
+        const keywords = Array.isArray(entry.config.keywords)
+          ? entry.config.keywords.filter((k): k is string => typeof k === "string")
+          : [entry.packageId]
+        const runEntry = () => {
+          const action = typeof entry.config.action === "string" ? entry.config.action : undefined
+          const navigatePath = typeof entry.config.navigate === "string" ? entry.config.navigate : undefined
+          if (action && entry.sdk) {
+            onClose()
+            void entry.sdk.callServer(action, { query })
+          } else if (navigatePath && entry.sdk) {
+            onClose()
+            entry.sdk.navigate(navigatePath)
+          }
+        }
+        return (
+          <Fragment key={key}>
+            <PackageErrorBoundary
+              packageId={entry.packageId}
+              slot="commandPalette.action"
+              resetKey={key}
+              fallback={null}
+            >
+              <CommandItem
+                value={`pkg:${entry.packageId}:${entry.exportName} ${label}`}
+                keywords={keywords}
+                onSelect={runEntry}
+              >
+                {entry.component && entry.sdk ? (
+                  createElement(entry.component as CommandPaletteActionComponent, {
+                    sdk: entry.sdk,
+                    slot: "commandPalette.action",
+                    props: { query, close: onClose },
+                  })
+                ) : (
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5 text-body text-primary">
+                    <span className="truncate" dir="auto">
+                      {label}
+                    </span>
+                  </span>
+                )}
+                {shortcut ? <CommandShortcut keys={shortcut} /> : null}
+              </CommandItem>
+            </PackageErrorBoundary>
+          </Fragment>
+        )
+      })}
+    </CommandGroup>
+  )
+}
+
 export function CommandPalette({ onNavigateThread }: CommandPaletteProps) {
   const open = useWorkspaceStore((s) => s.paletteOpen)
   const setOpen = useWorkspaceStore((s) => s.setPaletteOpen)
   const setShortcutsOpen = useWorkspaceStore((s) => s.setShortcutsOpen)
   const openSettings = useWorkspaceStore((s) => s.openSettings)
+  const packageActionEntries = useAdditiveSlotEntries("commandPalette.action")
 
   const activeThreadId = useActiveThreadId()
   const [query, setQuery] = useState("")
@@ -224,6 +308,14 @@ export function CommandPalette({ onNavigateThread }: CommandPaletteProps) {
             <CommandShortcut keys="Mod+/" />
           </CommandItem>
         </CommandGroup>
+
+        {packageActionEntries.length > 0 ? (
+          <PackageCommandGroup
+            entries={packageActionEntries}
+            query={query}
+            onClose={() => setOpen(false)}
+          />
+        ) : null}
 
         <CommandGroup heading={typed ? "Chats" : "Recent"}>
           <CommandItem

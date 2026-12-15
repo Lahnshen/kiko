@@ -1,6 +1,16 @@
 import { ArrowExpand01Icon, ArrowShrink02Icon, Cancel01Icon } from "@hugeicons/core-free-icons"
+import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  createElement,
+  type ComponentType,
+  type Ref,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { IconButton } from "~/components/ui/button"
 import { toastManager } from "~/components/ui/toast"
 import {
@@ -8,12 +18,23 @@ import {
   usePreviewPanelInlineSize,
 } from "~/hooks/usePreviewPanelInlineSize"
 import { writeTextToClipboard } from "~/lib/clipboard"
+import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
+import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 import { useWorkspaceStore } from "~/state/workspace-store"
-import { AdditiveSlot } from "~/packages/SlotOutlet"
 
 import { RightPanelSheet } from "./RightPanelSheet"
 import { RightPanelSurfaceContent } from "./RightPanelSurfaceContent"
-import { RightPanelTabs, type RightPanelTabsHandle } from "./RightPanelTabs"
+import {
+  RightPanelTabs,
+  type RightPanelPackageTabItem,
+  type RightPanelTabsHandle,
+} from "./RightPanelTabs"
+
+type RightPanelTabSlotComponent = ComponentType<{
+  readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+  readonly slot: TockSlotEntryDescriptor["slot"]
+  readonly props: Readonly<Record<string, unknown>>
+}>
 
 const RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY = "(max-width: 980px)"
 const DEFAULT_WIDTH_STORAGE_KEY = "kiko:right-panel-width"
@@ -184,6 +205,38 @@ export function ChatRightPanel({
     [baseInlineSize, clearDragHide, wrappedHandleRef],
   )
 
+  const rightPanelEntries = useAdditiveSlotEntries("rightPanel.tab")
+  const { crashed: crashedPackages } = usePackageSlotSnapshot()
+  const [selectedPackageTabId, setSelectedPackageTabId] = useState<string | null>(null)
+
+  const resolvedPackageTabs = useMemo(() => {
+    if (rightPanelEntries.length === 0) return []
+    return rightPanelEntries
+      .filter((entry) => !crashedPackages.has(entry.packageId) && entry.component && entry.sdk)
+      .map((entry) => ({
+        id: `${entry.packageId}@${entry.version}:${entry.exportName}`,
+        packageId: entry.packageId,
+        title:
+          entry.title ??
+          (typeof entry.config.title === "string"
+            ? entry.config.title
+            : typeof entry.config.label === "string"
+              ? entry.config.label
+              : entry.packageId),
+        entry,
+      }))
+  }, [rightPanelEntries, crashedPackages])
+
+  const packageTabItems: readonly RightPanelPackageTabItem[] = useMemo(
+    () => resolvedPackageTabs.map(({ id, packageId, title }) => ({ id, packageId, title })),
+    [resolvedPackageTabs],
+  )
+
+  const activePackageTabId =
+    selectedPackageTabId && resolvedPackageTabs.some((t) => t.id === selectedPackageTabId)
+      ? selectedPackageTabId
+      : null
+
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
 
   const handleCopyFilePath = (filePath: string) => {
@@ -237,11 +290,21 @@ export function ChatRightPanel({
     open,
     tabs,
     activeTabId,
+    ...(packageTabItems.length > 0
+      ? {
+          packageTabs: packageTabItems,
+          activePackageTabId,
+          onActivatePackageTab: (tabId: string) => setSelectedPackageTabId(tabId),
+        }
+      : {}),
     pendingFilePaths,
     selectionScope: currentChannelId,
     widthStorageKey,
     layoutControls,
-    onActivate: (tab: (typeof tabs)[number]) => selectRightTab(tab.id),
+    onActivate: (tab: (typeof tabs)[number]) => {
+      setSelectedPackageTabId(null)
+      selectRightTab(tab.id)
+    },
     onKeepFile: keepFile,
     onCloseTab: (tab: (typeof tabs)[number]) => closeRightTab(tab.id),
     onCloseSelectedTabs: (selected: readonly (typeof tabs)[number][]) =>
@@ -251,15 +314,54 @@ export function ChatRightPanel({
     onCloseAllTabs: closeAllRightTabs,
     onMoveTabs: moveRightTabs,
     onCopyFilePath: handleCopyFilePath,
-    onAddFiles: openFilesExplorer,
+    onAddFiles: () => {
+      setSelectedPackageTabId(null)
+      openFilesExplorer()
+    },
   }
 
-  const content = (
-    <>
+  const content =
+    resolvedPackageTabs.length === 0 ? (
       <RightPanelSurfaceContent tab={activeTab} currentChannelId={currentChannelId} />
-      <AdditiveSlot name="rightPanel.tab" props={{ channelId: currentChannelId }} />
-    </>
-  )
+    ) : (
+      <>
+        {activePackageTabId === null ? (
+          <RightPanelSurfaceContent tab={activeTab} currentChannelId={currentChannelId} />
+        ) : (
+          <div className="hidden" hidden>
+            <RightPanelSurfaceContent tab={activeTab} currentChannelId={currentChannelId} />
+          </div>
+        )}
+        {resolvedPackageTabs.map((pkgTab) => {
+          const isActive = activePackageTabId === pkgTab.id
+          return (
+            <div
+              key={pkgTab.id}
+              role="tabpanel"
+              data-package-tab-panel={pkgTab.id}
+              data-package-id={pkgTab.packageId}
+              hidden={!isActive}
+              className={
+                isActive ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"
+              }
+            >
+              <PackageErrorBoundary
+                packageId={pkgTab.entry.packageId}
+                slot="rightPanel.tab"
+                resetKey={pkgTab.id}
+                fallback={null}
+              >
+                {createElement(pkgTab.entry.component as RightPanelTabSlotComponent, {
+                  sdk: pkgTab.entry.sdk!,
+                  slot: "rightPanel.tab",
+                  props: { channelId: currentChannelId, tabId: pkgTab.id, active: isActive },
+                })}
+              </PackageErrorBoundary>
+            </div>
+          )
+        })}
+      </>
+    )
 
   if (!isSheet) {
     return (

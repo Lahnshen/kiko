@@ -8,7 +8,9 @@ import type {
   TockActiveThread,
   TockClientMessage,
   TockClientSdk,
+  TockIconOverride,
   TockPackageStateHandle,
+  TockShortcutSpec,
   TockStreamingState,
 } from "@tock/package-sdk/client"
 import * as Option from "effect/Option"
@@ -27,6 +29,13 @@ import {
   useThreadCommitted,
   useThreadRunActive,
 } from "~/state/app-store"
+import { clearRegisteredIconOverrides, setRegisteredIconOverrides } from "../icon-registry"
+import {
+  getPackageSlotSnapshot,
+  registerPackageShortcut,
+  setPackageIconOverrides,
+  subscribePackageSlots,
+} from "../slot-store"
 
 declare global {
   var __TOCK_SDK_REGISTRY__: Map<string, TockClientSdk> | undefined
@@ -53,7 +62,143 @@ export function registerPackageSdk(sdk: TockClientSdk): void {
   getSdkRegistry().set(sdk.packageId, sdk)
 }
 
+const packageShortcutDisposers = new Map<PackageId, Set<() => void>>()
+let shortcutListenerAttached = false
+let slotStoreSubscribed = false
+let hadStoreIconOverrides = false
+
+const VALID_VIEW_BOX =
+  /^\s*-?\d+(?:\.\d+)?(?:\s+|,\s*)-?\d+(?:\.\d+)?(?:\s+|,\s*)\d+(?:\.\d+)?(?:\s+|,\s*)\d+(?:\.\d+)?\s*$/
+const DANGEROUS_SVG_TAGS =
+  /<\s*(?:script|foreignObject|iframe|object|embed|style|link|meta|base)\b[^>]*>(?:[\s\S]*?<\s*\/\s*(?:script|foreignObject|iframe|object|embed|style|link|meta|base)\s*>)?/gi
+const SVG_EVENT_ATTRS = /\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi
+const SVG_UNSAFE_HREF =
+  /\s(?:xlink:)?(?:href|src)\s*=\s*(?:"[^"]*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'[^']*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi
+
+function sanitizeIconOverrides(
+  overrides: Readonly<Record<string, TockIconOverride>>,
+): Record<string, TockIconOverride> {
+  const clean: Record<string, TockIconOverride> = {}
+  for (const [name, entry] of Object.entries(overrides)) {
+    if (!name || typeof entry?.svgInnerHtml !== "string") continue
+    const svgInnerHtml = entry.svgInnerHtml
+      .replace(DANGEROUS_SVG_TAGS, "")
+      .replace(SVG_EVENT_ATTRS, "")
+      .replace(SVG_UNSAFE_HREF, "")
+      .trim()
+    if (!svgInnerHtml) continue
+    const viewBox =
+      typeof entry.viewBox === "string" && VALID_VIEW_BOX.test(entry.viewBox)
+        ? entry.viewBox.trim()
+        : undefined
+    clean[name] = viewBox ? { viewBox, svgInnerHtml } : { svgInnerHtml }
+  }
+  return clean
+}
+
+function isTypingContext(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  return (
+    target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') !==
+    null
+  )
+}
+
+function matchesShortcut(event: KeyboardEvent, keys: string): boolean {
+  const tokens = keys
+    .split("+")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean)
+  if (tokens.length === 0) return false
+
+  let wantsMod = false
+  let wantsCtrl = false
+  let wantsMeta = false
+  let wantsShift = false
+  let wantsAlt = false
+  let targetKey = ""
+
+  for (const token of tokens) {
+    if (token === "mod") wantsMod = true
+    else if (token === "ctrl" || token === "control") wantsCtrl = true
+    else if (token === "meta" || token === "cmd" || token === "command") wantsMeta = true
+    else if (token === "shift") wantsShift = true
+    else if (token === "alt" || token === "option") wantsAlt = true
+    else targetKey = token === "esc" ? "escape" : token
+  }
+  if (!targetKey) return false
+
+  if (wantsMod) {
+    if (!event.metaKey && !event.ctrlKey) return false
+    if (wantsCtrl && !event.ctrlKey) return false
+    if (wantsMeta && !event.metaKey) return false
+  } else if (event.ctrlKey !== wantsCtrl || event.metaKey !== wantsMeta) {
+    return false
+  }
+
+  if (event.altKey !== wantsAlt) return false
+  const eventKey = event.key === " " ? "space" : event.key.toLowerCase()
+  if (eventKey !== targetKey) return false
+  if (event.shiftKey !== wantsShift && !(targetKey.length === 1 && !/[a-z0-9]/i.test(targetKey))) {
+    return false
+  }
+  return true
+}
+
+function handlePackageShortcutKeyDown(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing) return
+  const target = (typeof event.composedPath === "function" ? event.composedPath()[0] : null) ?? event.target
+  if (isTypingContext(target)) return
+  const snap = getPackageSlotSnapshot()
+  if (snap.safeMode || snap.shortcuts.length === 0) return
+  for (const shortcut of snap.shortcuts) {
+    if (snap.crashed.has(shortcut.packageId)) continue
+    if (matchesShortcut(event, shortcut.keys)) {
+      event.preventDefault()
+      try {
+        shortcut.onTrigger()
+      } catch {
+        // isolate package shortcut callback failures
+      }
+      return
+    }
+  }
+}
+
+function syncHostRuntimeWithSlotStore(): void {
+  const snap = getPackageSlotSnapshot()
+  const shouldListen = !snap.safeMode && snap.shortcuts.length > 0
+  if (typeof window !== "undefined") {
+    if (shouldListen && !shortcutListenerAttached) {
+      window.addEventListener("keydown", handlePackageShortcutKeyDown)
+      shortcutListenerAttached = true
+    } else if (!shouldListen && shortcutListenerAttached) {
+      window.removeEventListener("keydown", handlePackageShortcutKeyDown)
+      shortcutListenerAttached = false
+    }
+  }
+  if (snap.safeMode || (hadStoreIconOverrides && snap.iconOverrides.size === 0)) {
+    clearRegisteredIconOverrides()
+  }
+  hadStoreIconOverrides = snap.iconOverrides.size > 0
+}
+
+function ensureSlotStoreSync(): void {
+  if (slotStoreSubscribed) return
+  slotStoreSubscribed = true
+  subscribePackageSlots(syncHostRuntimeWithSlotStore)
+  syncHostRuntimeWithSlotStore()
+}
+
+function disposePackageShortcuts(packageId: PackageId): void {
+  const set = packageShortcutDisposers.get(packageId)
+  if (!set) return
+  packageShortcutDisposers.delete(packageId)
+  for (const dispose of set) dispose()
+}
+
 export function unregisterPackageSdk(packageId: PackageId): void {
+  disposePackageShortcuts(packageId)
   getSdkRegistry().delete(packageId)
 }
 
@@ -62,7 +207,14 @@ export function getPackageSdk(packageId: string): TockClientSdk | undefined {
 }
 
 export function clearSdkRegistry(): void {
+  const disposerSets = Array.from(packageShortcutDisposers.values())
+  packageShortcutDisposers.clear()
+  for (const set of disposerSets) {
+    for (const dispose of set) dispose()
+  }
+  clearRegisteredIconOverrides()
   getSdkRegistry().clear()
+  syncHostRuntimeWithSlotStore()
 }
 
 function projectMessages(entries: readonly EntryRecord[]): readonly TockClientMessage[] {
@@ -366,6 +518,37 @@ export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
       handler(payload as E)
     })
 
+  const registerShortcut = (shortcut: TockShortcutSpec): (() => void) => {
+    ensureSlotStoreSync()
+    if (getPackageSlotSnapshot().safeMode) return () => {}
+    const unregister = registerPackageShortcut(packageId, shortcut)
+    let disposed = false
+    const dispose = () => {
+      if (disposed) return
+      disposed = true
+      const set = packageShortcutDisposers.get(packageId)
+      set?.delete(dispose)
+      if (set && set.size === 0) packageShortcutDisposers.delete(packageId)
+      unregister()
+    }
+    let set = packageShortcutDisposers.get(packageId)
+    if (!set) {
+      set = new Set()
+      packageShortcutDisposers.set(packageId, set)
+    }
+    set.add(dispose)
+    syncHostRuntimeWithSlotStore()
+    return dispose
+  }
+
+  const setIconOverrides = (overrides: Readonly<Record<string, TockIconOverride>>): void => {
+    ensureSlotStoreSync()
+    if (getPackageSlotSnapshot().safeMode) return
+    const clean = sanitizeIconOverrides(overrides)
+    setPackageIconOverrides(clean)
+    setRegisteredIconOverrides(clean)
+  }
+
   const sdk: TockClientSdk = {
     packageId,
     version,
@@ -379,6 +562,8 @@ export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
     usePackageSettings,
     callServer,
     onServerEvent,
+    registerShortcut,
+    setIconOverrides,
   }
 
   if (input.register !== false) registerPackageSdk(sdk)

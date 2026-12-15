@@ -15,7 +15,14 @@ import {
   Tick02Icon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
-import { useMemo, useState } from "react"
+import { createElement, useMemo, useState, type ComponentType } from "react"
+import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
+import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
+import {
+  useAdditiveSlotEntries,
+  useIsBuiltinDisabled,
+  usePackageSlotSnapshot,
+} from "~/packages/slot-store"
 import { Dialog, DialogPopup, DialogTitle } from "~/components/ui/dialog"
 import { Switch } from "~/components/ui/controls"
 import { toast } from "~/components/ui/toast"
@@ -112,11 +119,22 @@ const TIMEZONE_OPTIONS: readonly string[] = (() => {
   ]
 })()
 
+type SettingsSectionSlotComponent = ComponentType<{
+  readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+  readonly slot: TockSlotEntryDescriptor["slot"]
+  readonly props: Readonly<Record<string, unknown>>
+}>
+
 export function SettingsDialog() {
   const open = useWorkspaceStore((s) => s.settingsOpen)
   const section = useWorkspaceStore((s) => s.settingsSection)
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen)
   const openSettings = useWorkspaceStore((s) => s.openSettings)
+  const packageSectionEntries = useAdditiveSlotEntries("settings.section")
+  const { crashed: crashedPackages } = usePackageSlotSnapshot()
+  const memoryDisabled = useIsBuiltinDisabled("@tock/memory")
+  const subagentsDisabled = useIsBuiltinDisabled("@tock/subagents")
+  const [selectedPackageSectionKey, setSelectedPackageSectionKey] = useState<string | null>(null)
 
   const {
     enabled: authEnabled,
@@ -259,11 +277,46 @@ export function SettingsDialog() {
       )
   }, [allProviders])
 
+  const activePackageSections = useMemo(() => {
+    if (packageSectionEntries.length === 0) return []
+    return packageSectionEntries
+      .filter((entry) => !crashedPackages.has(entry.packageId) && entry.component && entry.sdk)
+      .map((entry) => {
+        const label =
+          entry.title ??
+          (typeof entry.config.title === "string"
+            ? entry.config.title
+            : typeof entry.config.label === "string"
+              ? entry.config.label
+              : entry.packageId)
+        const keywords =
+          typeof entry.config.keywords === "string"
+            ? entry.config.keywords.toLowerCase()
+            : entry.packageId.toLowerCase()
+        return {
+          key: `${entry.packageId}@${entry.version}:${entry.exportName}`,
+          label,
+          keywords,
+          entry,
+        }
+      })
+  }, [packageSectionEntries, crashedPackages])
+
   const filteredNav = NAV_ITEMS.filter((item) => {
     const q = navSearch.trim().toLowerCase()
     if (!q) return true
     return item.label.toLowerCase().includes(q) || item.keywords.includes(q)
   })
+
+  const filteredPackageSections = activePackageSections.filter((item) => {
+    const q = navSearch.trim().toLowerCase()
+    if (!q) return true
+    return item.label.toLowerCase().includes(q) || item.keywords.includes(q)
+  })
+
+  const activePackageSection = selectedPackageSectionKey
+    ? (activePackageSections.find((item) => item.key === selectedPackageSectionKey) ?? null)
+    : null
 
   const currentNav = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0]!
   const settings = settingsQuery.data ?? {}
@@ -518,12 +571,15 @@ export function SettingsDialog() {
 
           <nav className="flex flex-col gap-0.5 max-md:flex-row max-md:overflow-x-auto">
             {filteredNav.map((item) => {
-              const active = item.id === section
+              const active = !activePackageSection && item.id === section
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => openSettings(item.id)}
+                  onClick={() => {
+                    setSelectedPackageSectionKey(null)
+                    openSettings(item.id)
+                  }}
                   className={cn(
                     "flex h-8 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-[var(--yk-radius-card)] border-0 px-2.5 text-left text-body transition-colors duration-base max-md:w-auto max-md:whitespace-nowrap",
                     active
@@ -541,7 +597,32 @@ export function SettingsDialog() {
                 </button>
               )
             })}
-            {filteredNav.length === 0 && (
+            {filteredPackageSections.map((item) => {
+              const active = activePackageSection?.key === item.key
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  data-settings-package-section={item.entry.packageId}
+                  onClick={() => setSelectedPackageSectionKey(item.key)}
+                  className={cn(
+                    "flex h-8 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-[var(--yk-radius-card)] border-0 px-2.5 text-left text-body transition-colors duration-base max-md:w-auto max-md:whitespace-nowrap",
+                    active
+                      ? "bg-selected text-primary [box-shadow:var(--yk-edge-top)]"
+                      : "bg-transparent text-primary hover:bg-hover",
+                  )}
+                >
+                  <AppIcon
+                    icon={Settings02Icon}
+                    size={16}
+                    strokeWidth={1.5}
+                    className="shrink-0 text-secondary"
+                  />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              )
+            })}
+            {filteredNav.length === 0 && filteredPackageSections.length === 0 && (
               <p className="mx-2.5 my-2 text-footnote text-muted">No settings match.</p>
             )}
           </nav>
@@ -563,7 +644,9 @@ export function SettingsDialog() {
             <span className="flex-1 text-body text-secondary">
               Settings
               <span className="mx-2 text-muted">/</span>
-              <span className="font-medium text-primary">{currentNav.label}</span>
+              <span className="font-medium text-primary">
+                {activePackageSection ? activePackageSection.label : currentNav.label}
+              </span>
             </span>
             <button
               type="button"
@@ -594,8 +677,32 @@ export function SettingsDialog() {
             </div>
           )}
 
+          {/* PACKAGE SETTINGS SECTION */}
+          {activePackageSection && activePackageSection.entry.component && activePackageSection.entry.sdk && (
+            <div className="min-h-0 flex-1 overflow-y-auto" data-settings-package-content={activePackageSection.entry.packageId}>
+              <div className="max-w-[680px] px-4 pt-3 md:px-10 pb-16">
+                <PackageErrorBoundary
+                  packageId={activePackageSection.entry.packageId}
+                  slot="settings.section"
+                  resetKey={activePackageSection.key}
+                  fallback={
+                    <p className="mt-4 text-footnote text-muted">
+                      This package settings section could not be displayed.
+                    </p>
+                  }
+                >
+                  {createElement(activePackageSection.entry.component as SettingsSectionSlotComponent, {
+                    sdk: activePackageSection.entry.sdk,
+                    slot: "settings.section",
+                    props: { sectionKey: activePackageSection.key, close: () => setSettingsOpen(false) },
+                  })}
+                </PackageErrorBoundary>
+              </div>
+            </div>
+          )}
+
           {/* GENERAL */}
-          {section === "general" && (
+          {!activePackageSection && section === "general" && (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="max-w-[680px] px-4 pt-3 md:px-10 pb-16">
                 <section className="mt-4">
@@ -761,63 +868,67 @@ export function SettingsDialog() {
                     />
                   </div>
 
-                  <div className="flex items-center gap-8 py-3.5">
-                    <div className="min-w-0 flex-1">
-                      <span className="block text-body font-medium text-primary">
-                        Helpers at once
-                      </span>
-                      <p className="mt-0.5 mb-0 text-footnote text-secondary">
-                        How many subagents Yuki can run in parallel for research and routines.
-                      </p>
+                  {!subagentsDisabled && (
+                    <div className="flex items-center gap-8 py-3.5">
+                      <div className="min-w-0 flex-1">
+                        <span className="block text-body font-medium text-primary">
+                          Helpers at once
+                        </span>
+                        <p className="mt-0.5 mb-0 text-footnote text-secondary">
+                          How many subagents Yuki can run in parallel for research and routines.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            disabled={settingsBusy}
+                            aria-pressed={n === maxSubagents}
+                            aria-label={`${n} helpers`}
+                            onClick={() => updateSettings.mutate({ maxSubagents: n })}
+                            className={cn(
+                              "grid size-7 cursor-pointer place-items-center rounded-[var(--yk-radius-pill)] border-0 p-0 text-caption font-medium tabular-nums transition-colors duration-fast disabled:opacity-45",
+                              n === maxSubagents
+                                ? "text-white [background:var(--yk-btn-primary)]"
+                                : "bg-control text-secondary hover:bg-control-hover hover:text-primary",
+                            )}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          disabled={settingsBusy}
-                          aria-pressed={n === maxSubagents}
-                          aria-label={`${n} helpers`}
-                          onClick={() => updateSettings.mutate({ maxSubagents: n })}
-                          className={cn(
-                            "grid size-7 cursor-pointer place-items-center rounded-[var(--yk-radius-pill)] border-0 p-0 text-caption font-medium tabular-nums transition-colors duration-fast disabled:opacity-45",
-                            n === maxSubagents
-                              ? "text-white [background:var(--yk-btn-primary)]"
-                              : "bg-control text-secondary hover:bg-control-hover hover:text-primary",
-                          )}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  )}
                 </section>
 
-                <section className="mt-10">
-                  <h3 className="m-0 mb-1 font-title text-heading font-normal text-primary">
-                    Memory
-                  </h3>
-                  <div className="flex items-center gap-8 py-3.5">
-                    <div className="min-w-0 flex-1">
-                      <span className="block text-body font-medium text-primary">Pause memory</span>
-                      <p className="mt-0.5 mb-0 text-footnote text-secondary">
-                        Yuki stops learning new things. What she knows stays until you forget it.
-                      </p>
+                {!memoryDisabled && (
+                  <section className="mt-10">
+                    <h3 className="m-0 mb-1 font-title text-heading font-normal text-primary">
+                      Memory
+                    </h3>
+                    <div className="flex items-center gap-8 py-3.5">
+                      <div className="min-w-0 flex-1">
+                        <span className="block text-body font-medium text-primary">Pause memory</span>
+                        <p className="mt-0.5 mb-0 text-footnote text-secondary">
+                          Yuki stops learning new things. What she knows stays until you forget it.
+                        </p>
+                      </div>
+                      <Switch
+                        checked={Boolean(settings.memoryPaused)}
+                        disabled={settingsBusy}
+                        onCheckedChange={(next) => updateSettings.mutate({ memoryPaused: next })}
+                        aria-label="Pause memory"
+                      />
                     </div>
-                    <Switch
-                      checked={Boolean(settings.memoryPaused)}
-                      disabled={settingsBusy}
-                      onCheckedChange={(next) => updateSettings.mutate({ memoryPaused: next })}
-                      aria-label="Pause memory"
-                    />
-                  </div>
-                </section>
+                  </section>
+                )}
               </div>
             </div>
           )}
 
           {/* MODELS AND PROVIDERS — Tabs + List & Detail synced directly to pi-ai */}
-          {section === "models" && (
+          {!activePackageSection && section === "models" && (
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex shrink-0 gap-1 px-4 pt-1 md:px-10 pb-2.5">
                 <button
@@ -1250,7 +1361,7 @@ export function SettingsDialog() {
           )}
 
           {/* ACCOUNT AND BACKEND */}
-          {section === "account" && (
+          {!activePackageSection && section === "account" && (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="max-w-[680px] px-4 pt-3 md:px-10 pb-16">
                 <section className="mt-4">
@@ -1373,7 +1484,7 @@ export function SettingsDialog() {
           )}
 
           {/* MAINTENANCE */}
-          {section === "maintenance" && (
+          {!activePackageSection && section === "maintenance" && (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="max-w-[680px] px-4 pt-3 md:px-10 pb-16">
                 <section className="mt-4">
@@ -1462,7 +1573,7 @@ export function SettingsDialog() {
           )}
 
           {/* LABS */}
-          {section === "labs" && (
+          {!activePackageSection && section === "labs" && (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="max-w-[680px] px-4 pt-3 md:px-10 pb-16">
                 <div className="mt-4 flex items-start gap-3.5 rounded-[var(--yk-radius-modal)] bg-[color-mix(in_srgb,var(--yk-a-500)_12%,transparent)] p-4">

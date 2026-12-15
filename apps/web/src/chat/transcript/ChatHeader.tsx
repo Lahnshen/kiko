@@ -57,6 +57,7 @@ import {
   type Session,
 } from "~/state/app-store"
 import { useWorkspaceStore } from "~/state/workspace-store"
+import { AdditiveSlot, ExclusiveSlot } from "~/packages/SlotOutlet"
 
 export interface ChatHeaderProps {
   readonly sessionId: string
@@ -276,7 +277,7 @@ function RenameChannelForm({ session, onOpenChange }: RenameChannelProps) {
   )
 }
 
-export function ChatHeader({ sessionId, onNavigateThread, className }: ChatHeaderProps) {
+function DefaultChatHeader({ sessionId, onNavigateThread, className }: ChatHeaderProps) {
   const session = useSessionById(sessionId)
   const subagentMeta = useSubagentByChildThread(sessionId)
   const parentInfo = useSubagentParent(sessionId)
@@ -644,6 +645,7 @@ export function ChatHeader({ sessionId, onNavigateThread, className }: ChatHeade
           data-finding={finding ? "" : undefined}
         >
           {finding && <Finder onClose={() => setFinding(false)} />}
+          <AdditiveSlot name="header.action" props={{ sessionId, onNavigateThread }} />
           <IconButton
             data-right-panel-toggle=""
             variant="ghost-muted"
@@ -694,5 +696,20 @@ export function ChatHeader({ sessionId, onNavigateThread, className }: ChatHeade
         </Dialog>
       )}
     </>
+  )
+}
+
+export function ChatHeader(props: ChatHeaderProps) {
+  return (
+    <ExclusiveSlot
+      name="chat.header"
+      props={{
+        sessionId: props.sessionId,
+        onNavigateThread: props.onNavigateThread,
+        className: props.className,
+      }}
+    >
+      <DefaultChatHeader {...props} />
+    </ExclusiveSlot>
   )
 }

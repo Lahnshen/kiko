@@ -51,6 +51,12 @@ export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean
 }
 
+export interface RightPanelPackageTabItem {
+  readonly id: string
+  readonly packageId: string
+  readonly title: string
+}
+
 export interface RightPanelTabsProps {
   readonly ref?: Ref<RightPanelTabsHandle>
   readonly mode: PreviewPanelMode
@@ -64,6 +70,9 @@ export interface RightPanelTabsProps {
   readonly selectionScope?: string | null
   readonly tabs: readonly RightSidebarTab[]
   readonly activeTabId: string | null
+  readonly packageTabs?: readonly RightPanelPackageTabItem[]
+  readonly activePackageTabId?: string | null
+  readonly onActivatePackageTab?: (tabId: string) => void
   readonly pendingFilePaths: ReadonlySet<string>
   readonly onActivate: (tab: RightSidebarTab) => void
   readonly onKeepFile?: (tabId: string) => void
@@ -326,6 +335,8 @@ function RightPanelTab(props: {
 function RightPanelEmptyState(props: {
   readonly open: boolean
   readonly onAddFiles: () => void
+  readonly packageTabs?: readonly RightPanelPackageTabItem[]
+  readonly onActivatePackageTab?: (tabId: string) => void
 }) {
   const [highlighted, setHighlighted] = useState(false)
   const onAddFilesRef = useRef(props.onAddFiles)
@@ -388,6 +399,16 @@ function RightPanelEmptyState(props: {
               F
             </kbd>
           </button>
+          {props.packageTabs?.map((pkgTab) => (
+            <button
+              key={pkgTab.id}
+              type="button"
+              onClick={() => props.onActivatePackageTab?.(pkgTab.id)}
+              className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-body text-primary transition-colors hover:bg-fill-ghost-hover"
+            >
+              <span className="min-w-0 flex-1 truncate">{pkgTab.title}</span>
+            </button>
+          ))}
         </div>
       </div>
     </div>
@@ -674,7 +695,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                     key={tab.id}
                     tab={tab}
                     dragDisabled={!props.onMoveTabs}
-                    active={tab.id === props.activeTabId}
+                    active={!props.activePackageTabId && tab.id === props.activeTabId}
                     selected={selectedIds.includes(tab.id)}
                     tabListRef={tabListRef}
                     pending={Boolean(tab.filePath && props.pendingFilePaths.has(tab.filePath))}
@@ -688,6 +709,41 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                   />
                 ))}
               </SortableTabList>
+
+              {props.packageTabs?.map((pkgTab) => {
+                const active = props.activePackageTabId === pkgTab.id
+                return (
+                  <div
+                    key={pkgTab.id}
+                    data-package-tab={pkgTab.id}
+                    data-package-id={pkgTab.packageId}
+                    data-active-tab={active}
+                    className={cn(
+                      "group/tab relative isolate flex h-6 max-w-36 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-caption",
+                      active
+                        ? "bg-fill-secondary text-primary"
+                        : "text-secondary hover:bg-fill-ghost-hover hover:text-primary",
+                    )}
+                  >
+                    <TooltipLabel
+                      label={pkgTab.title}
+                      render={
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          aria-pressed={active}
+                          data-package-tab-button={pkgTab.packageId}
+                          onClick={() => props.onActivatePackageTab?.(pkgTab.id)}
+                          className="flex min-w-0 cursor-pointer items-center before:absolute before:inset-0 before:-z-10 before:rounded-md"
+                        >
+                          <span className="truncate">{pkgTab.title}</span>
+                        </button>
+                      }
+                    />
+                  </div>
+                )
+              })}
 
               {props.open !== false ? (
                 <Menu open={addSurfaceMenuOpen} onOpenChange={setAddSurfaceMenuOpen}>
@@ -715,6 +771,14 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       <span>Files</span>
                       <MenuShortcut>F</MenuShortcut>
                     </MenuItem>
+                    {props.packageTabs?.map((pkgTab) => (
+                      <MenuItem
+                        key={pkgTab.id}
+                        onClick={() => props.onActivatePackageTab?.(pkgTab.id)}
+                      >
+                        <span>{pkgTab.title}</span>
+                      </MenuItem>
+                    ))}
                   </MenuPopup>
                 </Menu>
               ) : null}
@@ -767,11 +831,16 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-right-panel-surface-content="">
-        {props.activeTabId === null ? (
-          <RightPanelEmptyState open={props.open ?? true} onAddFiles={props.onAddFiles} />
+        {props.activeTabId === null && !props.activePackageTabId ? (
+          <RightPanelEmptyState
+            open={props.open ?? true}
+            onAddFiles={props.onAddFiles}
+            packageTabs={props.packageTabs}
+            onActivatePackageTab={props.onActivatePackageTab}
+          />
         ) : (
           <ErrorBoundary
-            resetKey={activeTab?.id}
+            resetKey={props.activePackageTabId ?? activeTab?.id}
             fallback={(err, reset) => (
               <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                 <p className="m-0 text-body font-medium text-primary">

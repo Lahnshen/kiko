@@ -1,8 +1,19 @@
 import { CommandIcon, HashtagIcon } from "@hugeicons/core-free-icons"
+import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  createElement,
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react"
 import { createPortal } from "react-dom"
-import { LeadOnly, type View } from "~/chat/composer/mention"
+import { LeadOnly, PackageMentionSuggestions, type View } from "~/chat/composer/mention"
 import {
   findTriggerMatch,
   type ActiveTriggerMatch,
@@ -12,6 +23,8 @@ import {
 } from "~/chat/composer/mention-input"
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon"
 import { cn } from "~/lib/utils"
+import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
+import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 
 /**
  * Ported from apps/web/src/components/chat/ComposerCommandMenu.tsx:
@@ -61,6 +74,108 @@ function CommandRowIcon({ icon, kind }: { readonly icon?: ComposerCommandIcon; r
   return <AppIcon icon={CommandIcon} className="size-3.5" aria-hidden="true" />
 }
 
+type PackageCommandSlotComponent = ComponentType<{
+  readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+  readonly slot: TockSlotEntryDescriptor["slot"]
+  readonly props: Readonly<Record<string, unknown>>
+}>
+
+function matchesPackageCommandQuery(entry: TockSlotEntryDescriptor, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  const command = typeof entry.config.command === "string" ? entry.config.command.replace(/^\//, "") : ""
+  const title = entry.title ?? ""
+  const description = typeof entry.config.description === "string" ? entry.config.description : ""
+  if (!command && !title && !description) return true
+  return (
+    command.toLowerCase().includes(q) ||
+    title.toLowerCase().includes(q) ||
+    description.toLowerCase().includes(q)
+  )
+}
+
+function PackageSlashCommands({
+  entries,
+  query,
+  close,
+  onInsert,
+}: {
+  readonly entries: readonly TockSlotEntryDescriptor[]
+  readonly query: string
+  readonly close: () => void
+  readonly onInsert: (text: string) => void
+}): ReactNode {
+  const { crashed } = usePackageSlotSnapshot()
+  const active = entries.filter(
+    (entry) => !crashed.has(entry.packageId) && matchesPackageCommandQuery(entry, query),
+  )
+  if (active.length === 0) return null
+  return (
+    <div role="group" aria-label="Package commands">
+      <div className="mt-1 px-2 py-1 text-footnote font-medium text-muted">Packages</div>
+      {active.map((entry) => {
+        const key = `${entry.packageId}@${entry.version}:${entry.exportName}`
+        if (entry.component && entry.sdk) {
+          const ComponentFn = entry.component as PackageCommandSlotComponent
+          return (
+            <Fragment key={key}>
+              <PackageErrorBoundary
+                packageId={entry.packageId}
+                slot="composer.command"
+                resetKey={key}
+                fallback={null}
+              >
+                {createElement(ComponentFn, {
+                  sdk: entry.sdk,
+                  slot: "composer.command",
+                  props: { query, char: "/", close, insert: onInsert },
+                })}
+              </PackageErrorBoundary>
+            </Fragment>
+          )
+        }
+        const rawCmd =
+          typeof entry.config.command === "string"
+            ? entry.config.command.replace(/^\//, "")
+            : entry.title ?? entry.packageId
+        const description =
+          typeof entry.config.description === "string" ? entry.config.description : ""
+        return (
+          <div
+            key={key}
+            role="option"
+            aria-selected={false}
+            onMouseDown={(event) => {
+              event.preventDefault()
+              const action = typeof entry.config.action === "string" ? entry.config.action : undefined
+              if (action && entry.sdk) {
+                close()
+                void entry.sdk.callServer(action, { query })
+              } else {
+                const insertText =
+                  typeof entry.config.insertText === "string"
+                    ? entry.config.insertText
+                    : `/${rawCmd} `
+                onInsert(insertText)
+              }
+            }}
+            className="flex h-8 w-full cursor-default select-none items-center gap-2 rounded-lg px-2 text-body font-control text-secondary outline-none transition-colors duration-fast hover:bg-fill-ghost-hover hover:text-primary"
+          >
+            <span className="min-w-0 max-w-[60%] shrink-0 truncate font-medium text-primary">
+              /{rawCmd}
+            </span>
+            {description ? (
+              <span className="ms-auto min-w-0 truncate ps-3 text-footnote font-normal text-muted" title={description}>
+                {description}
+              </span>
+            ) : null}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function ComposerCommandMenu({
   editor,
   items,
@@ -74,14 +189,28 @@ export function ComposerCommandMenu({
   readonly controllerRef: { current: ComposerMenuController }
   readonly onMatchChange: (match: ComposerTriggerMatch | null) => void
 }) {
+  const packageCommandEntries = useAdditiveSlotEntries("composer.command")
+  const packageMentionEntries = useAdditiveSlotEntries("composer.mention")
   const [match, setMatch] = useState<ActiveTriggerMatch | null>(null)
   const [dismissedStart, setDismissedStart] = useState<number | null>(null)
   const [highlightedIndex, setHighlightedIndex] = useState(0)
   const [anchorRect, setAnchorRect] = useState<{ left: number; top: number } | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
 
-  const showEmptySlash = match !== null && dismissedStart !== match.start && match.char === "/" && items.length === 0
-  const open = match !== null && dismissedStart !== match.start && (items.length > 0 || showEmptySlash)
+  const hasPackageCommands =
+    match !== null && match.char === "/" && packageCommandEntries.length > 0
+  const hasPackageMentions =
+    match !== null && match.char === "@" && packageMentionEntries.length > 0
+  const showEmptySlash =
+    match !== null &&
+    dismissedStart !== match.start &&
+    match.char === "/" &&
+    items.length === 0 &&
+    !hasPackageCommands
+  const open =
+    match !== null &&
+    dismissedStart !== match.start &&
+    (items.length > 0 || showEmptySlash || hasPackageCommands || hasPackageMentions)
 
   // Items can shrink asynchronously (files/skills still loading); never point past the end.
   const clampedHighlightedIndex =
@@ -128,6 +257,19 @@ export function ComposerCommandMenu({
         editor.replace(range, "")
         item.run?.()
       }
+    },
+    [editor, onMatchChange],
+  )
+
+  const insertAtMatch = useCallback(
+    (text: string) => {
+      const current = matchRef.current
+      if (!editor || !current) return
+      const range = { start: current.start, end: current.end }
+      setMatch(null)
+      setDismissedStart(null)
+      onMatchChange(null)
+      editor.replace(range, text)
     },
     [editor, onMatchChange],
   )
@@ -360,6 +502,21 @@ export function ComposerCommandMenu({
             ),
           )
         )}
+        {hasPackageCommands && match ? (
+          <PackageSlashCommands
+            entries={packageCommandEntries}
+            query={match.query}
+            close={closeMenu}
+            onInsert={insertAtMatch}
+          />
+        ) : null}
+        {hasPackageMentions && match ? (
+          <PackageMentionSuggestions
+            query={match.query}
+            close={closeMenu}
+            onInsert={insertAtMatch}
+          />
+        ) : null}
       </div>
     </div>,
     document.body,

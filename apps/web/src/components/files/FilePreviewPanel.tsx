@@ -2,13 +2,25 @@ import { Copy01Icon, Download01Icon, FolderTreeIcon, PencilEdit01Icon, RefreshIc
 import { useFlash } from "~/hooks/useFlash"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { formatAttachmentSize } from "@kiko/client/chat/attachmentFormat"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
+import {
+  createElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react"
 import { Button } from "~/components/ui/button"
 import { ScrollArea } from "~/components/ui/scroll-area"
 import { toastManager } from "~/components/ui/toast"
 import { writeTextToClipboard } from "~/lib/clipboard"
 import { backendBlob, downloadBackendFile } from "~/lib/backend-config"
 import { cn } from "~/lib/utils"
+import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
+import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 import { useStoredFilesQuery } from "~/state/queries"
 import type { WorkspaceFile } from "~/state/workspace-source"
 import {
@@ -88,6 +100,112 @@ function errorMessage(error: unknown, fallback: string): string {
   return fallback
 }
 
+type FileViewerSlotComponent = ComponentType<{
+  readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+  readonly slot: TockSlotEntryDescriptor["slot"]
+  readonly props: Readonly<Record<string, unknown>>
+  readonly defaultContent?: ReactNode
+}>
+
+function normalizeExtension(ext: string): string {
+  const trimmed = ext.trim().toLowerCase()
+  if (trimmed === "*") return "*"
+  return trimmed.startsWith(".") ? trimmed : `.${trimmed}`
+}
+
+function fileExtensionOf(fileName: string): string {
+  const dot = fileName.lastIndexOf(".")
+  if (dot <= 0 || dot === fileName.length - 1) return ""
+  return fileName.slice(dot).toLowerCase()
+}
+
+function selectFileViewer(
+  entries: readonly TockSlotEntryDescriptor[],
+  fileName: string,
+  crashed: ReadonlyMap<string, string>,
+): TockSlotEntryDescriptor | undefined {
+  const ext = fileExtensionOf(fileName)
+  let wildcard: TockSlotEntryDescriptor | undefined
+  for (const entry of entries) {
+    if (crashed.has(entry.packageId)) continue
+    if (!entry.component || !entry.sdk) continue
+    const single = entry.config.extension
+    const list = entry.config.extensions
+    const hasSingle = typeof single === "string" && single.trim().length > 0
+    const hasList = Array.isArray(list)
+    if (!hasSingle && !hasList) {
+      wildcard ??= entry
+      continue
+    }
+    if (hasSingle) {
+      const normalized = normalizeExtension(single)
+      if (normalized === "*") wildcard ??= entry
+      else if (ext && normalized === ext) return entry
+    }
+    if (hasList) {
+      for (const item of list) {
+        if (typeof item !== "string" || !item.trim()) continue
+        const normalized = normalizeExtension(item)
+        if (normalized === "*") wildcard ??= entry
+        else if (ext && normalized === ext) return entry
+      }
+    }
+  }
+  return wildcard
+}
+
+function PackageFileViewer({
+  entries,
+  name,
+  filePath,
+  mimeType,
+  sizeBytes,
+  blob,
+  url,
+  content,
+  fallback,
+}: {
+  readonly entries: readonly TockSlotEntryDescriptor[]
+  readonly name: string
+  readonly filePath: string | null
+  readonly mimeType: string | undefined
+  readonly sizeBytes: number
+  readonly blob: Blob
+  readonly url: string
+  readonly content?: string
+  readonly fallback: ReactNode
+}): ReactNode {
+  const { crashed } = usePackageSlotSnapshot()
+  const matched = selectFileViewer(entries, name, crashed)
+  if (!matched || !matched.component || !matched.sdk) return fallback
+  const ComponentFn = matched.component as FileViewerSlotComponent
+  const key = `${matched.packageId}@${matched.version}:${matched.exportName}`
+  return (
+    <PackageErrorBoundary
+      packageId={matched.packageId}
+      slot="file.viewer"
+      resetKey={key}
+      fallback={fallback}
+    >
+      {createElement(ComponentFn, {
+        sdk: matched.sdk,
+        slot: "file.viewer",
+        props: {
+          name,
+          filePath,
+          extension: fileExtensionOf(name),
+          mimeType,
+          sizeBytes,
+          blob,
+          url,
+          content,
+        },
+        defaultContent: fallback,
+      })}
+    </PackageErrorBoundary>
+  )
+}
+
 export function FilePreviewPanel({
   currentChannelId,
   filePath,
@@ -106,6 +224,7 @@ export function FilePreviewPanel({
 }: FilePreviewPanelProps) {
   const isWorkspaceFile = Boolean(filePath)
   const editing = tabEditing && isWorkspaceFile
+  const fileViewerEntries = useAdditiveSlotEntries("file.viewer")
   const workspaceReadQuery = useWorkspaceFileReadQuery(filePath)
   const workspaceTreeQuery = useWorkspaceTreeDataQuery()
   const storedFilesQuery = useStoredFilesQuery()
@@ -579,16 +698,41 @@ export function FilePreviewPanel({
                 />
               </div>
             ) : workspaceBlob ? (
-              <AttachmentFilePreview
-                name={fileName}
-                mimeType={workspaceMime}
-                sizeBytes={workspaceReadQuery.data?.size ?? workspaceBlob.size}
-                blob={workspaceBlob}
-                url={workspaceRawUrl}
-                actionsTarget={previewActionsSlot}
-                wordWrap={wordWrap}
-                onWordWrapChange={setWordWrap}
-              />
+              fileViewerEntries.length === 0 ? (
+                <AttachmentFilePreview
+                  name={fileName}
+                  mimeType={workspaceMime}
+                  sizeBytes={workspaceReadQuery.data?.size ?? workspaceBlob.size}
+                  blob={workspaceBlob}
+                  url={workspaceRawUrl}
+                  actionsTarget={previewActionsSlot}
+                  wordWrap={wordWrap}
+                  onWordWrapChange={setWordWrap}
+                />
+              ) : (
+                <PackageFileViewer
+                  entries={fileViewerEntries}
+                  name={fileName}
+                  filePath={filePath}
+                  mimeType={workspaceMime}
+                  sizeBytes={workspaceReadQuery.data?.size ?? workspaceBlob.size}
+                  blob={workspaceBlob}
+                  url={workspaceRawUrl}
+                  content={workspaceReadQuery.data?.content}
+                  fallback={
+                    <AttachmentFilePreview
+                      name={fileName}
+                      mimeType={workspaceMime}
+                      sizeBytes={workspaceReadQuery.data?.size ?? workspaceBlob.size}
+                      blob={workspaceBlob}
+                      url={workspaceRawUrl}
+                      actionsTarget={previewActionsSlot}
+                      wordWrap={wordWrap}
+                      onWordWrapChange={setWordWrap}
+                    />
+                  }
+                />
+              )
             ) : null
           ) : storedFile ? (
             storedLoading ? (
@@ -605,7 +749,7 @@ export function FilePreviewPanel({
                   <span>Retry</span>
                 </Button>
               </div>
-            ) : (
+            ) : fileViewerEntries.length === 0 ? (
               <AttachmentFilePreview
                 name={storedFile.name}
                 mimeType={storedFile.mime}
@@ -615,6 +759,28 @@ export function FilePreviewPanel({
                 actionsTarget={previewActionsSlot}
                 wordWrap={wordWrap}
                 onWordWrapChange={setWordWrap}
+              />
+            ) : (
+              <PackageFileViewer
+                entries={fileViewerEntries}
+                name={storedFile.name}
+                filePath={null}
+                mimeType={storedFile.mime}
+                sizeBytes={storedFile.size ?? storedBlob.size}
+                blob={storedBlob}
+                url={storedUrl!}
+                fallback={
+                  <AttachmentFilePreview
+                    name={storedFile.name}
+                    mimeType={storedFile.mime}
+                    sizeBytes={storedFile.size ?? storedBlob.size}
+                    blob={storedBlob}
+                    url={storedUrl!}
+                    actionsTarget={previewActionsSlot}
+                    wordWrap={wordWrap}
+                    onWordWrapChange={setWordWrap}
+                  />
+                }
               />
             )
           ) : null}

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { prefersReducedMotion } from "~/lib/motion"
 import { cn } from "~/lib/utils"
 import { observeVisibleAnimation } from "~/lib/visibleAnimation"
+import { ExclusiveSlot } from "~/packages/SlotOutlet"
 import { YUKI_GREY_SVG } from "./yuki-grey"
 import "./yuki-idle.css"
 
@@ -20,7 +21,7 @@ export interface YukiIdleProps {
  * Grey Yuki for the empty new chat. Breathes, blinks, twitches a leaf and lets hearts rise (all CSS), and her eyes
  * follow the pointer anywhere on the page (one rAF-throttled listener). Under reduced motion she sits still and looks ahead.
  */
-export function YukiIdle({ size = 112, className }: YukiIdleProps) {
+function DefaultYukiIdle({ size = 112, className }: YukiIdleProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   // the SVG carries a clipPath and a mask; give each instance its own sanitized ids so url(#...) works across browsers
   const rawId = useId()
@@ -91,5 +92,16 @@ export function YukiIdle({ size = 112, className }: YukiIdleProps) {
       <span className="yk-heart" dangerouslySetInnerHTML={{ __html: HEART }} />
       <div dangerouslySetInnerHTML={{ __html: svg }} />
     </div>
+  )
+}
+
+export function YukiIdle(props: YukiIdleProps) {
+  return (
+    <ExclusiveSlot
+      name="chat.emptyState"
+      props={{ size: props.size ?? 112, className: props.className }}
+    >
+      <DefaultYukiIdle {...props} />
+    </ExclusiveSlot>
   )
 }

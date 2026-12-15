@@ -79,6 +79,7 @@ import { useRoutinesQuery } from "~/state/queries"
 import { useKikoAuth } from "~/backend/auth-react"
 import { useWorkspaceStore } from "~/state/workspace-store"
 import { AdditiveSlot } from "~/packages/SlotOutlet"
+import { useIsBuiltinDisabled } from "~/packages/slot-store"
 import { ChannelIconColorDialog } from "./ChannelIconColorDialog"
 import { hold } from "./resize"
 import { SidebarPeek, hidePeek, peekEnter, peekLeave } from "./SidebarPeek"
@@ -1155,6 +1156,8 @@ export function LeftSidebar({
     : (activeSubagent?.parentThreadId ?? activeThreadId)
   const owner = useOwner()
   const { data: routines = [] } = useRoutinesQuery()
+  const routinesDisabled = useIsBuiltinDisabled("@tock/routines")
+  const exploreDisabled = useIsBuiltinDisabled("@tock/mcp")
 
   const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen)
   const setStoreSidebarWidth = useWorkspaceStore((s) => s.setSidebarWidth)
@@ -1989,59 +1992,63 @@ export function LeftSidebar({
                   </div>
                 </a>
 
-                <a
-                  href={KIKO_ROUTES.routines()}
-                  onPointerEnter={() => preloadChunk(loadRoutines)}
-                  aria-current={isRoutinesRoute ? "page" : undefined}
-                  onClick={(e) => {
-                    e.preventDefault()
-                    handleNavigatePath(KIKO_ROUTES.routines())
-                  }}
-                  className={cn(
-                    "flex h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 rounded-[var(--yk-radius-card)] px-2.5 text-body text-primary no-underline outline-none transition-colors duration-fast",
-                    isRoutinesRoute
-                      ? "bg-selected [box-shadow:var(--yk-edge-top)] hover:bg-selected-hover"
-                      : "hover:bg-hover active:bg-pressed",
-                  )}
-                >
-                  <span className="grid size-5 flex-none place-items-center text-secondary">
-                    <AppIcon icon={Clock01Icon} size={16} strokeWidth={1.5} />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">Routines</span>
-                  {routineAttentionCount > 0 && (
-                    <span
-                      aria-label={
-                        routineFailedCount > 0
-                          ? `${routineAttentionCount} routines need attention`
-                          : `${routineRunningCount} routines running`
-                      }
-                      className="flex-none text-caption font-medium tabular-nums text-secondary"
-                    >
-                      {routineAttentionCount}
+                {!routinesDisabled && (
+                  <a
+                    href={KIKO_ROUTES.routines()}
+                    onPointerEnter={() => preloadChunk(loadRoutines)}
+                    aria-current={isRoutinesRoute ? "page" : undefined}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      handleNavigatePath(KIKO_ROUTES.routines())
+                    }}
+                    className={cn(
+                      "flex h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 rounded-[var(--yk-radius-card)] px-2.5 text-body text-primary no-underline outline-none transition-colors duration-fast",
+                      isRoutinesRoute
+                        ? "bg-selected [box-shadow:var(--yk-edge-top)] hover:bg-selected-hover"
+                        : "hover:bg-hover active:bg-pressed",
+                    )}
+                  >
+                    <span className="grid size-5 flex-none place-items-center text-secondary">
+                      <AppIcon icon={Clock01Icon} size={16} strokeWidth={1.5} />
                     </span>
-                  )}
-                </a>
+                    <span className="min-w-0 flex-1 truncate">Routines</span>
+                    {routineAttentionCount > 0 && (
+                      <span
+                        aria-label={
+                          routineFailedCount > 0
+                            ? `${routineAttentionCount} routines need attention`
+                            : `${routineRunningCount} routines running`
+                        }
+                        className="flex-none text-caption font-medium tabular-nums text-secondary"
+                      >
+                        {routineAttentionCount}
+                      </span>
+                    )}
+                  </a>
+                )}
 
-                <a
-                  href={KIKO_ROUTES.explore()}
-                  onPointerEnter={() => preloadChunk(loadExplore)}
-                  aria-current={isExploreRoute ? "page" : undefined}
-                  onClick={(e) => {
-                    e.preventDefault()
-                    handleNavigatePath(KIKO_ROUTES.explore())
-                  }}
-                  className={cn(
-                    "flex h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 rounded-[var(--yk-radius-card)] px-2.5 text-body text-primary no-underline outline-none transition-colors duration-fast",
-                    isExploreRoute
-                      ? "bg-selected [box-shadow:var(--yk-edge-top)] hover:bg-selected-hover"
-                      : "hover:bg-hover active:bg-pressed",
-                  )}
-                >
-                  <span className="grid size-5 flex-none place-items-center text-secondary">
-                    <AppIcon icon={Compass01Icon} size={16} strokeWidth={1.5} />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">Explore</span>
-                </a>
+                {!exploreDisabled && (
+                  <a
+                    href={KIKO_ROUTES.explore()}
+                    onPointerEnter={() => preloadChunk(loadExplore)}
+                    aria-current={isExploreRoute ? "page" : undefined}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      handleNavigatePath(KIKO_ROUTES.explore())
+                    }}
+                    className={cn(
+                      "flex h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 rounded-[var(--yk-radius-card)] px-2.5 text-body text-primary no-underline outline-none transition-colors duration-fast",
+                      isExploreRoute
+                        ? "bg-selected [box-shadow:var(--yk-edge-top)] hover:bg-selected-hover"
+                        : "hover:bg-hover active:bg-pressed",
+                    )}
+                  >
+                    <span className="grid size-5 flex-none place-items-center text-secondary">
+                      <AppIcon icon={Compass01Icon} size={16} strokeWidth={1.5} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">Explore</span>
+                  </a>
+                )}
                 <AdditiveSlot name="sidebar.nav" props={{ activeThreadId, onNavigateThread }} />
               </div>
 

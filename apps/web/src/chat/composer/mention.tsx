@@ -2,7 +2,10 @@ import { CheckmarkCircle02Icon, Clock01Icon, Folder01Icon, Globe02Icon, HashtagI
 import { AppIcon } from "~/components/ui/huge-icon"
 import { formatAttachmentSize, middleTruncateAttachmentName } from "@kiko/client/chat/attachmentFormat"
 import { fileParts, MAIN_THREAD_ID, type MentionKind } from "@kiko/protocol"
-import { useState } from "react"
+import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
+import { createElement, Fragment, useState, type ComponentType, type ReactNode } from "react"
+import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
+import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 import {
   APP_BRAND_SVG_PATHS,
   AppBrandIcon,
@@ -578,10 +581,162 @@ function LeadSlot({ lead }: { readonly lead: Lead }) {
   }
 }
 
-export function LeadOnly({ view }: { readonly view: View }) {
+type MentionSlotComponent = ComponentType<{
+  readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+  readonly slot: TockSlotEntryDescriptor["slot"]
+  readonly props: Readonly<Record<string, unknown>>
+  readonly defaultContent?: ReactNode
+}>
+
+function selectMentionLeadRenderer(
+  entries: readonly TockSlotEntryDescriptor[],
+  kind: string,
+  crashed: ReadonlyMap<string, string>,
+): TockSlotEntryDescriptor | undefined {
+  const target = kind.toLowerCase()
+  let wildcard: TockSlotEntryDescriptor | undefined
+  for (const entry of entries) {
+    if (crashed.has(entry.packageId)) continue
+    if (!entry.component || !entry.sdk) continue
+    if (entry.config.mode === "suggestions") continue
+    const single = entry.config.kind
+    const list = entry.config.kinds
+    const hasSingle = typeof single === "string" && single.trim().length > 0
+    const hasList = Array.isArray(list)
+    if (!hasSingle && !hasList) {
+      wildcard ??= entry
+      continue
+    }
+    if (hasSingle) {
+      const normalized = single.trim().toLowerCase()
+      if (normalized === target) return entry
+      if (normalized === "*") wildcard ??= entry
+    }
+    if (hasList) {
+      for (const item of list) {
+        if (typeof item !== "string") continue
+        const normalized = item.trim().toLowerCase()
+        if (normalized === target) return entry
+        if (normalized === "*") wildcard ??= entry
+      }
+    }
+  }
+  return wildcard
+}
+
+function PackageMentionLead({
+  entries,
+  view,
+  defaultLead,
+}: {
+  readonly entries: readonly TockSlotEntryDescriptor[]
+  readonly view: View
+  readonly defaultLead: ReactNode
+}): ReactNode {
+  const { crashed } = usePackageSlotSnapshot()
+  const matched = selectMentionLeadRenderer(entries, view.kind, crashed)
+  if (!matched || !matched.component || !matched.sdk) return defaultLead
+  const ComponentFn = matched.component as MentionSlotComponent
+  const key = `${matched.packageId}@${matched.version}:${matched.exportName}`
   return (
+    <PackageErrorBoundary
+      packageId={matched.packageId}
+      slot="composer.mention"
+      resetKey={key}
+      fallback={defaultLead}
+    >
+      {createElement(ComponentFn, {
+        sdk: matched.sdk,
+        slot: "composer.mention",
+        props: { view, kind: view.kind, value: view.value, label: view.label },
+        defaultContent: defaultLead,
+      })}
+    </PackageErrorBoundary>
+  )
+}
+
+export function PackageMentionSuggestions({
+  query,
+  close,
+  onInsert,
+}: {
+  readonly query: string
+  readonly close: () => void
+  readonly onInsert: (text: string) => void
+}): ReactNode {
+  const entries = useAdditiveSlotEntries("composer.mention")
+  if (entries.length === 0) return null
+  return (
+    <PackageMentionSuggestionsInner
+      entries={entries}
+      query={query}
+      close={close}
+      onInsert={onInsert}
+    />
+  )
+}
+
+function PackageMentionSuggestionsInner({
+  entries,
+  query,
+  close,
+  onInsert,
+}: {
+  readonly entries: readonly TockSlotEntryDescriptor[]
+  readonly query: string
+  readonly close: () => void
+  readonly onInsert: (text: string) => void
+}): ReactNode {
+  const { crashed } = usePackageSlotSnapshot()
+  const normalizedQuery = query.trim().toLowerCase()
+  const active = entries.filter((entry) => {
+    if (crashed.has(entry.packageId)) return false
+    if (!entry.component || !entry.sdk) return false
+    if (entry.config.mode === "lead") return false
+    if (normalizedQuery) {
+      const mentionName = typeof entry.config.mention === "string" ? entry.config.mention : undefined
+      const title = entry.title
+      if (mentionName && !mentionName.toLowerCase().includes(normalizedQuery) && !(title && title.toLowerCase().includes(normalizedQuery))) {
+        return false
+      }
+    }
+    return true
+  })
+  if (active.length === 0) return null
+  return (
+    <div role="group" aria-label="Package mentions">
+      <div className="mt-1 px-2 py-1 text-footnote font-medium text-muted">Packages</div>
+      {active.map((entry) => {
+        const ComponentFn = entry.component as MentionSlotComponent
+        const key = `${entry.packageId}@${entry.version}:${entry.exportName}`
+        return (
+          <Fragment key={key}>
+            <PackageErrorBoundary
+              packageId={entry.packageId}
+              slot="composer.mention"
+              resetKey={key}
+              fallback={null}
+            >
+              {createElement(ComponentFn, {
+                sdk: entry.sdk!,
+                slot: "composer.mention",
+                props: { query, char: "@", close, insert: onInsert },
+              })}
+            </PackageErrorBoundary>
+          </Fragment>
+        )
+      })}
+    </div>
+  )
+}
+
+export function LeadOnly({ view }: { readonly view: View }) {
+  const mentionEntries = useAdditiveSlotEntries("composer.mention")
+  const defaultLead = (
     <span className={contextChipClass(chipKind(view), "text-secondary")} data-k={view.look}>
       <LeadSlot lead={view.lead} />
     </span>
   )
+  if (mentionEntries.length === 0) return defaultLead
+  return <PackageMentionLead entries={mentionEntries} view={view} defaultLead={defaultLead} />
 }
