@@ -25,9 +25,12 @@ import {
 const VECTOR_CANDIDATE_LIMIT = 150;
 const MAX_VECTOR_CACHE_ENTRIES = 150;
 const HOT_VECTOR_NS = "mem_vec";
-const HOT_VECTOR_KEY = "hot:0";
 const MAX_HOT_SHARD_VECTORS = MAX_VECTOR_MATRIX_VECTORS;
+export const MAX_HOT_SHARDS = 8;
+const MAX_HOT_VECTORS = MAX_HOT_SHARD_VECTORS * MAX_HOT_SHARDS;
+const hotShardKey = (index: number) => `hot:${index}`;
 const pendingHotShardWork = new WeakMap<SqlStorage, Promise<void>>();
+const knownHotShardCount = new WeakMap<SqlStorage, number>();
 const MEMORY_TOPIC_SET: ReadonlySet<string> = new Set(MEMORY_TOPICS);
 export const ITEM_COLS =
   "id, kind, topic, content, keywords, source_session_id, channel_id, superseded_by, created_at";
@@ -119,35 +122,54 @@ export function makeMemoryVectorIndex(deps: {
   const { sql, isEmbedderConfigured, getQueryVector, searchFts, recent } = deps;
   /** Bounded LRU of encoded embedding BLOBs keyed by item id so warm searches skip vector reads. */
   const vectorCache = new Map<string, SqlStorageValue>();
-  let hotShardCache: { readonly key: string; readonly shard: VectorMatrixShard } | undefined;
+  const hotShardCache = new Map<number, { readonly key: string; readonly shard: VectorMatrixShard }>();
 
   function clearVectorCaches(): void {
     vectorCache.clear();
-    hotShardCache = undefined;
+    hotShardCache.clear();
   }
 
-  async function loadHotShard(): Promise<VectorMatrixShard | null> {
+  async function loadHotShard(index: number): Promise<VectorMatrixShard | null> {
     try {
       ensurePackedBlobsTable(sql);
-      const entry = await getPackedBlob(sql, HOT_VECTOR_NS, HOT_VECTOR_KEY);
+      const entry = await getPackedBlob(sql, HOT_VECTOR_NS, hotShardKey(index));
       if (entry === undefined) {
-        hotShardCache = undefined;
+        hotShardCache.delete(index);
         return null;
       }
       const key = `${entry.version}:${entry.crc32}:${entry.updatedAt}`;
-      if (hotShardCache?.key === key) return hotShardCache.shard;
+      const cached = hotShardCache.get(index);
+      if (cached?.key === key) return cached.shard;
       const shard = decodeVectorMatrixShard(entry.bytes);
-      if (!shard) return null;
-      hotShardCache = { key, shard };
+      if (!shard) {
+        hotShardCache.delete(index);
+        return null;
+      }
+      hotShardCache.set(index, { key, shard });
       return shard;
     } catch (cause) {
       console.warn(
         "memory_packed_shard_read_failed",
         cause instanceof Error ? cause.message : String(cause),
       );
-      hotShardCache = undefined;
+      hotShardCache.delete(index);
       return null;
     }
+  }
+
+  async function loadActiveShards(): Promise<VectorMatrixShard[]> {
+    const shards: VectorMatrixShard[] = [];
+    const known = knownHotShardCount.get(sql);
+    const probeLimit =
+      known !== undefined && known > 0 ? Math.min(known, MAX_HOT_SHARDS) : MAX_HOT_SHARDS;
+    for (let i = 0; i < probeLimit; i++) {
+      const shard = await loadHotShard(i);
+      if (!shard) break;
+      shards.push(shard);
+      if (i + 1 >= probeLimit || shard.count < MAX_HOT_SHARD_VECTORS) break;
+    }
+    knownHotShardCount.set(sql, shards.length);
+    return shards;
   }
 
   async function rebuildHotShardFromDb(): Promise<void> {
@@ -158,7 +180,7 @@ export function makeMemoryVectorIndex(deps: {
           `SELECT id, embedding FROM tock_memory_items
            WHERE superseded_by IS NULL AND embedding IS NOT NULL
            ORDER BY created_at DESC LIMIT ?`,
-          MAX_HOT_SHARD_VECTORS,
+          MAX_HOT_VECTORS,
         )
         .toArray();
       const ids: string[] = [];
@@ -172,20 +194,30 @@ export function makeMemoryVectorIndex(deps: {
         ids.push(String(row.id));
         vectors.push(vec);
       }
-      if (vectors.length === 0) {
-        deletePackedBlob(sql, HOT_VECTOR_NS, HOT_VECTOR_KEY);
-        hotShardCache = undefined;
-        return;
+      const shardCount = Math.ceil(ids.length / MAX_HOT_SHARD_VECTORS);
+      for (let i = 0; i < MAX_HOT_SHARDS; i++) {
+        hotShardCache.delete(i);
+        if (i >= shardCount) {
+          deletePackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i));
+          continue;
+        }
+        const start = i * MAX_HOT_SHARD_VECTORS;
+        const end = Math.min(ids.length, start + MAX_HOT_SHARD_VECTORS);
+        const bytes = encodeVectorMatrixShard({
+          dims,
+          ids: ids.slice(start, end),
+          vectors: vectors.slice(start, end),
+        });
+        await putPackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i), bytes);
       }
-      const bytes = encodeVectorMatrixShard({ dims, ids, vectors });
-      await putPackedBlob(sql, HOT_VECTOR_NS, HOT_VECTOR_KEY, bytes);
-      hotShardCache = undefined;
+      knownHotShardCount.set(sql, shardCount);
     } catch (cause) {
       console.warn(
         "memory_packed_shard_rebuild_failed",
         cause instanceof Error ? cause.message : String(cause),
       );
-      hotShardCache = undefined;
+      hotShardCache.clear();
+      knownHotShardCount.delete(sql);
     }
   }
 
@@ -195,42 +227,49 @@ export function makeMemoryVectorIndex(deps: {
   ): Promise<void> {
     if (added.length === 0 && removed.size === 0) return;
     try {
-      const current = await loadHotShard();
-      if (!current) {
+      const shards = await loadActiveShards();
+      if (shards.length === 0) {
         if (added.length > 0) await rebuildHotShardFromDb();
         return;
       }
-      const dims = current.dims;
+      const dims = shards[0]!.dims;
       const addedCompatible = added.filter((entry) => entry.vector.length === dims);
-      const keptIndices: number[] = [];
-      for (let i = 0; i < current.count; i++) {
-        if (!removed.has(current.ids[i]!)) keptIndices.push(i);
+      let keptCount = 0;
+      let totalCount = 0;
+      for (const shard of shards) {
+        totalCount += shard.count;
+        for (const id of shard.ids) if (!removed.has(id)) keptCount += 1;
       }
-      if (keptIndices.length === current.count && addedCompatible.length === 0) return;
-      if (keptIndices.length + addedCompatible.length > MAX_HOT_SHARD_VECTORS) {
+      if (keptCount === totalCount && addedCompatible.length === 0) return;
+      if (keptCount + addedCompatible.length > MAX_HOT_VECTORS) {
         await rebuildHotShardFromDb();
         return;
       }
-      const count = keptIndices.length + addedCompatible.length;
+      const count = keptCount + addedCompatible.length;
       if (count === 0) {
         ensurePackedBlobsTable(sql);
-        deletePackedBlob(sql, HOT_VECTOR_NS, HOT_VECTOR_KEY);
-        hotShardCache = undefined;
+        for (let i = 0; i < shards.length; i++) {
+          deletePackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i));
+          hotShardCache.delete(i);
+        }
+        knownHotShardCount.set(sql, 0);
         return;
       }
       const ids: string[] = [];
       const scales = new Float32Array(count);
       const invNorms = new Float32Array(count);
       const data = new Int8Array(count * dims);
-      let outIndex = 0;
-      for (const oldIndex of keptIndices) {
-        const outBase = outIndex * dims;
-        const oldBase = oldIndex * dims;
-        data.set(current.data.subarray(oldBase, oldBase + dims), outBase);
-        scales[outIndex] = current.scales[oldIndex]!;
-        invNorms[outIndex] = current.invNorms[oldIndex]!;
-        ids.push(current.ids[oldIndex]!);
-        outIndex += 1;
+      let out = 0;
+      for (const shard of shards) {
+        for (let i = 0; i < shard.count; i++) {
+          if (removed.has(shard.ids[i]!)) continue;
+          const base = i * dims;
+          data.set(shard.data.subarray(base, base + dims), out * dims);
+          scales[out] = shard.scales[i]!;
+          invNorms[out] = shard.invNorms[i]!;
+          ids.push(shard.ids[i]!);
+          out += 1;
+        }
       }
       if (addedCompatible.length > 0) {
         const addedBytes = encodeVectorMatrixShard({
@@ -241,40 +280,70 @@ export function makeMemoryVectorIndex(deps: {
         const addedShard = decodeVectorMatrixShard(addedBytes);
         if (addedShard) {
           for (let i = 0; i < addedShard.count; i++) {
-            const outBase = outIndex * dims;
-            const addedBase = i * dims;
-            data.set(addedShard.data.subarray(addedBase, addedBase + dims), outBase);
-            scales[outIndex] = addedShard.scales[i]!;
-            invNorms[outIndex] = addedShard.invNorms[i]!;
+            const base = i * dims;
+            data.set(addedShard.data.subarray(base, base + dims), out * dims);
+            scales[out] = addedShard.scales[i]!;
+            invNorms[out] = addedShard.invNorms[i]!;
             ids.push(addedShard.ids[i]!);
-            outIndex += 1;
+            out += 1;
           }
         }
       }
-      const bytes = encodeVectorMatrixShard({ dims, ids, scales, invNorms, data });
       ensurePackedBlobsTable(sql);
-      await putPackedBlob(sql, HOT_VECTOR_NS, HOT_VECTOR_KEY, bytes);
-      hotShardCache = undefined;
+      const shardCount = Math.ceil(out / MAX_HOT_SHARD_VECTORS);
+      for (let i = 0; i < shardCount; i++) {
+        const start = i * MAX_HOT_SHARD_VECTORS;
+        const end = Math.min(out, start + MAX_HOT_SHARD_VECTORS);
+        const existing = shards[i];
+        let unchanged = existing !== undefined && existing.count === end - start;
+        if (unchanged) {
+          for (let j = 0; j < end - start; j++) {
+            if (existing!.ids[j] !== ids[start + j]) {
+              unchanged = false;
+              break;
+            }
+          }
+        }
+        if (unchanged) continue;
+        const bytes = encodeVectorMatrixShard({
+          dims,
+          ids: ids.slice(start, end),
+          scales: scales.slice(start, end),
+          invNorms: invNorms.slice(start, end),
+          data: data.slice(start * dims, end * dims),
+        });
+        await putPackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i), bytes);
+        hotShardCache.delete(i);
+      }
+      for (let i = shardCount; i < shards.length; i++) {
+        deletePackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i));
+        hotShardCache.delete(i);
+      }
+      knownHotShardCount.set(sql, shardCount);
     } catch (cause) {
       console.warn(
         "memory_packed_shard_sync_failed",
         cause instanceof Error ? cause.message : String(cause),
       );
-      hotShardCache = undefined;
+      hotShardCache.clear();
+      knownHotShardCount.delete(sql);
     }
   }
 
   function deleteHotShard(): void {
     try {
       ensurePackedBlobsTable(sql);
-      deletePackedBlob(sql, HOT_VECTOR_NS, HOT_VECTOR_KEY);
+      for (let i = 0; i < MAX_HOT_SHARDS; i++) {
+        deletePackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i));
+      }
     } catch (cause) {
       console.warn(
         "memory_packed_shard_delete_failed",
         cause instanceof Error ? cause.message : String(cause),
       );
     }
-    hotShardCache = undefined;
+    hotShardCache.clear();
+    knownHotShardCount.set(sql, 0);
   }
 
   function enqueueHotShardWork(task: () => Promise<void>): void {
@@ -284,7 +353,8 @@ export function makeMemoryVectorIndex(deps: {
         "memory_packed_shard_work_failed",
         cause instanceof Error ? cause.message : String(cause),
       );
-      hotShardCache = undefined;
+      hotShardCache.clear();
+      knownHotShardCount.delete(sql);
     });
     pendingHotShardWork.set(sql, next);
   }
@@ -341,21 +411,23 @@ export function makeMemoryVectorIndex(deps: {
     );
   }
 
-  function rankWithHotShard(
-    shard: VectorMatrixShard,
+  function rankWithHotShards(
+    shards: readonly VectorMatrixShard[],
     queryVec: Float32Array,
     candidateLimit: number,
     channelId?: string | null,
     hydrateLimit = candidateLimit,
   ): Array<{ readonly id: string; readonly item: MemoryItem }> {
     const allowedIds = channelId ? activeItemIdSet(channelId) : undefined;
-    const scores = scoreVectorMatrixShard(
-      shard,
-      queryVec,
-      allowedIds ? shard.count : candidateLimit,
-      { allowedIds },
-    );
-    const limited = allowedIds ? scores.slice(0, candidateLimit) : scores;
+    const merged: Array<{ readonly id: string; readonly score: number }> = [];
+    for (const shard of shards) {
+      if (shard.dims !== queryVec.length) continue;
+      for (const hit of scoreVectorMatrixShard(shard, queryVec, candidateLimit, { allowedIds })) {
+        merged.push(hit);
+      }
+    }
+    merged.sort((a, b) => b.score - a.score);
+    const limited = merged.slice(0, candidateLimit);
     const toHydrate = limited.slice(0, Math.min(hydrateLimit, limited.length));
     const itemsById = hydrateMemoryItems(
       toHydrate.map((hit) => hit.id),
@@ -399,15 +471,15 @@ export function makeMemoryVectorIndex(deps: {
     const ftsHits = yield* searchFts(trimmed, candidateLimit, channelId);
     if (!isEmbedderConfigured()) return ftsHits.slice(0, limit);
 
-    const shard = yield* Effect.promise(async () => {
+    const shards = yield* Effect.promise(async () => {
       await drainPendingHotShardWork();
-      return loadHotShard();
+      return loadActiveShards();
     });
-    if (shard) {
+    if (shards.length > 0) {
       const queryVec = yield* getQueryVector(trimmed);
-      if (shard.dims === queryVec.length) {
-        const vectorRanking = rankWithHotShard(
-          shard,
+      if (shards[0]!.dims === queryVec.length) {
+        const vectorRanking = rankWithHotShards(
+          shards,
           queryVec,
           candidateLimit,
           channelId,
@@ -479,7 +551,7 @@ export function makeMemoryVectorIndex(deps: {
     const vectorRanking = rankEmbeddedRows(rowsWithEmbeddings, queryVec, candidateLimit, (r) =>
       mapMemoryItem(r),
     );
-    if (!shard) {
+    if (shards.length === 0) {
       yield* Effect.promise(() => rebuildHotShardFromDb());
     }
     if (vectorRanking.length === 0) return ftsHits.slice(0, limit);
