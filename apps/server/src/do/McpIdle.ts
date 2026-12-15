@@ -8,11 +8,12 @@ import { DoMcpClient } from "../platform/DoMcpClient.js";
 import { pi } from "./DoInstance.js";
 import { DoState } from "./DoState.js";
 
-const MCP_IDLE_GRACE_MS = 60_000;
+const MCP_IDLE_GRACE_MS = 2_000;
 
 /**
- * Closes MCP connections a minute after the last run ends, so an idle object can hibernate. Rechecks at fire time:
- * a run may have started in the grace period, and a reconnected server is a new connection that must not be closed.
+ * Closes MCP connections shortly after the last run ends, so an idle object can hibernate without open sockets pinning
+ * it awake. Rechecks at fire time: a run may have started in the grace period, and a reconnected server is a new
+ * connection that must not be closed.
  */
 export class McpIdle extends Context.Service<
   McpIdle,

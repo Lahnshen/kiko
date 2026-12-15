@@ -1,6 +1,7 @@
 /** Values the Durable Object keeps per session in `tock_meta`: the heartbeat's real conversation and settled-turn markers. */
 export const HEARTBEAT_SESSION_META_KEY = "heartbeat_session_id";
 export const APP_ORIGIN_META_KEY = "app_origin";
+export const BUILTINS_SYNC_META_KEY = "builtins_sync_hash";
 
 const metaValue = (sql: SqlStorage, key: string): string | undefined =>
   sql.exec<{ value: string }>(`SELECT value FROM tock_meta WHERE key = ?`, key).toArray()[0]?.value;
@@ -27,3 +28,15 @@ export const settledTurnMarker = (sql: SqlStorage, sessionId: string): string | 
 
 export const persistSettledTurnMarker = (sql: SqlStorage, sessionId: string, marker: string): void =>
   setMetaValue(sql, `settled_turn:${sessionId}`, marker);
+
+/** The settings fields that determine the built-in routines, hashed so a read-only wake can skip re-syncing them. */
+export const builtinsSyncHash = (settings: {
+  readonly timezone: string;
+  readonly proactiveHeartbeat: boolean;
+  readonly morningBriefTime: string | null;
+}): string => `${settings.timezone}|${settings.proactiveHeartbeat ? "1" : "0"}|${settings.morningBriefTime ?? ""}`;
+
+export const syncedBuiltinsHash = (sql: SqlStorage): string | undefined => metaValue(sql, BUILTINS_SYNC_META_KEY);
+
+export const persistSyncedBuiltinsHash = (sql: SqlStorage, hash: string): void =>
+  setMetaValue(sql, BUILTINS_SYNC_META_KEY, hash);

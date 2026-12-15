@@ -3,7 +3,6 @@ import { Lifecycle } from "agents/lifecycle";
 import { Scheduler } from "agents/schedules";
 import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
-import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/cloudflare";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import type { CredentialStore, MutableModels } from "@earendil-works/pi-ai";
 import type { UnaryTag } from "@kiko/protocol";
@@ -88,7 +87,14 @@ import { kikoToolsDeps, type KikoContext } from "./context.js";
 import { DoRpc } from "./rpc-server.js";
 import { RunState } from "./RunState.js";
 import { requestedModel, SessionOps } from "./SessionOps.js";
-import { heartbeatSessionId, persistAppOrigin, persistedAppOrigin } from "./session-meta.js";
+import {
+  builtinsSyncHash,
+  heartbeatSessionId,
+  persistAppOrigin,
+  persistedAppOrigin,
+  persistSyncedBuiltinsHash,
+  syncedBuiltinsHash,
+} from "./session-meta.js";
 import { hasSafeModeSocket, SAFE_MODE_WS_TAG } from "./session-package-loop.js";
 import { SessionList } from "./SessionList.js";
 import { StreamHub } from "./StreamHub.js";
@@ -96,7 +102,25 @@ import { makeDoRuntime, type DoRuntime, type DoServices } from "./runtime.js";
 import { DoWork } from "./DoWork.js";
 import { dispatchWebSocketMessage, OWNER_WS_TAG, readAttachment, writeAttachment } from "./ws-codec.js";
 
-const photonImages = createCloudflarePhotonImages();
+type PhotonProcessor = Parameters<typeof createFitImagesExtension>[0];
+let photonImagesPromise: Promise<PhotonProcessor> | undefined;
+/** Loads Photon (and its wasm module) only when an image actually needs fitting, not on every DO cold wake. */
+const loadPhotonImages = async (): Promise<PhotonProcessor> => {
+  if (!photonImagesPromise) {
+    photonImagesPromise = import("@earendil-works/pi-durable/images/cloudflare").then(({ createCloudflarePhotonImages }) =>
+      createCloudflarePhotonImages(),
+    );
+  }
+  try {
+    return await photonImagesPromise;
+  } catch (cause) {
+    photonImagesPromise = undefined;
+    throw cause;
+  }
+};
+const lazyPhotonImages: PhotonProcessor = {
+  prepare: async (bytes, mimeType, limits) => (await loadPhotonImages()).prepare(bytes, mimeType, limits),
+};
 /** Codes a peer reports but no endpoint may send: echoing one back into `close()` throws, so the handshake ends as 1000. */
 const RESERVED_CLOSE_CODES = new Set([1005, 1006, 1015]);
 
@@ -214,7 +238,7 @@ export class TockDO extends DurableObject<Env> {
       registry.install(createBackendAccessExtension(deps));
       registry.install(createScriptsExtension(deps));
       registry.install(createArtifactsExtension(deps));
-      registry.install(createFitImagesExtension(photonImages));
+      registry.install(createFitImagesExtension(lazyPhotonImages));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
       registry.install(
         createPackagesExtension({
@@ -378,6 +402,25 @@ export class TockDO extends DurableObject<Env> {
   private async recoverAfterWake(): Promise<void> {
     await this.domain.runPromise(
       Effect.gen({ self: this }, function* () {
+        const settings = yield* this.settingsStore.get();
+        const builtinsHash = builtinsSyncHash(settings);
+        // Read-only wakes have nothing to recover: no live sockets, no running routine runs, no active script runs, and
+        // the built-in routines already match the current settings. Skip the expensive watch/builtin work entirely.
+        const hasSockets = (yield* this.stream.watchers) > 0;
+        const hasActiveRoutineRuns = yield* Effect.sync(
+          () =>
+            this.ctx.storage.sql
+              .exec("SELECT 1 AS active FROM tock_routine_runs WHERE status = 'running' LIMIT 1")
+              .toArray().length > 0,
+        );
+        const hasActiveScriptRuns = yield* Effect.sync(
+          () =>
+            this.ctx.storage.sql
+              .exec("SELECT 1 AS active FROM tock_script_runs WHERE status IN ('running', 'yielded') LIMIT 1")
+              .toArray().length > 0,
+        );
+        const builtinsSynced = yield* Effect.sync(() => syncedBuiltinsHash(this.ctx.storage.sql) === builtinsHash);
+        if (!hasSockets && !hasActiveRoutineRuns && !hasActiveScriptRuns && builtinsSynced) return;
         yield* this.sessionList.busySessions;
         const sessionIds = new Set<string>();
         for (const run of yield* this.routines.listRuns(undefined, 200)) {
@@ -394,7 +437,8 @@ export class TockDO extends DurableObject<Env> {
           { concurrency: "unbounded", discard: true },
         );
         yield* this.stream.restoreSubscribedWatches;
-        yield* this.routines.syncBuiltins(yield* this.settingsStore.get());
+        yield* this.routines.syncBuiltins(settings);
+        yield* Effect.sync(() => persistSyncedBuiltinsHash(this.ctx.storage.sql, builtinsHash));
         yield* this.scripts.recoverStrandedRuns();
       }).pipe(Effect.catchCause((cause) => Effect.sync(() => this.warn("wake-recovery", "recovery after wake failed", Cause.squash(cause))))),
     );
@@ -410,6 +454,11 @@ export class TockDO extends DurableObject<Env> {
   /** Runs an entry point's effect once the DO's lifecycle (scheduler, harness, MCP client) has started. */
   private started<A, E>(effect: Effect.Effect<A, E, DoServices>): Promise<A> {
     return this.domain.runPromise(Effect.andThen(Effect.promise(() => this.lifecycle.start()), effect)).finally(() => this.firstAnswer.resolve());
+  }
+
+  /** Runs a pure read RPC without starting the lifecycle, so a read-only wake stays cheap. */
+  private readOnly<A, E>(effect: Effect.Effect<A, E, DoServices>): Promise<A> {
+    return this.domain.runPromise(effect).finally(() => this.firstAnswer.resolve());
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -428,11 +477,12 @@ export class TockDO extends DurableObject<Env> {
         if (safeMode) { this.requestSafeModeDepth += 1; enteredSafeMode = true; }
         yield* resetSlice;
         const browserOrigin = allowedOrigin(request, this.env);
+        const currentOrigin = this.getAppOrigin();
         const nextOrigin =
           browserOrigin ||
           (this.env.ASSETS ? originOfUrl(request.url) : "") ||
-          (!this.appOrigin ? defaultAppOrigin(this.env) : "");
-        if (nextOrigin && nextOrigin !== this.appOrigin) {
+          (!currentOrigin ? defaultAppOrigin(this.env) : "");
+        if (nextOrigin && nextOrigin !== currentOrigin) {
           this.appOrigin = nextOrigin;
           persistAppOrigin(this.ctx.storage.sql, nextOrigin);
         }
@@ -572,7 +622,7 @@ export class TockDO extends DurableObject<Env> {
   async deleteProviderCredential(providerId: string) { return this.started(Effect.as(Effect.promise(() => this.credentials.delete(providerId)), { deleted: true as const, providerId })); }
   async configureSession(sessionId: string, opts: { model?: string; thinkingLevel?: ThinkingLevelOption }) { return this.started(Effect.flatMap(requestedModel(opts.model), (model) => this.ops.configure(sessionId, { ...opts, model }))); }
   async getHealth() {
-    return this.started(
+    return this.readOnly(
       Effect.gen({ self: this }, function* () {
         return {
           ok: true as const, settings: yield* this.settingsStore.get(), activeSubagents: yield* this.subagents.runningCount(),
@@ -584,11 +634,11 @@ export class TockDO extends DurableObject<Env> {
   }
   async updateSettings(patch: Partial<Omit<OwnerSettings, "updatedAt">>): Promise<OwnerSettings> { return this.started(this.ops.updateSettings(patch)); }
   async setSecret(name: string, value: string, description = "", scopes = "", origin = "") { return this.started(Effect.as(Effect.andThen(this.vault.set(name, value, description, scopes, origin), this.mcp.invalidateSecret(name)), { saved: true as const })); }
-  async listSecrets() { return this.started(this.vault.listMeta()); }
+  async listSecrets() { return this.readOnly(this.vault.listMeta()); }
   async uploadFile(name: string, mime: string, bytes: Uint8Array, sessionId?: string): Promise<FileMeta> { return this.started(this.files.put(name, mime, bytes, sessionId ?? null)); }
-  async getFile(id: string) { return this.started(this.files.get(id)); }
+  async getFile(id: string) { return this.readOnly(this.files.get(id)); }
   async getFileMetaOrInline(id: string): Promise<{ readonly kind: "r2"; readonly meta: FileMeta; readonly r2Key: string } | { readonly kind: "inline"; readonly meta: FileMeta; readonly bytes: Uint8Array } | null> {
-    return this.started(
+    return this.readOnly(
       Effect.gen({ self: this }, function* () {
         const located = yield* this.files.getMetaWithLocator(id);
         if (!located) return null;
@@ -599,14 +649,14 @@ export class TockDO extends DurableObject<Env> {
     );
   }
   async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null }) { return this.started(this.files.registerR2(input)); }
-  async listFiles(sessionId?: string) { return this.started(this.files.list(sessionId)); }
+  async listFiles(sessionId?: string) { return this.readOnly(this.files.list(sessionId)); }
   async searchFiles(query: string, limit = 10) { return this.started(this.files.search(query, limit)); }
   renderHtmlVisual(visualId: string, origin?: string) { return this.started(this.visuals.renderDocument(visualId, origin)); }
   renderSharedHtmlVisual(visualId: string, nonce: string, origin?: string) { return this.started(this.visuals.renderDocument(visualId, origin, nonce)); }
   async exportBackup(): Promise<Uint8Array> { return this.started(Backup.use((backup) => backup.exportZip())); }
   async importBackup(bytes: Uint8Array) { return this.started(this.ops.importBackup(bytes)); }
   async upsertSkill(input: { name?: string; description?: string; bodyMd: string; files?: Record<string, string> }): Promise<SkillRecord> { return this.started(this.skills.upsert(input)); }
-  async listSkills(): Promise<SkillRecord[]> { return this.started(this.skills.list()); }
+  async listSkills(): Promise<SkillRecord[]> { return this.readOnly(this.skills.list()); }
   async indexMcpTools(serverName: string, tools: ReadonlyArray<{ name: string; description: string; inputSchemaJson: string; readOnly: boolean }>) { return this.started(this.mcp.indexMcpTools(serverName, tools)); }
   async searchMcpTools(query: string, opts?: { serverName?: string; limit?: number }) { return this.started(this.mcp.searchMcpTools(query, opts)); }
   async triggerRoutineNow(routineId: string) {
@@ -635,8 +685,8 @@ export class TockDO extends DurableObject<Env> {
   async listChannelsForMcp() {
     return this.started(Effect.map(this.threads.list(), (channels) => channels.map((c) => ({ id: c.id, title: c.meta.title ?? c.title, preview: c.preview, unread: c.meta.unread, archived: c.meta.archived, folder: c.meta.folder }))));
   }
-  async readWorkspaceFile(path: string) { return this.started(Effect.map(this.workspace.read(path), (content) => ({ path, content }))); }
-  async readWorkspaceEntry(path: string) { return this.started(this.workspace.readEntry(path)); }
+  async readWorkspaceFile(path: string) { return this.readOnly(Effect.map(this.workspace.read(path), (content) => ({ path, content }))); }
+  async readWorkspaceEntry(path: string) { return this.readOnly(this.workspace.readEntry(path)); }
   async renderAutoContext(query: string, channelId?: string) { return this.started(this.memory.renderAutoContext(query, channelId)); }
   async listMemoryRevisions(limit = 20) { return this.started(this.memory.listCoreRevisions(limit)); }
   async restoreMemoryRevision(revisionId: number) { return this.started(this.memory.restoreCoreRevision(revisionId)); }
@@ -674,7 +724,7 @@ export class TockDO extends DurableObject<Env> {
     return this.started(Effect.flatMap(requestedModel(opts?.model), (model) => this.ops.prompt(text, sessionId, { ...opts, model, safeMode: opts?.safeMode ?? this.isSafeModeActive() })));
   }
   async getPackageFile(packageId: string, path: string, version?: string): Promise<string | null> {
-    return this.started(Effect.map(this.packageRegistry.getFile(packageId, path, version), (content) => content ?? null));
+    return this.readOnly(Effect.map(this.packageRegistry.getFile(packageId, path, version), (content) => content ?? null));
   }
   async dispatchPackageWebhook(input: { readonly packageId: string; readonly hookName: string; readonly method: string; readonly headers: Record<string, string>; readonly body: unknown }) {
     return this.started(this.packageManager.dispatchWebhook({ ...input, owner: this.owner }));
