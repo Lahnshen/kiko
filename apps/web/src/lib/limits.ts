@@ -49,8 +49,8 @@ export const limits = {
   "comment-chars": 2000,
   "quote-chars": 140,
   "threads-mounted": 10,
-  /** TanStack Router's intent preload: how long a pointer rests on a sidebar row before its chat is warmed. */
-  "preload-intent-ms": 50,
+  /** How long a pointer rests on a sidebar row before its chat is warmed; short sweeps never subscribe. */
+  "preload-intent-ms": 400,
   "prefetch-chats": 6,
   "toast-clamp": 180,
 } as const

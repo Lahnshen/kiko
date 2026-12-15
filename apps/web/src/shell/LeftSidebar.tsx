@@ -1002,6 +1002,9 @@ function ChannelRow({
           clearTimeout(warmTimerRef.current)
           peekLeave()
         }}
+        onBlur={() => {
+          clearTimeout(warmTimerRef.current)
+        }}
         onClick={(e) => {
           e.preventDefault()
           hidePeek()
@@ -1938,6 +1941,9 @@ export function LeftSidebar({
                   onPointerLeave={() => {
                     clearTimeout(mainWarmTimerRef.current)
                     peekLeave()
+                  }}
+                  onBlur={() => {
+                    clearTimeout(mainWarmTimerRef.current)
                   }}
                   onClick={(e) => {
                     e.preventDefault()

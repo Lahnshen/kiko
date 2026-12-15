@@ -78,9 +78,27 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
   )
 }
 
+/** Public standalone artifacts never mount the chat shell, auth bridge, or backend subscriptions. */
+export const isStandaloneArtifactPath = (pathname: string) => pathname.startsWith("/a/s/")
+
+function StandalonePage({ pathname }: { readonly pathname: string }) {
+  return (
+    <PageSuspense>
+      {pathname === "/mcp/oauth/callback" ? <LazyMcpOAuthCallbackPage /> : <LazyArtifactPage pathname={pathname} />}
+    </PageSuspense>
+  )
+}
+
 function AppRootLayout() {
-  const navigate = useNavigate()
   const { pathname } = useLocation()
+  if (isStandaloneArtifactPath(pathname) || pathname === "/mcp/oauth/callback") {
+    return <StandalonePage pathname={pathname} />
+  }
+  return <MainAppLayout pathname={pathname} />
+}
+
+function MainAppLayout({ pathname }: { readonly pathname: string }) {
+  const navigate = useNavigate()
   const auth = useKikoAuth()
   const owner = cachedOwner(auth)
   const flagUser = auth.userId ?? owner
@@ -119,14 +137,6 @@ function AppRootLayout() {
   }, [flagUser])
 
   const isArtifactRoute = pathname === "/a" || pathname.startsWith("/a/")
-  if (pathname.startsWith("/a/s/") || pathname === "/mcp/oauth/callback") {
-    return (
-      <PageSuspense>
-        {pathname === "/mcp/oauth/callback" ? <LazyMcpOAuthCallbackPage /> : <LazyArtifactPage pathname={pathname} />}
-      </PageSuspense>
-    )
-  }
-
   const isCallbackRoute = pathname === "/connect/callback"
   // Stale-while-revalidate: a returning user's app renders from cache at once; only a confirmed sign-out or another
   // user's backend (BackendSync clears it) sends them to onboarding. Clerk loading never blocks or flips the app.
