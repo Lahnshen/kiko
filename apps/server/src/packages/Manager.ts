@@ -372,7 +372,7 @@ const make = Effect.gen(function* () {
     effect: Effect.Effect<A, PackageError>,
   ): Effect.Effect<A, PackageError> =>
     effect.pipe(
-      Effect.tap(() => registry.resetFailures(packageId).pipe(Effect.catch(() => Effect.void))),
+      Effect.tap(() => registry.clearFailuresIfNonZero(packageId)),
       Effect.tapError((err) =>
         err._tag === "PackageSandboxError" || err._tag === "PackageCircuitOpen"
           ? registry.recordFailure(packageId, err.message).pipe(Effect.catch(() => Effect.void))

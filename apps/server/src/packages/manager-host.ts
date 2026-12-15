@@ -20,6 +20,7 @@ import type { PackageHostCapabilities, PackageRuntimeDescriptor } from "./Runtim
 
 const DEFAULT_OWNER = "owner";
 export const MAX_TOOL_CALL_DEPTH = 4;
+export const MAX_PENDING_PACKAGE_ALARMS = 16;
 
 export interface RuntimeBridgeOverrides {
   readonly owner?: string;
@@ -214,6 +215,16 @@ export function buildManagerHostCapabilities(
         delaySeconds,
         payload,
       ) {
+        const scheduledTasks = yield* deps.tasks.list().pipe(Effect.orElseSucceed(() => []));
+        let pending = 0;
+        for (const task of scheduledTasks) {
+          if (isPackageAlarmOwnedBy(task, packageId)) pending += 1;
+        }
+        if (pending >= MAX_PENDING_PACKAGE_ALARMS) {
+          return yield* Effect.die(
+            new Error(`alarm_limit_exceeded:${packageId}:max_pending:${MAX_PENDING_PACKAGE_ALARMS}`),
+          );
+        }
         const task = yield* deps.tasks.schedule(Math.max(1, Math.floor(delaySeconds)), "runPackageAlarm", {
           packageId,
           alarmName,
