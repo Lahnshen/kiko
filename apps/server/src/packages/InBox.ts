@@ -1,0 +1,9 @@
+import {
+  BUILTIN_MANIFESTS,
+  BUILTIN_MANIFEST_BY_ID,
+  DEFAULT_EXCLUSIVE_SLOTS,
+} from "@kiko/protocol/packages/builtins";
+
+export const IN_BOX_PACKAGES = BUILTIN_MANIFESTS;
+export const IN_BOX_BY_ID = BUILTIN_MANIFEST_BY_ID;
+export { DEFAULT_EXCLUSIVE_SLOTS };

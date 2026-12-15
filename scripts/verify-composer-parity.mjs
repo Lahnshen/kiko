@@ -3,7 +3,7 @@
  * Standalone Playwright verification script for Track 1:
  * 100% T3 Code TipTap v3 Composer + Pierre File Chips + Attachment Strip + Full-Pane Drag-and-Drop
  *
- * Boots apps/web-react with VITE_FIXTURES=1 and verifies:
+ * Boots apps/web with VITE_FIXTURES=1 and verifies:
  * 1. Drag & drop of a .png and a .zip onto #main shows the frosted drop overlay & attaches both
  * 2. 64x64 thumbnail tile appears with remove X button
  * 3. Colored Pierre SVG icon appears inside inline .zip chip + file size (KB/MB) + live upload % suffix
@@ -58,7 +58,7 @@ function startViteServer() {
     "bunx",
     ["vite", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"],
     {
-      cwd: path.join(ROOT, "apps/web-react"),
+      cwd: path.join(ROOT, "apps/web"),
       env: CHILD_ENV,
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -80,7 +80,7 @@ function startViteServer() {
 
 async function main() {
   await mkdir(OUT_DIR, { recursive: true })
-  console.log(`Starting apps/web-react dev server on ${BASE_URL} (VITE_FIXTURES=1)...`)
+  console.log(`Starting apps/web dev server on ${BASE_URL} (VITE_FIXTURES=1)...`)
   const server = startViteServer()
   let browser
   try {

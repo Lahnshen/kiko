@@ -29,11 +29,11 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ConnectJob"] }],
   "analytics_engine_datasets": [{ "binding": "RUM", "dataset": "kiko_rum" }],
   "assets": {
-    "directory": "../web-react/dist",
+    "directory": "../web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "html_handling": "auto-trailing-slash",
-    // Static assets bypass the Worker at the edge (headers come from apps/web-react/public/_headers).
+    // Static assets bypass the Worker at the edge (headers come from apps/web/public/_headers).
     // All document/API/pub routes hit the Worker first so artifacts.kiko.works can never fall through to
     // app.kiko.works' SPA index.html.
     "run_worker_first": [
@@ -55,6 +55,6 @@
     "CF_OAUTH_CLIENT_ID": "0167bbe4f0276693ae891ad22026958a",
     "CF_OAUTH_REDIRECT_URI": "https://app.kiko.works/connect/callback",
     "ARTIFACTS_ORIGIN": "https://artifacts.kiko.works",
-    "KIKO_SERVER_VERSION": "0.3.18"
+    "KIKO_SERVER_VERSION": "0.3.19"
   }
 }

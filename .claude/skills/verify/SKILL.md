@@ -17,13 +17,13 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ### Build both frontend and headless Cloudflare Worker bundle
 ```bash
-bun run --cwd apps/web-react build && bun run --cwd apps/server build:headless
+bun run --cwd apps/web build && bun run --cwd apps/server build:headless
 ```
 Ready when Vite exits 0 and `[package-headless] Packaged kiko-server.mjs + ...` is printed.
 
 ### Local dev stack (when verifying before deploying)
 - Server (Wrangler DO): `bun run --cwd apps/server dev` (port `8787`, ready on `Ready on http://localhost:8787`)
-- Web UI (Vite): `bun run --cwd apps/web-react dev` (port `8851`, ready on `Local: http://localhost:8851/`)
+- Web UI (Vite): `bun run --cwd apps/web dev` (port `8851`, ready on `Local: http://localhost:8851/`)
 - Only one `wrangler dev` instance per worktree should bind `8787`; pass `--port <n>` if isolating parallel runs.
 
 ## Doctor
@@ -36,10 +36,10 @@ bun run --cwd packages/protocol typecheck && \
 bun run --cwd packages/client typecheck && \
 bun run --cwd apps/server typecheck && \
 bun run --cwd apps/control-plane typecheck && \
-bun run --cwd apps/web-react typecheck && \
+bun run --cwd apps/web typecheck && \
 bunx oxlint --deny-warnings apps packages scripts alchemy.run.ts && \
 bun scripts/verify-v3-ui.ts && \
-bun run --cwd apps/web-react test && \
+bun run --cwd apps/web test && \
 bun test packages/lint/lint.test.ts
 ```
 

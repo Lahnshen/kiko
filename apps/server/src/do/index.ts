@@ -7,6 +7,7 @@ import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import type { CredentialStore, MutableModels } from "@earendil-works/pi-ai";
 import type { UnaryTag } from "@kiko/protocol";
+import type { PackageId } from "@kiko/protocol/packages";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -18,7 +19,7 @@ import * as Routines from "../automation/Routines.js";
 import type { FollowupWhenInput } from "../automation/schedule.js";
 import type { WebhookDeliveryPayload } from "../platform/DoTasks.js";
 import * as Webhooks from "../automation/Webhooks.js";
-import { Email } from "../channels/Email.js";
+import { Email, type InboundEmailResult } from "../channels/Email.js";
 import { allowedOrigin, defaultAppOrigin } from "../security/cors.js";
 import { Threads } from "../channels/Threads.js";
 import type { Env } from "../env.js";
@@ -78,12 +79,17 @@ import {
   createScriptsExtension,
 } from "../runtime/tools/index.js";
 import { createWebFetchExtension } from "../runtime/tools/webfetch.js";
+import { isSafeModeRequest } from "../packages/edge.js";
+import { createPackagesExtension } from "../packages/Extension.js";
+import { PackageManager } from "../packages/Manager.js";
+import { PackageRegistry } from "../packages/Registry.js";
 import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
 import { kikoToolsDeps, type KikoContext } from "./context.js";
 import { DoRpc } from "./rpc-server.js";
 import { RunState } from "./RunState.js";
 import { requestedModel, SessionOps } from "./SessionOps.js";
 import { heartbeatSessionId, persistAppOrigin, persistedAppOrigin } from "./session-meta.js";
+import { hasSafeModeSocket, SAFE_MODE_WS_TAG } from "./session-package-loop.js";
 import { SessionList } from "./SessionList.js";
 import { StreamHub } from "./StreamHub.js";
 import { makeDoRuntime, type DoRuntime, type DoServices } from "./runtime.js";
@@ -141,6 +147,8 @@ export class TockDO extends DurableObject<Env> {
   private readonly tasks: Tasks["Service"];
   private readonly deliverables: Deliverables["Service"];
   private readonly djs: Djs["Service"];
+  private readonly packageRegistry: PackageRegistry["Service"];
+  private readonly packageManager: PackageManager["Service"];
   private readonly scripts: Scripts["Service"];
   private readonly routines: Routines.Routines["Service"];
   private readonly push: Push.Push["Service"];
@@ -169,27 +177,26 @@ export class TockDO extends DurableObject<Env> {
 
   readonly mcpClient = new McpClientCapability();
 
+  private whenInBox<E>(id: PackageId, effect: Effect.Effect<unknown, E, DoServices>): Promise<void> {
+    return this.domain.runPromise(
+      Effect.flatMap(this.packageRegistry.isEnabled(id, "global"), (on) => (on ? Effect.asVoid(effect) : Effect.void)),
+    );
+  }
+
   readonly scheduler = new Scheduler({
     callbacks: {
-      runRoutine: async (p: { routineId: string }) => { await this.domain.runPromise(Routines.Routines.use((routines) => routines.execute(p.routineId, false))); },
-      retryRoutine: async (p: { routineId: string }) => { await this.domain.runPromise(Routines.Routines.use((routines) => routines.execute(p.routineId, true))); },
-      runPipeline: async (p: { pipelineId: string; input?: string }) => { await this.domain.runPromise(Effect.andThen(resetSlice, Pipelines.Pipelines.use((pipelines) => pipelines.run(p.pipelineId, p.input ?? "")))); },
+      runRoutine: async (p: { routineId: string }) => { await this.whenInBox("@tock/routines", Routines.Routines.use((routines) => routines.execute(p.routineId, false))); },
+      retryRoutine: async (p: { routineId: string }) => { await this.whenInBox("@tock/routines", Routines.Routines.use((routines) => routines.execute(p.routineId, true))); },
+      runPipeline: async (p: { pipelineId: string; input?: string }) => { await this.whenInBox("@tock/routines", Effect.andThen(resetSlice, Pipelines.Pipelines.use((pipelines) => pipelines.run(p.pipelineId, p.input ?? "")))); },
       sweepStuck: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, RunState.use((runs) => runs.sweepStuck))); },
       sweepAnswered: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, RunState.use((runs) => runs.sweepStuck))); },
-      runFollowup: async (p: { sessionId: string; note: string }) => { await this.domain.runPromise(SessionOps.use((ops) => ops.followup(p.sessionId, p.note))); },
-      processWebhook: async (payload: WebhookDeliveryPayload) => { await this.domain.runPromise(Effect.andThen(resetSlice, Webhooks.Webhooks.use((webhooks) => webhooks.processQueued(payload)))); },
+      runFollowup: async (p: { sessionId: string; note: string }) => { await this.whenInBox("@tock/routines", SessionOps.use((ops) => ops.followup(p.sessionId, p.note))); },
+      runPackageAlarm: async (p: { packageId: string; alarmName: string; payload?: Record<string, unknown> }) => {
+        await this.domain.runPromise(Effect.andThen(resetSlice, PackageManager.use((m) => m.dispatchAlarm({ ...p, owner: this.owner }))).pipe(Effect.catch(() => Effect.void)));
+      },
+      processWebhook: async (payload: WebhookDeliveryPayload) => { await this.whenInBox("@tock/routines", Effect.andThen(resetSlice, Webhooks.Webhooks.use((webhooks) => webhooks.processQueued(payload)))); },
       resumeScript: async (p: { runId: string }) => {
-        await this.domain.runPromise(
-          Effect.andThen(
-            resetSlice,
-            Scripts.use((scripts) =>
-              scripts.resumeRun(p.runId, {
-                callBackendRpc: (tag, payload) => this.rpc.call(tag, payload),
-                getAppOrigin: () => this.getAppOrigin(),
-              }),
-            ),
-          ),
-        );
+        await this.domain.runPromise(Effect.andThen(resetSlice, Scripts.use((s) => s.resumeRun(p.runId, { callBackendRpc: (tag, payload) => this.rpc.call(tag, payload), getAppOrigin: () => this.getAppOrigin() }))));
       },
     },
   });
@@ -198,13 +205,28 @@ export class TockDO extends DurableObject<Env> {
     storage: async () => this.domain.runPromise(this.conversations.storage()),
     harness: async ({ storage, context, onWake }) => {
       const registry = createRegistry();
-      const deps = kikoToolsDeps(this.kikoCtx);
+      const deps = {
+        ...kikoToolsDeps(this.kikoCtx),
+        isInBoxEnabled: (id: PackageId, scope: Parameters<PackageRegistry["Service"]["isEnabled"]>[1]) =>
+          this.isSafeModeActive() ? Effect.succeed(true) : this.packageRegistry.isEnabled(id, scope),
+      };
       registry.install(createKikoExtension(deps));
       registry.install(createBackendAccessExtension(deps));
       registry.install(createScriptsExtension(deps));
       registry.install(createArtifactsExtension(deps));
       registry.install(createFitImagesExtension(photonImages));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
+      registry.install(
+        createPackagesExtension({
+          run: (effect) => this.domain.runPromise(effect),
+          registry: this.packageRegistry,
+          manager: this.packageManager,
+          getOwner: () => this.owner,
+          isSafeMode: () => this.isSafeModeActive(),
+          getChannelIdForSession: (sessionId) =>
+            this.threads.threadOfSession(sessionId).pipe(Effect.map((id) => id ?? null)),
+        }),
+      );
       await this.domain.runPromise(this.modelService.ready());
       return Harness.open(storage, { models: this.models, registry, onWake, settings: { compaction: { enabled: true } } }, context);
     },
@@ -212,6 +234,8 @@ export class TockDO extends DurableObject<Env> {
 
   readonly lifecycle = Lifecycle.install(this).use(this.scheduler).use(this.harness).use(this.mcpClient);
   private readonly firstAnswer = Promise.withResolvers<void>();
+  private requestSafeModeDepth = 0;
+  private isSafeModeActive(): boolean { return this.requestSafeModeDepth > 0 || hasSafeModeSocket(this.ctx); }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -268,6 +292,8 @@ export class TockDO extends DurableObject<Env> {
           push: yield* Push.Push,
           followups: yield* Followups.Followups,
           djs: yield* Djs,
+          packageRegistry: yield* PackageRegistry,
+          packageManager: yield* PackageManager,
           scripts: yield* Scripts,
           rpc: yield* DoRpc,
         };
@@ -307,6 +333,8 @@ export class TockDO extends DurableObject<Env> {
     this.push = services.push;
     this.followups = services.followups;
     this.djs = services.djs;
+    this.packageRegistry = services.packageRegistry;
+    this.packageManager = services.packageManager;
     this.scripts = services.scripts;
     this.rpc = services.rpc;
     this.models = this.modelService.registry;
@@ -393,7 +421,11 @@ export class TockDO extends DurableObject<Env> {
   }
 
   private answer(request: Request) {
+    const reqUrl = new URL(request.url);
+    const safeMode = isSafeModeRequest(request, reqUrl);
+    let enteredSafeMode = false;
     return Effect.gen({ self: this }, function* () {
+        if (safeMode) { this.requestSafeModeDepth += 1; enteredSafeMode = true; }
         yield* resetSlice;
         const browserOrigin = allowedOrigin(request, this.env);
         const nextOrigin =
@@ -405,7 +437,7 @@ export class TockDO extends DurableObject<Env> {
           persistAppOrigin(this.ctx.storage.sql, nextOrigin);
         }
         if (yield* this.mcp.isOAuthCallback(request)) {
-          const callbackState = new URL(request.url).searchParams.get("state") ?? "";
+          const callbackState = reqUrl.searchParams.get("state") ?? "";
           const stateParts = callbackState.split(".");
           const callbackServerId = stateParts.length === 2 ? stateParts[1]! : "";
           const response = yield* this.mcp.handleOAuthCallback(request);
@@ -444,8 +476,7 @@ export class TockDO extends DurableObject<Env> {
           }
           return response;
         }
-        const reqPath = new URL(request.url).pathname;
-        if (reqPath === "/mcp/oauth/callback" || reqPath === "/api/mcp/oauth/callback") {
+        if (reqUrl.pathname === "/mcp/oauth/callback" || reqUrl.pathname === "/api/mcp/oauth/callback") {
           return Response.json({ ok: false, error: "invalid_oauth_state" }, { status: 400, headers: { "cache-control": "no-store" } });
         }
         if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
@@ -453,14 +484,14 @@ export class TockDO extends DurableObject<Env> {
           this.owner = owner;
           const pair = new WebSocketPair();
           const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-          this.ctx.acceptWebSocket(server, [OWNER_WS_TAG]);
+          this.ctx.acceptWebSocket(server, safeMode ? [OWNER_WS_TAG, SAFE_MODE_WS_TAG] : [OWNER_WS_TAG]);
           writeAttachment(server, { owner, chatSubs: [], appSubIds: [] });
           // Warms the provider key for the first turn, without holding the upgrade for it.
           yield* (yield* DoWork).start(this.vault.resolve(`llm:${OPENCODE_PROVIDER}`));
           return new Response(null, { status: 101, webSocket: client });
         }
         return Response.json({ ok: true, service: "kiko" });
-    });
+    }).pipe(Effect.ensuring(Effect.sync(() => { if (enteredSafeMode) this.requestSafeModeDepth = Math.max(0, this.requestSafeModeDepth - 1); })));
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -537,17 +568,9 @@ export class TockDO extends DurableObject<Env> {
       }),
     );
   }
-  async setProviderCredential(providerId: string, apiKey: string) {
-    return this.started(
-      Effect.as(Effect.promise(() => this.credentials.modify(providerId, async () => ({ type: "api_key", key: apiKey }))), { saved: true as const, providerId }),
-    );
-  }
-  async deleteProviderCredential(providerId: string) {
-    return this.started(Effect.as(Effect.promise(() => this.credentials.delete(providerId)), { deleted: true as const, providerId }));
-  }
-  async configureSession(sessionId: string, opts: { model?: string; thinkingLevel?: ThinkingLevelOption }) {
-    return this.started(Effect.flatMap(requestedModel(opts.model), (model) => this.ops.configure(sessionId, { ...opts, model })));
-  }
+  async setProviderCredential(providerId: string, apiKey: string) { return this.started(Effect.as(Effect.promise(() => this.credentials.modify(providerId, async () => ({ type: "api_key", key: apiKey }))), { saved: true as const, providerId })); }
+  async deleteProviderCredential(providerId: string) { return this.started(Effect.as(Effect.promise(() => this.credentials.delete(providerId)), { deleted: true as const, providerId })); }
+  async configureSession(sessionId: string, opts: { model?: string; thinkingLevel?: ThinkingLevelOption }) { return this.started(Effect.flatMap(requestedModel(opts.model), (model) => this.ops.configure(sessionId, { ...opts, model }))); }
   async getHealth() {
     return this.started(
       Effect.gen({ self: this }, function* () {
@@ -559,14 +582,8 @@ export class TockDO extends DurableObject<Env> {
       }),
     );
   }
-  async updateSettings(patch: Partial<Omit<OwnerSettings, "updatedAt">>): Promise<OwnerSettings> {
-    return this.started(this.ops.updateSettings(patch));
-  }
-  async setSecret(name: string, value: string, description = "", scopes = "", origin = "") {
-    return this.started(
-      Effect.as(Effect.andThen(this.vault.set(name, value, description, scopes, origin), this.mcp.invalidateSecret(name)), { saved: true as const }),
-    );
-  }
+  async updateSettings(patch: Partial<Omit<OwnerSettings, "updatedAt">>): Promise<OwnerSettings> { return this.started(this.ops.updateSettings(patch)); }
+  async setSecret(name: string, value: string, description = "", scopes = "", origin = "") { return this.started(Effect.as(Effect.andThen(this.vault.set(name, value, description, scopes, origin), this.mcp.invalidateSecret(name)), { saved: true as const })); }
   async listSecrets() { return this.started(this.vault.listMeta()); }
   async uploadFile(name: string, mime: string, bytes: Uint8Array, sessionId?: string): Promise<FileMeta> { return this.started(this.files.put(name, mime, bytes, sessionId ?? null)); }
   async getFile(id: string) { return this.started(this.files.get(id)); }
@@ -581,9 +598,7 @@ export class TockDO extends DurableObject<Env> {
       }),
     );
   }
-  async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null }) {
-    return this.started(this.files.registerR2(input));
-  }
+  async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null }) { return this.started(this.files.registerR2(input)); }
   async listFiles(sessionId?: string) { return this.started(this.files.list(sessionId)); }
   async searchFiles(query: string, limit = 10) { return this.started(this.files.search(query, limit)); }
   renderHtmlVisual(visualId: string, origin?: string) { return this.started(this.visuals.renderDocument(visualId, origin)); }
@@ -594,15 +609,17 @@ export class TockDO extends DurableObject<Env> {
   async listSkills(): Promise<SkillRecord[]> { return this.started(this.skills.list()); }
   async indexMcpTools(serverName: string, tools: ReadonlyArray<{ name: string; description: string; inputSchemaJson: string; readOnly: boolean }>) { return this.started(this.mcp.indexMcpTools(serverName, tools)); }
   async searchMcpTools(query: string, opts?: { serverName?: string; limit?: number }) { return this.started(this.mcp.searchMcpTools(query, opts)); }
-  async triggerRoutineNow(routineId: string) { return this.started(this.routines.execute(routineId, false)); }
+  async triggerRoutineNow(routineId: string) {
+    return this.started(Effect.flatMap(this.packageRegistry.isEnabled("@tock/routines", "global"), (on) => on ? this.routines.execute(routineId, false) : Effect.succeed({ ran: false, skippedUnchanged: false, wokeModel: false })));
+  }
   async upsertWebhook(input: Webhooks.WebhookUpsertInput) { return this.started(this.webhooks.upsertHook(input)); }
   async listWebhooks() { return this.started(this.webhooks.listHooks()); }
   async deleteWebhook(id: string) { return this.started(this.webhooks.deleteHook(id)); }
   async listWebhookErrors(hookId?: string, limit = 25) { return this.started(this.webhooks.listErrors(hookId, limit)); }
-  async enqueueWebhook(input: { hookId: string; deliveryId: string; token: string; headers: Record<string, string>; rawBody: string; payload: unknown; verifiedAtEdge: boolean; filterPlugin?: string; channelId?: string }) {
-    return this.started(this.webhooks.enqueue({ ...input, rawBody: new TextEncoder().encode(input.rawBody) }));
+  async enqueueWebhook(input: { hookId: string; deliveryId: string; token: string; headers: Record<string, string>; rawBody: string; payload: unknown; verifiedAtEdge: boolean; filterPlugin?: string; channelId?: string }) { return this.started(this.webhooks.enqueue({ ...input, rawBody: new TextEncoder().encode(input.rawBody) })); }
+  async handleEmail(from: string, to: string, subject: string, rawBody: string, messageId?: string | null): Promise<InboundEmailResult> {
+    return this.started(Effect.flatMap(this.packageRegistry.isEnabled("@tock/email", "global"), (on) => on ? this.emails.handleInbound(from, to, subject, rawBody, messageId) : Effect.succeed<InboundEmailResult>({ accepted: false, emailId: "" })));
   }
-  async handleEmail(from: string, to: string, subject: string, rawBody: string, messageId?: string | null) { return this.started(this.emails.handleInbound(from, to, subject, rawBody, messageId)); }
   async resumePipeline(runId: string, approved = true, note?: string): Promise<Pipelines.PipelineRunRecord> { return this.started(this.pipelines.resume(runId, approved, note)); }
   async scheduleFollowup(when: FollowupWhenInput, note: string, sessionId = ROOT_SESSION) { return this.started(this.followups.schedule(when, note, sessionId)); }
   async listFollowups(sessionId?: string) { return this.started(this.followups.list(sessionId)); }
@@ -634,53 +651,32 @@ export class TockDO extends DurableObject<Env> {
     );
   }
   async artifactCommand(cmd: ArtifactDoCommand): Promise<unknown> {
-    return this.started(
-      executeArtifactCommand(cmd, {
-        callBackendRpc: (tag, payload) => this.rpc.call(tag, payload),
-        getAppOrigin: () => this.getAppOrigin(),
-      }),
-    );
+    return this.started(executeArtifactCommand(cmd, { callBackendRpc: (tag, payload) => this.rpc.call(tag, payload), getAppOrigin: () => this.getAppOrigin() }));
   }
-  async exportArtifactZip(
-    artifactId: string,
-    opts?: ExportArtifactBundleOptions,
-  ): Promise<{ readonly bytes: Uint8Array; readonly filename: string } | null> {
-    return this.started(
-      Effect.map(exportArtifactBundle(artifactId, opts), (res) =>
-        res ? { bytes: res.bytes, filename: res.filename } : null,
-      ),
-    );
+  async exportArtifactZip(artifactId: string, opts?: ExportArtifactBundleOptions): Promise<{ readonly bytes: Uint8Array; readonly filename: string } | null> {
+    return this.started(Effect.map(exportArtifactBundle(artifactId, opts), (res) => (res ? { bytes: res.bytes, filename: res.filename } : null)));
   }
-  async importArtifactZip(zipBytes: Uint8Array, opts?: ImportArtifactBundleOptions) {
-    return this.started(importArtifactBundle(zipBytes, opts));
-  }
+  async importArtifactZip(zipBytes: Uint8Array, opts?: ImportArtifactBundleOptions) { return this.started(importArtifactBundle(zipBytes, opts)); }
   async listArtifactToolsForMcp(opts?: ListArtifactToolsOptions): Promise<ArtifactToolEntry[]> {
     return this.started(Effect.map(buildArtifactToolCatalog({ artifacts: this.artifacts }, opts), (tools) => [...tools]));
   }
   async callArtifactToolForMcp(input: RunArtifactServerActionInput): Promise<RunArtifactServerActionResult> {
     return this.started(
-      Effect.gen({ self: this }, function* () {
-        const events = yield* DomainEvents;
-        return yield* runArtifactServerAction(
-          {
-            artifacts: this.artifacts,
-            artifactLive: this.artifactLive,
-            djs: this.djs,
-            vault: this.vault,
-            emitEvent: (event) => events.announce("artifact.event", event),
-            callBackendRpc: (tag, payload) => this.rpc.call(tag, payload),
-            getAppOrigin: () => this.getAppOrigin(),
-          },
+      DomainEvents.use((events) =>
+        runArtifactServerAction(
+          { artifacts: this.artifacts, artifactLive: this.artifactLive, djs: this.djs, vault: this.vault, emitEvent: (e) => events.announce("artifact.event", e), callBackendRpc: (t, p) => this.rpc.call(t, p), getAppOrigin: () => this.getAppOrigin() },
           input,
-        );
-      }),
+        ),
+      ),
     );
   }
-  async chatPrompt(
-    text: string,
-    sessionId = ROOT_SESSION,
-    opts?: { model?: string; thinkingLevel?: ThinkingLevelOption; threadId?: string | null },
-  ) {
-    return this.started(Effect.flatMap(requestedModel(opts?.model), (model) => this.ops.prompt(text, sessionId, { ...opts, model })));
+  async chatPrompt(text: string, sessionId = ROOT_SESSION, opts?: { model?: string; thinkingLevel?: ThinkingLevelOption; threadId?: string | null; safeMode?: boolean }) {
+    return this.started(Effect.flatMap(requestedModel(opts?.model), (model) => this.ops.prompt(text, sessionId, { ...opts, model, safeMode: opts?.safeMode ?? this.isSafeModeActive() })));
+  }
+  async getPackageFile(packageId: string, path: string, version?: string): Promise<string | null> {
+    return this.started(Effect.map(this.packageRegistry.getFile(packageId, path, version), (content) => content ?? null));
+  }
+  async dispatchPackageWebhook(input: { readonly packageId: string; readonly hookName: string; readonly method: string; readonly headers: Record<string, string>; readonly body: unknown }) {
+    return this.started(this.packageManager.dispatchWebhook({ ...input, owner: this.owner }));
   }
 }

@@ -30,9 +30,13 @@ import { ensureArtifactTablesOnce } from "../storage/artifact-schema.js";
 import { artifactTablePrefix, runArtifactMigrations } from "../storage/ArtifactSql.js";
 import { validateArtifactDraft } from "../storage/artifact-validator.js";
 import { Vault } from "../storage/Vault.js";
+import {
+  isInvalidArtifactBundleError,
+  MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES,
+} from "./artifact-bundle-limits.js";
 import { isZipLimitError, unzipFiltered, zipEntries } from "./zip.js";
 
-export const MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES = 4 * 1024 * 1024;
+export { isInvalidArtifactBundleError, MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES };
 const MAX_ARTIFACT_BUNDLE_DECOMPRESSED_BYTES = 4 * 1024 * 1024;
 const MAX_ARTIFACT_BUNDLE_ENTRIES = ARTIFACT_LIMITS.maxFiles + 16;
 
@@ -59,10 +63,6 @@ export class InvalidArtifactBundle extends Schema.TaggedError<InvalidArtifactBun
 }
 
 export const isInvalidArtifactBundle = Schema.is(InvalidArtifactBundle);
-
-export function isInvalidArtifactBundleError(error: unknown): error is Error {
-  return error instanceof Error && error.message.startsWith("invalid_artifact_bundle:");
-}
 
 export interface ExportArtifactBundleOptions {
   readonly revisionId?: string;

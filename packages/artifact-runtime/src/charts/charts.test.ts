@@ -25,10 +25,10 @@ import {
 } from "./index.js"
 
 describe("Yuki token sync & chart theme parity", () => {
-  it("keeps yuki-tokens.css 100% synced with apps/web-react/src/tokens.css (zero drift)", () => {
+  it("keeps yuki-tokens.css 100% synced with apps/web/src/tokens.css (zero drift)", () => {
     const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "../..")
     const repoRoot = join(pkgDir, "../..")
-    const source = readFileSync(join(repoRoot, "apps/web-react/src/tokens.css"), "utf8")
+    const source = readFileSync(join(repoRoot, "apps/web/src/tokens.css"), "utf8")
     const checkedIn = readFileSync(join(pkgDir, "src/styles/yuki-tokens.css"), "utf8")
     expect(checkedIn).toBe(generateYukiTokensCss(source))
     expect(checkedIn).toContain('[data-theme="lighter"]')

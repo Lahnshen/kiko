@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { PackageId, PackagePatchValue, PackageScope } from "./packages/wire"
 import { CatalogSourceKind, ChannelIcon, ChannelTone, ScriptRunStatus, ThinkingLevel } from "./schema"
 
 const NonEmpty = Schema.String.check(Schema.isMinLength(1))
@@ -72,6 +73,12 @@ const NoteInput = Schema.Struct({
 })
 export type NoteInput = typeof NoteInput.Type
 
+const OptBool = optional(Schema.Boolean)
+const OptNonEmpty = optional(NonEmpty)
+const OptScope = optional(PackageScope)
+const PkgIdOnly = { id: PackageId }
+const PkgRegistryOpts = { marketplaceIndexUrl: OptNonEmpty, npmRegistryUrl: OptNonEmpty }
+const PkgInstallFlags = { approvePermissions: OptBool, enabled: OptBool, autoUpdate: OptBool }
 export const ScriptInterruptDecision = Schema.Literals(["approve", "approve_all", "deny", "submit"])
 export type ScriptInterruptDecision = typeof ScriptInterruptDecision.Type
 
@@ -236,6 +243,24 @@ export const Requests = {
   "memory.topics": { channelId: optional(NonEmpty) },
   "memory.deleteTopic": { topic: MemoryTopic, channelId: optional(NonEmpty) },
   "memory.reset": { channelId: optional(NonEmpty) },
+  "package.list": {},
+  "package.get": PkgIdOnly,
+  "package.resolve": { scope: OptScope, safeMode: OptBool },
+  "package.toggle": { id: PackageId, enabled: Schema.Boolean, scope: OptScope },
+  "package.patch": { scope: OptScope, targetId: NonEmptyText(200), patch: PackagePatchValue },
+  "package.deletePatch": { scope: OptScope, targetId: NonEmptyText(200) },
+  "package.stateGet": { id: PackageId, scope: OptScope },
+  "package.statePatch": { id: PackageId, value: Schema.Unknown, scope: OptScope, expectedVersion: optional(Schema.Int) },
+  "package.call": { id: PackageId, action: NonEmptyText(128), args: optional(Schema.Record(Schema.String, Schema.Unknown)), channelId: OptNonEmpty },
+  "package.install": { ref: NonEmptyText(512), ...PkgInstallFlags, ...PkgRegistryOpts, expectedSha256: optional(NonEmptyText(128)) },
+  "package.upload": { filename: optional(NonEmptyText(200)), contentBase64: NonEmpty, ...PkgInstallFlags },
+  "package.checkUpdates": PkgRegistryOpts,
+  "package.update": { id: PackageId, approveEscalation: OptBool, ...PkgRegistryOpts },
+  "package.rollback": PkgIdOnly,
+  "package.uninstall": PkgIdOnly,
+  "package.actors": PkgIdOnly,
+  "package.diagnostics": PkgIdOnly,
+  "package.resetCircuit": PkgIdOnly,
   "script.list": { channelId: optional(NonEmpty), status: optional(ScriptRunStatus), limit: optional(IntIn(1, 50)) },
   "script.get": { runId: NonEmpty },
   "script.resolve": {

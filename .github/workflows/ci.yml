@@ -27,7 +27,7 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
       - run: bunx playwright install --with-deps chromium
-      - run: bun run --cwd apps/web-react build
+      - run: bun run --cwd apps/web build
       - run: bun run --cwd apps/server build
       - run: bun run verify:reconnect --split
         timeout-minutes: 4

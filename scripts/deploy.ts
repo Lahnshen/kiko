@@ -18,7 +18,7 @@ import { join } from "node:path"
 import { carryPreviousAssets, listAssets, type AssetGeneration } from "./asset-history"
 
 const ROOT = join(import.meta.dir, "..")
-const DIST = join(ROOT, "apps/web-react/dist")
+const DIST = join(ROOT, "apps/web/dist")
 const CONTROL_PLANE = join(ROOT, "apps/control-plane")
 const ORIGIN = process.env.KIKO_APP_ORIGIN ?? "https://app.kiko.works"
 const dryRun = process.argv.includes("--dry-run")
@@ -44,7 +44,7 @@ function step(name: string, command: ReadonlyArray<string>, cwd = ROOT): void {
 step("typecheck", ["bun", "run", "typecheck"])
 step("lint", ["bun", "run", "lint"])
 step("knip", ["bun", "run", "knip:check:files"])
-step("web tests", ["bun", "run", "--cwd", "apps/web-react", "test"])
+step("web tests", ["bun", "run", "--cwd", "apps/web", "test"])
 step("package tests", ["bun", "run", "test"])
 step("web build (chunk-cycle guard)", ["bun", "run", "build"])
 step("budget", ["bun", "run", "budget"])

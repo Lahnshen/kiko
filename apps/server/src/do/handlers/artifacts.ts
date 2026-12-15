@@ -1,3 +1,4 @@
+import { BUILTIN_RPC_HANDLER_TO_PACKAGE } from "@kiko/protocol/packages/builtins";
 import * as Effect from "effect/Effect";
 import { exportArtifactBundle, importArtifactBundle } from "../../files/artifact-bundle.js";
 import { base64ToBytes, bytesToBase64 } from "../../lib/crypto.js";
@@ -11,12 +12,16 @@ import { ArtifactLiveStore } from "../../storage/ArtifactLiveStore.js";
 import { Artifacts } from "../../storage/Artifacts.js";
 import { Vault } from "../../storage/Vault.js";
 import { asRpcFailure, toRpcFailure } from "./failure.js";
+import { requireInBoxEnabled } from "./inbox-gate.js";
 import type { Payload } from "./types.js";
+
+const ARTIFACTS_PKG = BUILTIN_RPC_HANDLER_TO_PACKAGE.artifacts!;
 
 export const artifactHandlers = {
   "artifact.mcpGrants.list": Effect.fn("Rpc.artifact.mcpGrants.list")(function* (
     payload: Payload<"artifact.mcpGrants.list">,
   ) {
+    yield* requireInBoxEnabled(ARTIFACTS_PKG, "global");
     const live = yield* ArtifactLiveStore;
     const grants = yield* live.listMcpGrants(payload.artifactId, true);
     return { grants };
@@ -24,6 +29,7 @@ export const artifactHandlers = {
   "artifact.mcpGrants.approve": Effect.fn("Rpc.artifact.mcpGrants.approve")(function* (
     payload: Payload<"artifact.mcpGrants.approve">,
   ) {
+    yield* requireInBoxEnabled(ARTIFACTS_PKG, "global");
     const live = yield* ArtifactLiveStore;
     const events = yield* DomainEvents;
     const res = yield* live.approveMcpGrant({
@@ -44,6 +50,7 @@ export const artifactHandlers = {
   "artifact.mcpGrants.revoke": Effect.fn("Rpc.artifact.mcpGrants.revoke")(function* (
     payload: Payload<"artifact.mcpGrants.revoke">,
   ) {
+    yield* requireInBoxEnabled(ARTIFACTS_PKG, "global");
     const live = yield* ArtifactLiveStore;
     const events = yield* DomainEvents;
     const res = yield* live.revokeMcpGrant({
@@ -61,6 +68,7 @@ export const artifactHandlers = {
     return res;
   }),
   "artifact.tools": Effect.fn("Rpc.artifact.tools")(function* (payload: Payload<"artifact.tools">) {
+    yield* requireInBoxEnabled(ARTIFACTS_PKG, "global");
     const artifacts = yield* Artifacts;
     const tools = yield* buildArtifactToolCatalog(
       { artifacts },
@@ -75,6 +83,7 @@ export const artifactHandlers = {
   "artifact.callTool": Effect.fn("Rpc.artifact.callTool")(function* (
     payload: Payload<"artifact.callTool">,
   ) {
+    yield* requireInBoxEnabled(ARTIFACTS_PKG, "global");
     const artifacts = yield* Artifacts;
     const artifactLive = yield* ArtifactLiveStore;
     const djs = yield* Djs;
@@ -101,6 +110,7 @@ export const artifactHandlers = {
   "artifact.exportBundle": Effect.fn("Rpc.artifact.exportBundle")(function* (
     payload: Payload<"artifact.exportBundle">,
   ) {
+    yield* requireInBoxEnabled(ARTIFACTS_PKG, "global");
     const exported = yield* exportArtifactBundle(payload.artifactId, {
       revisionId: payload.revisionId,
       includeSchemaMigrations: payload.includeSchemaMigrations,
@@ -118,6 +128,7 @@ export const artifactHandlers = {
   "artifact.importBundle": Effect.fn("Rpc.artifact.importBundle")(function* (
     payload: Payload<"artifact.importBundle">,
   ) {
+    yield* requireInBoxEnabled(ARTIFACTS_PKG, "global");
     const bytes = yield* Effect.try({
       try: () => base64ToBytes(payload.contentBase64),
       catch: toRpcFailure,

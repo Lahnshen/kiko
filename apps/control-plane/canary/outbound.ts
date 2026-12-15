@@ -17,10 +17,10 @@ export const CANARY = {
 } as const;
 
 /** The base (44428255) headless bundle, built in the measurement checkout, served to the canary under /__base/. */
-const BASE_BUNDLES = process.env.CANARY_BASE_BUNDLES ?? "/home/ubuntu/.capy/work/ryz-edge/base/apps/web-react/dist/_bundles";
+const BASE_BUNDLES = process.env.CANARY_BASE_BUNDLES ?? "/home/ubuntu/.capy/work/ryz-edge/base/apps/web/dist/_bundles";
 
 /** A headless bundle on the protocol before this branch's, served under previous-bundle.test for the update canary. */
-const PREVIOUS_BUNDLES = process.env.CANARY_PREVIOUS_BUNDLES ?? "/home/ubuntu/.capy/work/ryz-edge/v3tree/apps/web-react/dist/_bundles";
+const PREVIOUS_BUNDLES = process.env.CANARY_PREVIOUS_BUNDLES ?? "/home/ubuntu/.capy/work/ryz-edge/v3tree/apps/web/dist/_bundles";
 
 export async function canaryOutbound(request: Request): Promise<Response> {
   const url = new URL(request.url);

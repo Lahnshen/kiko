@@ -4,7 +4,7 @@
      1. @ui-sdk/core/layer.css      declares @layer ui-sdk first
      2. @ui-sdk/core/web.css        structure & neutral defaults inside @layer ui-sdk
      3. fonts.css                   self-hosted Allo, Faculty Glyphic, Paper Mono
-     4. yuki-tokens.css             auto-synced from apps/web-react/src/tokens.css (Lighter + Dusk)
+     4. yuki-tokens.css             auto-synced from apps/web/src/tokens.css (Lighter + Dusk)
      5. yuki-ui-sdk.css             this file; everything lives in @layer yuki, winning over ui-sdk cleanly
      6. yuki-components.css         Yuki styling for non-ui-sdk shadcn parity & artifact-native components
    ============================================================================================================ */

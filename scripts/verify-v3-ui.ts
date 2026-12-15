@@ -18,13 +18,13 @@ const assert = (cond: boolean, msg: string) => {
   if (!cond) failures.push(msg)
 }
 
-const onboarding = read("apps/web-react/src/shell/OnboardingOverlay.tsx")
-const settings = read("apps/web-react/src/shell/SettingsDialog.tsx")
-const releasePeek = read("apps/web-react/src/shell/ReleasePeekCard.tsx")
-const sidebar = read("apps/web-react/src/shell/LeftSidebar.tsx")
-const routines = read("apps/web-react/src/pages/scheduled/ScheduledTasksPage.tsx")
-const composer = read("apps/web-react/src/chat/composer/Composer.tsx")
-const yukiSvg = read("apps/web-react/public/brand/yuki-fuji.svg")
+const onboarding = read("apps/web/src/shell/OnboardingOverlay.tsx")
+const settings = read("apps/web/src/shell/SettingsDialog.tsx")
+const releasePeek = read("apps/web/src/shell/ReleasePeekCard.tsx")
+const sidebar = read("apps/web/src/shell/LeftSidebar.tsx")
+const routines = read("apps/web/src/pages/scheduled/ScheduledTasksPage.tsx")
+const composer = read("apps/web/src/chat/composer/Composer.tsx")
+const yukiSvg = read("apps/web/public/brand/yuki-fuji.svg")
 
 // 1. No spinning or red danger text in v3 onboarding/settings/release peek
 for (const [name, src] of [
@@ -44,8 +44,8 @@ assert(!/github[- ]?copilot/i.test(onboarding), "OnboardingOverlay must NOT incl
 assert(!composer.includes("Stash draft"), "Composer must not contain stale 'Stash draft' action")
 
 // 4. Fuji yukiusagi avatar SVG (and ban legacy yuki-avatar.svg / kiko.svg permanently)
-assert(!existsSync(resolve(root, "apps/web-react/public/brand/yuki-avatar.svg")), "Legacy yuki-avatar.svg is banned and must not exist")
-assert(!existsSync(resolve(root, "apps/web-react/public/brand/kiko.svg")), "Legacy kiko.svg is banned and must not exist")
+assert(!existsSync(resolve(root, "apps/web/public/brand/yuki-avatar.svg")), "Legacy yuki-avatar.svg is banned and must not exist")
+assert(!existsSync(resolve(root, "apps/web/public/brand/kiko.svg")), "Legacy kiko.svg is banned and must not exist")
 assert(yukiSvg.includes('viewBox="19 15 86 92"'), "yuki-fuji.svg must use exact Fuji yukiusagi SVG")
 assert(yukiSvg.includes("#B9A3DE") && yukiSvg.includes("#907fad"), "yuki-fuji.svg must use Fuji purple ears")
 assert(!onboarding.includes("yuki-avatar.svg"), "OnboardingOverlay must not reference legacy yuki-avatar.svg")

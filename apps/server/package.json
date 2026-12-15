@@ -6,9 +6,10 @@
   "scripts": {
     "dev": "wrangler dev --port 8787",
     "deploy": "wrangler deploy",
-    "build:headless": "trap 'rm -rf .headless-dist ../web-react/dist/_bundles.tmp; if [ ! -e ../web-react/dist/_bundles ] && [ -e ../web-react/dist/_bundles.old ]; then mv ../web-react/dist/_bundles.old ../web-react/dist/_bundles; fi' 0; rm -rf .headless-dist ../web-react/dist/_bundles.tmp && mkdir -p ../web-react/dist && bun scripts/build.ts && wrangler deploy --dry-run --config wrangler.split.jsonc --outdir .headless-dist && HEADLESS_OUT_DIR=../web-react/dist/_bundles.tmp bun scripts/package-headless.ts && rm -rf ../web-react/dist/_bundles.old && if [ -e ../web-react/dist/_bundles ]; then mv ../web-react/dist/_bundles ../web-react/dist/_bundles.old; fi && mv ../web-react/dist/_bundles.tmp ../web-react/dist/_bundles && rm -rf ../web-react/dist/_bundles.old .headless-dist",
+    "build:headless": "trap 'rm -rf .headless-dist ../web/dist/_bundles.tmp; if [ ! -e ../web/dist/_bundles ] && [ -e ../web/dist/_bundles.old ]; then mv ../web/dist/_bundles.old ../web/dist/_bundles; fi' 0; rm -rf .headless-dist ../web/dist/_bundles.tmp && mkdir -p ../web/dist && bun scripts/build.ts && wrangler deploy --dry-run --config wrangler.split.jsonc --outdir .headless-dist && HEADLESS_OUT_DIR=../web/dist/_bundles.tmp bun scripts/package-headless.ts && rm -rf ../web/dist/_bundles.old && if [ -e ../web/dist/_bundles ]; then mv ../web/dist/_bundles ../web/dist/_bundles.old; fi && mv ../web/dist/_bundles.tmp ../web/dist/_bundles && rm -rf ../web/dist/_bundles.old .headless-dist",
     "typecheck": "effect-tsgo tsrs --noEmit && effect-tsgo tsrs --noEmit -p tsconfig.scripts.json",
     "verify:pi-ai": "bun scripts/verify-pi-ai.ts",
+    "bench:packages": "bun scripts/bench-packages.ts",
     "test": "vitest run",
     "mutants": "mutant-cafe",
     "build": "bun scripts/build.ts"
@@ -22,8 +23,10 @@
     "@kiko/artifact-runtime": "workspace:*",
     "@kiko/client": "workspace:*",
     "@kiko/protocol": "workspace:*",
+    "@tock/package-sdk": "workspace:*",
     "agents": "^0.34.0",
     "effect": "4.2.0",
+    "es-module-lexer": "^3.0.6",
     "ical.js": "^2.2.1",
     "pdf-lib": "^1.17.1",
     "postal-mime": "^4.2.1",

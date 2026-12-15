@@ -68,7 +68,7 @@ export default Alchemy.Stack(
         logs: { enabled: true, invocationLogs: true },
       },
       assets: {
-        directory: "./apps/web-react/dist",
+        directory: "./apps/web/dist",
         htmlHandling: "auto-trailing-slash",
         notFoundHandling: "single-page-application",
         runWorkerFirst: [
@@ -86,6 +86,10 @@ export default Alchemy.Stack(
       env: {
         TOCK_DO: Cloudflare.DurableObject("TOCK_DO", {
           className: "TockDO",
+          storage: "sqlite",
+        }),
+        TOCK_ACTOR_DO: Cloudflare.DurableObject("TOCK_ACTOR_DO", {
+          className: "TockActorDO",
           storage: "sqlite",
         }),
         FILES: files,

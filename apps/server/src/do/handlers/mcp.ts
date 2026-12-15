@@ -1,3 +1,4 @@
+import { BUILTIN_RPC_HANDLER_TO_PACKAGE } from "@kiko/protocol/packages/builtins";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { Catalog } from "../../mcp/Catalog.js";
@@ -7,14 +8,19 @@ import { mcpServerView } from "../../mcp/policy.js";
 import { DomainEvents } from "../../platform/DomainEvents.js";
 import { decodeJsonOr } from "../../platform/Json.js";
 import { asRpcFailure } from "./failure.js";
+import { requireInBoxEnabled } from "./inbox-gate.js";
 import type { Payload } from "./types.js";
+
+const MCP_PACKAGE = BUILTIN_RPC_HANDLER_TO_PACKAGE.mcp ?? "@tock/mcp";
 
 export const mcpHandlers = {
   "mcp.list": Effect.fn("Rpc.mcp.list")(function* (_payload: Payload<"mcp.list">) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     return yield* mcp.listServerViews();
   }),
   "mcp.test": Effect.fn("Rpc.mcp.test")(function* (payload: Payload<"mcp.test">) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
     const view = mcpServerView(
@@ -24,6 +30,7 @@ export const mcpHandlers = {
     return view;
   }),
   "mcp.enable": Effect.fn("Rpc.mcp.enable")(function* (payload: Payload<"mcp.enable">) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
     const view = mcpServerView(
@@ -33,6 +40,7 @@ export const mcpHandlers = {
     return view;
   }),
   "mcp.delete": Effect.fn("Rpc.mcp.delete")(function* (payload: Payload<"mcp.delete">) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
     const deleted = yield* mcp.deleteServer(payload.idOrName);
@@ -45,6 +53,7 @@ export const mcpHandlers = {
     return { deleted };
   }),
   "mcp.upsert": Effect.fn("Rpc.mcp.upsert")(function* (payload: Payload<"mcp.upsert">) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
     const previous = payload.verify
@@ -100,6 +109,7 @@ export const mcpHandlers = {
   "mcp.connectOAuth": Effect.fn("Rpc.mcp.connectOAuth")(function* (
     payload: Payload<"mcp.connectOAuth">,
   ) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
     const res = yield* mcp
@@ -111,6 +121,7 @@ export const mcpHandlers = {
   "mcp.freshSignIn": Effect.fn("Rpc.mcp.freshSignIn")(function* (
     payload: Payload<"mcp.freshSignIn">,
   ) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
     const res = yield* mcp
@@ -124,6 +135,7 @@ export const mcpHandlers = {
     return res;
   }),
   "mcp.reconnect": Effect.fn("Rpc.mcp.reconnect")(function* (payload: Payload<"mcp.reconnect">) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
     const res = yield* mcp
@@ -137,6 +149,7 @@ export const mcpHandlers = {
     return res;
   }),
   "mcp.tools": Effect.fn("Rpc.mcp.tools")(function* (payload: Payload<"mcp.tools">) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     return {
       tools: yield* mcp
@@ -147,6 +160,7 @@ export const mcpHandlers = {
   "mcp.composioToolkit": Effect.fn("Rpc.mcp.composioToolkit")(function* (
     payload: Payload<"mcp.composioToolkit">,
   ) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const mcp = yield* Mcp;
     const events = yield* DomainEvents;
     const res = yield* mcp
@@ -158,6 +172,7 @@ export const mcpHandlers = {
   "mcp.registrySearch": Effect.fn("Rpc.mcp.registrySearch")(function* (
     payload: Payload<"mcp.registrySearch">,
   ) {
+    yield* requireInBoxEnabled(MCP_PACKAGE);
     const catalog = yield* Catalog;
     return yield* catalog
       .searchRegistry(payload.query, payload.cursor)

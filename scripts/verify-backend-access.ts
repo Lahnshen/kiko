@@ -186,7 +186,7 @@ results.push(
   runCommandStep(
     "Web UI SSR cards (OAuthConnectCard + SecretRequestCard)",
     ["bunx", "vitest", "run", "src/chat/transcript/transcript.test.ts"],
-    "apps/web-react",
+    "apps/web",
   ),
 )
 

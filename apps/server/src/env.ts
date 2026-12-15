@@ -8,6 +8,7 @@ export interface SendEmailBinding {
  */
 export interface ServerEnv {
   TOCK_DO: DurableObjectNamespace;
+  TOCK_ACTOR_DO?: DurableObjectNamespace;
   SEND_EMAIL?: SendEmailBinding;
   FILES?: R2Bucket;
   EMBEDDING_MODEL?: string;

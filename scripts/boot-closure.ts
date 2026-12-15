@@ -1,14 +1,14 @@
 #!/usr/bin/env bun
 /**
  * Boot-closure guard for the web app. Reads the entry chunk's static import closure that the build writes
- * (apps/web-react/vite/build-guards.ts), fails when a denylisted package reaches it, and prints its brotli size
+ * (apps/web/vite/build-guards.ts), fails when a denylisted package reaches it, and prints its brotli size
  * against the budget. Run after `bun run build`: bun scripts/boot-closure.ts
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { brotliCompressSync } from "node:zlib"
 
-const WEB = join(import.meta.dir, "../apps/web-react")
+const WEB = join(import.meta.dir, "../apps/web")
 const REPORT = join(WEB, "node_modules/.cache/kiko-web/boot-closure.json")
 const KB = 1024
 /** Brotli bytes of the JS the first paint waits for. */

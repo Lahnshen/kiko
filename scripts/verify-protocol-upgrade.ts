@@ -9,7 +9,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { assert, closeAll, expectText, gatewayTo, makeEnv, seedLocalStorage } from "../apps/web-react/e2e/harness.ts"
+import { assert, closeAll, expectText, gatewayTo, makeEnv, seedLocalStorage } from "../apps/web/e2e/harness.ts"
 
 const flag = (name: string) => {
   const at = process.argv.indexOf(`--${name}`)
@@ -18,7 +18,7 @@ const flag = (name: string) => {
 const here = new URL("..", import.meta.url).pathname
 const oldTree = flag("old")
 if (oldTree === undefined) throw new Error("--old <checkout on the previous protocol> is required")
-const app = flag("app") ?? join(here, "apps/web-react/dist")
+const app = flag("app") ?? join(here, "apps/web/dist")
 const state = flag("state") ?? mkdtempSync(join(tmpdir(), "kiko-proto-"))
 const PORT = 8802
 const ORIGIN = `http://127.0.0.1:${PORT}`
@@ -66,7 +66,7 @@ const sessionCookie = [
   { name: "__session", value: `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: "user_ret", exp: 1 })).toString("base64url")}.sig`, domain: "app.kiko.works", path: "/" },
   { name: "__client_uat", value: "1765400000", domain: "app.kiko.works", path: "/" },
 ]
-const fakeClerk = readFileSync(join(here, "apps/web-react/e2e/fake-clerk.js"), "utf8")
+const fakeClerk = readFileSync(join(here, "apps/web/e2e/fake-clerk.js"), "utf8")
 
 let running = serve(oldTree)
 try {

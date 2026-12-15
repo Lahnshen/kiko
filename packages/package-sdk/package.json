@@ -1,0 +1,17 @@
+{
+  "name": "@tock/package-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./kernel": "./src/kernel.ts",
+    "./client": "./src/client.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@kiko/protocol": "workspace:*"
+  }
+}

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * Standalone Playwright verification script for:
- * 100% T3 Code / Duet Lightbox + Interactive Click-to-Jump ReplyBar in apps/web-react
+ * 100% T3 Code / Duet Lightbox + Interactive Click-to-Jump ReplyBar in apps/web
  *
- * Boots apps/web-react on port 4177 with VITE_FIXTURES=1 and verifies:
+ * Boots apps/web on port 4177 with VITE_FIXTURES=1 and verifies:
  * 1. Clicking Reply on a message bubble opens [data-reply-bar] above composer AND focuses .ProseMirror
  * 2. Clicking the [data-reply-bar] preview button scrolls to & applies highlight flash (ring-fill-accent) on target [data-ref] bubble
  * 3. Captures /tmp/kiko-parity/fix-reply-bar.png
@@ -60,7 +60,7 @@ function startViteServer() {
     "bunx",
     ["vite", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"],
     {
-      cwd: path.join(ROOT, "apps/web-react"),
+      cwd: path.join(ROOT, "apps/web"),
       env: CHILD_ENV,
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -82,7 +82,7 @@ function startViteServer() {
 
 async function main() {
   await mkdir(OUT_DIR, { recursive: true })
-  console.log(`Starting apps/web-react dev server on ${BASE_URL} (VITE_FIXTURES=1)...`)
+  console.log(`Starting apps/web dev server on ${BASE_URL} (VITE_FIXTURES=1)...`)
   const server = startViteServer()
   let browser
   try {

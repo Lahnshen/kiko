@@ -28,6 +28,12 @@ import * as Guards from "../runtime/Guards.js";
 import * as Subagents from "../runtime/Subagents.js";
 import * as Models from "../runtime/Models.js";
 import * as Djs from "../runtime/Djs.js";
+import * as PackageActors from "../packages/Actors.js";
+import * as PackageInstaller from "../packages/Installer.js";
+import * as PackageManager from "../packages/Manager.js";
+import * as PackageRegistry from "../packages/Registry.js";
+import * as PackageRuntime from "../packages/Runtime.js";
+import * as PackageValidator from "../packages/Validator.js";
 import * as ScriptJournal from "../runtime/script-journal.js";
 import * as Scripts from "../runtime/Scripts.js";
 import * as Artifacts from "../storage/Artifacts.js";
@@ -77,12 +83,23 @@ const Features = Layer.mergeAll(
 );
 
 /** Services built on the feature tier. */
-const Composite = Layer.mergeAll(Email.layer, Conversations.layer, Memory.layer, Plugins.layer, Writers.layer, Download.layer);
+const Composite = Layer.mergeAll(
+  Email.layer,
+  Conversations.layer,
+  Memory.layer,
+  Plugins.layer,
+  Writers.layer,
+  Download.layer,
+  PackageRegistry.layer,
+  PackageValidator.layer,
+  PackageRuntime.layer,
+  PackageActors.layer,
+);
 
 /** Services built on the composite tier. */
-const Top = Layer.mergeAll(Catalog.layer, Djs.layer);
+const Top = Layer.mergeAll(Catalog.layer, Djs.layer, PackageInstaller.layer);
 
-const Hooks = Layer.mergeAll(Webhooks.layer, Scripts.layer);
+const Hooks = Layer.mergeAll(Webhooks.layer, PackageManager.layer, Scripts.layer);
 
 const Automation = Routines.layer;
 

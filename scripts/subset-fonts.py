@@ -3,7 +3,7 @@
 
 Pins the opsz and ROND axes to their defaults, keeps the wght axis, and splits the glyphs into
 unicode-range subsets so a page downloads only the ranges its text uses. Writes the woff2 files and
-the @font-face sheet to apps/web-react/src/fonts. Rerun after an allo-font upgrade:
+the @font-face sheet to apps/web/src/fonts. Rerun after an allo-font upgrade:
 
     uv run --with fonttools --with brotli scripts/subset-fonts.py
 """
@@ -13,7 +13,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
-WEB = Path(__file__).resolve().parent.parent / "apps/web-react"
+WEB = Path(__file__).resolve().parent.parent / "apps/web"
 SOURCE = WEB / "node_modules/allo-font/fonts/webfonts/AlloVariable.woff2"
 OUT = WEB / "src/fonts"
 

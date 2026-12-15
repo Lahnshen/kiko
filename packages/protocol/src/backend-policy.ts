@@ -9,10 +9,10 @@ import { Requests, StreamTags, type RequestTag, type UnaryTag } from "./requests
  * `RpcProtocol` is automatically available to the agent on deploy with zero extra tool wiring.
  */
 
-const STREAM_TAG_SET: ReadonlySet<string> = new Set<string>(StreamTags)
+const STREAM_TAG_SET: ReadonlySet<string> = /*#__PURE__*/ new Set<string>(StreamTags)
 
 /** RPCs the agent must never call directly (streaming subscriptions and active-turn self-control). */
-export const AGENT_BLOCKED_RPCS: ReadonlySet<string> = new Set<string>([
+export const AGENT_BLOCKED_RPCS: ReadonlySet<string> = /*#__PURE__*/ new Set<string>([
   ...StreamTags,
   "chat.send",
   "chat.steer",
@@ -28,17 +28,17 @@ const DESTRUCTIVE_SEGMENT_RE =
 
 /** Suffixes or action segments that classify an RPC as strictly read-only (safe in background turns). */
 const READ_ONLY_SEGMENT_RE =
-  /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test|exportBundle)$/
+  /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test|resolve|stateGet|actors|checkUpdates|diagnostics|exportBundle)$/
 
 /** RPCs whose names end in `.read` but actually mutate unread state on the server. */
-const MUTATING_READ_NAMED_RPCS: ReadonlySet<string> = new Set([
+const MUTATING_READ_NAMED_RPCS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "notes.read",
   "thread.read",
 ])
 
 export type AgentRpcAccess = "blocked" | "read" | "write" | "destructive"
 
-const payloadDecoderCache = new Map<
+const payloadDecoderCache = /*#__PURE__*/ new Map<
   UnaryTag,
   (input: unknown) => Effect.Effect<Record<string, unknown>, Schema.SchemaError>
 >()
@@ -89,6 +89,12 @@ export function isDestructiveRpc(method: string, payload?: Readonly<Record<strin
     // Changing channel MCP/skill allowlists can relax owner-configured security boundaries, so require approval.
     return patch !== undefined && (patch.allowedMcp !== undefined || patch.allowedSkills !== undefined)
   }
+  if (method === "package.install" || method === "package.upload" || method === "package.update") {
+    return true
+  }
+  if (method === "package.checkUpdates") {
+    return payload?.marketplaceIndexUrl !== undefined || payload?.npmRegistryUrl !== undefined
+  }
   if (method === "artifact.mcpGrants.approve") {
     return true
   }
@@ -122,47 +128,99 @@ export function rpcDomainOf(method: string): string {
 }
 
 /** All unary RPC tags exposed to the agent, automatically derived from `Requests`. */
-export const AGENT_EXPOSED_RPCS: readonly UnaryTag[] = (Object.keys(Requests) as RequestTag[]).filter(
-  (tag): tag is UnaryTag => !isAgentBlockedRpc(tag),
-)
+export const AGENT_EXPOSED_RPCS: readonly UnaryTag[] = /*#__PURE__*/ (() =>
+  (Object.keys(Requests) as RequestTag[]).filter((tag): tag is UnaryTag => !isAgentBlockedRpc(tag)))()
+
+const nonEmptyString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
+
+const DESTRUCTIVE_TARGET_KEYS = [
+  "idOrName",
+  "name",
+  "slug",
+  "providerId",
+  "threadId",
+  "routineId",
+  "pipelineId",
+  "taskId",
+  "fileId",
+  "path",
+  "surfaceId",
+  "artifactId",
+  "deliverableId",
+  "topic",
+  "id",
+] as const
+
+const PACKAGE_DESTRUCTIVE_DESCRIBERS: Readonly<
+  Record<
+    string,
+    (payload?: Readonly<Record<string, unknown>>) => { readonly question: string; readonly summary: string }
+  >
+> = {
+  "package.install": (payload) => {
+    const ref = nonEmptyString(payload?.ref)
+    const note = payload?.approvePermissions === true ? " (approving permissions)" : ""
+    return {
+      question: ref ? `Install package ${ref}?` : "Allow package.install?",
+      summary: ref ? `Install external package from ${ref}${note}` : `Install external package${note}`,
+    }
+  },
+  "package.upload": (payload) => {
+    const filename = nonEmptyString(payload?.filename)
+    const note = payload?.approvePermissions === true ? " (approving permissions)" : ""
+    return {
+      question: filename ? `Upload and install package (${filename})?` : "Allow package.upload?",
+      summary: filename
+        ? `Upload and install package archive ${filename}${note}`
+        : `Upload and install package archive${note}`,
+    }
+  },
+  "package.update": (payload) => {
+    const id = nonEmptyString(payload?.id)
+    const escalated = payload?.approveEscalation === true
+    return {
+      question: id
+        ? `Update package ${id}${escalated ? " with escalated permissions" : ""}?`
+        : "Allow package.update?",
+      summary: id
+        ? `Update package ${id}${escalated ? " and approve escalated permissions" : ""}`
+        : `Update package${escalated ? " and approve escalated permissions" : ""}`,
+    }
+  },
+  "package.uninstall": (payload) => {
+    const id = nonEmptyString(payload?.id)
+    return {
+      question: id ? `Uninstall package ${id}?` : "Allow package.uninstall?",
+      summary: id
+        ? `Uninstall package ${id} and remove its tables, actors, and state`
+        : "Uninstall package and remove its tables, actors, and state",
+    }
+  },
+  "package.checkUpdates": (payload) => {
+    const registry = nonEmptyString(payload?.npmRegistryUrl) ?? nonEmptyString(payload?.marketplaceIndexUrl)
+    return {
+      question: registry
+        ? `Check package updates against custom registry (${registry})?`
+        : "Allow package.checkUpdates?",
+      summary: registry
+        ? `Check package updates against custom registry ${registry}`
+        : "Check package updates against custom registry",
+    }
+  },
+}
 
 /** Compact one-line summary of a destructive backend call for the owner's ApprovalDock card. */
 export function describeDestructiveRpc(
   method: string,
   payload?: Readonly<Record<string, unknown>>,
 ): { readonly question: string; readonly summary: string } {
-  const target =
-    typeof payload?.idOrName === "string"
-      ? payload.idOrName
-      : typeof payload?.name === "string"
-        ? payload.name
-        : typeof payload?.slug === "string"
-          ? payload.slug
-          : typeof payload?.providerId === "string"
-            ? payload.providerId
-            : typeof payload?.threadId === "string"
-              ? payload.threadId
-              : typeof payload?.routineId === "string"
-                ? payload.routineId
-                : typeof payload?.pipelineId === "string"
-                  ? payload.pipelineId
-                  : typeof payload?.taskId === "string"
-                    ? payload.taskId
-                    : typeof payload?.fileId === "string"
-                      ? payload.fileId
-                      : typeof payload?.path === "string"
-                        ? payload.path
-                        : typeof payload?.surfaceId === "string"
-                          ? payload.surfaceId
-                          : typeof payload?.artifactId === "string"
-                            ? payload.artifactId
-                            : typeof payload?.deliverableId === "string"
-                            ? payload.deliverableId
-                            : typeof payload?.topic === "string"
-                              ? payload.topic
-                              : typeof payload?.id === "string"
-                                ? payload.id
-                                : undefined
+  const pkgDescriber = PACKAGE_DESTRUCTIVE_DESCRIBERS[method]
+  if (pkgDescriber) return pkgDescriber(payload)
+
+  const target = DESTRUCTIVE_TARGET_KEYS.map((key) => payload?.[key]).find(
+    (value): value is string => typeof value === "string",
+  )
 
   const question = target ? `Allow ${method} (${target})?` : `Allow ${method}?`
   const keys = payload ? Object.keys(payload).filter((k) => payload[k] !== undefined) : []

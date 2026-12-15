@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Deterministically syncs the Yuki v3 token subset needed by sandboxed artifacts
- * directly from apps/web-react/src/tokens.css (Lighter theme, Dusk accent,
+ * directly from apps/web/src/tokens.css (Lighter theme, Dusk accent,
  * typography, radii, spacing, control heights, motion, and chart palette).
  *
  * Run directly (`bun scripts/sync-yuki-tokens.ts`) or imported by tests to assert zero drift.
@@ -129,7 +129,7 @@ function extractTopLevelBlocks(css: string): readonly CssBlock[] {
 export function generateYukiTokensCss(tokensCssSource: string): string {
   const blocks = extractTopLevelBlocks(tokensCssSource)
   const sections: string[] = [
-    "/* AUTO-GENERATED from apps/web-react/src/tokens.css via packages/artifact-runtime/scripts/sync-yuki-tokens.ts */",
+    "/* AUTO-GENERATED from apps/web/src/tokens.css via packages/artifact-runtime/scripts/sync-yuki-tokens.ts */",
     "/* Do not edit by hand — run `bun --cwd packages/artifact-runtime run sync-tokens` to regenerate. */",
     "",
     "@layer ui-sdk, yuki;",
@@ -187,7 +187,7 @@ const IS_MAIN = process.argv[1] !== undefined && resolve(process.argv[1]) === re
 if (IS_MAIN) {
   const pkgDir = join(dirname(THIS_FILE), "..")
   const repoRoot = join(pkgDir, "../..")
-  const sourcePath = join(repoRoot, "apps/web-react/src/tokens.css")
+  const sourcePath = join(repoRoot, "apps/web/src/tokens.css")
   const outPath = join(pkgDir, "src/styles/yuki-tokens.css")
   const source = readFileSync(sourcePath, "utf8")
   const generated = generateYukiTokensCss(source)

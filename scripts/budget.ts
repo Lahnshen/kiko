@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { gzipSync } from "node:zlib"
 
-const DIST = join(import.meta.dir, "../apps/web-react/dist")
+const DIST = join(import.meta.dir, "../apps/web/dist")
 const KB = 1024
 /** Today's numbers with a little headroom (initial JS 368.1, CSS 40.2 at the boot work: the static shell, the app CSS with its chunk, the sprite in the document, the icon engine gone and the chat engine lazy). The editor chunk (TipTap, ProseMirror) loads right after first paint under the composer's static shell, so it has its own budget; it took @tiptap/markdown's marked copy when the content chunk group went (bundle.md F3). */
 // CSS 38 → 40 KB (Nov 29): in-place feedback (undo strips, ack rings, t3 toasts) replaced layers with states on the
@@ -54,8 +54,9 @@ const KB = 1024
 // store had pulled 5.3 KB gz into the boot bundle and still passed under 340; a ceiling this close catches that.
 // JS 329 -> 331 KB (Dec 13): @excalidraw/excalidraw's @radix-ui/react-popover shares 0.6 KB of @floating-ui/react-dom helpers with @base-ui/react; boot-closure stays unchanged at 449 modules (289.0 KB brotli, under 293 KB).
 // JS 331 -> 332 KB (Dec 14): /mcp/oauth/callback SPA bridge route, ChatSynced.pendingOAuth, cross-tab OAuth sync, and thread-timeline/app-store resilience guards (+0.3 KB gz); boot-closure stays ~290.2 KB brotli (< 293 KB).
-// JS 332 -> 333 KB (Dec 15): replayable script RPCs (script.list/get/resolve/cancel + ScriptRunView schema + script.updated sync), artifact MCP grant RPCs, and artifact tool/bundle RPCs (+0.2 KB gz measured: 332.2 KB gz).
-const BUDGET = { initialJs: 333 * KB, css: 64 * KB, html: 6.5 * KB, lazyChunk: 120 * KB, routeChunk: 145 * KB, editor: 165 * KB, serverWorkerRaw: 16 * 1024 * KB }
+// JS 332 -> 333 KB (Dec 15): replayable script RPCs, artifact MCP grant/tool/bundle RPCs, and 18 typed `package.*` RPC schemas.
+// JS 333 -> 334 KB (Dec 15): Phase 2 lazy frontend package slot store, PackageErrorBoundary, SlotOutlet, `/p/$packageId` lazy route, and `?safe=1` WS forwarding.
+const BUDGET = { initialJs: 334 * KB, css: 64 * KB, html: 6.5 * KB, lazyChunk: 120 * KB, routeChunk: 145 * KB, editor: 165 * KB, serverWorkerRaw: 16 * 1024 * KB }
 
 const htmlPath = join(DIST, "index.html")
 const html = readFileSync(htmlPath, "utf8")

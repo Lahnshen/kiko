@@ -1,13 +1,13 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "ignorePatterns": [
-    "apps/web-react/public/vendor/**",
-    "apps/web-react/vendor/bklit/**",
-    "apps/web-react/public/artifact-runtime/**"
+    "apps/web/public/vendor/**",
+    "apps/web/vendor/bklit/**",
+    "apps/web/public/artifact-runtime/**"
   ],
   "jsPlugins": [
     "./packages/lint/index.ts",
-    "./apps/web-react/lint/index.ts"
+    "./apps/web/lint/index.ts"
   ],
   "rules": {
     "no-unassigned-vars": "off",
@@ -32,14 +32,14 @@
       }
     },
     {
-      "files": ["apps/web-react/src/**/*.tsx", "apps/web-react/src/**/*.ts"],
-      "excludeFiles": ["apps/web-react/src/**/*.test.ts", "apps/web-react/src/**/*.test.tsx"],
+      "files": ["apps/web/src/**/*.tsx", "apps/web/src/**/*.ts"],
+      "excludeFiles": ["apps/web/src/**/*.test.ts", "apps/web/src/**/*.test.tsx"],
       "rules": {
         "kiko-web/no-unreasoned-state-sync": "error"
       }
     },
     {
-      "files": ["apps/web-react/src/**", "packages/client/src/**"],
+      "files": ["apps/web/src/**", "packages/client/src/**"],
       "plugins": ["react"],
       "rules": {
         "react-hooks/exhaustive-deps": "error",
@@ -67,7 +67,7 @@
     },
     {
       "files": [
-        "apps/web-react/src/fixtures/install.ts"
+        "apps/web/src/fixtures/install.ts"
       ],
       "rules": {
         "kiko/effect-run-at-boundary": "off"

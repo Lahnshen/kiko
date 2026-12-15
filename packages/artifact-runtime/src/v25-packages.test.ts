@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import { buildRuntimeImportMap } from "./sandbox-html.js"
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
-const RUNTIME_DIR = join(REPO_ROOT, "apps/web-react/public/artifact-runtime/v1")
+const RUNTIME_DIR = join(REPO_ROOT, "apps/web/public/artifact-runtime/v1")
 
 describe("Artifacts v2.5 curated browser packages", () => {
   it("loads and executes every newly added curated ESM bundle cleanly", async () => {

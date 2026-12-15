@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { fileParts, MAIN_THREAD_ID, splitMentions } from "@kiko/protocol";
+import type { PackageScope } from "@kiko/protocol/packages";
 import { ROOT_SESSION, type PiReceipt } from "agents/harness/pi";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
@@ -24,6 +25,8 @@ import { encodeJson } from "../platform/Json.js";
 import { Guards } from "../runtime/Guards.js";
 import { allowedSpec, chatModelSpec, defaultModelSpec, parseModelSpec, resolveModel, usesDemo } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
+import { PackageManager } from "../packages/Manager.js";
+import { PackageRegistry } from "../packages/Registry.js";
 import { Settings, type InvalidSetting } from "../storage/Settings.js";
 import { Vault } from "../storage/Vault.js";
 import type { ModelSpec, NotificationUrgency, NotifyResult, OwnerSettings, ThinkingLevelOption, WakeSessionOptions } from "../types.js";
@@ -33,6 +36,7 @@ import { DoState } from "./DoState.js";
 import { McpIdle } from "./McpIdle.js";
 import { ensureLiveSession } from "./live-session.js";
 import { RunState } from "./RunState.js";
+import { hasSafeModeSocket, runSessionPackageLoop } from "./session-package-loop.js";
 import { StreamHub } from "./StreamHub.js";
 import { buildUserInput } from "./user-input.js";
 
@@ -76,11 +80,11 @@ export interface ModelChoice {
 export class SessionOps extends Context.Service<
   SessionOps,
   {
-    readonly wake: (opts: WakeSessionOptions) => Effect.Effect<PiReceipt & { readonly sessionId?: string }, PiError>;
+    readonly wake: (opts: WakeSessionOptions & { readonly safeMode?: boolean }) => Effect.Effect<PiReceipt & { readonly sessionId?: string }, PiError>;
     readonly prompt: (
       text: string,
       sessionId: string,
-      opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null },
+      opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null; readonly safeMode?: boolean },
     ) => Effect.Effect<{ status: string; text?: string; reason?: string }, PiError>;
     /** A scheduled follow-up wakes its session in the background with the note. */
     readonly followup: (sessionId: string, note: string) => Effect.Effect<void, PiError>;
@@ -110,7 +114,7 @@ export class SessionOps extends Context.Service<
 export const layer = Layer.effect(
     SessionOps,
     Effect.gen(function* () {
-      const { harness, lifecycle, owner } = yield* DoInstance;
+      const { ctx, harness, lifecycle, owner } = yield* DoInstance;
       const env = yield* DoEnv;
       const state = yield* DoState;
       const hub = yield* StreamHub;
@@ -118,6 +122,7 @@ export const layer = Layer.effect(
       const threads = yield* Threads;
       const settings = yield* Settings;
       const guards = yield* Guards;
+      const packageRegistry = yield* PackageRegistry;
       const models = yield* Models;
       const routines = yield* Routines;
       const memory = yield* Memory;
@@ -129,6 +134,9 @@ export const layer = Layer.effect(
 
       // What resolving a session and reading its attached files need, for the helpers outside this layer.
       const turnContext = yield* Effect.context<DoInstance | DoStorage | Threads | Files>();
+      const loopContext = yield* Effect.context<
+        DoInstance | DoEnv | DoState | StreamHub | Settings | Guards | PackageManager | PackageRegistry | Models
+      >();
       const ready = Effect.asVoid(models.ready());
       const connectedProviders = pi(() => models.credentials.list()).pipe(Effect.map((creds) => new Set(creds.map((c) => c.providerId))));
 
@@ -241,13 +249,34 @@ export const layer = Layer.effect(
         yield* guards.startTurn(opts.sessionId);
       });
 
-      const wake = Effect.fn("SessionOps.wake")(function* (opts: WakeSessionOptions) {
+      const wake = Effect.fn("SessionOps.wake")(function* (opts: WakeSessionOptions & { readonly safeMode?: boolean }) {
         const live = yield* ensureLiveSession(opts.sessionId, opts.threadId ?? (yield* threads.threadOfSession(opts.sessionId))).pipe(
           Effect.provideContext(turnContext),
         );
         state.wakingSessions.add(live);
         return yield* Effect.gen(function* () {
           yield* prepareWake({ ...opts, sessionId: live }, true);
+          if (!opts.background) {
+            const channelId = opts.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
+            const threadId = channelId ?? live;
+            const loopOutcome = yield* runSessionPackageLoop({
+              sessionId: live,
+              threadId,
+              channelId,
+              text: opts.text,
+              model: opts.model,
+              operationId: opts.operationId,
+              safeMode: opts.safeMode ?? hasSafeModeSocket(ctx),
+            }).pipe(Effect.provideContext(loopContext));
+            if (loopOutcome.kind === "handled") {
+              return {
+                operationId: loopOutcome.operationId,
+                session: live,
+                accepted: true,
+                sessionId: live,
+              };
+            }
+          }
           const input = yield* buildUserInput(opts.text).pipe(Effect.provideContext(turnContext));
           const receipt = yield* pi(() =>
             harness.submit(input, {
@@ -266,7 +295,7 @@ export const layer = Layer.effect(
       const prompt = Effect.fn("SessionOps.prompt")(function* (
         text: string,
         sessionId: string,
-        opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null },
+        opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null; readonly safeMode?: boolean },
       ) {
         yield* pi(() => lifecycle.start());
         const live = yield* ensureLiveSession(sessionId, opts?.threadId ?? (yield* threads.threadOfSession(sessionId))).pipe(
@@ -276,6 +305,19 @@ export const layer = Layer.effect(
           { sessionId: live, threadId: opts?.threadId ?? null, text, model: opts?.model, thinkingLevel: opts?.thinkingLevel },
           yield* hub.viewed(live),
         );
+        const channelId = opts?.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
+        const threadId = channelId ?? live;
+        const loopOutcome = yield* runSessionPackageLoop({
+          sessionId: live,
+          threadId,
+          channelId,
+          text,
+          model: opts?.model,
+          safeMode: opts?.safeMode ?? hasSafeModeSocket(ctx),
+        }).pipe(Effect.provideContext(loopContext));
+        if (loopOutcome.kind === "handled") {
+          return { status: "completed", text: loopOutcome.text };
+        }
         const res = yield* pi(() => harness.prompt(text, { session: live }));
         if (res.text) yield* guards.noteSpoke(live);
         return { status: res.status, text: res.text, reason: res.reason };
@@ -311,6 +353,12 @@ export const layer = Layer.effect(
       const consolidateMemory = Effect.fn("SessionOps.consolidateMemory")(function* (sessionId: string, preloaded?: readonly EntryRecord[]) {
         const cfg = yield* settings.get();
         if (cfg.memoryPaused) return;
+        const channelId = (yield* threads.channelConfigBySession(sessionId))?.threadId ?? null;
+        const memoryScope: PackageScope = channelId ? (`channel:${channelId}` as PackageScope) : "global";
+        const memoryEnabled = yield* packageRegistry
+          .isEnabled("@tock/memory", memoryScope)
+          .pipe(Effect.orElseSucceed(() => true));
+        if (!memoryEnabled) return;
         yield* ready;
         const entries = preloaded
           ? preloaded.slice(-20)
@@ -319,7 +367,6 @@ export const layer = Layer.effect(
         const spec = chatModelSpec(env, cfg.backgroundModel || cfg.model);
         const model = usesDemo(spec) ? undefined : resolveModel(models.registry, spec, env);
         if (!model) return;
-        const channelId = (yield* threads.channelConfigBySession(sessionId))?.threadId ?? null;
         const transcript = (yield* Effect.forEach(entries, encodeJson)).join("\n");
         yield* memory.consolidateWithModel(models.registry, model, sessionId, transcript, (text) => vault.redact(text), channelId).pipe(
           Effect.catch((failure) =>

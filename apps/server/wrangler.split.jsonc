@@ -10,12 +10,20 @@
   "base_dir": ".split-dist",
   "rules": [
     { "type": "ESModule", "globs": ["**/*.js"] },
-    { "type": "CompiledWasm", "globs": ["**/*.wasm"] }
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }
   ],
   "compatibility_date": "2026-09-01",
   "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
-  "durable_objects": { "bindings": [{ "name": "TOCK_DO", "class_name": "TockDO" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TockDO"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "TOCK_DO", "class_name": "TockDO" },
+      { "name": "TOCK_ACTOR_DO", "class_name": "TockActorDO" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["TockDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["TockActorDO"] }
+  ],
   "observability": { "enabled": true },
   "vars": { "DEFAULT_TIMEZONE": "UTC" }
 }

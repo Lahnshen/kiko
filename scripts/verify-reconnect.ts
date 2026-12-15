@@ -8,14 +8,14 @@ import { mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { WebSocketRoute } from "playwright"
-import { assert, closeAll, expectText, gatewayTo, makeEnv, seedLocalStorage } from "../apps/web-react/e2e/harness.ts"
+import { assert, closeAll, expectText, gatewayTo, makeEnv, seedLocalStorage } from "../apps/web/e2e/harness.ts"
 
 const flag = (name: string) => {
   const at = process.argv.indexOf(`--${name}`)
   return at >= 0 ? process.argv[at + 1] : undefined
 }
 const here = new URL("..", import.meta.url).pathname
-const app = flag("app") ?? join(here, "apps/web-react/dist")
+const app = flag("app") ?? join(here, "apps/web/dist")
 const state = flag("state") ?? mkdtempSync(join(tmpdir(), "kiko-reconnect-"))
 const PORT = 8804
 const ORIGIN = `http://127.0.0.1:${PORT}`
@@ -99,7 +99,7 @@ const sessionCookie = [
   { name: "__session", value: `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: "user_ret", exp: 1 })).toString("base64url")}.sig`, domain: "app.kiko.works", path: "/" },
   { name: "__client_uat", value: "1765400000", domain: "app.kiko.works", path: "/" },
 ]
-const fakeClerk = readFileSync(join(here, "apps/web-react/e2e/fake-clerk.js"), "utf8")
+const fakeClerk = readFileSync(join(here, "apps/web/e2e/fake-clerk.js"), "utf8")
 
 const running = serve()
 try {

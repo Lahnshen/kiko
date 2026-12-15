@@ -31,6 +31,13 @@ import { verifyShareToken } from "./storage/Visuals.js";
 import { handleAuthenticatedArtifactRequest, handlePublicArtifactRequest } from "./http/artifacts.js";
 import { handleFileDownload, handleFileUpload, handleWorkspaceFileDownload } from "./http/files.js";
 import {
+  handleAuthenticatedPackageRequest,
+  handlePublicPackageWebhook,
+  isSafeModeRequest,
+  SAFE_MODE_HEADER,
+  withSafeModeHeader,
+} from "./packages/edge.js";
+import {
   extractDeliveryId,
   normalizeHeaders,
   verifyEdgeWebhookRequest,
@@ -120,10 +127,13 @@ function protocolMismatch(request: Request): Response | null {
  * Forwards an authenticated upgrade to the owner's DO. A client that offered `kiko.v4` gets it selected on the 101
  * (contract C2); the auth subprotocol never reaches the DO.
  */
-const upgradeWebSocket = Effect.fnUntraced(function* (request: Request, stub: TockStub, owner: string) {
+const upgradeWebSocket = Effect.fnUntraced(function* (request: Request, url: URL, stub: TockStub, owner: string) {
   const headers = new Headers(request.headers);
   headers.delete("sec-websocket-protocol");
   headers.set("x-kiko-owner", owner);
+  if (isSafeModeRequest(request, url)) {
+    headers.set(SAFE_MODE_HEADER, "1");
+  }
   const upgraded = yield* Effect.promise(() => stub.fetch(new Request(request.url, { method: request.method, headers })));
   if (upgraded.status !== 101 || !offeredWsProtocols(request.headers.get("sec-websocket-protocol")).includes(KIKO_WS_PROTOCOL)) {
     return upgraded;
@@ -158,10 +168,15 @@ const serveAssets = Effect.fn("Worker.assets")(function* (request: Request, url:
   }
 
   if (assets && (request.method === "GET" || request.method === "HEAD")) {
+    const isSharePagePath =
+      url.pathname.startsWith("/p/") &&
+      !url.pathname.startsWith("/p/@") &&
+      !url.pathname.startsWith("/p/%40") &&
+      !url.pathname.slice("/p/".length).includes("/");
     const isWorkerPath =
       url.pathname.startsWith("/api/") ||
       url.pathname === "/ws" ||
-      url.pathname.startsWith("/p/") ||
+      isSharePagePath ||
       url.pathname.startsWith("/a/pub/") ||
       url.pathname === "/mcp" ||
       url.pathname.startsWith("/mcp/") ||
@@ -214,6 +229,11 @@ const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url
     yield* Effect.logInfo("vitals", new TextDecoder().decode(capped.bytes).slice(0, 512));
     return new Response(null, { status: 204 });
   }
+
+  const publicPkgWebhook = yield* handlePublicPackageWebhook(request, url, env, (owner) =>
+    env.TOCK_DO.get(env.TOCK_DO.idFromName(owner)),
+  );
+  if (publicPkgWebhook) return publicPkgWebhook;
 
   if (url.pathname.startsWith("/api/hooks/") && request.method === "POST") {
     const hookId = url.pathname.slice("/api/hooks/".length);
@@ -351,6 +371,9 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (request: Request, url
   const artifactApi = yield* handleAuthenticatedArtifactRequest(request, url, stub);
   if (artifactApi) return artifactApi;
 
+  const packageApi = yield* handleAuthenticatedPackageRequest(request, url, stub);
+  if (packageApi) return packageApi;
+
   if (url.pathname.startsWith("/api/visuals/") && request.method === "GET") {
     const decoded = decodePathId(url.pathname, "/api/visuals/");
     if (!decoded.ok) return decoded.response;
@@ -454,11 +477,14 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
     });
   }
 
-  if (url.pathname === "/ws" && isWebSocketUpgrade(request)) {
-    const hint = locationHintFor(request);
+  const safeMode = isSafeModeRequest(request, url);
+  const authedRequest = safeMode ? withSafeModeHeader(request, url) : request;
+
+  if (url.pathname === "/ws" && isWebSocketUpgrade(authedRequest)) {
+    const hint = locationHintFor(authedRequest);
     const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(auth.success), hint ? { locationHint: hint } : undefined);
     // A Durable Object still starting up holds the upgrade; past the budget the client gets a typed 503 and retries.
-    const upgraded = yield* upgradeWebSocket(request, stub, auth.success).pipe(
+    const upgraded = yield* upgradeWebSocket(authedRequest, url, stub, auth.success).pipe(
       Effect.withSpan("Worker.handler"),
       Effect.timeoutOption(Number(env.DO_START_BUDGET_MS ?? DO_START_BUDGET_MS)),
     );
@@ -467,7 +493,13 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
       : failure({ ok: false, error: "starting" }, 503, { "retry-after": "1" });
   }
 
-  return yield* handleAuthed(request, url, env, auth.success).pipe(Effect.withSpan("Worker.handler"));
+  const response = yield* handleAuthed(authedRequest, url, env, auth.success).pipe(Effect.withSpan("Worker.handler"));
+  if (!safeMode || response.status === 101 || response.headers.get(SAFE_MODE_HEADER) === "1") {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set(SAFE_MODE_HEADER, "1");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 });
 
 /** One request: CORS on every answer (errors included), Server-Timing from the request's spans. */
