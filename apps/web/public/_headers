@@ -7,7 +7,6 @@
   Access-Control-Allow-Origin: *
   Cache-Control: no-cache
 /artifact-runtime/v1/*
-  Access-Control-Allow-Origin: *
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 /artifact-runtime/v1/chunks/*
