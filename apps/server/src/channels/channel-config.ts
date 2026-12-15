@@ -3,7 +3,7 @@ import { encodeJson } from "../platform/Json.js";
 import type { DomainEvents } from "../platform/DomainEvents.js";
 import { parseJsonStringList } from "../lib/sql.js";
 import { isTriageSession } from "../lib/text.js";
-import { COLUMNS, type Row } from "./thread-row.js";
+import { COLUMNS, execThreadSql, type Row } from "./thread-row.js";
 
 export interface ChannelConfig {
   readonly brief: string | null;
@@ -47,9 +47,11 @@ export function makeChannelConfigs({
 
   const channelConfigBySession = Effect.fn("Threads.channelConfigBySession")((session: string) =>
     Effect.sync((): { threadId: string; config: ChannelConfig } | undefined => {
-      const row = sql
-        .exec<Row>(`SELECT ${COLUMNS} FROM tock_threads WHERE session = ? AND deleted = 0`, session)
-        .toArray()[0];
+      const row = execThreadSql<Row>(
+        sql,
+        `SELECT ${COLUMNS} FROM tock_threads WHERE session = ? AND deleted = 0`,
+        session,
+      ).toArray()[0];
       if (!row) return undefined;
       return {
         threadId: row.id,

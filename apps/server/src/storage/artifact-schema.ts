@@ -218,6 +218,28 @@ export const ARTIFACT_INDEX_STATEMENTS: readonly string[] = [
 
 export const ARTIFACT_SCHEMA_VERSION = "1";
 
+const ARTIFACT_TABLE_NAMES = [
+  "tock_artifacts",
+  "tock_artifact_revisions",
+  "tock_artifact_blobs",
+  "tock_artifact_state",
+  "tock_artifact_datasets",
+  "tock_artifact_bindings",
+  "tock_artifact_events",
+  "tock_artifact_publications",
+  "tock_artifact_library",
+  "tock_artifact_action_receipts",
+  "tock_artifact_records",
+  "tock_artifact_errors",
+  "tock_artifact_mcp_grants",
+  "tock_artifact_pub_rate_limits",
+  "tock_artifact_migrations",
+  "tock_artifact_cache",
+  "tock_artifact_data_blobs",
+] as const;
+
+const ARTIFACT_TABLE_PLACEHOLDERS = ARTIFACT_TABLE_NAMES.map(() => "?").join(", ");
+
 const ensuredStorage = new WeakSet<SqlStorage>();
 
 function tableColumns(sql: SqlStorage, table: string): Set<string> {
@@ -235,20 +257,24 @@ export function ensureArtifactTablesOnce(sql: SqlStorage): void {
   // Persist the artifact schema version in tock_meta so DO hibernation does not re-run
   // 36 idempotent DDL statements (or scan sqlite_master) on the first artifact touch of every cold wake.
   try {
-    // 1 single PK row read (rowsRead = 1) + zero-row schema-cache existence check (0 rowsRead)
-    // so dropped-table recovery tests still re-assert DDL without scanning sqlite_master.
+    // One fast query: the persisted artifact schema version plus the count of existing required tables.
+    // Any dropped table (even outside tock_artifact_records) falls through to recreate the missing DDL.
     const row = sql
-      .exec<{ value: string | null }>(
+      .exec<{ value: string | null; tables: number }>(
         `SELECT (SELECT value FROM tock_meta WHERE key = 'artifact_schema_v') AS value,
-                EXISTS(SELECT 1 FROM tock_artifact_records LIMIT 0) AS ok`,
+                (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (${ARTIFACT_TABLE_PLACEHOLDERS})) AS tables`,
+        ...ARTIFACT_TABLE_NAMES,
       )
       .toArray()[0];
-    if (row?.value === ARTIFACT_SCHEMA_VERSION) {
+    if (
+      row?.value === ARTIFACT_SCHEMA_VERSION &&
+      Number(row.tables) === ARTIFACT_TABLE_NAMES.length
+    ) {
       ensuredStorage.add(sql);
       return;
     }
   } catch {
-    // `tock_meta` or `tock_artifact_records` may be missing; fall through and ensure tables.
+    // `tock_meta` may be missing; fall through and ensure tables.
   }
 
   ensuredStorage.add(sql);
