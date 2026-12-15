@@ -161,13 +161,20 @@ const make = Effect.gen(function* () {
     return content;
   });
   const remoteInspectCache = new Map<string, { at: number; data: RemotePluginInspection }>();
+  let listCache: PluginRecord[] | null = null;
+  const invalidateListCache = (): void => {
+    listCache = null;
+  };
 
   const list = Effect.fn("Plugins.list")(() =>
     Effect.sync((): PluginRecord[] => {
-      return sql
-        .exec(`SELECT ${PLUGIN_COLUMNS} FROM tock_plugins ORDER BY updated_at DESC`)
-        .toArray()
-        .map((r) => pluginFromRow(r));
+      if (listCache === null) {
+        listCache = sql
+          .exec(`SELECT ${PLUGIN_COLUMNS} FROM tock_plugins ORDER BY updated_at DESC`)
+          .toArray()
+          .map((r) => pluginFromRow(r));
+      }
+      return listCache.map((record) => ({ ...record }));
     }),
   );
 
@@ -366,6 +373,7 @@ const make = Effect.gen(function* () {
       installedAt,
       now,
     );
+    invalidateListCache();
 
     const pluginSource = `plugin:${input.slug}`;
     const prevOwned = (yield* skills.list())
@@ -439,6 +447,7 @@ const make = Effect.gen(function* () {
         yield* Clock.currentTimeMillis,
         plugin.slug,
       );
+      invalidateListCache();
     }
 
     return { path: cleanPath, content };
@@ -585,6 +594,7 @@ const make = Effect.gen(function* () {
     const existing = yield* get(slugOrIdOrName);
     if (!existing)
       return yield* new PluginInvalid({ code: "plugin_not_found", subject: slugOrIdOrName });
+    if (existing.enabled === enabled) return existing;
     const slug = existing.slug;
     sql.exec(
       `UPDATE tock_plugins SET enabled = ?, updated_at = ? WHERE slug = ?`,
@@ -592,6 +602,7 @@ const make = Effect.gen(function* () {
       yield* Clock.currentTimeMillis,
       slug,
     );
+    invalidateListCache();
     yield* skills.setEnabledBySource(`plugin:${slug}`, enabled);
     yield* events.changed("plugins", { action: "upsert", id: slug });
     return getByExactSlug(slug)!;
@@ -601,6 +612,7 @@ const make = Effect.gen(function* () {
     const existing = yield* get(slugOrIdOrName);
     const slug = existing?.slug ?? slugOrIdOrName;
     const deleted = deleteReturningChanged(sql, `DELETE FROM tock_plugins WHERE slug = ?`, slug);
+    if (deleted) invalidateListCache();
     yield* skills.deleteBySource(`plugin:${slug}`);
     if (deleted) yield* events.changed("plugins", { action: "delete", id: slug });
     return deleted;
