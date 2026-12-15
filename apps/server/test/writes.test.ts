@@ -48,7 +48,7 @@ async function setupFaux(stub: DurableObjectStub<TockDO>, owner: string): Promis
 
 const WS_TURN_PI_ROWS = 6;
 const WS_TURN_APP_ROWS = 3;
-const WS_TURN_SCHEDULER_ROWS = 5;
+const WS_TURN_SCHEDULER_ROWS = 0;
 const WS_ROW_BUDGET = WS_TURN_PI_ROWS + WS_TURN_APP_ROWS + WS_TURN_SCHEDULER_ROWS;
 const COLD_STREAM_OPEN_SLACK = 4;
 
@@ -68,14 +68,17 @@ describe("Free Plan write budget", () => {
         meter.reset();
         const res = await instance.chatPrompt(`warm turn ${i}`);
         expect(res.status).toBe("done");
+        for (const statement of meter.detail()) {
+          if (statement.rows > 0) expect(statement.query).not.toContain("cf_agents_jobs");
+        }
         warm.push(meter.rows());
       }
       meter.reset();
       await new Promise((r) => setTimeout(r, 1500));
       return { warm, idle: meter.rows() };
     });
-    for (const n of results.warm) expect(n).toBeLessThanOrEqual(10);
-    expect(results.idle).toBeLessThanOrEqual(2);
+    for (const n of results.warm) expect(n).toBeLessThanOrEqual(6);
+    expect(results.idle).toBe(0);
   });
 
   it("measures billed rows per warm WebSocket turn with a live subscriber", async () => {
@@ -143,7 +146,10 @@ describe("Free Plan write budget", () => {
           await new Promise((r) => setTimeout(r, 100));
           const meter = (globalThis as unknown as { __meter: Meter }).__meter;
           // Nothing a turn does may bill the same change twice over: the journal appends once per change, never per delta.
-          for (const statement of meter.detail()) expect(statement.rows).toBeLessThanOrEqual(2);
+          for (const statement of meter.detail()) {
+            expect(statement.rows).toBeLessThanOrEqual(2);
+            if (statement.rows > 0) expect(statement.query).not.toContain("cf_agents_jobs");
+          }
           return meter.rows();
         }),
       );
