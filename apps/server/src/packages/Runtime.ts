@@ -7,10 +7,13 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as CircuitBreaker from "effect/persistence/CircuitBreaker";
 import * as Predicate from "effect/Predicate";
 import * as Semaphore from "effect/Semaphore";
+import { SandboxGovernor, type DisposableSandbox, type SandboxTier, type TierLimits } from "../runtime/SandboxGovernor.js";
 import { PackageCircuitOpen, PackageSandboxError } from "./errors.js";
+import { getIsolateSandboxGovernor } from "./virtual-actors-sandbox.js";
 import { compileGlobAllowlist, getCompiledHookMatcher, matchesHook } from "./HookMatcher.js";
 import { createRuntimeHostBridge, type HostCallHandler } from "./runtime-host.js";
 import type {
@@ -51,6 +54,7 @@ import { packageTablePrefix } from "./SqlSandbox.js";
 
 const MAX_REDACT_DEPTH = 64;
 const DENY_ALL = (_value: string): boolean => false;
+const NOOP_SANDBOX: DisposableSandbox = { dispose: () => {} };
 
 let djsWasmPromise: Promise<typeof import("../runtime/djs-wasm.js")> | undefined;
 const loadDjsWasm = () => (djsWasmPromise ??= import("../runtime/djs-wasm.js"));
@@ -85,6 +89,8 @@ export {
 
 const make = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
+  const governorOpt = yield* Effect.serviceOption(SandboxGovernor);
+  const governor = Option.isSome(governorOpt) ? governorOpt.value : getIsolateSandboxGovernor();
   const breaker = yield* CircuitBreaker.make({
     tripPolicy: CircuitBreaker.consecutive(PACKAGE_LIMITS.circuitBreakerConsecutiveFailures),
     openDuration: `${PACKAGE_LIMITS.circuitBreakerOpenMs} millis`,
@@ -147,6 +153,7 @@ const make = Effect.gen(function* () {
     packageId: string,
     tier: ExecutionTier,
     caps: CapabilityFlags,
+    leaseLimits?: TierLimits,
   ): Effect.fn.Return<ManagedSandbox, PackageSandboxError> {
     const poolKey = `${packageId}|${tier}|${caps.key}`;
     const existing = sandboxPool.get(poolKey);
@@ -154,7 +161,10 @@ const make = Effect.gen(function* () {
       return existing;
     }
 
-    const limits = tierLimits(tier);
+    const baseLimits = tierLimits(tier);
+    const limits = leaseLimits
+      ? { maxFuel: leaseLimits.maxFuel, memoryLimit: leaseLimits.memoryBytes }
+      : baseLimits;
     const holder: { entry: ManagedSandbox | null } = { entry: null };
     const pushLog = (...args: unknown[]) => {
       const active = holder.entry?.active;
@@ -275,7 +285,7 @@ const make = Effect.gen(function* () {
     return out;
   });
 
-  const runSandboxed = Effect.fnUntraced(function* (params: {
+  const executeSandboxed = Effect.fnUntraced(function* (params: {
     readonly pkg: PackageRuntimeDescriptor;
     readonly serverSource: string;
     readonly entrypoint: string;
@@ -285,11 +295,11 @@ const make = Effect.gen(function* () {
     readonly channelId: string | null;
     readonly host: PackageHostCapabilities;
     readonly allowStream: boolean;
-  }): Effect.fn.Return<PackageExecutionResult, PackageSandboxError> {
+  }, leaseLimits: TierLimits): Effect.fn.Return<PackageExecutionResult, PackageSandboxError> {
     const startedAt = yield* Clock.currentTimeMillis;
     const caps = resolveCapabilities(params.pkg.grantedPermissions, params.host, params.allowStream);
     const wrapped = getWrappedSource(params.pkg, params.serverSource);
-    const entry = yield* acquireSandbox(params.pkg.id, params.tier, caps);
+    const entry = yield* acquireSandbox(params.pkg.id, params.tier, caps, leaseLimits);
 
     const perms = params.pkg.grantedPermissions;
     const vaultKeys = new Set<string>(perms.vault ?? []);
@@ -434,20 +444,28 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const runSandboxed = (params: Parameters<typeof executeSandboxed>[0]) => {
+    const tier: SandboxTier = params.tier === "loop" ? "script" : params.tier;
+    return governor
+      .withLease({
+        key: `${params.pkg.id}:${params.entrypoint}`,
+        tier,
+        acquire: () => Effect.succeed(NOOP_SANDBOX),
+        run: (_sandbox, limits) => executeSandboxed(params, limits),
+      })
+      .pipe(
+        Effect.catchTag("SandboxGovernorBusyError", (err) =>
+          Effect.fail(new PackageSandboxError({ packageId: params.pkg.id, entrypoint: params.entrypoint, message: err.message })),
+        ),
+      );
+  };
+
   const mapBreakerError = (packageId: string, err: CircuitBreaker.CircuitBreakerError): PackageCircuitOpen => {
     const reason = err.reason;
     if (reason._tag === "CircuitOpen") {
-      return new PackageCircuitOpen({
-        packageId,
-        retryAfterMs: Math.max(0, Math.round(Duration.toMillis(reason.retryAfter))),
-        message: reason.message,
-      });
+      return new PackageCircuitOpen({ packageId, retryAfterMs: Math.max(0, Math.round(Duration.toMillis(reason.retryAfter))), message: reason.message });
     }
-    return new PackageCircuitOpen({
-      packageId,
-      retryAfterMs: 1_000,
-      message: reason.message,
-    });
+    return new PackageCircuitOpen({ packageId, retryAfterMs: 1_000, message: reason.message });
   };
 
   const withCircuitBreaker = <A>(
