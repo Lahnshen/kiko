@@ -5,6 +5,7 @@ import type * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type { HttpMethod } from "effect/http/HttpMethod";
 import * as Predicate from "effect/Predicate";
+import * as Stream from "effect/Stream";
 import { publicUrl } from "../lib/http.js";
 import type { SandboxOptions } from "../runtime/djs-wasm.js";
 import { PackagePermissionDenied, PackageSandboxError } from "./errors.js";
@@ -33,15 +34,36 @@ import {
   readSqlitePackageState,
   type ActiveInvocation,
   type CapabilityFlags,
-  type RuntimeEnv,
 } from "./runtime-wrapper.js";
 
-const utf8 = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+const asyncStub = (): Promise<undefined> => Promise.resolve(undefined);
 
-export function createRuntimeHostBridge(
-  http: HttpClient.HttpClient,
-  runHost: <A, E>(effect: Effect.Effect<A, E, RuntimeEnv>) => Promise<A>,
-) {
+export type HostCallHandler = (
+  inv: ActiveInvocation,
+  args: readonly unknown[],
+) => Effect.Effect<unknown, PackageSandboxError | PackagePermissionDenied>;
+
+export interface BuiltHostBridge {
+  readonly asyncFunctions: NonNullable<SandboxOptions["asyncFunctions"]>;
+  readonly handlers: Readonly<Record<string, HostCallHandler>>;
+}
+
+const hostError = (inv: ActiveInvocation, entrypoint: string, message: string): PackageSandboxError =>
+  new PackageSandboxError({ packageId: inv.pkg.id, entrypoint, message });
+
+const tryHost = <A>(
+  inv: ActiveInvocation,
+  entrypoint: string,
+  evaluate: () => A,
+): Effect.Effect<A, PackageSandboxError> =>
+  Effect.try({
+    try: evaluate,
+    catch: (cause) =>
+      hostError(inv, entrypoint, cause instanceof Error ? cause.message : String(cause)),
+  });
+
+export function createRuntimeHostBridge(http: HttpClient.HttpClient) {
   const executePackageFetch = Effect.fn("PackageRuntime.fetch")(function* (
     inv: ActiveInvocation,
     rawUrl: string,
@@ -87,29 +109,39 @@ export function createRuntimeHostBridge(
       { redirect: "manual" },
     ).pipe(
       Effect.timeout(`${timeoutMs} millis`),
-      Effect.mapError(
-        (cause) =>
-          new PackageSandboxError({
-            packageId: inv.pkg.id,
-            entrypoint: "kernel.fetch",
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
+      Effect.mapError((cause) =>
+        hostError(inv, "kernel.fetch", cause instanceof Error ? cause.message : String(cause)),
       ),
     );
-    const rawBody = yield* response.text.pipe(
-      Effect.mapError(
-        (cause) =>
-          new PackageSandboxError({
-            packageId: inv.pkg.id,
-            entrypoint: "kernel.fetch",
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
+
+    let totalBytes = 0;
+    const chunks: Uint8Array[] = [];
+    yield* response.stream.pipe(
+      Stream.takeUntil((chunk) => {
+        const remaining = MAX_FETCH_BODY_BYTES - totalBytes;
+        if (remaining <= 0) return true;
+        if (chunk.byteLength >= remaining) {
+          chunks.push(chunk.subarray(0, remaining));
+          totalBytes = MAX_FETCH_BODY_BYTES;
+          return true;
+        }
+        chunks.push(chunk);
+        totalBytes += chunk.byteLength;
+        return false;
+      }),
+      Stream.runDrain,
+      Effect.timeout(`${timeoutMs} millis`),
+      Effect.mapError((cause) =>
+        hostError(inv, "kernel.fetch", cause instanceof Error ? cause.message : String(cause)),
       ),
     );
-    const cappedBody =
-      utf8.encode(rawBody).byteLength > MAX_FETCH_BODY_BYTES
-        ? rawBody.slice(0, MAX_FETCH_BODY_BYTES)
-        : rawBody;
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const part of chunks) {
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+    const cappedBody = utf8Decoder.decode(merged);
     const safeBody = inv.host.vault?.redact
       ? yield* inv.host.vault.redact(cappedBody)
       : cappedBody;
@@ -120,358 +152,475 @@ export function createRuntimeHostBridge(
     };
   });
 
-  const buildHostFunctions = (
-    caps: CapabilityFlags,
-    getActive: () => ActiveInvocation,
-  ): NonNullable<SandboxOptions["asyncFunctions"]> => {
-    const fns: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
+  const parseLlmRequest = (inv: ActiveInvocation, rawInput: unknown): PackageLlmRequest => {
+    const req = asPlainObject(rawInput);
+    const messages = parseLlmMessages(req.messages);
+    const model = Predicate.isString(req.model) ? req.model : undefined;
+    const system = Predicate.isString(req.system) ? req.system : undefined;
+    const tools = parseLlmTools(req.tools);
+    const streamToChannel = Predicate.isBoolean(req.streamToChannel)
+      ? inv.allowStream && req.streamToChannel
+      : undefined;
+    return {
+      packageId: inv.pkg.id,
+      channelId: inv.channelId,
+      messages,
+      ...(model !== undefined ? { model } : {}),
+      ...(system !== undefined ? { system } : {}),
+      ...(tools !== undefined ? { tools } : {}),
+      ...(streamToChannel !== undefined ? { streamToChannel } : {}),
+    };
+  };
+
+  const buildHostFunctions = (caps: CapabilityFlags): BuiltHostBridge => {
+    const handlers: Record<string, HostCallHandler> = {};
+    const register = (name: string, fn: HostCallHandler): void => {
+      handlers[name] = fn;
+    };
 
     if (caps.state) {
-      fns["__tock_host__.stateGet"] = async (rawScope?: unknown) => {
-        const inv = getActive();
-        const scope = normalizeScope(rawScope);
-        if (inv.host.state) {
-          return runHost(inv.host.state.get(inv.pkg.id, scope));
-        }
-        if (inv.host.sql) {
-          return readSqlitePackageState(inv.host.sql, inv.pkg, scope);
-        }
-        throw new Error("state_capability_unavailable");
-      };
-      fns["__tock_host__.statePatch"] = async (value?: unknown, rawOpts?: unknown) => {
-        const inv = getActive();
-        const opts = asPlainObject(rawOpts);
-        const scope = normalizeScope(opts.scope);
-        const expectedVersion =
-          Predicate.isNumber(opts.expectedVersion) && Number.isFinite(opts.expectedVersion)
-            ? opts.expectedVersion
-            : undefined;
-        if (inv.host.state) {
-          return runHost(
-            inv.host.state.patch(inv.pkg.id, value, {
+      register(
+        "__tock_host__.stateGet",
+        Effect.fnUntraced(function* (inv, args) {
+          const scope = normalizeScope(args[0]);
+          if (inv.host.state) return yield* inv.host.state.get(inv.pkg.id, scope);
+          if (inv.host.sql) {
+            return yield* tryHost(inv, "kernel.state.get", () =>
+              readSqlitePackageState(inv.host.sql!, inv.pkg, scope),
+            );
+          }
+          return yield* hostError(inv, "kernel.state.get", "state_capability_unavailable");
+        }),
+      );
+      register(
+        "__tock_host__.statePatch",
+        Effect.fnUntraced(function* (inv, args) {
+          const value = args[0];
+          const opts = asPlainObject(args[1]);
+          const scope = normalizeScope(opts.scope);
+          const expectedVersion =
+            Predicate.isNumber(opts.expectedVersion) && Number.isFinite(opts.expectedVersion)
+              ? opts.expectedVersion
+              : undefined;
+          if (inv.host.state) {
+            return yield* inv.host.state.patch(inv.pkg.id, value, {
               scope,
               ...(expectedVersion !== undefined ? { expectedVersion } : {}),
-            }),
-          );
-        }
-        if (inv.host.sql) {
-          const nowMs = await runHost(Clock.currentTimeMillis);
-          return patchSqlitePackageState(inv.host.sql, inv.pkg, value, scope, expectedVersion, nowMs);
-        }
-        throw new Error("state_capability_unavailable");
-      };
+            });
+          }
+          if (inv.host.sql) {
+            const nowMs = yield* Clock.currentTimeMillis;
+            return yield* tryHost(inv, "kernel.state.patch", () =>
+              patchSqlitePackageState(inv.host.sql!, inv.pkg, value, scope, expectedVersion, nowMs),
+            );
+          }
+          return yield* hostError(inv, "kernel.state.patch", "state_capability_unavailable");
+        }),
+      );
     }
 
     if (caps.db) {
-      fns["__tock_host__.dbSql"] = async (query?: unknown, bindings?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.sql) throw new Error("db_capability_unavailable");
-        const params = Array.isArray(bindings) ? bindings : [];
-        const res = execPackageSql(inv.host.sql, inv.pkg.id, String(query ?? ""), params);
-        return { rows: res.rows, rowsRead: res.rowsRead, rowsWritten: res.rowsWritten };
-      };
-      fns["__tock_host__.dbMigrate"] = async (migrations?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.sql) throw new Error("db_capability_unavailable");
-        const nowMs = await runHost(Clock.currentTimeMillis);
-        return migratePackageSql(inv.host.sql, inv.pkg.id, parseMigrations(migrations), nowMs);
-      };
+      register(
+        "__tock_host__.dbSql",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.sql) {
+            return yield* hostError(inv, "kernel.db.sql", "db_capability_unavailable");
+          }
+          const params = Array.isArray(args[1]) ? args[1] : [];
+          return yield* tryHost(inv, "kernel.db.sql", () => {
+            const res = execPackageSql(inv.host.sql!, inv.pkg.id, String(args[0] ?? ""), params);
+            return { rows: res.rows, rowsRead: res.rowsRead, rowsWritten: res.rowsWritten };
+          });
+        }),
+      );
+      register(
+        "__tock_host__.dbMigrate",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.sql) {
+            return yield* hostError(inv, "kernel.db.migrate", "db_capability_unavailable");
+          }
+          const nowMs = yield* Clock.currentTimeMillis;
+          return yield* tryHost(inv, "kernel.db.migrate", () =>
+            migratePackageSql(inv.host.sql!, inv.pkg.id, parseMigrations(args[0]), nowMs),
+          );
+        }),
+      );
     }
 
     if (caps.cache) {
-      fns["__tock_host__.cacheGet"] = async (key?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.sql) throw new Error("cache_capability_unavailable");
-        const nowMs = await runHost(Clock.currentTimeMillis);
-        return packageCacheGet(inv.host.sql, inv.pkg.id, String(key ?? ""), nowMs);
-      };
-      fns["__tock_host__.cacheSet"] = async (key?: unknown, value?: unknown, ttlSeconds?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.sql) throw new Error("cache_capability_unavailable");
-        const nowMs = await runHost(Clock.currentTimeMillis);
-        const ttl =
-          Predicate.isNumber(ttlSeconds) && Number.isFinite(ttlSeconds) ? ttlSeconds : undefined;
-        packageCacheSet(inv.host.sql, inv.pkg.id, String(key ?? ""), value, ttl, nowMs);
-      };
-      fns["__tock_host__.cacheDelete"] = async (key?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.sql) throw new Error("cache_capability_unavailable");
-        return packageCacheDelete(inv.host.sql, inv.pkg.id, String(key ?? ""));
-      };
+      register(
+        "__tock_host__.cacheGet",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.sql) {
+            return yield* hostError(inv, "kernel.cache.get", "cache_capability_unavailable");
+          }
+          const nowMs = yield* Clock.currentTimeMillis;
+          return yield* tryHost(inv, "kernel.cache.get", () =>
+            packageCacheGet(inv.host.sql!, inv.pkg.id, String(args[0] ?? ""), nowMs),
+          );
+        }),
+      );
+      register(
+        "__tock_host__.cacheSet",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.sql) {
+            return yield* hostError(inv, "kernel.cache.set", "cache_capability_unavailable");
+          }
+          const nowMs = yield* Clock.currentTimeMillis;
+          const ttlSeconds = args[2];
+          const ttl =
+            Predicate.isNumber(ttlSeconds) && Number.isFinite(ttlSeconds) ? ttlSeconds : undefined;
+          return yield* tryHost(inv, "kernel.cache.set", () => {
+            packageCacheSet(inv.host.sql!, inv.pkg.id, String(args[0] ?? ""), args[1], ttl, nowMs);
+          });
+        }),
+      );
+      register(
+        "__tock_host__.cacheDelete",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.sql) {
+            return yield* hostError(inv, "kernel.cache.delete", "cache_capability_unavailable");
+          }
+          return yield* tryHost(inv, "kernel.cache.delete", () =>
+            packageCacheDelete(inv.host.sql!, inv.pkg.id, String(args[0] ?? "")),
+          );
+        }),
+      );
     }
 
     if (caps.blobs) {
-      fns["__tock_host__.blobPut"] = async (key?: unknown, content?: unknown, contentType?: unknown) => {
-        const inv = getActive();
-        const k = String(key ?? "");
-        const text = Predicate.isString(content) ? content : String(content ?? "");
-        const mime = Predicate.isString(contentType) ? contentType : undefined;
-        if (inv.host.blobs) {
-          return runHost(inv.host.blobs.put(inv.pkg.id, k, text, mime));
-        }
-        if (inv.host.sql) {
-          const nowMs = await runHost(Clock.currentTimeMillis);
-          return packageBlobPut(inv.host.sql, inv.pkg.id, k, text, mime, nowMs);
-        }
-        throw new Error("blobs_capability_unavailable");
-      };
-      fns["__tock_host__.blobGet"] = async (key?: unknown) => {
-        const inv = getActive();
-        const k = String(key ?? "");
-        if (inv.host.blobs) {
-          return runHost(inv.host.blobs.get(inv.pkg.id, k));
-        }
-        if (inv.host.sql) {
-          return packageBlobGet(inv.host.sql, inv.pkg.id, k);
-        }
-        throw new Error("blobs_capability_unavailable");
-      };
-      fns["__tock_host__.blobList"] = async (prefix?: unknown) => {
-        const inv = getActive();
-        const p = Predicate.isString(prefix) ? prefix : undefined;
-        if (inv.host.blobs) {
-          return runHost(inv.host.blobs.list(inv.pkg.id, p));
-        }
-        if (inv.host.sql) {
-          return packageBlobList(inv.host.sql, inv.pkg.id, p);
-        }
-        throw new Error("blobs_capability_unavailable");
-      };
-      fns["__tock_host__.blobDelete"] = async (key?: unknown) => {
-        const inv = getActive();
-        const k = String(key ?? "");
-        if (inv.host.blobs) {
-          return runHost(inv.host.blobs.delete(inv.pkg.id, k));
-        }
-        if (inv.host.sql) {
-          return packageBlobDelete(inv.host.sql, inv.pkg.id, k);
-        }
-        throw new Error("blobs_capability_unavailable");
-      };
+      register(
+        "__tock_host__.blobPut",
+        Effect.fnUntraced(function* (inv, args) {
+          const k = String(args[0] ?? "");
+          const text = Predicate.isString(args[1]) ? args[1] : String(args[1] ?? "");
+          const mime = Predicate.isString(args[2]) ? args[2] : undefined;
+          if (inv.host.blobs) return yield* inv.host.blobs.put(inv.pkg.id, k, text, mime);
+          if (inv.host.sql) {
+            const nowMs = yield* Clock.currentTimeMillis;
+            return yield* tryHost(inv, "kernel.blobs.put", () =>
+              packageBlobPut(inv.host.sql!, inv.pkg.id, k, text, mime, nowMs),
+            );
+          }
+          return yield* hostError(inv, "kernel.blobs.put", "blobs_capability_unavailable");
+        }),
+      );
+      register(
+        "__tock_host__.blobGet",
+        Effect.fnUntraced(function* (inv, args) {
+          const k = String(args[0] ?? "");
+          if (inv.host.blobs) return yield* inv.host.blobs.get(inv.pkg.id, k);
+          if (inv.host.sql) {
+            return yield* tryHost(inv, "kernel.blobs.get", () =>
+              packageBlobGet(inv.host.sql!, inv.pkg.id, k),
+            );
+          }
+          return yield* hostError(inv, "kernel.blobs.get", "blobs_capability_unavailable");
+        }),
+      );
+      register(
+        "__tock_host__.blobList",
+        Effect.fnUntraced(function* (inv, args) {
+          const p = Predicate.isString(args[0]) ? args[0] : undefined;
+          if (inv.host.blobs) return yield* inv.host.blobs.list(inv.pkg.id, p);
+          if (inv.host.sql) {
+            return yield* tryHost(inv, "kernel.blobs.list", () =>
+              packageBlobList(inv.host.sql!, inv.pkg.id, p),
+            );
+          }
+          return yield* hostError(inv, "kernel.blobs.list", "blobs_capability_unavailable");
+        }),
+      );
+      register(
+        "__tock_host__.blobDelete",
+        Effect.fnUntraced(function* (inv, args) {
+          const k = String(args[0] ?? "");
+          if (inv.host.blobs) return yield* inv.host.blobs.delete(inv.pkg.id, k);
+          if (inv.host.sql) {
+            return yield* tryHost(inv, "kernel.blobs.delete", () =>
+              packageBlobDelete(inv.host.sql!, inv.pkg.id, k),
+            );
+          }
+          return yield* hostError(inv, "kernel.blobs.delete", "blobs_capability_unavailable");
+        }),
+      );
     }
 
     if (caps.alarms) {
-      fns["__tock_host__.alarmSchedule"] = async (
-        name?: unknown,
-        delaySeconds?: unknown,
-        payload?: unknown,
-      ) => {
-        const inv = getActive();
-        if (!inv.host.alarms) throw new Error("alarms_capability_unavailable");
-        const alarmName = String(name ?? "").trim();
-        if (!alarmName) throw new Error("alarm_name_required");
-        const delay =
-          Predicate.isNumber(delaySeconds) && Number.isFinite(delaySeconds)
-            ? Math.max(1, Math.floor(delaySeconds))
-            : 1;
-        return runHost(
-          inv.host.alarms.schedule(
+      register(
+        "__tock_host__.alarmSchedule",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.alarms) {
+            return yield* hostError(inv, "kernel.alarms.schedule", "alarms_capability_unavailable");
+          }
+          const alarmName = String(args[0] ?? "").trim();
+          if (!alarmName) {
+            return yield* hostError(inv, "kernel.alarms.schedule", "alarm_name_required");
+          }
+          const delaySeconds = args[1];
+          const delay =
+            Predicate.isNumber(delaySeconds) && Number.isFinite(delaySeconds)
+              ? Math.max(1, Math.floor(delaySeconds))
+              : 1;
+          return yield* inv.host.alarms.schedule(
             inv.pkg.id,
             alarmName,
             delay,
-            payload !== undefined ? asPlainObject(payload) : undefined,
-          ),
-        );
-      };
-      fns["__tock_host__.alarmCancel"] = async (scheduleId?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.alarms) throw new Error("alarms_capability_unavailable");
-        return runHost(inv.host.alarms.cancel(inv.pkg.id, String(scheduleId ?? "")));
-      };
+            args[2] !== undefined ? asPlainObject(args[2]) : undefined,
+          );
+        }),
+      );
+      register(
+        "__tock_host__.alarmCancel",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.alarms) {
+            return yield* hostError(inv, "kernel.alarms.cancel", "alarms_capability_unavailable");
+          }
+          return yield* inv.host.alarms.cancel(inv.pkg.id, String(args[0] ?? ""));
+        }),
+      );
     }
 
     if (caps.notify) {
-      fns["__tock_host__.notify"] = async (title?: unknown, body?: unknown, urgency?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.notify) throw new Error("notify_capability_unavailable");
-        const u = urgency === "low" || urgency === "urgent" ? urgency : "normal";
-        return runHost(inv.host.notify(inv.pkg.id, String(title ?? ""), String(body ?? ""), u));
-      };
+      register(
+        "__tock_host__.notify",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.notify) {
+            return yield* hostError(inv, "kernel.notify", "notify_capability_unavailable");
+          }
+          const urgency = args[2];
+          const u = urgency === "low" || urgency === "urgent" ? urgency : "normal";
+          return yield* inv.host.notify(inv.pkg.id, String(args[0] ?? ""), String(args[1] ?? ""), u);
+        }),
+      );
     }
 
     if (caps.vault) {
-      fns["__tock_host__.vaultGet"] = async (rawKey?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.vault) throw new Error("vault_capability_unavailable");
-        const key = String(rawKey ?? "").trim();
-        if (!key || !inv.vaultKeys.has(key)) {
-          throw new Error(`permission_denied:vault:${key}`);
-        }
-        return runHost(inv.host.vault.get(`pkg:${inv.pkg.id}:${key}`));
-      };
+      register(
+        "__tock_host__.vaultGet",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.vault) {
+            return yield* hostError(inv, "kernel.vault.get", "vault_capability_unavailable");
+          }
+          const key = String(args[0] ?? "").trim();
+          if (!key || !inv.vaultKeys.has(key)) {
+            return yield* new PackagePermissionDenied({
+              packageId: inv.pkg.id,
+              capability: "vault",
+              message: `permission_denied:vault:${key}`,
+            });
+          }
+          return yield* inv.host.vault.get(`pkg:${inv.pkg.id}:${key}`);
+        }),
+      );
     }
 
     if (caps.fetch) {
-      fns["__tock_host__.fetch"] = async (url?: unknown, init?: unknown) => {
-        const inv = getActive();
-        return runHost(executePackageFetch(inv, String(url ?? ""), init));
-      };
+      register("__tock_host__.fetch", (inv, args) =>
+        executePackageFetch(inv, String(args[0] ?? ""), args[1]),
+      );
     }
 
     if (caps.tools) {
-      fns["__tock_host__.toolsList"] = async () => {
-        const inv = getActive();
-        if (!inv.host.tools) throw new Error("tools_capability_unavailable");
-        return runHost(
-          inv.host.tools.list({
+      register(
+        "__tock_host__.toolsList",
+        Effect.fnUntraced(function* (inv) {
+          if (!inv.host.tools) {
+            return yield* hostError(inv, "kernel.tools.list", "tools_capability_unavailable");
+          }
+          return yield* inv.host.tools.list({
             allowedTools: inv.pkg.grantedPermissions.tools ?? [],
             allowedMcp: inv.pkg.grantedPermissions.mcp ?? [],
-          }),
-        );
-      };
-      fns["__tock_host__.toolsCall"] = async (name?: unknown, args?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.tools) throw new Error("tools_capability_unavailable");
-        const toolName = String(name ?? "").trim();
-        if (!toolName || !inv.toolAllowed(toolName)) {
-          throw new Error(`permission_denied:tool:${toolName}`);
-        }
-        return runHost(inv.host.tools.call(toolName, asPlainObject(args)));
-      };
+          });
+        }),
+      );
+      register(
+        "__tock_host__.toolsCall",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.tools) {
+            return yield* hostError(inv, "kernel.tools.call", "tools_capability_unavailable");
+          }
+          const toolName = String(args[0] ?? "").trim();
+          if (!toolName || !inv.toolAllowed(toolName)) {
+            return yield* new PackagePermissionDenied({
+              packageId: inv.pkg.id,
+              capability: "tools",
+              message: `permission_denied:tool:${toolName}`,
+            });
+          }
+          return yield* inv.host.tools.call(toolName, asPlainObject(args[1]));
+        }),
+      );
     }
 
     if (caps.actors) {
-      fns["__tock_host__.actorSpawn"] = async (actorId?: unknown, opts?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.actors) throw new Error("actors_capability_unavailable");
-        const o = asPlainObject(opts);
-        const label = Predicate.isString(o.label) ? o.label : undefined;
-        const init = o.init !== undefined ? asPlainObject(o.init) : undefined;
-        return runHost(
-          inv.host.actors.spawn(inv.pkg.id, String(actorId ?? ""), {
+      register(
+        "__tock_host__.actorSpawn",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.actors) {
+            return yield* hostError(inv, "kernel.actors.spawn", "actors_capability_unavailable");
+          }
+          const o = asPlainObject(args[1]);
+          const label = Predicate.isString(o.label) ? o.label : undefined;
+          const init = o.init !== undefined ? asPlainObject(o.init) : undefined;
+          return yield* inv.host.actors.spawn(inv.pkg.id, String(args[0] ?? ""), {
             ...(label !== undefined ? { label } : {}),
             ...(init !== undefined ? { init } : {}),
-          }),
-        );
-      };
-      fns["__tock_host__.actorCall"] = async (actorId?: unknown, action?: unknown, args?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.actors) throw new Error("actors_capability_unavailable");
-        return runHost(
-          inv.host.actors.call(
+          });
+        }),
+      );
+      register(
+        "__tock_host__.actorCall",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.actors) {
+            return yield* hostError(inv, "kernel.actors.call", "actors_capability_unavailable");
+          }
+          return yield* inv.host.actors.call(
             inv.pkg.id,
-            String(actorId ?? ""),
-            String(action ?? ""),
-            args !== undefined ? asPlainObject(args) : undefined,
-          ),
-        );
-      };
-      fns["__tock_host__.actorList"] = async () => {
-        const inv = getActive();
-        if (!inv.host.actors) throw new Error("actors_capability_unavailable");
-        return runHost(inv.host.actors.list(inv.pkg.id));
-      };
-      fns["__tock_host__.actorDestroy"] = async (actorId?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.actors) throw new Error("actors_capability_unavailable");
-        return runHost(inv.host.actors.destroy(inv.pkg.id, String(actorId ?? "")));
-      };
+            String(args[0] ?? ""),
+            String(args[1] ?? ""),
+            args[2] !== undefined ? asPlainObject(args[2]) : undefined,
+          );
+        }),
+      );
+      register(
+        "__tock_host__.actorList",
+        Effect.fnUntraced(function* (inv) {
+          if (!inv.host.actors) {
+            return yield* hostError(inv, "kernel.actors.list", "actors_capability_unavailable");
+          }
+          return yield* inv.host.actors.list(inv.pkg.id);
+        }),
+      );
+      register(
+        "__tock_host__.actorDestroy",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.actors) {
+            return yield* hostError(inv, "kernel.actors.destroy", "actors_capability_unavailable");
+          }
+          return yield* inv.host.actors.destroy(inv.pkg.id, String(args[0] ?? ""));
+        }),
+      );
     }
 
-    const parseLlmRequest = (inv: ActiveInvocation, rawInput: unknown): PackageLlmRequest => {
-      const req = asPlainObject(rawInput);
-      const messages = parseLlmMessages(req.messages);
-      const model = Predicate.isString(req.model) ? req.model : undefined;
-      const system = Predicate.isString(req.system) ? req.system : undefined;
-      const tools = parseLlmTools(req.tools);
-      const streamToChannel = Predicate.isBoolean(req.streamToChannel)
-        ? req.streamToChannel
-        : undefined;
-      return {
-        packageId: inv.pkg.id,
-        channelId: inv.channelId,
-        messages,
-        ...(model !== undefined ? { model } : {}),
-        ...(system !== undefined ? { system } : {}),
-        ...(tools !== undefined ? { tools } : {}),
-        ...(streamToChannel !== undefined ? { streamToChannel } : {}),
-      };
-    };
-
     if (caps.llm) {
-      fns["__tock_host__.llmComplete"] = async (rawInput?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.llm) throw new Error("llm_capability_unavailable");
-        return runHost(inv.host.llm.complete(parseLlmRequest(inv, rawInput)));
-      };
-      fns["__tock_host__.llmStream"] = async (rawInput?: unknown) => {
-        const inv = getActive();
-        if (!inv.host.llm) throw new Error("llm_capability_unavailable");
-        const parsed = parseLlmRequest(inv, rawInput);
-        const shouldStream = parsed.streamToChannel ?? true;
-        if (inv.host.llm.stream) {
-          return runHost(inv.host.llm.stream({ ...parsed, streamToChannel: shouldStream }));
-        }
-        const res = await runHost(inv.host.llm.complete({ ...parsed, streamToChannel: false }));
-        if (shouldStream && res.text && inv.allowStream && inv.host.stream) {
-          const emit = inv.host.stream.emitTextDelta ?? inv.host.stream.emitText;
-          await runHost(emit(res.text));
-        }
-        return res;
-      };
+      register(
+        "__tock_host__.llmComplete",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.llm) {
+            return yield* hostError(inv, "kernel.llm.complete", "llm_capability_unavailable");
+          }
+          const parsed = yield* tryHost(inv, "kernel.llm.complete", () =>
+            parseLlmRequest(inv, args[0]),
+          );
+          return yield* inv.host.llm.complete(parsed);
+        }),
+      );
+      register(
+        "__tock_host__.llmStream",
+        Effect.fnUntraced(function* (inv, args) {
+          if (!inv.host.llm) {
+            return yield* hostError(inv, "kernel.llm.stream", "llm_capability_unavailable");
+          }
+          const parsed = yield* tryHost(inv, "kernel.llm.stream", () =>
+            parseLlmRequest(inv, args[0]),
+          );
+          const shouldStream = inv.allowStream && (parsed.streamToChannel ?? true);
+          if (inv.host.llm.stream) {
+            return yield* inv.host.llm.stream({ ...parsed, streamToChannel: shouldStream });
+          }
+          const res = yield* inv.host.llm.complete({ ...parsed, streamToChannel: false });
+          if (shouldStream && res.text && inv.host.stream) {
+            const emit = inv.host.stream.emitTextDelta ?? inv.host.stream.emitText;
+            yield* emit(res.text);
+          }
+          return res;
+        }),
+      );
     }
 
     if (caps.stream) {
-      fns["__tock_host__.streamEmitText"] = async (delta?: unknown) => {
-        const inv = getActive();
-        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
-        await runHost(inv.host.stream.emitText(String(delta ?? "")));
-      };
-      fns["__tock_host__.streamEmitTextDelta"] = async (delta?: unknown) => {
-        const inv = getActive();
-        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
-        const emit = inv.host.stream.emitTextDelta ?? inv.host.stream.emitText;
-        await runHost(emit(String(delta ?? "")));
-      };
-      fns["__tock_host__.streamEmitToolCall"] = async (rawCall?: unknown) => {
-        const inv = getActive();
-        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
-        const rec = asPlainObject(rawCall);
-        const call = {
-          ...(Predicate.isString(rec.id) ? { id: rec.id } : {}),
-          name: String(rec.name ?? ""),
-          ...(rec.arguments !== undefined ? { arguments: asPlainObject(rec.arguments) } : {}),
-        };
-        if (inv.host.stream.emitToolCall) {
-          await runHost(inv.host.stream.emitToolCall(call));
-        } else {
-          await runHost(inv.host.stream.emitEvent("tool_call", call));
-        }
-      };
-      fns["__tock_host__.streamEmitToolResult"] = async (rawResult?: unknown) => {
-        const inv = getActive();
-        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
-        const rec = asPlainObject(rawResult);
-        const result = {
-          ...(Predicate.isString(rec.id) ? { id: rec.id } : {}),
-          name: String(rec.name ?? ""),
-          ...(rec.result !== undefined ? { result: rec.result } : {}),
-          ...(Predicate.isBoolean(rec.isError) ? { isError: rec.isError } : {}),
-        };
-        if (inv.host.stream.emitToolResult) {
-          await runHost(inv.host.stream.emitToolResult(result));
-        } else {
-          await runHost(inv.host.stream.emitEvent("tool_result", result));
-        }
-      };
-      fns["__tock_host__.streamEmitDone"] = async (rawMeta?: unknown) => {
-        const inv = getActive();
-        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
-        const meta = rawMeta !== undefined ? asPlainObject(rawMeta) : undefined;
-        if (inv.host.stream.emitDone) {
-          await runHost(inv.host.stream.emitDone(meta));
-        } else {
-          await runHost(inv.host.stream.emitEvent("done", meta ?? {}));
-        }
-      };
-      fns["__tock_host__.streamEmitEvent"] = async (type?: unknown, payload?: unknown) => {
-        const inv = getActive();
-        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
-        await runHost(inv.host.stream.emitEvent(String(type ?? ""), asPlainObject(payload)));
-      };
+      const requireStream = (inv: ActiveInvocation, entrypoint: string) =>
+        inv.allowStream && inv.host.stream
+          ? Effect.succeed(inv.host.stream)
+          : Effect.fail(hostError(inv, entrypoint, "stream_capability_unavailable"));
+
+      register(
+        "__tock_host__.streamEmitText",
+        Effect.fnUntraced(function* (inv, args) {
+          const stream = yield* requireStream(inv, "kernel.stream.emitText");
+          yield* stream.emitText(String(args[0] ?? ""));
+        }),
+      );
+      register(
+        "__tock_host__.streamEmitTextDelta",
+        Effect.fnUntraced(function* (inv, args) {
+          const stream = yield* requireStream(inv, "kernel.stream.emitTextDelta");
+          const emit = stream.emitTextDelta ?? stream.emitText;
+          yield* emit(String(args[0] ?? ""));
+        }),
+      );
+      register(
+        "__tock_host__.streamEmitToolCall",
+        Effect.fnUntraced(function* (inv, args) {
+          const stream = yield* requireStream(inv, "kernel.stream.emitToolCall");
+          const rec = asPlainObject(args[0]);
+          const call = {
+            ...(Predicate.isString(rec.id) ? { id: rec.id } : {}),
+            name: String(rec.name ?? ""),
+            ...(rec.arguments !== undefined ? { arguments: asPlainObject(rec.arguments) } : {}),
+          };
+          if (stream.emitToolCall) {
+            yield* stream.emitToolCall(call);
+          } else {
+            yield* stream.emitEvent("tool_call", call);
+          }
+        }),
+      );
+      register(
+        "__tock_host__.streamEmitToolResult",
+        Effect.fnUntraced(function* (inv, args) {
+          const stream = yield* requireStream(inv, "kernel.stream.emitToolResult");
+          const rec = asPlainObject(args[0]);
+          const result = {
+            ...(Predicate.isString(rec.id) ? { id: rec.id } : {}),
+            name: String(rec.name ?? ""),
+            ...(rec.result !== undefined ? { result: rec.result } : {}),
+            ...(Predicate.isBoolean(rec.isError) ? { isError: rec.isError } : {}),
+          };
+          if (stream.emitToolResult) {
+            yield* stream.emitToolResult(result);
+          } else {
+            yield* stream.emitEvent("tool_result", result);
+          }
+        }),
+      );
+      register(
+        "__tock_host__.streamEmitDone",
+        Effect.fnUntraced(function* (inv, args) {
+          const stream = yield* requireStream(inv, "kernel.stream.emitDone");
+          const meta = args[0] !== undefined ? asPlainObject(args[0]) : undefined;
+          if (stream.emitDone) {
+            yield* stream.emitDone(meta);
+          } else {
+            yield* stream.emitEvent("done", meta ?? {});
+          }
+        }),
+      );
+      register(
+        "__tock_host__.streamEmitEvent",
+        Effect.fnUntraced(function* (inv, args) {
+          const stream = yield* requireStream(inv, "kernel.stream.emitEvent");
+          yield* stream.emitEvent(String(args[0] ?? ""), asPlainObject(args[1]));
+        }),
+      );
     }
 
-    return fns;
+    const asyncFunctions: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
+    for (const key of Object.keys(handlers)) {
+      asyncFunctions[key] = asyncStub;
+    }
+    return { asyncFunctions, handlers };
   };
 
   return { executePackageFetch, buildHostFunctions };

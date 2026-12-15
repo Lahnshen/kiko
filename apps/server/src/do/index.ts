@@ -59,6 +59,7 @@ import type {
 import { createArtifactsExtension } from "../runtime/tools/artifacts.js";
 import { createBackendAccessExtension, createKikoExtension } from "../runtime/tools/index.js";
 import { createWebFetchExtension } from "../runtime/tools/webfetch.js";
+import { isSafeModeRequest } from "../packages/edge.js";
 import { createPackagesExtension } from "../packages/Extension.js";
 import { PackageManager } from "../packages/Manager.js";
 import { PackageRegistry } from "../packages/Registry.js";
@@ -68,6 +69,7 @@ import { DoRpc } from "./rpc-server.js";
 import { RunState } from "./RunState.js";
 import { requestedModel, SessionOps } from "./SessionOps.js";
 import { heartbeatSessionId, persistAppOrigin, persistedAppOrigin } from "./session-meta.js";
+import { hasSafeModeSocket, SAFE_MODE_WS_TAG } from "./session-package-loop.js";
 import { SessionList } from "./SessionList.js";
 import { StreamHub } from "./StreamHub.js";
 import { makeDoRuntime, type DoRuntime, type DoServices } from "./runtime.js";
@@ -194,7 +196,7 @@ export class TockDO extends DurableObject<Env> {
       const deps = {
         ...kikoToolsDeps(this.kikoCtx),
         isInBoxEnabled: (id: PackageId, scope: Parameters<PackageRegistry["Service"]["isEnabled"]>[1]) =>
-          this.safeModeActive ? Effect.succeed(true) : this.packageRegistry.isEnabled(id, scope),
+          this.isSafeModeActive() ? Effect.succeed(true) : this.packageRegistry.isEnabled(id, scope),
       };
       registry.install(createKikoExtension(deps));
       registry.install(createBackendAccessExtension(deps));
@@ -207,7 +209,7 @@ export class TockDO extends DurableObject<Env> {
           registry: this.packageRegistry,
           manager: this.packageManager,
           getOwner: () => this.owner,
-          isSafeMode: () => this.safeModeActive,
+          isSafeMode: () => this.isSafeModeActive(),
           getChannelIdForSession: (sessionId) =>
             this.threads.threadOfSession(sessionId).pipe(Effect.map((id) => id ?? null)),
         }),
@@ -219,7 +221,8 @@ export class TockDO extends DurableObject<Env> {
 
   readonly lifecycle = Lifecycle.install(this).use(this.scheduler).use(this.harness).use(this.mcpClient);
   private readonly firstAnswer = Promise.withResolvers<void>();
-  private safeModeActive = false;
+  private requestSafeModeDepth = 0;
+  private isSafeModeActive(): boolean { return this.requestSafeModeDepth > 0 || hasSafeModeSocket(this.ctx); }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -402,11 +405,12 @@ export class TockDO extends DurableObject<Env> {
   }
 
   private answer(request: Request) {
+    const reqUrl = new URL(request.url);
+    const safeMode = isSafeModeRequest(request, reqUrl);
+    let enteredSafeMode = false;
     return Effect.gen({ self: this }, function* () {
+        if (safeMode) { this.requestSafeModeDepth += 1; enteredSafeMode = true; }
         yield* resetSlice;
-        this.safeModeActive =
-          request.headers.get("x-tock-safe-mode") === "1" ||
-          new URL(request.url).searchParams.get("safe") === "1";
         const browserOrigin = allowedOrigin(request, this.env);
         const nextOrigin =
           browserOrigin ||
@@ -417,7 +421,7 @@ export class TockDO extends DurableObject<Env> {
           persistAppOrigin(this.ctx.storage.sql, nextOrigin);
         }
         if (yield* this.mcp.isOAuthCallback(request)) {
-          const callbackState = new URL(request.url).searchParams.get("state") ?? "";
+          const callbackState = reqUrl.searchParams.get("state") ?? "";
           const stateParts = callbackState.split(".");
           const callbackServerId = stateParts.length === 2 ? stateParts[1]! : "";
           const response = yield* this.mcp.handleOAuthCallback(request);
@@ -456,8 +460,7 @@ export class TockDO extends DurableObject<Env> {
           }
           return response;
         }
-        const reqPath = new URL(request.url).pathname;
-        if (reqPath === "/mcp/oauth/callback" || reqPath === "/api/mcp/oauth/callback") {
+        if (reqUrl.pathname === "/mcp/oauth/callback" || reqUrl.pathname === "/api/mcp/oauth/callback") {
           return Response.json({ ok: false, error: "invalid_oauth_state" }, { status: 400, headers: { "cache-control": "no-store" } });
         }
         if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
@@ -465,14 +468,14 @@ export class TockDO extends DurableObject<Env> {
           this.owner = owner;
           const pair = new WebSocketPair();
           const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-          this.ctx.acceptWebSocket(server, [OWNER_WS_TAG]);
+          this.ctx.acceptWebSocket(server, safeMode ? [OWNER_WS_TAG, SAFE_MODE_WS_TAG] : [OWNER_WS_TAG]);
           writeAttachment(server, { owner, chatSubs: [], appSubIds: [] });
           // Warms the provider key for the first turn, without holding the upgrade for it.
           yield* (yield* DoWork).start(this.vault.resolve(`llm:${OPENCODE_PROVIDER}`));
           return new Response(null, { status: 101, webSocket: client });
         }
         return Response.json({ ok: true, service: "kiko" });
-    });
+    }).pipe(Effect.ensuring(Effect.sync(() => { if (enteredSafeMode) this.requestSafeModeDepth = Math.max(0, this.requestSafeModeDepth - 1); })));
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -668,9 +671,9 @@ export class TockDO extends DurableObject<Env> {
   async chatPrompt(
     text: string,
     sessionId = ROOT_SESSION,
-    opts?: { model?: string; thinkingLevel?: ThinkingLevelOption; threadId?: string | null },
+    opts?: { model?: string; thinkingLevel?: ThinkingLevelOption; threadId?: string | null; safeMode?: boolean },
   ) {
-    return this.started(Effect.flatMap(requestedModel(opts?.model), (model) => this.ops.prompt(text, sessionId, { ...opts, model })));
+    return this.started(Effect.flatMap(requestedModel(opts?.model), (model) => this.ops.prompt(text, sessionId, { ...opts, model, safeMode: opts?.safeMode ?? this.isSafeModeActive() })));
   }
   async getPackageFile(packageId: string, path: string, version?: string): Promise<string | null> {
     return this.started(

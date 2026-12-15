@@ -45,9 +45,20 @@ export interface TockKernelAlarmsApi {
   readonly cancel: (scheduleId: string) => Promise<boolean>
 }
 
+export type TockKernelNotifyApi = (
+  title: string,
+  body: string,
+  urgency?: "low" | "normal" | "urgent",
+) => Promise<{ readonly delivered: boolean; readonly queued: boolean }>
+
 export interface TockKernelVaultApi {
   readonly get: (key: string) => Promise<string | null>
 }
+
+export type TockKernelFetchApi = (
+  url: string,
+  init?: { readonly method?: string; readonly headers?: Record<string, string>; readonly body?: string },
+) => Promise<{ readonly status: number; readonly ok: boolean; readonly body: string }>
 
 export interface TockKernelActorsApi {
   readonly spawn: (actorId: string, opts?: { readonly label?: string; readonly init?: Record<string, unknown> }) => Promise<{ readonly actorId: string; readonly status: string }>
@@ -62,24 +73,52 @@ export interface TockKernelLlmMessage {
   readonly toolCallId?: string
 }
 
+export interface TockKernelLlmTool {
+  readonly name: string
+  readonly description: string
+  readonly parameters: Record<string, unknown>
+}
+
+export interface TockKernelLlmRequest {
+  readonly messages: readonly TockKernelLlmMessage[]
+  readonly model?: string
+  readonly system?: string
+  readonly tools?: readonly TockKernelLlmTool[]
+  readonly streamToChannel?: boolean
+}
+
 export interface TockKernelLlmResult {
   readonly text: string
   readonly toolCalls?: readonly { readonly id: string; readonly name: string; readonly arguments: Record<string, unknown> }[]
   readonly stopReason: string
 }
 
-export interface TockKernelLlmApi {
-  readonly complete: (input: {
-    readonly messages: readonly TockKernelLlmMessage[]
-    readonly model?: string
-    readonly system?: string
-    readonly tools?: readonly { readonly name: string; readonly description: string; readonly parameters: Record<string, unknown> }[]
-    readonly streamToChannel?: boolean
-  }) => Promise<TockKernelLlmResult>
+export interface TockKernelLlm {
+  readonly complete: (req: TockKernelLlmRequest) => Promise<TockKernelLlmResult>
+  readonly stream: (req: TockKernelLlmRequest) => Promise<TockKernelLlmResult>
+}
+
+export type TockKernelLlmApi = TockKernelLlm
+
+export interface TockKernelStreamToolCall {
+  readonly id?: string
+  readonly name: string
+  readonly arguments?: Record<string, unknown>
+}
+
+export interface TockKernelStreamToolResult {
+  readonly id?: string
+  readonly name: string
+  readonly result?: unknown
+  readonly isError?: boolean
 }
 
 export interface TockKernelStreamApi {
   readonly emitText: (delta: string) => Promise<void>
+  readonly emitTextDelta: (delta: string) => Promise<void>
+  readonly emitToolCall: (call: TockKernelStreamToolCall) => Promise<void>
+  readonly emitToolResult: (result: TockKernelStreamToolResult) => Promise<void>
+  readonly emitDone: (meta?: Record<string, unknown>) => Promise<void>
   readonly emitEvent: (type: string, payload: Record<string, unknown>) => Promise<void>
 }
 
@@ -97,8 +136,8 @@ export interface TockKernelContext {
   readonly actors?: TockKernelActorsApi
   readonly llm?: TockKernelLlmApi
   readonly stream?: TockKernelStreamApi
-  readonly fetch?: (url: string, init?: { readonly method?: string; readonly headers?: Record<string, string>; readonly body?: string }) => Promise<{ readonly status: number; readonly ok: boolean; readonly body: string }>
-  readonly notify?: (title: string, body: string, urgency?: "low" | "normal" | "urgent") => Promise<{ readonly delivered: boolean; readonly queued: boolean }>
+  readonly fetch?: TockKernelFetchApi
+  readonly notify?: TockKernelNotifyApi
 }
 
 /** Ambient `.d.ts` injected for package authors & sandbox documentation. */
@@ -142,10 +181,15 @@ export const TOCK_KERNEL_DTS = `declare const kernel: {
     destroy(actorId: string): Promise<{ destroyed: boolean }>;
   };
   llm?: {
-    complete(input: { messages: Array<{ role: string; content: string; toolCallId?: string }>; model?: string; system?: string; tools?: Array<{ name: string; description: string; parameters: Record<string, unknown> }>; streamToChannel?: boolean }): Promise<{ text: string; toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; stopReason: string }>;
+    complete(req: { messages: Array<{ role: string; content: string; toolCallId?: string }>; model?: string; system?: string; tools?: Array<{ name: string; description: string; parameters: Record<string, unknown> }>; streamToChannel?: boolean }): Promise<{ text: string; toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; stopReason: string }>;
+    stream(req: { messages: Array<{ role: string; content: string; toolCallId?: string }>; model?: string; system?: string; tools?: Array<{ name: string; description: string; parameters: Record<string, unknown> }>; streamToChannel?: boolean }): Promise<{ text: string; toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>; stopReason: string }>;
   };
   stream?: {
     emitText(delta: string): Promise<void>;
+    emitTextDelta(delta: string): Promise<void>;
+    emitToolCall(call: { id?: string; name: string; arguments?: Record<string, unknown> }): Promise<void>;
+    emitToolResult(result: { id?: string; name: string; result?: unknown; isError?: boolean }): Promise<void>;
+    emitDone(meta?: Record<string, unknown>): Promise<void>;
     emitEvent(type: string, payload: Record<string, unknown>): Promise<void>;
   };
   fetch?(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; ok: boolean; body: string }>;

@@ -1,8 +1,10 @@
 import { PACKAGE_LIMITS } from "@kiko/protocol/packages";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as CircuitBreaker from "effect/persistence/CircuitBreaker";
@@ -11,7 +13,7 @@ import * as Semaphore from "effect/Semaphore";
 import { createDjsSandbox } from "../runtime/djs-wasm.js";
 import { PackageCircuitOpen, PackageSandboxError } from "./errors.js";
 import { compileGlobAllowlist, getCompiledHookMatcher, matchesHook } from "./HookMatcher.js";
-import { createRuntimeHostBridge } from "./runtime-host.js";
+import { createRuntimeHostBridge, type HostCallHandler } from "./runtime-host.js";
 import type {
   InvokeActionInput,
   InvokeAgentLoopInput,
@@ -45,9 +47,16 @@ import {
   type DispatchKind,
   type ExecutionTier,
   type PooledSandbox,
-  type RuntimeEnv,
 } from "./runtime-wrapper.js";
 import { packageTablePrefix } from "./SqlSandbox.js";
+
+const MAX_REDACT_DEPTH = 64;
+const DENY_ALL = (_value: string): boolean => false;
+
+interface ManagedSandbox extends PooledSandbox {
+  evicted: boolean;
+  readonly handlers: Readonly<Record<string, HostCallHandler>>;
+}
 
 export class PackageRuntime extends Context.Service<PackageRuntime, PackageRuntimeService>()(
   "@kiko/server/packages/Runtime/PackageRuntime",
@@ -73,20 +82,15 @@ export {
 };
 
 const make = Effect.gen(function* () {
-  const envContext = yield* Effect.context<RuntimeEnv>();
   const http = yield* HttpClient.HttpClient;
   const breaker = yield* CircuitBreaker.make({
     tripPolicy: CircuitBreaker.consecutive(PACKAGE_LIMITS.circuitBreakerConsecutiveFailures),
     openDuration: `${PACKAGE_LIMITS.circuitBreakerOpenMs} millis`,
   });
 
-  /** Bridges Effect-based host capabilities into `@earendil-works/djs` Promise `asyncFunctions`. */
-  const runHost = <A, E>(effect: Effect.Effect<A, E, RuntimeEnv>): Promise<A> =>
-    // oxlint-disable-next-line kiko/effect-run-at-boundary -- djs host functions must return promises
-    Effect.runPromiseWith(envContext)(effect);
-
   const wrapperCache = new Map<string, CachedWrapper>();
-  const sandboxPool = new Map<string, PooledSandbox>();
+  const allowlistCache = new Map<string, (value: string) => boolean>();
+  const sandboxPool = new Map<string, ManagedSandbox>();
   const circuitEpochs = new Map<string, number>();
 
   yield* Effect.addFinalizer(() =>
@@ -117,33 +121,46 @@ const make = Effect.gen(function* () {
     return wrapped;
   };
 
-  const { buildHostFunctions } = createRuntimeHostBridge(http, runHost);
+  const getCompiledAllowlist = (
+    patterns: readonly string[],
+    caseInsensitive: boolean,
+  ): ((value: string) => boolean) => {
+    if (patterns.length === 0) return DENY_ALL;
+    const sorted = [...patterns].sort();
+    const cacheKey = `${caseInsensitive ? "i" : "s"}:${sorted.join("\0")}`;
+    const cached = allowlistCache.get(cacheKey);
+    if (cached) return cached;
+    const compiled = compileGlobAllowlist(sorted, { caseInsensitive });
+    if (allowlistCache.size >= MAX_WRAPPER_CACHE_SIZE) {
+      const oldest = allowlistCache.keys().next().value;
+      if (oldest !== undefined) allowlistCache.delete(oldest);
+    }
+    allowlistCache.set(cacheKey, compiled);
+    return compiled;
+  };
+
+  const { buildHostFunctions } = createRuntimeHostBridge(http);
 
   const acquireSandbox = Effect.fnUntraced(function* (
     packageId: string,
     tier: ExecutionTier,
     caps: CapabilityFlags,
-  ): Effect.fn.Return<PooledSandbox, PackageSandboxError> {
+  ): Effect.fn.Return<ManagedSandbox, PackageSandboxError> {
     const poolKey = `${packageId}|${tier}|${caps.key}`;
     const existing = sandboxPool.get(poolKey);
-    if (existing && !existing.disposed) {
+    if (existing && !existing.disposed && !existing.evicted) {
       return existing;
     }
 
     const limits = tierLimits(tier);
-    const holder: { entry: PooledSandbox | null } = { entry: null };
-    const getActive = (): ActiveInvocation => {
-      const active = holder.entry?.active;
-      if (!active) throw new Error("sandbox_no_active_invocation");
-      return active;
-    };
+    const holder: { entry: ManagedSandbox | null } = { entry: null };
     const pushLog = (...args: unknown[]) => {
       const active = holder.entry?.active;
       if (!active || active.logs.length >= MAX_LOGS_PER_RUN) return;
       active.logs.push(args.map(formatLogArg).join(" "));
     };
 
-    const asyncFunctions = buildHostFunctions(caps, getActive);
+    const { asyncFunctions, handlers } = buildHostFunctions(caps);
     const hasHostFns = Object.keys(asyncFunctions).length > 0;
 
     const sandbox = yield* Effect.tryPromise({
@@ -175,17 +192,35 @@ const make = Effect.gen(function* () {
     });
 
     const lock = yield* Semaphore.make(1);
-    const entry: PooledSandbox = { key: poolKey, sandbox, lock, active: null, disposed: false };
+    const entry: ManagedSandbox = {
+      key: poolKey,
+      sandbox,
+      lock,
+      active: null,
+      disposed: false,
+      evicted: false,
+      handlers,
+    };
     holder.entry = entry;
 
     if (sandboxPool.size >= MAX_SANDBOX_POOL_SIZE) {
-      const oldestKey = sandboxPool.keys().next().value;
-      if (oldestKey !== undefined) {
-        const evicted = sandboxPool.get(oldestKey);
-        sandboxPool.delete(oldestKey);
-        if (evicted && !evicted.disposed && evicted.active === null) {
-          evicted.disposed = true;
-          evicted.sandbox.dispose();
+      let idleVictimKey: string | undefined;
+      for (const [key, candidate] of sandboxPool.entries()) {
+        if (candidate.active === null) {
+          idleVictimKey = key;
+          break;
+        }
+      }
+      const victimKey = idleVictimKey ?? sandboxPool.keys().next().value;
+      if (victimKey !== undefined) {
+        const victim = sandboxPool.get(victimKey);
+        sandboxPool.delete(victimKey);
+        if (victim && !victim.disposed) {
+          victim.evicted = true;
+          if (victim.active === null) {
+            victim.disposed = true;
+            victim.sandbox.dispose();
+          }
         }
       }
     }
@@ -202,6 +237,30 @@ const make = Effect.gen(function* () {
     const out: string[] = [];
     for (const line of logs) {
       out.push(yield* redact(line));
+    }
+    return out;
+  });
+
+  const redactValue = Effect.fnUntraced(function* (
+    value: unknown,
+    redact: (text: string) => Effect.Effect<string>,
+    depth = 0,
+  ): Effect.fn.Return<unknown> {
+    if (Predicate.isString(value)) return yield* redact(value);
+    if (value === null || value === undefined || typeof value !== "object" || depth >= MAX_REDACT_DEPTH) {
+      return value;
+    }
+    if (Array.isArray(value)) {
+      const out: unknown[] = [];
+      for (const item of value) {
+        out.push(yield* redactValue(item, redact, depth + 1));
+      }
+      return out;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      const safeKey = yield* redact(key);
+      out[safeKey] = yield* redactValue(entry, redact, depth + 1);
     }
     return out;
   });
@@ -224,8 +283,8 @@ const make = Effect.gen(function* () {
 
     const perms = params.pkg.grantedPermissions;
     const vaultKeys = new Set<string>(perms.vault ?? []);
-    const fetchAllowed = compileGlobAllowlist(perms.fetch ?? [], { caseInsensitive: true });
-    const toolAllowed = compileGlobAllowlist([...(perms.tools ?? []), ...(perms.mcp ?? [])]);
+    const fetchAllowed = getCompiledAllowlist(perms.fetch ?? [], true);
+    const toolAllowed = getCompiledAllowlist([...(perms.tools ?? []), ...(perms.mcp ?? [])], false);
     const logs: string[] = [];
 
     const invocation: ActiveInvocation = {
@@ -252,6 +311,23 @@ const make = Effect.gen(function* () {
       __tock_arg__: params.arg,
     };
 
+    const handleRunFailure = (cause: unknown): PackageSandboxError => {
+      if (isSandboxPoisonError(cause)) {
+        if (sandboxPool.get(entry.key) === entry) sandboxPool.delete(entry.key);
+        entry.evicted = true;
+        if (!entry.disposed) {
+          entry.disposed = true;
+          entry.sandbox.dispose();
+        }
+      }
+      return new PackageSandboxError({
+        packageId: params.pkg.id,
+        entrypoint: params.entrypoint,
+        message: cause instanceof Error ? cause.message : String(cause),
+      });
+    };
+
+    let runCompleted = false;
     const value = yield* entry.lock.withPermits(1)(
       Effect.acquireUseRelease(
         Effect.sync(() => {
@@ -259,26 +335,64 @@ const make = Effect.gen(function* () {
           return entry;
         }),
         () =>
-          Effect.tryPromise({
-            try: () => entry.sandbox.runAsync(wrapped, runParams),
-            catch: (cause) => {
-              if (isSandboxPoisonError(cause)) {
-                sandboxPool.delete(entry.key);
-                if (!entry.disposed) {
-                  entry.disposed = true;
-                  entry.sandbox.dispose();
-                }
+          Effect.gen(function* () {
+            const run = yield* Effect.try({
+              try: () => entry.sandbox.begin(wrapped, runParams, { start: false }),
+              catch: handleRunFailure,
+            });
+            while (run.state === "ready" || run.state === "idle") {
+              if (run.state === "idle") {
+                const openCalls = run.calls;
+                if (openCalls.length === 0) break;
+                yield* Effect.forEach(
+                  openCalls,
+                  (call) => {
+                    const handler = entry.handlers[call.fn];
+                    const callEffect = handler
+                      ? handler(invocation, call.args)
+                      : Effect.fail(
+                          new PackageSandboxError({
+                            packageId: params.pkg.id,
+                            entrypoint: call.fn,
+                            message: `host_fn_not_found:${call.fn}`,
+                          }),
+                        );
+                    return Effect.exit(callEffect).pipe(
+                      Effect.map((exit) => {
+                        if (Exit.isSuccess(exit)) {
+                          run.settle(call.id, { ok: true, value: exit.value });
+                        } else {
+                          const err = Cause.squash(exit.cause);
+                          run.settle(call.id, {
+                            ok: false,
+                            value: err instanceof Error ? err : new Error(String(err)),
+                          });
+                        }
+                      }),
+                    );
+                  },
+                  { concurrency: "unbounded", discard: true },
+                );
               }
-              return new PackageSandboxError({
-                packageId: params.pkg.id,
-                entrypoint: params.entrypoint,
-                message: cause instanceof Error ? cause.message : String(cause),
+              yield* Effect.tryPromise({
+                try: () => run.advance(),
+                catch: handleRunFailure,
               });
-            },
+            }
+            runCompleted = true;
+            if (run.state === "threw") {
+              return yield* handleRunFailure(run.error);
+            }
+            return run.value;
           }),
         () =>
           Effect.sync(() => {
             entry.active = null;
+            if ((entry.evicted || !runCompleted) && !entry.disposed) {
+              if (sandboxPool.get(entry.key) === entry) sandboxPool.delete(entry.key);
+              entry.disposed = true;
+              entry.sandbox.dispose();
+            }
           }),
       ).pipe(
         Effect.catchTag("PackageSandboxError", (err) =>
@@ -299,9 +413,12 @@ const make = Effect.gen(function* () {
     );
 
     const finishedAt = yield* Clock.currentTimeMillis;
+    const safeValue = params.host.vault?.redact
+      ? yield* redactValue(value, params.host.vault.redact)
+      : value;
     const safeLogs = yield* redactLogs(logs, params.host);
     return {
-      value,
+      value: safeValue,
       logs: safeLogs,
       durationMs: Math.max(0, finishedAt - startedAt),
     };
@@ -313,13 +430,6 @@ const make = Effect.gen(function* () {
       return new PackageCircuitOpen({
         packageId,
         retryAfterMs: Math.max(0, Math.round(Duration.toMillis(reason.retryAfter))),
-        message: reason.message,
-      });
-    }
-    if (reason._tag === "CircuitHalfOpen") {
-      return new PackageCircuitOpen({
-        packageId,
-        retryAfterMs: 1_000,
         message: reason.message,
       });
     }
@@ -525,9 +635,10 @@ const make = Effect.gen(function* () {
       circuitEpochs.set(packageId, (circuitEpochs.get(packageId) ?? 0) + 1);
       const prefix = `${packageId}|`;
       for (const [key, entry] of sandboxPool.entries()) {
-        if (key.startsWith(prefix) && entry.active === null) {
+        if (key.startsWith(prefix)) {
           sandboxPool.delete(key);
-          if (!entry.disposed) {
+          entry.evicted = true;
+          if (entry.active === null && !entry.disposed) {
             entry.disposed = true;
             entry.sandbox.dispose();
           }

@@ -9,7 +9,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { AssistantEntry, UserEntry } from "@earendil-works/pi-durable";
 import type { AssistantMessage as ProtocolAssistantMessage } from "@kiko/protocol";
-import type { PackageId } from "@kiko/protocol/packages";
+import type { PackageId, PackageScope } from "@kiko/protocol/packages";
 import type { TockKernelLlmResult } from "@tock/package-sdk";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -18,6 +18,7 @@ import * as Predicate from "effect/Predicate";
 import * as Stream from "effect/Stream";
 import { PackageSandboxError } from "../packages/errors.js";
 import { PackageManager } from "../packages/Manager.js";
+import { PackageRegistry } from "../packages/Registry.js";
 import type { PackageLlmRequest } from "../packages/runtime-types.js";
 import { DoEnv } from "../platform/DoEnv.js";
 import { encodeJson } from "../platform/Json.js";
@@ -29,6 +30,24 @@ import type { ModelSpec } from "../types.js";
 import { DoInstance, pi } from "./DoInstance.js";
 import { DoState } from "./DoState.js";
 import { StreamHub } from "./StreamHub.js";
+
+/** Maximum LLM calls an external `agent.loop` package may issue within a single turn. */
+export const MAX_PACKAGE_LOOP_LLM_CALLS = 12;
+
+/** Cloudflare hibernatable WebSocket tag persisted across DO hibernation for Safe Mode sessions. */
+export const SAFE_MODE_WS_TAG = "tock-safe-mode";
+
+/** Returns true when any open hibernatable WebSocket attached to this DO carries the Safe Mode tag. */
+export function hasSafeModeSocket(ctx: DurableObjectState): boolean {
+  try {
+    if (typeof ctx.getTags !== "function") return false;
+    return ctx
+      .getWebSockets(SAFE_MODE_WS_TAG)
+      .some((ws) => ws.readyState === 1 && ctx.getTags(ws).includes(SAFE_MODE_WS_TAG));
+  } catch {
+    return false;
+  }
+}
 
 const EMPTY_USAGE: Usage = {
   input: 0,
@@ -52,6 +71,7 @@ export interface SessionPackageLoopInput {
   readonly text: string;
   readonly model?: ModelSpec;
   readonly operationId?: string;
+  readonly safeMode?: boolean;
 }
 
 export type SessionPackageLoopOutcome =
@@ -72,6 +92,9 @@ export type SessionPackageLoopOutcome =
 
 const asPlainRecord = (value: unknown): Record<string, unknown> =>
   Predicate.isObject(value) && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const scopeForChannel = (channelId: string | null): PackageScope =>
+  channelId && channelId.trim().length > 0 ? (`channel:${channelId.trim()}` as PackageScope) : "global";
 
 const buildAssistantMessage = (
   text: string,
@@ -155,7 +178,7 @@ const extractLoopOutputText = Effect.fnUntraced(function* (value: unknown, fallb
   return yield* encodeJson(value);
 });
 
-/** Dispatches `afterTurn` package hooks (fast O(1) no-op when no external packages declare them). */
+/** Dispatches `afterTurn` package hooks for turns handled by an external `agent.loop`. */
 export const dispatchAfterTurnHooks = Effect.fn("SessionPackageLoop.dispatchAfterTurn")(function* (input: {
   readonly sessionId: string;
   readonly threadId: string;
@@ -186,10 +209,31 @@ export const dispatchAfterTurnHooks = Effect.fn("SessionPackageLoop.dispatchAfte
 /**
  * Shared swappable `agent.loop` + turn-hook pipeline used by BOTH `SessionOps.wake()` (`chat.send` WS)
  * and `SessionOps.prompt()` (`chatPrompt`).
+ *
+ * When Safe Mode is active or `@tock/agent-pi` owns the `agent.loop` slot, returns `{ kind: "builtin" }`
+ * immediately with zero closure allocations so `Extension.ts` (`GenerationTask`) owns the single
+ * `beforeTurn` / `onMessage` / `afterTurn` lifecycle for built-in turns.
  */
 export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(function* (
   input: SessionPackageLoopInput,
-): Effect.fn.Return<SessionPackageLoopOutcome, never, DoInstance | DoEnv | DoState | StreamHub | Settings | Guards | PackageManager | Models> {
+): Effect.fn.Return<
+  SessionPackageLoopOutcome,
+  never,
+  DoInstance | DoEnv | DoState | StreamHub | Settings | Guards | PackageManager | PackageRegistry | Models
+> {
+  if (input.safeMode === true) {
+    return { kind: "builtin" };
+  }
+
+  const packageRegistry = yield* PackageRegistry;
+  const scope = scopeForChannel(input.channelId);
+  const winner = yield* packageRegistry
+    .getExclusiveWinner("agent.loop", scope)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (!winner || winner === "@tock/agent-pi") {
+    return { kind: "builtin" };
+  }
+
   const { harness, owner } = yield* DoInstance;
   const env = yield* DoEnv;
   const state = yield* DoState;
@@ -208,7 +252,7 @@ export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(functio
   };
   const hookBridge = { owner: owner() };
 
-  // Fast O(1) no-op when no external packages declare `onMessage` / `beforeTurn`.
+  // External `agent.loop` turns bypass `GenerationTask`, so this pipeline owns their turn hooks.
   yield* packageManager
     .dispatchHooks({ event: "onMessage", eventPayload: hookPayload, channelId: input.channelId, bridge: hookBridge })
     .pipe(Effect.orElseSucceed(() => []));
@@ -224,6 +268,26 @@ export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(functio
   let accumulatedText = "";
   let emittedStreaming = false;
   let emittedDone = false;
+  let llmCalls = 0;
+
+  const consumeLlmBudget = Effect.fnUntraced(function* (packageId: PackageId, entrypoint: string) {
+    llmCalls += 1;
+    if (llmCalls > MAX_PACKAGE_LOOP_LLM_CALLS) {
+      return yield* new PackageSandboxError({
+        packageId,
+        entrypoint,
+        message: `llm_call_limit_exceeded:${MAX_PACKAGE_LOOP_LLM_CALLS}`,
+      });
+    }
+    const subrequest = yield* guards.recordSubrequest();
+    if (!subrequest.allowed) {
+      return yield* new PackageSandboxError({
+        packageId,
+        entrypoint,
+        message: `subrequest_budget_exceeded:${subrequest.limit}`,
+      });
+    }
+  });
 
   const emitTextDelta = Effect.fnUntraced(function* (delta: string) {
     if (!delta) return;
@@ -303,6 +367,7 @@ export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(functio
   const completePackageLlm = Effect.fn("SessionPackageLoop.llmComplete")(function* (
     req: PackageLlmRequest,
   ): Effect.fn.Return<TockKernelLlmResult, PackageSandboxError> {
+    yield* consumeLlmBudget(req.packageId, "kernel.llm.complete");
     const resolved = yield* resolvePackageModel(req.model).pipe(Effect.orElseSucceed(() => undefined));
     if (!resolved) return { text: "", stopReason: "no_model" };
     modelMeta.api = resolved.api;
@@ -337,15 +402,15 @@ export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(functio
     req: PackageLlmRequest,
   ): Effect.fn.Return<TockKernelLlmResult, PackageSandboxError> {
     const shouldStream = req.streamToChannel ?? true;
+    if (typeof models.registry.streamSimple !== "function") {
+      return yield* completePackageLlm({ ...req, streamToChannel: shouldStream });
+    }
+    yield* consumeLlmBudget(req.packageId, "kernel.llm.stream");
     const resolved = yield* resolvePackageModel(req.model).pipe(Effect.orElseSucceed(() => undefined));
     if (!resolved) return { text: "", stopReason: "no_model" };
     modelMeta.api = resolved.api;
     modelMeta.provider = resolved.provider;
     modelMeta.model = resolved.id;
-
-    if (typeof models.registry.streamSimple !== "function") {
-      return yield* completePackageLlm({ ...req, streamToChannel: shouldStream });
-    }
 
     const context = buildPiContext(req, input.text, startedAt, modelMeta);
     const eventStream = yield* Effect.try({

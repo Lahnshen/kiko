@@ -36,7 +36,7 @@ import { DoState } from "./DoState.js";
 import { McpIdle } from "./McpIdle.js";
 import { ensureLiveSession } from "./live-session.js";
 import { RunState } from "./RunState.js";
-import { dispatchAfterTurnHooks, runSessionPackageLoop } from "./session-package-loop.js";
+import { hasSafeModeSocket, runSessionPackageLoop } from "./session-package-loop.js";
 import { StreamHub } from "./StreamHub.js";
 import { buildUserInput } from "./user-input.js";
 
@@ -80,11 +80,11 @@ export interface ModelChoice {
 export class SessionOps extends Context.Service<
   SessionOps,
   {
-    readonly wake: (opts: WakeSessionOptions) => Effect.Effect<PiReceipt & { readonly sessionId?: string }, PiError>;
+    readonly wake: (opts: WakeSessionOptions & { readonly safeMode?: boolean }) => Effect.Effect<PiReceipt & { readonly sessionId?: string }, PiError>;
     readonly prompt: (
       text: string,
       sessionId: string,
-      opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null },
+      opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null; readonly safeMode?: boolean },
     ) => Effect.Effect<{ status: string; text?: string; reason?: string }, PiError>;
     /** A scheduled follow-up wakes its session in the background with the note. */
     readonly followup: (sessionId: string, note: string) => Effect.Effect<void, PiError>;
@@ -114,7 +114,7 @@ export class SessionOps extends Context.Service<
 export const layer = Layer.effect(
     SessionOps,
     Effect.gen(function* () {
-      const { harness, lifecycle, owner } = yield* DoInstance;
+      const { ctx, harness, lifecycle, owner } = yield* DoInstance;
       const env = yield* DoEnv;
       const state = yield* DoState;
       const hub = yield* StreamHub;
@@ -135,7 +135,7 @@ export const layer = Layer.effect(
       // What resolving a session and reading its attached files need, for the helpers outside this layer.
       const turnContext = yield* Effect.context<DoInstance | DoStorage | Threads | Files>();
       const loopContext = yield* Effect.context<
-        DoInstance | DoEnv | DoState | StreamHub | Settings | Guards | PackageManager | Models
+        DoInstance | DoEnv | DoState | StreamHub | Settings | Guards | PackageManager | PackageRegistry | Models
       >();
       const ready = Effect.asVoid(models.ready());
       const connectedProviders = pi(() => models.credentials.list()).pipe(Effect.map((creds) => new Set(creds.map((c) => c.providerId))));
@@ -249,7 +249,7 @@ export const layer = Layer.effect(
         yield* guards.startTurn(opts.sessionId);
       });
 
-      const wake = Effect.fn("SessionOps.wake")(function* (opts: WakeSessionOptions) {
+      const wake = Effect.fn("SessionOps.wake")(function* (opts: WakeSessionOptions & { readonly safeMode?: boolean }) {
         const live = yield* ensureLiveSession(opts.sessionId, opts.threadId ?? (yield* threads.threadOfSession(opts.sessionId))).pipe(
           Effect.provideContext(turnContext),
         );
@@ -266,6 +266,7 @@ export const layer = Layer.effect(
               text: opts.text,
               model: opts.model,
               operationId: opts.operationId,
+              safeMode: opts.safeMode ?? hasSafeModeSocket(ctx),
             }).pipe(Effect.provideContext(loopContext));
             if (loopOutcome.kind === "handled") {
               return {
@@ -294,7 +295,7 @@ export const layer = Layer.effect(
       const prompt = Effect.fn("SessionOps.prompt")(function* (
         text: string,
         sessionId: string,
-        opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null },
+        opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null; readonly safeMode?: boolean },
       ) {
         yield* pi(() => lifecycle.start());
         const live = yield* ensureLiveSession(sessionId, opts?.threadId ?? (yield* threads.threadOfSession(sessionId))).pipe(
@@ -312,20 +313,13 @@ export const layer = Layer.effect(
           channelId,
           text,
           model: opts?.model,
+          safeMode: opts?.safeMode ?? hasSafeModeSocket(ctx),
         }).pipe(Effect.provideContext(loopContext));
         if (loopOutcome.kind === "handled") {
           return { status: "completed", text: loopOutcome.text };
         }
         const res = yield* pi(() => harness.prompt(text, { session: live }));
         if (res.text) yield* guards.noteSpoke(live);
-        yield* dispatchAfterTurnHooks({
-          sessionId: live,
-          threadId,
-          channelId,
-          text,
-          reply: res.text ?? "",
-          packageId: "@tock/agent-pi",
-        }).pipe(Effect.provideContext(loopContext));
         return { status: res.status, text: res.text, reason: res.reason };
       });
 
