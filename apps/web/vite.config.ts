@@ -250,6 +250,7 @@ export default defineConfig(({ command }) => {
         // dependencies into an import cycle. boot-app absorbs the remaining initial app modules and their static
         // dependencies recursively; otherwise ungrouped imports land back in the entry chunk and form a cycle.
         codeSplitting: {
+          minSize: 16_384,
           groups: [
             { name: "legend-list", test: /node_modules[\\/]@legendapp[\\/]list/, priority: 20, includeDependenciesRecursively: false },
             { name: "excalidraw-sdk", test: /node_modules[\\/]@excalidraw[\\/]excalidraw/, priority: 20, includeDependenciesRecursively: false },

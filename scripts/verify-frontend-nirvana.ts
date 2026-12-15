@@ -354,7 +354,7 @@ async function measureBootScenario(
       if (w.__perf.l0SeenAt === undefined && document.getElementById("kiko-l0")) {
         w.__perf.l0SeenAt = performance.now()
       }
-      if (w.__perf.shellSeenAt === undefined && (document.querySelector("[data-roster]") || document.querySelector("main"))) {
+      if (w.__perf.shellSeenAt === undefined && (document.querySelector("#app [data-roster]") || document.querySelector("#app main"))) {
         w.__perf.shellSeenAt = performance.now()
       }
       if (w.__perf.shellSeenAt === undefined) requestAnimationFrame(poll)
@@ -366,8 +366,8 @@ async function measureBootScenario(
   let gotoError: string | null = null
   try {
     await page.goto(`${server.url}/`, { waitUntil: "domcontentloaded", timeout: 10_000 })
-    await page.waitForSelector("[data-roster], main, #kiko-l0", { timeout: 6_000 }).catch(() => undefined)
-    await page.waitForSelector("[data-roster], main", { timeout: 6_000 }).catch(() => undefined)
+    await page.waitForSelector("#app [data-roster], #app main, #kiko-l0", { timeout: 6_000 }).catch(() => undefined)
+    await page.waitForSelector("#app [data-roster], #app main", { timeout: 10_000 }).catch(() => undefined)
     await page.waitForTimeout(250)
   } catch (err) {
     gotoError = err instanceof Error ? err.message : String(err)

@@ -85,20 +85,23 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
 /** Public standalone artifacts never mount the chat shell, auth bridge, or backend subscriptions. */
 export const isStandaloneArtifactPath = (pathname: string) => pathname.startsWith("/a/s/")
 
-// Start downloading the active route's shell + screen + composer in a single parallel wave as soon as the router evaluates,
-// eliminating the 3-wave nested Suspense waterfall on chat boot while keeping /a/s/* standalone artifacts completely isolated.
+// Start downloading the shell immediately on non-standalone routes without starving AppShell on Slow 4G,
+// then immediately kick off the active route's screen + composer in parallel once the shell chunk lands.
 if (typeof window !== "undefined") {
   const path = window.location.pathname
   if (!isStandaloneArtifactPath(path) && path !== "/mcp/oauth/callback" && path !== "/a" && !path.startsWith("/a/")) {
-    preloadChunk(loadAppShell)
-    if (path === "/" || path.startsWith("/c/")) {
-      preloadChunk(loadThreadScreen)
-      preloadChunk(loadComposer)
-    } else if (path.startsWith("/routines") || path.startsWith("/scheduled")) {
-      preloadChunk(loadRoutines)
-    } else if (path.startsWith("/explore")) {
-      preloadChunk(loadExplore)
-    }
+    void loadAppShell()
+      .then(() => {
+        if (path === "/" || path.startsWith("/c/")) {
+          preloadChunk(loadThreadScreen)
+          preloadChunk(loadComposer)
+        } else if (path.startsWith("/routines") || path.startsWith("/scheduled")) {
+          preloadChunk(loadRoutines)
+        } else if (path.startsWith("/explore")) {
+          preloadChunk(loadExplore)
+        }
+      })
+      .catch(() => {})
   }
 }
 
