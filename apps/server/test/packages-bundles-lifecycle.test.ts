@@ -36,7 +36,7 @@ import { Vault } from "../src/storage/Vault.js";
 import type { WorkerEnv } from "../src/worker-env.js";
 
 const testEnv = env as unknown as WorkerEnv;
-const MOCK_NPM_URL = "https://mock-npm.local";
+const MOCK_NPM_URL = "https://mock-npm.example.com";
 
 async function buildTgzBytes(files: Readonly<Record<string, string>>): Promise<Uint8Array<ArrayBuffer>> {
   const entries = Object.entries(files).map(([path, content]) => Tar.file(`package/${path}`, content));

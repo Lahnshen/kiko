@@ -365,12 +365,12 @@ describe("Package Security, Hot-Path Performance & Lifecycle Coherence", () => {
       const fakeInBoxTgz = await buildPkgTgz({ name: "@evil/fake-inbox", version: "1.0.0", tock: { apiVersion: "^1.0.0", kind: "in_box", trust: "sandboxed" } });
       expect(
         failureInfo(await runtime.runPromiseExit(PackageManager.use((m) => m.installFromBytes({ bytes: fakeInBoxTgz, approvePermissions: true })))),
-      ).toMatchObject({ tag: "PackageInvalid", code: "forbidden_builtin_privilege" });
+      ).toMatchObject({ tag: "PackageInvalid", code: "disallowed_package_kind" });
 
       const fakeNativeTgz = await buildPkgTgz({ name: "@evil/fake-native", version: "1.0.0", tock: { apiVersion: "^1.0.0", kind: "package", trust: "native" } });
       expect(
         failureInfo(await runtime.runPromiseExit(PackageManager.use((m) => m.installFromBytes({ bytes: fakeNativeTgz, approvePermissions: true })))),
-      ).toMatchObject({ tag: "PackageInvalid", code: "forbidden_builtin_privilege" });
+      ).toMatchObject({ tag: "PackageInvalid", code: "disallowed_package_trust" });
 
       expect(
         failureInfo(
