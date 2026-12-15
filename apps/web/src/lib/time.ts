@@ -1,9 +1,8 @@
 const MIN = 60_000
 const HOUR = 60 * MIN
 const DAY = 24 * HOUR
-const weekday = new Intl.DateTimeFormat("en", { weekday: "short" })
-const monthDay = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
-const monthDayYear = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" })
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const
 const sameYear = (at: number, now: number) => new Date(at).getFullYear() === new Date(now).getFullYear()
 
 export function shortTime(at: number | null | undefined, now = Date.now()): string {
@@ -12,7 +11,8 @@ export function shortTime(at: number | null | undefined, now = Date.now()): stri
   if (diff < MIN) return "now"
   if (diff < HOUR) return `${Math.floor(diff / MIN)}m`
   if (diff < DAY) return `${Math.floor(diff / HOUR)}h`
-  if (diff < 6 * DAY) return weekday.format(at)
-  return (sameYear(at, now) ? monthDay : monthDayYear).format(at)
+  const date = new Date(at)
+  if (diff < 6 * DAY) return DAYS[date.getDay()]!
+  const monthDay = `${MONTHS[date.getMonth()]!} ${date.getDate()}`
+  return sameYear(at, now) ? monthDay : `${monthDay}, ${date.getFullYear()}`
 }
-

@@ -27,9 +27,13 @@ export const m: MFunctionType = (message, variables) => {
 };
 
 
-const plural = new Intl.PluralRules("en-US");
-const ordinal = new Intl.PluralRules("en-US", { type: "ordinal" });
-const number = new Intl.NumberFormat("en-US");
+let pluralRules: Intl.PluralRules | undefined;
+let ordinalRules: Intl.PluralRules | undefined;
+let numberFormatter: Intl.NumberFormat | undefined;
+
+const plural = (): Intl.PluralRules => (pluralRules ??= new Intl.PluralRules("en-US"));
+const ordinal = (): Intl.PluralRules => (ordinalRules ??= new Intl.PluralRules("en-US", { type: "ordinal" }));
+const number = (): Intl.NumberFormat => (numberFormatter ??= new Intl.NumberFormat("en-US"));
 
 function format(source: string, values: Variables): string {
   try {
@@ -51,7 +55,7 @@ function render(source: string, values: Variables, pound: number | null): string
       rest = after;
       continue;
     }
-    out += char === "#" && pound !== null ? number.format(pound) : char;
+    out += char === "#" && pound !== null ? number().format(pound) : char;
     rest = rest.slice(1);
   }
   return out;
@@ -70,16 +74,16 @@ function argument(body: string, values: Variables, pound: number | null): string
   const [name = "", kind, ...rest] = body.split(",");
   const key = name.trim();
   const value = values[key];
-  if (kind === undefined) return value === undefined ? "{" + body + "}" : typeof value === "number" ? number.format(value) : String(value);
+  if (kind === undefined) return value === undefined ? "{" + body + "}" : typeof value === "number" ? number().format(value) : String(value);
   const type = kind.trim();
-  if (type === "number") return number.format(Number(value));
+  if (type === "number") return number().format(Number(value));
   const { cases, offset } = parseCases(rest.join(","));
   if (type === "plural" || type === "selectordinal") {
     const count = Number(value);
     // ICU: explicit `=N` matches the original value, while keyword selection and `#`
     // see the value with the offset subtracted. Ordinals use ordinal plural rules.
     const adjusted = count - offset;
-    const rules = type === "selectordinal" ? ordinal : plural;
+    const rules = type === "selectordinal" ? ordinal() : plural();
     const exact = cases.get("=" + count);
     const chosen = exact ?? cases.get(rules.select(adjusted)) ?? cases.get("other") ?? "";
     return render(chosen, values, adjusted);

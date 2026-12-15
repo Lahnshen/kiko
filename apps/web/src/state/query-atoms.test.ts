@@ -236,6 +236,39 @@ describe("persisted queries", () => {
   })
 })
 
+describe("bounded query tracking", () => {
+  it("prunes the oldest query keys beyond the LRU cap", async () => {
+    const oldest = freshDomain()
+    const others = Array.from({ length: 260 }, () => freshDomain())
+    let oldestCalls = 0
+    const view = await mount(() => {
+      const first = useBackendQuery({
+        queryKey: [oldest],
+        queryFn: async () => `answer-${++oldestCalls}`,
+        persist: true,
+      })
+      const rest = others.map((domain) =>
+        useBackendQuery({ queryKey: [domain], queryFn: async () => "ok", persist: true }),
+      )
+      return { first, rest }
+    })
+    await settle()
+    await settle()
+    expect(view.current().first.data).toBe("answer-1")
+    const oldestId = PERSISTED_QUERY_PREFIX + JSON.stringify([oldest])
+    expect(localStorage.getItem(oldestId)).toBeNull()
+    const newestId = PERSISTED_QUERY_PREFIX + JSON.stringify([others[others.length - 1]])
+    expect(localStorage.getItem(newestId)).toBe(JSON.stringify("ok"))
+    const persistedCount = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+      .filter((key) => key?.startsWith(PERSISTED_QUERY_PREFIX)).length
+    expect(persistedCount).toBe(256)
+    await act(async () => invalidateQueries([oldest]))
+    await settle()
+    expect(oldestCalls).toBe(1)
+    expect(localStorage.getItem(oldestId)).toBeNull()
+  })
+})
+
 describe("useBackendMutation", () => {
   it("tracks a write from pending to its answer", async () => {
     const calls: string[] = []

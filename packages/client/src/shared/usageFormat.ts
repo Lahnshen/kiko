@@ -1,10 +1,12 @@
 // Ported from t3code:packages/shared/src/usageFormat.ts (declarations Kiko reaches; bodies verbatim).
-const INTEGER = new Intl.NumberFormat("en-US");
+let integerFormatter: Intl.NumberFormat | undefined;
+
+const integer = (): Intl.NumberFormat => (integerFormatter ??= new Intl.NumberFormat("en-US"));
 
 const TOKEN_SUFFIXES = ["K", "M", "B", "T"] as const;
 
 export function formatTokens(value: number): string {
-  if (Math.abs(Math.round(value)) < 1e3) return INTEGER.format(Math.round(value));
+  if (Math.abs(Math.round(value)) < 1e3) return integer().format(Math.round(value));
   let scaled = value / 1e3;
   let unit = 0;
   // Choose the unit after rounding, so 999,999 reads 1M rather than 1000K.
