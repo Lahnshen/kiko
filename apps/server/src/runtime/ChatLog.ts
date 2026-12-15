@@ -1,6 +1,7 @@
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
+import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { DoStorage } from "../platform/DoStorage.js";
 import { decodeJsonOr, encodeJson } from "../platform/Json.js";
@@ -8,9 +9,20 @@ import * as Clock from "effect/Clock";
 import * as Schema from "effect/Schema";
 import type { ChatUpdate } from "@kiko/protocol";
 import { ChatUpdate as ChatUpdateSchema } from "@kiko/protocol";
-import { PRUNE_EVERY, pruneByCutoff } from "../lib/sql.js";
+import { pruneByCutoff } from "../lib/sql.js";
+import {
+  getPackedBlobJson,
+  putPackedBlobJson,
+  type PackedBlobPutOptions,
+  type PackedBlobPutResult,
+} from "../storage/PackedBlobStore.js";
 
 const KEEP = 512;
+/** Prune the legacy event table only after it passes the retained window, in batches. */
+const PRUNE_EVERY = 32;
+
+export const CHAT_RING_NAMESPACE = "chat_ring";
+export const CHAT_RING_MAX_EVENTS = KEEP;
 
 export interface ChatStreamRow {
   readonly streamId: string;
@@ -20,9 +32,62 @@ export interface ChatStreamRow {
   readonly nonReplayableBelow: number;
 }
 
+export interface ChatRingSnapshot {
+  readonly seq: number;
+  readonly sentEntry: string | null;
+  readonly events: readonly ChatUpdate[];
+}
+
 export type ChatPatch = Omit<ChatUpdate, "type" | "seq">;
 
+export interface ChatLogOptions {
+  /** Store the journal in one packed blob row per session instead of per-event rows. */
+  readonly ring?: boolean;
+}
+
 const decodeStoredUpdate = decodeJsonOr(Schema.NullOr(ChatUpdateSchema), null);
+
+const decodeRingSnapshot = Schema.decodeUnknownOption(
+  Schema.Struct({
+    seq: Schema.Number,
+    sentEntry: Schema.NullOr(Schema.String),
+    events: Schema.Array(ChatUpdateSchema),
+  }),
+);
+
+/**
+ * Packs a chat journal snapshot (newest 512 events + `seq` + `sentEntry`) into the single
+ * `tock_packed_blobs` row `ns = "chat_ring", k = sessionId` (1 SQLite row write).
+ */
+export function packChatRingSnapshot(
+  sql: SqlStorage,
+  sessionId: string,
+  snapshot: ChatRingSnapshot,
+  opts?: PackedBlobPutOptions,
+): Promise<PackedBlobPutResult> {
+  const packed: ChatRingSnapshot = {
+    seq: snapshot.seq,
+    sentEntry: snapshot.sentEntry ?? null,
+    events: snapshot.events.slice(-KEEP),
+  };
+  return putPackedBlobJson(sql, CHAT_RING_NAMESPACE, sessionId, packed, opts);
+}
+
+/** Reads the packed chat ring snapshot for a session, or `undefined` when no ring exists. */
+export async function loadChatRingSnapshot(
+  sql: SqlStorage,
+  sessionId: string,
+): Promise<ChatRingSnapshot | undefined> {
+  const stored = await getPackedBlobJson<unknown>(sql, CHAT_RING_NAMESPACE, sessionId);
+  if (stored === undefined) return undefined;
+  const decoded = Option.getOrElse(decodeRingSnapshot(stored.value), () => undefined);
+  if (decoded === undefined) return undefined;
+  return {
+    seq: decoded.seq,
+    sentEntry: decoded.sentEntry,
+    events: decoded.events.slice(-KEEP),
+  };
+}
 
 export class ChatLog extends Context.Service<
   ChatLog,
@@ -45,10 +110,42 @@ export class ChatLog extends Context.Service<
   }
 >()("@kiko/server/runtime/ChatLog") {}
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("ChatLog.make")(function* (options: ChatLogOptions = {}) {
   const { sql } = yield* DoStorage;
   const random = yield* SecureRandom.SecureRandom;
   const rows = new Map<string, ChatStreamRow>();
+  const ringEnabled = options.ring === true;
+  const rings = new Map<string, ChatRingSnapshot>();
+  const ringLoaded = new Set<string>();
+
+  const loadRingState = Effect.fnUntraced(function* (sessionId: string) {
+    const cached = rings.get(sessionId);
+    if (cached !== undefined) return cached;
+    if (ringLoaded.has(sessionId)) return undefined;
+    const loaded = yield* Effect.promise(() => loadChatRingSnapshot(sql, sessionId));
+    ringLoaded.add(sessionId);
+    if (loaded === undefined) return undefined;
+    const state: ChatRingSnapshot = {
+      seq: loaded.seq,
+      sentEntry: loaded.sentEntry,
+      events: [...loaded.events],
+    };
+    rings.set(sessionId, state);
+    return state;
+  });
+
+  const putRingState = Effect.fnUntraced(function* (sessionId: string, snapshot: ChatRingSnapshot) {
+    const events = snapshot.events.slice(-KEEP);
+    const state: ChatRingSnapshot = {
+      seq: snapshot.seq,
+      sentEntry: snapshot.sentEntry ?? null,
+      events,
+    };
+    yield* Effect.promise(() => packChatRingSnapshot(sql, sessionId, state));
+    ringLoaded.add(sessionId);
+    rings.set(sessionId, state);
+    return state;
+  });
 
   // Stream bookkeeping runs per streamed delta, so these share the caller's span.
   const stream = Effect.fnUntraced(function* (sessionId: string) {
@@ -60,22 +157,28 @@ const make = Effect.gen(function* () {
         sessionId,
       )
       .toArray()[0];
-    const head = headSeq(sessionId);
     const rowSeq = row ? Number(row.seq) : 0;
+    const ring = ringEnabled ? yield* loadRingState(sessionId) : undefined;
+    const freshRing = ringEnabled && ring === undefined && row === undefined;
+    const head = ring ? ring.seq : freshRing ? 0 : headSeq(sessionId);
+    const sentEntry = ring
+      ? (ring.sentEntry ?? (row?.sent_entry == null ? null : String(row.sent_entry)))
+      : freshRing
+        ? null
+        : (lastEntry(sessionId) ?? (row?.sent_entry == null ? null : String(row.sent_entry)));
     const stream: ChatStreamRow = row
       ? {
           streamId: String(row.stream_id),
           seq: Math.max(rowSeq, head),
           floor: Number(row.floor),
-          sentEntry:
-            lastEntry(sessionId) ?? (row.sent_entry === null ? null : String(row.sent_entry)),
+          sentEntry,
           nonReplayableBelow: rowSeq > head ? rowSeq : 0,
         }
       : {
           streamId: yield* random.uuidV4(),
           seq: head,
           floor: 0,
-          sentEntry: null,
+          sentEntry,
           nonReplayableBelow: 0,
         };
     if (!row) {
@@ -100,6 +203,21 @@ const make = Effect.gen(function* () {
     const patchSentEntry =
       patch.entries && patch.entries.length > 0 ? patch.entries.at(-1)?.id : undefined;
     const nextSentEntry = sentEntry ?? patchSentEntry ?? row.sentEntry;
+    if (ringEnabled) {
+      const existing = rings.get(sessionId) ?? (yield* loadRingState(sessionId));
+      const legacyEvents =
+        existing === undefined && row.seq > 0
+          ? readEventUpdates(sessionId, Math.max(0, row.seq - KEEP), KEEP)
+          : [];
+      const events = [...(existing?.events ?? legacyEvents), update];
+      const state = yield* putRingState(sessionId, {
+        seq: update.seq,
+        sentEntry: nextSentEntry,
+        events,
+      });
+      rows.set(sessionId, { ...row, seq: state.seq, sentEntry: state.sentEntry });
+      return update;
+    }
     sql.exec(
       `INSERT INTO tock_chat_events (session_id, seq, payload_json, created_at) VALUES (?, ?, ?, ?)`,
       sessionId,
@@ -108,7 +226,7 @@ const make = Effect.gen(function* () {
       yield* Clock.currentTimeMillis,
     );
     rows.set(sessionId, { ...row, seq: update.seq, sentEntry: nextSentEntry });
-    if (update.seq % PRUNE_EVERY === 0) prune(sessionId, update.seq);
+    if (update.seq > KEEP && update.seq % PRUNE_EVERY === 0) prune(sessionId, update.seq);
     return update;
   });
 
@@ -128,23 +246,38 @@ const make = Effect.gen(function* () {
   });
 
   const after = Effect.fn("ChatLog.after")((sessionId: string, seq: number, limit = KEEP) =>
-    Effect.sync((): ChatUpdate[] => {
-      const rows = sql
-        .exec<{ payload_json: string }>(
-          `SELECT payload_json FROM tock_chat_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
-          sessionId,
-          seq,
-          limit,
+    ringEnabled
+      ? loadRingState(sessionId).pipe(
+          Effect.andThen((ring) => {
+            if (ring === undefined)
+              return Effect.sync(() => readEventUpdates(sessionId, seq, limit));
+            return Effect.sync(() =>
+              ring.events
+                .filter((event) => event.seq > seq)
+                .sort((a, b) => a.seq - b.seq)
+                .slice(0, limit),
+            );
+          }),
         )
-        .toArray();
-      const updates: ChatUpdate[] = [];
-      for (const row of rows) {
-        const stored = decodeStoredUpdate(row.payload_json);
-        if (stored) updates.push(stored as ChatUpdate);
-      }
-      return updates;
-    }),
+      : Effect.sync((): ChatUpdate[] => readEventUpdates(sessionId, seq, limit)),
   );
+
+  function readEventUpdates(sessionId: string, seq: number, limit: number): ChatUpdate[] {
+    const rows = sql
+      .exec<{ payload_json: string }>(
+        `SELECT payload_json FROM tock_chat_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+        sessionId,
+        seq,
+        limit,
+      )
+      .toArray();
+    const updates: ChatUpdate[] = [];
+    for (const row of rows) {
+      const stored = decodeStoredUpdate(row.payload_json);
+      if (stored) updates.push(stored as ChatUpdate);
+    }
+    return updates;
+  }
 
   function headSeq(sessionId: string): number {
     const row = sql
@@ -178,6 +311,16 @@ const make = Effect.gen(function* () {
     if (entryId === undefined) return;
     const row = yield* stream(sessionId);
     if (row.sentEntry === entryId) return;
+    if (ringEnabled) {
+      const existing = rings.get(sessionId) ?? (yield* loadRingState(sessionId));
+      const state = yield* putRingState(sessionId, {
+        seq: existing?.seq ?? row.seq,
+        sentEntry: entryId,
+        events: existing?.events ?? [],
+      });
+      rows.set(sessionId, { ...row, sentEntry: state.sentEntry });
+      return;
+    }
     rows.set(sessionId, { ...row, sentEntry: entryId });
     sql.exec(
       `UPDATE tock_chat_streams SET sent_entry = ? WHERE session_id = ?`,
@@ -217,4 +360,6 @@ const make = Effect.gen(function* () {
   return ChatLog.of({ stream, append, ephemeral, advanceSeq, after, markSent, replayable });
 });
 
-export const layer = Layer.effect(ChatLog, make);
+export const layer = Layer.effect(ChatLog, make());
+
+export const layerWith = (options: ChatLogOptions) => Layer.effect(ChatLog, make(options));
