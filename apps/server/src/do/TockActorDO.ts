@@ -63,7 +63,6 @@ export interface ActorCore {
   readonly runAlarm: () => Effect.Effect<RunAlarmResult, PackageActorError>;
 }
 
-/** Pure, unit-testable core logic of `TockActorDO` over any SQLite-backed `ActorStorageLike`. */
 export function createActorCore(
   storage: ActorStorageLike,
   _ctx?: ActorCoreContext,
@@ -158,7 +157,13 @@ export function createActorCore(
           actorId: input.actorId,
           message: `actor_on_init_failed:${errorMessage(cause)}`,
         }),
-    });
+    }).pipe(
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          storage.sql.exec("DELETE FROM actor_meta WHERE id = 1");
+        }),
+      ),
+    );
 
     return {
       initialized: true,
@@ -194,12 +199,13 @@ export function createActorCore(
 
     const clock = yield* Clock.clockWith(Effect.succeed);
     const source = input.serverSource ?? meta.serverSource;
+    const effectiveMeta = source !== meta.serverSource ? { ...meta, serverSource: source } : meta;
 
     const outcome = yield* Effect.tryPromise({
       try: () =>
         runActorExportInSandbox({
           storage,
-          meta,
+          meta: effectiveMeta,
           source,
           action: input.action,
           payload: input.args ?? {},
@@ -217,7 +223,15 @@ export function createActorCore(
     });
 
     const updatedAt = yield* Clock.currentTimeMillis;
-    storage.sql.exec("UPDATE actor_meta SET updated_at = ? WHERE id = 1", updatedAt);
+    if (source !== meta.serverSource) {
+      storage.sql.exec(
+        "UPDATE actor_meta SET server_source = ?, updated_at = ? WHERE id = 1",
+        source,
+        updatedAt,
+      );
+    } else {
+      storage.sql.exec("UPDATE actor_meta SET updated_at = ? WHERE id = 1", updatedAt);
+    }
 
     return {
       ok: true,
@@ -286,12 +300,23 @@ export function createActorCore(
             payload: {},
             optional: true,
             passActorOnly: true,
+            allowAlarmSchedule: false,
             nowMs: () => clock.currentTimeMillisUnsafe(),
             warmSandbox,
           }),
         catch: () => undefined,
       }).pipe(Effect.ignore);
     }
+
+    yield* Effect.tryPromise({
+      try: () => storage.deleteAlarm(),
+      catch: (cause) =>
+        new PackageActorError({
+          packageId: meta?.packageId ?? "",
+          actorId: meta?.actorId ?? "",
+          message: `actor_delete_alarm_failed:${errorMessage(cause)}`,
+        }),
+    });
 
     yield* Effect.tryPromise({
       try: () => storage.deleteAll(),
@@ -394,10 +419,6 @@ export function createActorCore(
   };
 }
 
-/**
- * Reusable generic SQLite Durable Object for multi-agent / stateful backend packages.
- * Enables `coworkers`-style isolated actors on Cloudflare Free Tier with zero per-package DO migrations.
- */
 export class TockActorDO extends DurableObject<Env> {
   private readonly runtime = ManagedRuntime.make(Layer.empty);
   private readonly core: ActorCore;

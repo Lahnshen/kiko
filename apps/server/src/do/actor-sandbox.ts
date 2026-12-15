@@ -29,8 +29,6 @@ const encodeJsonValueSync = Schema.encodeSync(UnknownJson);
 export const decodeRecordJson = decodeJsonOr(Schema.Record(Schema.String, Schema.Unknown), {});
 const decodeUnknownJson = decodeJsonOr(Schema.Unknown, null);
 
-let alarmSeq = 0;
-
 function toSqlBinding(value: unknown): string | number | null {
   if (value === null || value === undefined) return null;
   if (Predicate.isString(value) || Predicate.isNumber(value)) return value;
@@ -257,6 +255,7 @@ interface SandboxActionOutcome {
 function buildActorHostFunctions(
   storage: ActorStorageLike,
   nowMs: () => number,
+  allowAlarmSchedule: () => boolean,
 ): NonNullable<SandboxOptions["asyncFunctions"]> {
   const { sql } = storage;
   return {
@@ -379,12 +378,15 @@ function buildActorHostFunctions(
       };
     },
     "__actor.alarmSchedule": async (rawDelaySeconds: unknown, rawPayload?: unknown) => {
+      if (!allowAlarmSchedule()) {
+        throw new Error("actor_alarm_schedule_blocked_during_destroy");
+      }
       if (!Predicate.isNumber(rawDelaySeconds) || !Number.isFinite(rawDelaySeconds) || rawDelaySeconds < 0) {
         throw new Error("actor_alarm_invalid_delay");
       }
       const now = nowMs();
       const dueAt = now + Math.round(rawDelaySeconds * 1_000);
-      const id = `alm_${now}_${++alarmSeq}`;
+      const id = `alm_${crypto.randomUUID()}`;
       const payloadJson = encodeJsonValueSync(asPlainRecord(rawPayload));
       sql.exec(
         "INSERT INTO actor_alarms (id, due_at, payload_json, created_at) VALUES (?, ?, ?, ?)",
@@ -411,7 +413,11 @@ function buildActorHostFunctions(
 }
 
 export interface WarmActorSandbox {
-  acquire: (nowMs: () => number, logs: string[]) => Promise<{ readonly sandbox: Sandbox; readonly pooled: boolean }>;
+  acquire: (
+    nowMs: () => number,
+    logs: string[],
+    allowAlarmSchedule?: boolean,
+  ) => Promise<{ readonly sandbox: Sandbox; readonly pooled: boolean }>;
   release: (sandbox: Sandbox, pooled: boolean, poisoned: boolean) => void;
   dispose: () => void;
 }
@@ -426,15 +432,20 @@ export function createWarmActorSandbox(
   let busy = false;
   let activeNowMs: () => number = () => 0;
   let activeLogs: string[] = [];
+  let activeAllowAlarmSchedule = true;
 
   const pushLog = (...args: unknown[]) => {
     if (activeLogs.length >= MAX_SANDBOX_LOGS) return;
     activeLogs.push(args.map((a) => (Predicate.isString(a) ? a : encodeJsonValueSync(a))).join(" "));
   };
 
-  const hostFns = buildActorHostFunctions(storage, () => activeNowMs());
+  const hostFns = buildActorHostFunctions(
+    storage,
+    () => activeNowMs(),
+    () => activeAllowAlarmSchedule,
+  );
 
-  const makeIsolated = (nowMs: () => number, logs: string[]) => {
+  const makeIsolated = (nowMs: () => number, logs: string[], allowAlarmSchedule: boolean) => {
     const pushIsolated = (...args: unknown[]) => {
       if (logs.length >= MAX_SANDBOX_LOGS) return;
       logs.push(args.map((a) => (Predicate.isString(a) ? a : encodeJsonValueSync(a))).join(" "));
@@ -443,6 +454,7 @@ export function createWarmActorSandbox(
       memoryLimit,
       maxFuel,
       jsonBoundary: true,
+      frozenBuiltins: true,
       typescript: false,
       now: nowMs,
       console: {
@@ -452,24 +464,26 @@ export function createWarmActorSandbox(
         error: pushIsolated,
         debug: pushIsolated,
       },
-      asyncFunctions: buildActorHostFunctions(storage, nowMs),
+      asyncFunctions: buildActorHostFunctions(storage, nowMs, () => allowAlarmSchedule),
     });
   };
 
   return {
-    acquire: async (nowMs, logs) => {
+    acquire: async (nowMs, logs, allowAlarmSchedule = true) => {
       if (busy) {
-        return { sandbox: await makeIsolated(nowMs, logs), pooled: false };
+        return { sandbox: await makeIsolated(nowMs, logs, allowAlarmSchedule), pooled: false };
       }
       busy = true;
       activeNowMs = nowMs;
       activeLogs = logs;
+      activeAllowAlarmSchedule = allowAlarmSchedule;
       if (!cached) {
         try {
           cached = await createSandbox({
             memoryLimit,
             maxFuel,
             jsonBoundary: true,
+            frozenBuiltins: true,
             typescript: false,
             now: () => activeNowMs(),
             console: {
@@ -482,6 +496,7 @@ export function createWarmActorSandbox(
             asyncFunctions: hostFns,
           });
         } catch (err) {
+          activeAllowAlarmSchedule = true;
           busy = false;
           throw err;
         }
@@ -498,6 +513,7 @@ export function createWarmActorSandbox(
         sandbox.dispose();
       }
       activeLogs = [];
+      activeAllowAlarmSchedule = true;
       busy = false;
     },
     dispose: () => {
@@ -565,6 +581,7 @@ export async function runActorExportInSandbox(input: {
   readonly payload: unknown;
   readonly optional: boolean;
   readonly passActorOnly: boolean;
+  readonly allowAlarmSchedule?: boolean;
   readonly nowMs: () => number;
   readonly warmSandbox: WarmActorSandbox;
 }): Promise<SandboxActionOutcome> {
@@ -574,7 +591,11 @@ export async function runActorExportInSandbox(input: {
   }
 
   const logs: string[] = [];
-  const { sandbox: sb, pooled } = await input.warmSandbox.acquire(input.nowMs, logs);
+  const { sandbox: sb, pooled } = await input.warmSandbox.acquire(
+    input.nowMs,
+    logs,
+    input.allowAlarmSchedule ?? true,
+  );
   const script = buildActorInvokeScript(input.source, prepared.body, input.passActorOnly);
 
   let poisoned = false;
