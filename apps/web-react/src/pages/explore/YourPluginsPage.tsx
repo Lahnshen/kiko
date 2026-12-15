@@ -57,6 +57,7 @@ import {
   ItemIcon,
   PRIMARY_PILL_BUTTON_CLASS,
   SECONDARY_PILL_BUTTON_CLASS,
+  isComposioEndpointUrl,
   isMcpServerConnected,
   isMcpServerNeedsAuth,
 } from "./explore-shared"
@@ -181,7 +182,11 @@ export function YourPluginsPage(): ReactElement {
 
     for (const server of mcpQuery.data ?? []) {
       const urlKey = server.url.trim().replace(/\/+$/, "").toLowerCase()
-      const matchedHub = hubByEndpoint.get(urlKey)
+      const matchedHub =
+        hubByEndpoint.get(urlKey) ??
+        (isComposioEndpointUrl(server.url)
+          ? (catalogQuery.data?.managedHubs ?? []).find((h) => h.id === "composio")
+          : undefined)
       // Base the hub entry's status on the hub server's own connection/auth
       // state only (even for the Composio hub server). Toolkit catalog
       // entries are listed separately below, so OR-ing them in would mask a
@@ -378,6 +383,7 @@ export function YourPluginsPage(): ReactElement {
               name={entry.name}
               slug={entry.slug}
               logoUrl={entry.logoUrl}
+              websiteUrl={entry.url}
               kind={entry.kind}
               size="md"
             />

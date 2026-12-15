@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Backends from "./Backends.js";
 import * as ClerkVerifier from "./ClerkVerifier.js";
 import * as Cloudflare from "./Cloudflare.js";
+import * as ComposioCatalog from "./ComposioCatalog.js";
 import * as Gateway from "./Gateway.js";
 import * as GatewaySession from "./GatewaySession.js";
 import * as Publications from "./Publications.js";
@@ -225,7 +226,11 @@ const isArtifactsHost = (url: URL, env: ControlPlaneEnv): boolean => {
   }
 };
 
-const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: ControlPlaneEnv) {
+const route = Effect.fn("ControlPlane.fetch")(function* (
+  request: Request,
+  env: ControlPlaneEnv,
+  waitUntil?: (promise: Promise<unknown>) => void,
+) {
   const url = new URL(request.url);
 
   // Public artifact publication resolver, submit/read endpoints, error reporting, & minimal zero-cookie viewer shell
@@ -313,6 +318,14 @@ const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: 
           modules: loaded.success.modules.length + 1,
           bytes: loaded.success.modules.reduce((sum, module) => sum + module.bytes.length, loaded.success.mainModule.length),
         });
+  }
+
+  // Read-only, edge-cached Composio toolkits & tools directory for user Workers with an authenticated Composio hub.
+  if (
+    (url.pathname === "/api/control/composio/toolkits" || url.pathname === "/api/control/composio/tools") &&
+    request.method === "GET"
+  ) {
+    return yield* (yield* ComposioCatalog.ComposioCatalog).handle(url, env, waitUntil);
   }
 
   // Real-user monitoring is anonymous and unauthenticated (it is sent with sendBeacon during unload), so it carries
@@ -433,9 +446,10 @@ const route = Effect.fn("ControlPlane.fetch")(function* (request: Request, env: 
 });
 
 export default {
-  fetch(request: Request, env: ControlPlaneEnv): Promise<Response> {
+  fetch(request: Request, env: ControlPlaneEnv, ctx?: ExecutionContext): Promise<Response> {
+    const waitUntil = ctx ? (p: Promise<unknown>) => ctx.waitUntil(p) : undefined;
     return controlRuntime.runPromise(
-      route(request, env).pipe(
+      route(request, env, waitUntil).pipe(
         Effect.catchTags({
           BadRequest: (error) =>
             Effect.succeed(

@@ -51,18 +51,80 @@ const intersect = (a: Box, b: Box): Box | null => {
 
 const invisible = (color: string) => color === "transparent" || /(?:,\s*0|\/\s*0)\)$/.test(color)
 
-/** A probe resolves a token (a custom property may hold var() or color-mix) to a value the painter can use as is. */
-function resolve(property: "color" | "border-radius" | "transition-duration" | "transition-timing-function", token: string): string {
+interface ResolvedTokens {
+  readonly key: string
+  readonly bg: string
+  readonly base: string
+  readonly hi: string
+  readonly sweep: string
+  readonly reveal: string
+  readonly ease: string
+  readonly accentFills: ReadonlySet<string>
+}
+
+let cachedTokens: ResolvedTokens | null = null
+
+function themeCacheKey(): string {
+  const theme = document.documentElement.dataset.theme ?? ""
+  const scheme =
+    typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: light)").matches
+      ? "light"
+      : "dark"
+  return `${theme}:${scheme}`
+}
+
+/** A probe resolves tokens once per theme so idle measurements never mutate document.body repeatedly. */
+function resolveThemeTokens(): ResolvedTokens {
+  const key = themeCacheKey()
+  if (cachedTokens && cachedTokens.key === key) return cachedTokens
   const probe = document.createElement("i")
-  probe.style.setProperty(property, `var(${token})`)
+  probe.style.position = "fixed"
+  probe.style.visibility = "hidden"
+  probe.style.pointerEvents = "none"
   document.body.appendChild(probe)
-  const value = getComputedStyle(probe).getPropertyValue(property)
+  const read = (property: "color" | "transition-duration" | "transition-timing-function", token: string) => {
+    probe.style.setProperty(property, `var(${token})`)
+    return getComputedStyle(probe).getPropertyValue(property)
+  }
+  const readBg = (token: string) => {
+    probe.style.removeProperty("background")
+    probe.style.setProperty("background", `var(${token})`)
+    return getComputedStyle(probe).backgroundColor
+  }
+  const base = read("color", "--skullet-base")
+  const hi = read("color", "--skullet-highlight")
+  const sweep = read("transition-duration", "--yk-dur-skeleton-sweep")
+  const reveal = read("transition-duration", "--yk-dur-base")
+  const ease = read("transition-timing-function", "--yk-ease-out")
+  const accentFills = new Set(
+    [readBg("--yk-btn-primary"), readBg("--yk-bubble-me"), readBg("--yk-switch-on")].filter(
+      (color) => Boolean(color) && !invisible(color),
+    ),
+  )
   probe.remove()
-  return value
+  cachedTokens = {
+    key,
+    bg: getComputedStyle(document.body).backgroundColor,
+    base,
+    hi,
+    sweep,
+    reveal,
+    ease,
+    accentFills,
+  }
+  return cachedTokens
 }
 
 /** Surfaces keep their real colour: every visible background and border skullet left alone, clipped as on screen. */
-function surfaces(app: HTMLElement, viewport: Box, covered: ReadonlySet<Element>, main: Element | null, styles: string[], shapes: Shape[]): void {
+function surfaces(
+  app: HTMLElement,
+  viewport: Box,
+  covered: ReadonlySet<Element>,
+  main: Element | null,
+  tokens: ResolvedTokens,
+  styles: string[],
+  shapes: Shape[],
+): void {
   const index = new Map<string, number>()
   const styleOf = (css: string) => {
     let at = index.get(css)
@@ -88,7 +150,9 @@ function surfaces(app: HTMLElement, viewport: Box, covered: ReadonlySet<Element>
       }
       // What skullet drew as a block (an avatar, an image, an icon) is a bar, not a surface.
       if (covered.has(element) || element instanceof HTMLImageElement || element instanceof SVGElement) continue
-      const fill = invisible(style.backgroundColor) ? "" : `background:${style.backgroundColor}`
+      const rawBg = style.backgroundColor
+      const mappedBg = tokens.accentFills.has(rawBg) ? tokens.base : rawBg
+      const fill = invisible(mappedBg) ? "" : `background:${mappedBg}`
       const width = parseFloat(style.borderTopWidth) || 0
       const edge = width > 0 && style.borderTopStyle !== "none" && !invisible(style.borderTopColor) ? `box-shadow:inset 0 0 0 ${width}px ${style.borderTopColor}` : ""
       if (fill || edge) shapes.push([...at, style.borderRadius || "0", styleOf([fill, edge].filter(Boolean).join(";")), isMain ? 1 : 0])
@@ -109,14 +173,14 @@ function measureScreen(userId: string | null): RememberedScreen | null {
   if (loading || document.querySelector("[role=dialog], [role=alertdialog]")) return null
   const main = app.querySelector("main")
   const mainBox = main?.getBoundingClientRect() ?? null
-  // Measured as skullet's loading state draws it (index.css): accent fills give way to the bar fill, avatars round.
-  app.setAttribute("data-skeleton-measure", "")
+  const tokens = resolveThemeTokens()
+  // Never mutate attributes on #app during live measurement: toggling CSS custom properties and
+  // `transition: none` forces a synchronous style flush that makes every button/switch blink back on restore.
   let covered: ReadonlySet<Element> = new Set()
   const bars = skullet.measureSkeleton(app, app, { mark: false, onCovered: (set) => (covered = set) })
   const styles: string[] = []
   const shapes: Shape[] = []
-  surfaces(app, viewport, covered, main, styles, shapes)
-  app.removeAttribute("data-skeleton-measure")
+  surfaces(app, viewport, covered, main, tokens, styles, shapes)
   for (const bar of bars) {
     if (shapes.length >= MAX_SHAPES) break
     const box = intersect({ left: bar.x, top: bar.y, right: bar.x + bar.width, bottom: bar.y + bar.height }, viewport)
@@ -134,12 +198,12 @@ function measureScreen(userId: string | null): RememberedScreen | null {
     w: window.innerWidth,
     h: window.innerHeight,
     at: Date.now(),
-    bg: getComputedStyle(document.body).backgroundColor,
-    base: resolve("color", "--skullet-base"),
-    hi: resolve("color", "--skullet-highlight"),
-    sweep: resolve("transition-duration", "--yk-dur-skeleton-sweep"),
-    reveal: resolve("transition-duration", "--yk-dur-base"),
-    ease: resolve("transition-timing-function", "--yk-ease-out"),
+    bg: tokens.bg,
+    base: tokens.base,
+    hi: tokens.hi,
+    sweep: tokens.sweep,
+    reveal: tokens.reveal,
+    ease: tokens.ease,
     s: styles,
     r: shapes,
   }
@@ -162,7 +226,10 @@ function rememberScreen(): void {
 
 let installed = false
 let timer: number | undefined
-const QUIET_MS = 1_200
+let lastMeasuredAt = 0
+let pointerActive = false
+const QUIET_MS = 3_000
+const MIN_MEASURE_INTERVAL_MS = 4_000
 
 /**
  * Keeps the remembered screen current: it is measured in an idle callback once the app has been quiet for a moment (no
@@ -173,10 +240,26 @@ export function installScreenMemory(): void {
   installed = true
   const app = document.getElementById("app")
   if (!app) return
+  const runRemember = () => {
+    if (pointerActive) return
+    const now = Date.now()
+    if (now - lastMeasuredAt < MIN_MEASURE_INTERVAL_MS) return
+    lastMeasuredAt = now
+    rememberScreen()
+  }
   const quiet = () => {
     window.clearTimeout(timer)
-    timer = window.setTimeout(() => (window.requestIdleCallback ?? ((run: () => void) => run()))(rememberScreen, { timeout: 2_000 }), QUIET_MS)
+    timer = window.setTimeout(() => (window.requestIdleCallback ?? ((run: () => void) => run()))(runRemember, { timeout: 2_000 }), QUIET_MS)
   }
+  addEventListener("pointerdown", () => {
+    pointerActive = true
+  }, { capture: true, passive: true })
+  addEventListener("pointerup", () => {
+    pointerActive = false
+  }, { capture: true, passive: true })
+  addEventListener("pointercancel", () => {
+    pointerActive = false
+  }, { capture: true, passive: true })
   void loadSkullet().then(() => {
     quiet()
     new MutationObserver(() => {

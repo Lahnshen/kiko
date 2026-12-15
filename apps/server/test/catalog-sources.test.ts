@@ -185,4 +185,67 @@ describe("catalog sources", () => {
       expect(found.items.map((item) => item.id)).toEqual(["composio:gmail"]);
     });
   });
+
+  it("discovers Composio toolkits and tools via control-plane proxy when Composio hub is connected without worker COMPOSIO_API_KEY", async () => {
+    const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName("catalog-composio-proxy@test"));
+    await runInDurableObject(stub, async (_instance, state) => {
+      const seen: Array<{ url: string; apiKey: string | null }> = [];
+      const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const headers = new Headers(init?.headers);
+        seen.push({ url: url.href, apiKey: headers.get("x-api-key") });
+        if (url.hostname === "app.kiko.works" && url.pathname === "/api/control/composio/toolkits") {
+          return Response.json({
+            items: [
+              {
+                name: "Notion",
+                slug: "notion",
+                meta: {
+                  tools_count: 35,
+                  description: "Workspace docs and databases",
+                  logo: "https://logos.composio.dev/api/notion",
+                  categories: [{ id: "productivity", name: "Productivity" }],
+                },
+              },
+            ],
+            next_cursor: null,
+          });
+        }
+        if (url.hostname === "app.kiko.works" && url.pathname === "/api/control/composio/tools") {
+          return Response.json({
+            items: [{ name: "Search pages", slug: "NOTION_SEARCH_NOTION_PAGE", description: "Search pages" }],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof globalThis.fetch;
+
+      const catalog = catalogWith(state, {}, fetch);
+      // Before Composio hub is connected, no Composio proxy fetch runs.
+      const before = await catalog.explore();
+      expect(before.items).toEqual([]);
+      expect(seen).toEqual([]);
+
+      // Simulate an authenticated Composio hub server in SQLite on a fresh runtime (as after OAuth/upsert).
+      state.storage.sql.exec(
+        `INSERT INTO tock_mcp_servers (id, name, url, auth_mode, enabled, updated_at)
+         VALUES ('srv-composio', 'Composio', 'https://connect.composio.dev/mcp', 'oauth', 1, 1)`,
+      );
+      const authedCatalog = catalogWith(state, {}, fetch);
+
+      const after = await authedCatalog.explore();
+      expect(after.items.map((item) => item.id)).toEqual(["composio:notion"]);
+      expect(after.managedHubs.find((h) => h.id === "composio")?.connected).toBe(true);
+      expect(seen[0]).toEqual({
+        url: "https://app.kiko.works/api/control/composio/toolkits?limit=100&sort_by=usage",
+        apiKey: null,
+      });
+
+      const tools = await authedCatalog.fetchItemTools("composio:notion");
+      expect(tools.map((t) => t.slug)).toEqual(["NOTION_SEARCH_NOTION_PAGE"]);
+      expect(seen[1]).toEqual({
+        url: "https://app.kiko.works/api/control/composio/tools?toolkit_slug=notion&limit=60",
+        apiKey: null,
+      });
+    });
+  });
 });

@@ -48,6 +48,7 @@ import {
   extractHost,
   formatExploreError,
   isComposioCatalogItem,
+  isComposioEndpointUrl,
   isMcpServerConnected,
 } from "./explore-shared"
 import { NO_ITEMS } from "~/lib/no-items"
@@ -110,7 +111,7 @@ export function ConnectorDetailPage(): ReactElement {
     )
   }, [managedHubs, rawId])
 
-  const catalogItem = useMemo<CatalogItem | undefined>(() => {
+  const initialCatalogItem = useMemo<CatalogItem | undefined>(() => {
     if (matchedHub) return undefined
     const lower = rawId.toLowerCase()
     return allItems.find(
@@ -121,6 +122,27 @@ export function ConnectorDetailPage(): ReactElement {
           i.name.toLowerCase() === lower),
     )
   }, [allItems, rawId, matchedHub])
+
+  const composioLookupSlug =
+    !matchedHub && !initialCatalogItem && rawId.toLowerCase().startsWith("composio:")
+      ? rawId.slice("composio:".length).trim()
+      : ""
+  const composioLookupQuery = useCatalogExploreQuery(
+    { query: composioLookupSlug, kind: "connector" },
+    Boolean(composioLookupSlug),
+  )
+
+  const catalogItem = useMemo<CatalogItem | undefined>(() => {
+    if (initialCatalogItem) return initialCatalogItem
+    if (!composioLookupSlug) return undefined
+    const lower = rawId.toLowerCase()
+    const slugLower = composioLookupSlug.toLowerCase()
+    return (composioLookupQuery.data?.items ?? NO_ITEMS).find(
+      (i) =>
+        i.kind === "connector" &&
+        (i.id.toLowerCase() === lower || i.slug.toLowerCase() === slugLower),
+    )
+  }, [initialCatalogItem, composioLookupSlug, composioLookupQuery.data?.items, rawId])
 
   const embeddedPluginConnector = useMemo(() => {
     if (catalogItem || matchedHub) return undefined
@@ -155,6 +177,7 @@ export function ConnectorDetailPage(): ReactElement {
         s.name.toLowerCase() === lowerRawId ||
         (matchedHub &&
           (s.name.toLowerCase() === matchedHub.name.toLowerCase() ||
+            (matchedHub.id === "composio" && isComposioEndpointUrl(s.url)) ||
             (hubUrl && s.url.trim().replace(/\/+$/, "").toLowerCase() === hubUrl))) ||
         (catalogItem && s.name.toLowerCase() === catalogItem.name.toLowerCase()) ||
         (itemUrl &&
@@ -164,10 +187,7 @@ export function ConnectorDetailPage(): ReactElement {
   }, [mcpQuery.data, rawId, matchedHub, catalogItem, embeddedPluginConnector])
 
   const composioHubServer = useMemo(
-    () =>
-      (mcpQuery.data ?? []).find((s) =>
-        s.url.trim().replace(/\/+$/, "").toLowerCase().startsWith("https://connect.composio.dev"),
-      ),
+    () => (mcpQuery.data ?? []).find((s) => isComposioEndpointUrl(s.url)),
     [mcpQuery.data],
   )
 
@@ -457,6 +477,30 @@ export function ConnectorDetailPage(): ReactElement {
     }
   }
 
+  const handleComposioReconnect = async () => {
+    if (!composioSlug || !composioHubConnected) return
+    setConnectError(null)
+    setInlineWorking("Connecting")
+    try {
+      const res = await runComposioToolkit({ slug: composioSlug, action: "reconnect" })
+      if (res.redirectUrl) {
+        window.open(res.redirectUrl, "_blank", "noopener,noreferrer")
+        setInlineWorking(`Waiting for ${name}`)
+        return
+      }
+      if (res.connected) {
+        setToolkitConnectedOverride(true)
+        toast.success(`${name} connected`)
+      } else {
+        setConnectError(res.message ?? `Could not reconnect ${name} through ${composioHubName}.`)
+      }
+    } catch (err) {
+      setConnectError(formatExploreError(err, `Could not reconnect ${name}.`))
+    } finally {
+      setInlineWorking((prev) => (prev?.startsWith("Waiting") ? prev : null))
+    }
+  }
+
   const handleDisconnect = async () => {
     if (isComposioItem && composioSlug) {
       try {
@@ -534,6 +578,15 @@ export function ConnectorDetailPage(): ReactElement {
               ) : isConnected ? (
                 <>
                   <span className="text-footnote text-muted">Connected</span>
+                  {isComposioItem && composioHubConnected ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleComposioReconnect()}
+                      className={SECONDARY_PILL_BUTTON_CLASS}
+                    >
+                      Add account
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     disabled={deleteMcp.isPending}
