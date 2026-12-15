@@ -146,14 +146,11 @@ const make = Effect.gen(function* () {
   const mcp = yield* Mcp;
   const pluginStore = yield* Plugins;
   const skillStore = yield* Skills;
-  const toolkitToolsCache = new Map<
-    string,
-    {
-      fetchedAt: number;
-      tools: Array<{ name: string; slug?: string; description?: string; readOnly?: boolean }>;
-    }
-  >();
+  type ToolkitTools = Array<{ name: string; slug?: string; description?: string; readOnly?: boolean }>;
+  const toolkitToolsCache = new Map<string, { fetchedAt: number; tools: ToolkitTools }>();
   const inFlightSources = new Map<string, Deferred.Deferred<void, CatalogFetchFailed>>();
+  let sourcesCache: CatalogSourceRecord[] | null = null;
+  const invalidateSourcesCache = (): void => { sourcesCache = null; };
 
   const { httpFetch, fetchSourceResult } = makeSourceFetchers({ http, guards, env });
 
@@ -162,26 +159,22 @@ const make = Effect.gen(function* () {
   );
 
   function listSourceMetaRows(): CatalogSourceRecord[] {
-    return sql
+    sourcesCache ??= sql
       .exec(`SELECT ${SOURCE_META_COLUMNS} FROM tock_catalog_sources ORDER BY id ASC`)
       .toArray()
       .map((r) => {
         const { cachedJson: _cached, ...rec } = mapCatalogSourceRow(r);
         return rec;
       });
+    return sourcesCache.map((record) => ({ ...record }));
   }
 
   function listSourceRows(): SourceRow[] {
-    return sql
-      .exec(`SELECT ${SOURCE_COLUMNS} FROM tock_catalog_sources ORDER BY id ASC`)
-      .toArray()
-      .map((r) => mapCatalogSourceRow(r));
+    return sql.exec(`SELECT ${SOURCE_COLUMNS} FROM tock_catalog_sources ORDER BY id ASC`).toArray().map((r) => mapCatalogSourceRow(r));
   }
 
   function getSourceMetaRow(id: string): CatalogSourceRecord | undefined {
-    const row = sql
-      .exec(`SELECT ${SOURCE_META_COLUMNS} FROM tock_catalog_sources WHERE id = ?`, id)
-      .toArray()[0];
+    const row = sql.exec(`SELECT ${SOURCE_META_COLUMNS} FROM tock_catalog_sources WHERE id = ?`, id).toArray()[0];
     if (!row) return undefined;
     const { cachedJson: _cached, ...rec } = mapCatalogSourceRow(row);
     return rec;
@@ -254,6 +247,7 @@ const make = Effect.gen(function* () {
       result.commitSha ?? null,
       result.warningCount ?? 0,
     );
+    invalidateSourcesCache();
     yield* events.changed("catalog", { action: "upsert", id });
     return { ...getSourceMetaRow(id)!, itemCount: result.items.length };
   });
@@ -274,6 +268,7 @@ const make = Effect.gen(function* () {
       nextAutoSync ? 1 : 0,
       id,
     );
+    invalidateSourcesCache();
     yield* events.changed("catalog", { action: "upsert", id });
     return getSourceMetaRow(id)!;
   });
@@ -288,6 +283,7 @@ const make = Effect.gen(function* () {
       id,
     );
     if (deleted) {
+      invalidateSourcesCache();
       if (uninstallPlugins) {
         yield* pluginStore.uninstallBySource(id);
       }
@@ -544,6 +540,7 @@ const make = Effect.gen(function* () {
             safeMsg.slice(0, 500),
             source.id,
           );
+          invalidateSourcesCache();
           return yield* new CatalogFetchFailed({ sourceId: source.id, detail: safeMsg.slice(0, 500) });
         }
         const result = fetched.value;
@@ -558,6 +555,7 @@ const make = Effect.gen(function* () {
             result.warningCount ?? null,
             source.id,
           );
+          invalidateSourcesCache();
         } else {
           sql.exec(
             `UPDATE tock_catalog_sources
@@ -571,6 +569,7 @@ const make = Effect.gen(function* () {
             result.warningCount ?? 0,
             source.id,
           );
+          invalidateSourcesCache();
         }
       }),
     ).pipe(
