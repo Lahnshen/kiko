@@ -370,7 +370,7 @@ function DefaultChatHeader({ sessionId, onNavigateThread, className }: ChatHeade
       <header
         data-chat-header=""
         className={cn(
-          "pointer-events-none absolute inset-x-0 top-0 z-20 flex h-[52px] items-center gap-0 px-4 *:pointer-events-auto before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:bottom-0 before:-z-1 before:bg-linear-to-b before:from-(--cds-page-bg) before:from-60% before:to-transparent",
+          "pointer-events-none absolute inset-x-0 top-0 z-20 flex h-[52px] items-center gap-0 px-4 *:pointer-events-auto before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:bottom-0 before:-z-1 before:bg-linear-to-b before:from-(--cds-page-bg) before:from-78% before:via-(--cds-page-bg)/90 before:to-transparent",
           className,
         )}
       >
@@ -492,6 +492,8 @@ function DefaultChatHeader({ sessionId, onNavigateThread, className }: ChatHeade
                 src="/brand/yuki-fuji.svg"
                 alt=""
                 aria-hidden="true"
+                width={20}
+                height={20}
                 className="size-5 shrink-0 select-none"
               />
               <span className="min-w-0 truncate" dir={dirOf(title)} title={title}>

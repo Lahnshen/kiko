@@ -7,13 +7,13 @@ import { buttonClass, type ButtonSize } from "./button"
 import { ScrollArea } from "./scroll-area"
 
 export const DIALOG_BACKDROP_CLASS =
-  "fixed inset-0 z-50 bg-[var(--yk-bg-scrim)] transition-opacity duration-base data-starting-style:opacity-0 data-ending-style:opacity-0"
+  "fixed inset-0 z-50 bg-[var(--yk-bg-scrim)] transition-opacity duration-base ease-out data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:pointer-events-none data-closed:pointer-events-none"
 
 export const DIALOG_VIEWPORT_CLASS =
-  "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto p-4 [-webkit-app-region:no-drag] max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12"
+  "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto p-4 [-webkit-app-region:no-drag] data-ending-style:pointer-events-none data-closed:pointer-events-none max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12"
 
 export const DIALOG_POPUP_CLASS =
-  "relative row-start-2 flex min-h-0 w-full max-w-[512px] min-w-0 flex-col rounded-[var(--yk-radius-modal)] border-0 bg-overlay text-primary shadow-modal outline-none [-webkit-app-region:no-drag] transition-[scale,opacity,translate] duration-base ease-in-out will-change-transform data-starting-style:opacity-0 data-starting-style:scale-98 data-ending-style:opacity-0 data-ending-style:scale-98"
+  "relative row-start-2 flex min-h-0 w-full max-w-[512px] min-w-0 flex-col rounded-[var(--yk-radius-modal)] border-0 bg-overlay text-primary shadow-modal outline-none [-webkit-app-region:no-drag] transition-[scale,opacity,translate] duration-base ease-out data-starting-style:opacity-0 data-starting-style:scale-98 data-ending-style:opacity-0 data-ending-style:scale-98 data-ending-style:pointer-events-none data-closed:pointer-events-none"
 
 export const DIALOG_MOBILE_SHEET_CLASS =
   "max-sm:max-w-none max-sm:rounded-none max-sm:border-0 max-sm:data-starting-style:translate-y-4 max-sm:data-ending-style:translate-y-4"

@@ -17,24 +17,25 @@ import { cachedOwner, useKikoAuth } from "~/backend/auth-react"
 import { cn } from "~/lib/utils"
 import { onboardingFlag } from "~/lib/onboarding-flag"
 import { useProvidersQuery } from "~/state/queries"
-import { OnboardingOverlay } from "~/shell/OnboardingOverlay"
 import { AnchoredToastProvider, ToastProvider } from "~/components/ui/toast"
 import { TooltipProvider } from "~/components/ui/tooltip"
 import { ErrorBoundary } from "~/components/ui/error-boundary"
-import { chunkLoadState, isChunkLoadError, lazyChunk } from "~/lib/chunkReloadGuard"
-import { loadExplore, loadRoutineDetail, loadRoutines } from "~/lib/route-chunks"
-import yukiFujiSvg from "../public/brand/yuki-fuji.svg?raw"
+import { chunkLoadState, isChunkLoadError, lazyChunk, preloadChunk } from "~/lib/chunkReloadGuard"
+import { loadComposer, loadExplore, loadRoutineDetail, loadRoutines } from "~/lib/route-chunks"
 import { reloadPage } from "~/lib/reload"
 
-const LazyAppShell = lazyChunk(() =>
-  import("~/shell/AppShell").then((m) => ({ default: m.AppShell })),
+const loadAppShell = () => import("~/shell/AppShell")
+const loadThreadScreen = () => import("~/chat/ThreadScreen")
+
+const LazyOnboardingOverlay = lazyChunk(
+  () => import("~/shell/OnboardingOverlay"),
+  (m) => m.OnboardingOverlay,
 )
+const LazyAppShell = lazyChunk(loadAppShell, (m) => m.AppShell)
 const LazyLightboxHost = lazyChunk(() =>
   import("~/chat/transcript/Lightbox").then((m) => ({ default: m.LightboxHost })),
 )
-const LazyThreadScreen = lazyChunk(() =>
-  import("~/chat/ThreadScreen").then((m) => ({ default: m.ThreadScreen })),
-)
+const LazyThreadScreen = lazyChunk(loadThreadScreen, (m) => m.ThreadScreen)
 
 const LazyExplorePage = lazyChunk(loadExplore, (m) => m.ExplorePage)
 const LazyExploreCategoryPage = lazyChunk(loadExplore, (m) => m.ExploreCategoryPage)
@@ -69,10 +70,13 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
       className="flex h-dvh w-full items-center justify-center bg-page"
       aria-busy={busy || undefined}
     >
-      <div
+      <img
+        src="/brand/yuki-fuji.svg"
+        alt=""
         aria-hidden="true"
-        className="h-14 w-14 select-none opacity-85 [&>svg]:h-full [&>svg]:w-full"
-        dangerouslySetInnerHTML={{ __html: yukiFujiSvg }}
+        width={56}
+        height={56}
+        className="h-14 w-14 select-none opacity-85"
       />
     </div>
   )
@@ -80,6 +84,23 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
 
 /** Public standalone artifacts never mount the chat shell, auth bridge, or backend subscriptions. */
 export const isStandaloneArtifactPath = (pathname: string) => pathname.startsWith("/a/s/")
+
+// Start downloading the active route's shell + screen + composer in a single parallel wave as soon as the router evaluates,
+// eliminating the 3-wave nested Suspense waterfall on chat boot while keeping /a/s/* standalone artifacts completely isolated.
+if (typeof window !== "undefined") {
+  const path = window.location.pathname
+  if (!isStandaloneArtifactPath(path) && path !== "/mcp/oauth/callback" && path !== "/a" && !path.startsWith("/a/")) {
+    preloadChunk(loadAppShell)
+    if (path === "/" || path.startsWith("/c/")) {
+      preloadChunk(loadThreadScreen)
+      preloadChunk(loadComposer)
+    } else if (path.startsWith("/routines") || path.startsWith("/scheduled")) {
+      preloadChunk(loadRoutines)
+    } else if (path.startsWith("/explore")) {
+      preloadChunk(loadExplore)
+    }
+  }
+}
 
 function StandalonePage({ pathname }: { readonly pathname: string }) {
   return (
@@ -133,7 +154,7 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
     })
     window.setTimeout(() => {
       setRevealPhase("idle")
-    }, 620)
+    }, 240)
   }, [flagUser])
 
   const isArtifactRoute = pathname === "/a" || pathname.startsWith("/a/")
@@ -162,8 +183,9 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
             ) : (
               <div
                 className={cn(
-                  // Opacity only: a full-screen blur and scale repaint every pixel on every frame of the reveal.
-                  "h-dvh w-full transition-opacity duration-[560ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  // Opacity only: only active during the brief post-onboarding reveal.
+                  "h-dvh w-full",
+                  revealPhase !== "idle" && "transition-opacity duration-200 ease-out",
                   revealPhase === "revealing" ? "opacity-0" : "opacity-100",
                 )}
               >
@@ -183,17 +205,19 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
           )}
 
           {(needsOnboarding || revealPhase !== "idle") && (
-            <OnboardingOverlay
-              key={auth.userId ?? "signed-out"}
-              exiting={!needsOnboarding}
-              onComplete={handleOnboardingComplete}
-              onNavigateExplore={() => void navigate({ to: "/explore" })}
-              onClearCallbackUrl={() => {
-                if (window.location.pathname === "/connect/callback") {
-                  void navigate({ to: "/", replace: true })
-                }
-              }}
-            />
+            <Suspense fallback={<YukiBootSplash busy />}>
+              <LazyOnboardingOverlay
+                key={auth.userId ?? "signed-out"}
+                exiting={!needsOnboarding}
+                onComplete={handleOnboardingComplete}
+                onNavigateExplore={() => void navigate({ to: "/explore" })}
+                onClearCallbackUrl={() => {
+                  if (window.location.pathname === "/connect/callback") {
+                    void navigate({ to: "/", replace: true })
+                  }
+                }}
+              />
+            </Suspense>
           )}
         </AnchoredToastProvider>
       </ToastProvider>

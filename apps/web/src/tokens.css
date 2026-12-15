@@ -132,9 +132,9 @@
   --yk-fill-control-pressed: oklch(100% 0 0 / .11);
   --yk-fill-control-active: var(--yk-fill-control-pressed);
   --yk-menu-hover: oklch(100% 0 0 / .06);
-  /* Loading skeleton (design: Yuki-skeleton, drawn by skullet): white bars over any surface, a state-hover sweep. */
-  --yk-skeleton: var(--yk-fill-control);
-  --yk-skeleton-shimmer: var(--yk-state-hover);
+  /* Loading skeleton (X.com-inspired 8% fg alpha base + soft 30vw GPU-composited directional sheen). */
+  --yk-skeleton: #ffffff14;
+  --yk-skeleton-shimmer: #ffffff1a;
   --yk-menu-selected: oklch(100% 0 0 / .09);
   --yk-group-band: oklch(100% 0 0 / .03);
   --yk-edge-top: inset 0 .4px 0 0 #ffffff14;
@@ -484,7 +484,7 @@
 
 :root {
   /* Typefaces: Allo for UI, Faculty Glyphic for titles, Source Serif 4 for long reading, Paper Mono for code */
-  --yk-font-sans: "Allo", ui-sans-serif, system-ui, sans-serif;
+  --yk-font-sans: "Allo", "Allo Fallback", ui-sans-serif, system-ui, sans-serif;
   --yk-font-title: "Faculty Glyphic", var(--yk-font-sans);
   --yk-font-serif: "Source Serif 4 Variable", Georgia, serif;
   --yk-font-mono: "Paper Mono", ui-monospace, "SF Mono", Menlo, monospace;
@@ -624,8 +624,8 @@
   --yk-dur-fast: 80ms;
   --yk-dur-base: 150ms;
   --yk-dur-slow: 300ms;
-  /* One pass of the loading skeleton's sweep, the last 30% of it a pause before the next (skullet's --skullet-duration). */
-  --yk-dur-skeleton-sweep: 2.6s;
+  /* One pass of the loading skeleton's GPU-composited directional sweep (X.com 1.8s ease-in-out cadence). */
+  --yk-dur-skeleton-sweep: 1.8s;
   --yk-ease-out: cubic-bezier(.165, .84, .44, 1);
   --yk-ease-snap: cubic-bezier(.32, .72, 0, 1);
 
@@ -1139,7 +1139,7 @@
   --animate-msg-in: message-fade-up var(--kiko-dur-message) var(--kiko-ease-message) both;
   --animate-typing-dot: typing-dot 1.2s ease-in-out infinite;
   --animate-dot-pulse: cds-dot-pulse 1.4s linear infinite;
-  --animate-skeleton: skeleton-sweep var(--yk-dur-skeleton-sweep) var(--yk-ease-out) infinite;
+  --animate-skeleton: skeleton-sweep var(--yk-dur-skeleton-sweep) ease-in-out infinite;
   --animate-shake: new-task-shake var(--kiko-dur-step) ease-in-out;
   --animate-tool-shine: live-tool-shine 2.2s steps(30) infinite;
   --animate-glint: glint var(--kiko-dur-glint) var(--yk-ease-out) both;
@@ -1159,7 +1159,7 @@
   @keyframes message-fade-up { 0% { opacity: var(--message-fade-up-from, 0); transform: translateY(10px); } }
   @keyframes typing-dot { 0%, 60%, 100% { opacity: .35; } 30% { opacity: 1; } }
   @keyframes cds-dot-pulse { 0%, 5% { opacity: 0.2857; } 15%, 25% { opacity: 1; } 65%, 100% { opacity: 0.2857; } }
-  @keyframes skeleton-sweep { 0% { background-position: -60vw 0; } 70%, 100% { background-position: 160vw 0; } }
+  @keyframes skeleton-sweep { 0% { transform: translate3d(-35vw, 0, 0); } 100% { transform: translate3d(115vw, 0, 0); } }
   @keyframes new-task-shake { 25% { transform: translate(-5px); } 75% { transform: translate(5px); } }
   @keyframes glint { from { background-position: 120% 0; } to { background-position: -60% 0; } }
   @keyframes burst { 0% { opacity: 1; transform: translate(0, 0) scale(1); } 70% { opacity: 0.9; } 100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.2); } }

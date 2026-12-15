@@ -172,12 +172,12 @@ export function ReleasePeekCard({ onOpenYukiReleaseChat, className }: ReleasePee
       className={cn("group/peek relative mx-2 mt-[56px] mb-2 select-none", className)}
     >
       <img
-        data-skeleton-keep=""
-        skullet-ignore=""
         src="/brand/yuki-fuji.svg"
         alt=""
         aria-hidden="true"
-        className="pointer-events-none absolute right-[14px] -top-[50px] z-0 h-[66px] w-[62px] transition-[top] duration-base ease-out group-hover/peek:-top-[54px]"
+        width={62}
+        height={66}
+        className="pointer-events-none absolute right-[14px] -top-[50px] z-0 h-[66px] w-[62px] transition-transform duration-base ease-out group-hover/peek:-translate-y-1"
       />
       <div className="relative z-1 flex flex-col gap-0.5 rounded-[var(--yk-radius-panel)] bg-field px-3.5 pt-3 pb-3.5 [box-shadow:var(--yk-edge-top)]">
         {(phase === "available" || phase === "unwrapped" || phase === "error") && (
@@ -295,8 +295,8 @@ export function ReleasePeekCard({ onOpenYukiReleaseChat, className }: ReleasePee
             </b>
             <div className="mt-2.5 mb-1.5 h-[3px] w-full overflow-hidden rounded-[var(--yk-radius-control)] bg-white/8">
               <div
-                className="h-full rounded-[var(--yk-radius-control)] bg-[var(--yk-a-400)] transition-[width] duration-slow ease-out"
-                style={{ width: `${progress}%` }}
+                className="h-full w-full origin-left rounded-[var(--yk-radius-control)] bg-[var(--yk-a-400)] transition-transform duration-slow ease-out"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, progress / 100))})` }}
               />
             </div>
             <span className="text-caption text-secondary tabular-nums">

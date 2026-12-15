@@ -24,10 +24,6 @@ vi.mock("~/lib/route-chunks", () => ({
   prefetchWhenIdle: () => {},
 }))
 
-vi.mock("~/lib/screen-memory", () => ({
-  installScreenMemory: () => {},
-}))
-
 vi.mock("~/components/files/FilePreviewPanel", () => ({
   FilePreviewPanel: () => createElement("div", { "data-testid": "builtin-file-preview" }, "Files"),
 }))

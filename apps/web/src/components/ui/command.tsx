@@ -123,7 +123,7 @@ export function CommandDialog({
           <BaseDialog.Popup
             data-slot="command-dialog-popup"
             className={cn(
-              "dialog-glass relative flex max-h-[min(--spacing(105),calc(100dvh-2*max(--spacing(4),14vh)))] w-full max-w-168 flex-col overflow-hidden rounded-xl border text-primary outline-none focus:outline-none [-webkit-app-region:no-drag] transition-[scale,opacity] duration-fast ease-out data-starting-style:opacity-0 data-starting-style:scale-98 data-ending-style:opacity-0 data-ending-style:scale-98",
+              "dialog-glass relative flex max-h-[min(--spacing(105),calc(100dvh-2*max(--spacing(4),14vh)))] w-full max-w-168 flex-col overflow-hidden rounded-xl border text-primary outline-none focus:outline-none [-webkit-app-region:no-drag]",
               className,
             )}
           >

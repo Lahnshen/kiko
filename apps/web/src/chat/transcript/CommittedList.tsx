@@ -41,7 +41,7 @@ import { forwardWheelToTimeline } from "~/components/chat/timelineMinimapWheel"
 import { OAuthConnectCard } from "~/chat/cards/OAuthConnectCard"
 import { SecretRequestCard } from "~/chat/cards/SecretRequestCard"
 import { registerQuotedMessageScroller } from "~/chat/quote"
-import { Skeleton } from "~/components/ui/skeleton"
+import { SkeletonLine } from "~/components/ui/skeleton"
 import { L0_HOLD_ATTRIBUTE, retireL0Paint } from "~/lib/l0"
 import { installColumnSlide, installRowGlide } from "./stream-motion"
 import { cn } from "~/lib/utils"
@@ -226,48 +226,44 @@ const HISTORY_AHEAD_SCREENS = 4
 const HISTORY_AHEAD_ENTRIES = 120
 const DRAW_DISTANCE_PX = 1_200
 
-const sampleMessage = (id: string, role: "user" | "assistant", text: string): MessagesTimelineRow => {
-  const at = "2026-01-01T00:00:00.000Z"
-  return {
-    kind: "message",
-    id,
-    createdAt: at,
-    message: { id: id as never, role, text, runId: null, streaming: false, createdAt: at, updatedAt: at },
-    showAssistantMeta: false,
-    showAssistantCopyButton: false,
-    assistantCopyStreaming: false,
-  }
-}
-
-/** What the skeleton measures a transcript from: real rows, rendered unseen from sample text. */
-const SAMPLE_TRANSCRIPT: readonly MessagesTimelineRow[] = [
-  sampleMessage("sample-1", "user", "Can you pull together what changed this week and what still needs me?"),
-  sampleMessage(
-    "sample-2",
-    "assistant",
-    "Here is the week in short. Three things moved forward, one is waiting on you, and nothing is blocked.\n\nThe launch checklist is done apart from the pricing page, which needs your sign-off before Friday.",
-  ),
-  sampleMessage("sample-3", "user", "Thanks. Draft the reply to the pricing thread for me."),
-  sampleMessage(
-    "sample-4",
-    "assistant",
-    "Done. The draft keeps your numbers, answers both questions from the last message and proposes a call on Thursday.",
-  ),
-]
-
-function TranscriptSkeleton({ label, rows }: { readonly label: string; readonly rows: readonly MessagesTimelineRow[] }) {
+/**
+ * Pixel-matched transcript loading skeleton sized to the real measured chat rows:
+ * Desktop (744px lane): user pill (~68px) + assistant multi-line (~148px) alternating.
+ * Mobile (366px lane): full-lane bubbles with matching spacing, zero TimelineRowContent mount cost.
+ */
+function TranscriptSkeleton({ label }: { readonly label: string }) {
   return (
-    <Skeleton data={null} sample={rows} label={label}>
-      {(sample) => (
-        <div className="flex flex-col">
-          {sample.map((row) => (
-            <div key={row.id} className="mx-auto w-full max-w-[var(--chat-content-max-width)]">
-              <TimelineRowContent row={row} />
-            </div>
-          ))}
+    <div
+      aria-busy="true"
+      aria-label={label}
+      className="mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-col gap-5 py-3"
+    >
+      <div className="flex justify-end">
+        <div className="flex w-[min(68%,380px)] flex-col gap-2.5 rounded-2xl bg-[rgba(255,255,255,0.03)] px-4 py-3.5">
+          <SkeletonLine className="h-3.5 w-full" />
+          <SkeletonLine className="h-3.5 w-[64%]" />
         </div>
-      )}
-    </Skeleton>
+      </div>
+      <div className="flex justify-start">
+        <div className="flex w-[min(86%,560px)] flex-col gap-2.5 rounded-2xl px-1 py-2">
+          <SkeletonLine className="h-3.5 w-[94%]" />
+          <SkeletonLine className="h-3.5 w-full" />
+          <SkeletonLine className="h-3.5 w-[82%]" />
+          <SkeletonLine className="h-3.5 w-[62%]" />
+        </div>
+      </div>
+      <div className="flex justify-end">
+        <div className="flex w-[min(54%,290px)] flex-col gap-2 rounded-2xl bg-[rgba(255,255,255,0.03)] px-4 py-3.5">
+          <SkeletonLine className="h-3.5 w-full" />
+        </div>
+      </div>
+      <div className="flex justify-start">
+        <div className="flex w-[min(78%,480px)] flex-col gap-2.5 rounded-2xl px-1 py-2">
+          <SkeletonLine className="h-3.5 w-[92%]" />
+          <SkeletonLine className="h-3.5 w-[76%]" />
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -769,7 +765,7 @@ export const CommittedList = memo(function CommittedList({
     () => (
       <>
         <div aria-hidden="true" style={{ height: topPadding }} />
-        {hasOlder ? <TranscriptSkeleton label="Loading earlier messages" rows={SAMPLE_TRANSCRIPT} /> : null}
+        {hasOlder ? <TranscriptSkeleton label="Loading earlier messages" /> : null}
         {listHeaderContent ? (
           <div className="mx-auto w-full max-w-[var(--chat-content-max-width)]">
             {listHeaderContent}
@@ -781,7 +777,7 @@ export const CommittedList = memo(function CommittedList({
   )
 
   const listEmpty = useMemo(
-    () => (committed.error || committed.loaded ? null : <TranscriptSkeleton label="Loading messages" rows={SAMPLE_TRANSCRIPT} />),
+    () => (committed.error || committed.loaded ? null : <TranscriptSkeleton label="Loading messages" />),
     [committed.error, committed.loaded],
   )
 
@@ -859,7 +855,7 @@ export const CommittedList = memo(function CommittedList({
     <TimelineRowCtx value={rowCtx}>
       <div className="@container/timeline relative min-h-0 flex-1" {...(holdL0 ? { [L0_HOLD_ATTRIBUTE]: "" } : {})}>
         <LegendList<MessagesTimelineRow>
-          key={sessionId}
+          key={`list:${sessionId}`}
           ref={attachList}
           data={rows}
           extraData={rowCtx}
@@ -895,7 +891,7 @@ export const CommittedList = memo(function CommittedList({
           ListFooterComponent={combinedFooter}
         />
         <TimelineMinimap
-          key={sessionId}
+          key={`minimap:${sessionId}`}
           items={minimapItems}
           hasPersistentGutter={minimapHasPersistentGutter}
           hitStrip={minimapHitStrip}

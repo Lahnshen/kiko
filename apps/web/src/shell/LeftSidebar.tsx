@@ -67,6 +67,7 @@ import {
   titleOf,
   updateThread,
   useActiveThreadId,
+  useAppStore,
   useOwner,
   useSessions,
   useSubagentByChildThread,
@@ -266,9 +267,21 @@ function matchesSidebarFilter(session: Session, filter: SidebarFilter): boolean 
 
 const INITIAL_RECENTS_COUNT = 5
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
-const initialOf = (name: string) =>
-  graphemes.segment(name.trim())[Symbol.iterator]().next().value?.segment.toLocaleUpperCase()
+let graphemesCache: Intl.Segmenter | null | undefined
+const initialOf = (name: string) => {
+  const trimmed = name.trim()
+  if (!trimmed) return undefined
+  if (graphemesCache === undefined) {
+    graphemesCache =
+      typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+        ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+        : null
+  }
+  if (graphemesCache) {
+    return graphemesCache.segment(trimmed)[Symbol.iterator]().next().value?.segment.toLocaleUpperCase()
+  }
+  return Array.from(trimmed)[0]?.toLocaleUpperCase()
+}
 
 const rowMoreTriggerClass =
   "grid size-6 cursor-pointer place-items-center rounded-sm text-secondary outline-none transition-colors duration-fast hover:bg-hover hover:text-primary data-popup-open:bg-hover data-popup-open:text-primary"
@@ -533,6 +546,7 @@ function ChannelActionMenu({
   onRequestDelete,
   triggerClassName,
   iconSize = 15,
+  defaultOpen = false,
 }: {
   readonly session: Session
   readonly sections: readonly SectionOption[]
@@ -543,6 +557,7 @@ function ChannelActionMenu({
   readonly onRequestDelete: () => void
   readonly triggerClassName: string
   readonly iconSize?: number
+  readonly defaultOpen?: boolean
 }) {
   const label = getChatDisplayTitle(session.id, titleOf(session))
   const unread = Boolean(session.meta?.unread)
@@ -571,7 +586,7 @@ function ChannelActionMenu({
   }
 
   return (
-    <Menu>
+    <Menu defaultOpen={defaultOpen}>
       <MenuTrigger
         data-row-more=""
         aria-label={`More for the ${label} chat`}
@@ -679,6 +694,42 @@ function ChannelActionMenu({
   )
 }
 
+/** Avoids mounting a Base UI Menu + Submenu + 10 MenuItems for every sidebar row on boot. */
+function LazyChannelActionMenu(props: {
+  readonly session: Session
+  readonly sections: readonly SectionOption[]
+  readonly onMoveToSection: (folder: string | null) => void
+  readonly onStartRename: () => void
+  readonly onOpenIconPicker: () => void
+  readonly onToggleArchive: () => void
+  readonly onRequestDelete: () => void
+  readonly triggerClassName: string
+  readonly iconSize?: number
+}) {
+  const [mounted, setMounted] = useState(false)
+  if (mounted) {
+    return <ChannelActionMenu {...props} defaultOpen />
+  }
+  const label = getChatDisplayTitle(props.session.id, titleOf(props.session))
+  return (
+    <button
+      type="button"
+      data-row-more=""
+      aria-label={`More for the ${label} chat`}
+      aria-haspopup="menu"
+      aria-expanded={false}
+      className={props.triggerClassName}
+      onClick={(e) => {
+        e.stopPropagation()
+        hidePeek()
+        setMounted(true)
+      }}
+    >
+      <AppIcon icon={MoreHorizontalIcon} size={props.iconSize ?? 15} />
+    </button>
+  )
+}
+
 function InlineSubagentFaces({
   threadId,
   hideOnHover = true,
@@ -783,12 +834,24 @@ function ChannelRow({
   const rowRef = useRef<HTMLLIElement>(null)
   const warmTimerRef = useRef<number | undefined>(undefined)
   const suppressClickRef = useRef(false)
+  const pointerDownRef = useRef<{ readonly x: number; readonly y: number; handled: boolean } | null>(null)
+  const pointerFallbackTimerRef = useRef<number | undefined>(undefined)
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- cancels the pending hover-warm timer on unmount
-  useEffect(() => () => clearTimeout(warmTimerRef.current), [])
+  useEffect(
+    () => () => {
+      clearTimeout(warmTimerRef.current)
+      clearTimeout(pointerFallbackTimerRef.current)
+    },
+    [],
+  )
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLAnchorElement>) => {
     if (renaming) return
+
+    if (e.pointerType !== "touch" && e.button === 0) {
+      pointerDownRef.current = { x: e.clientX, y: e.clientY, handled: false }
+    }
 
     if (e.pointerType === "touch") {
       const target = rowRef.current
@@ -963,13 +1026,30 @@ function ChannelRow({
       draggable={!renaming}
       onDragStart={(e) => {
         if (renaming) return
+        const down = pointerDownRef.current
+        if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 10) {
+          e.preventDefault()
+          return
+        }
         hidePeek()
         e.dataTransfer.setData("application/x-kiko-chat-id", session.id)
         e.dataTransfer.effectAllowed = "move"
         onDragChatStart?.(session.id)
       }}
-      onDragEnd={() => {
+      onDragEnd={(e) => {
         onDragChatEnd?.()
+        const down = pointerDownRef.current
+        if (
+          down &&
+          !down.handled &&
+          !renaming &&
+          !suppressClickRef.current &&
+          Math.hypot(e.clientX - down.x, e.clientY - down.y) < 10
+        ) {
+          down.handled = true
+          hidePeek()
+          onSelect()
+        }
       }}
       className={cn(
         "group/row relative rounded-[var(--yk-radius-card)] transition-colors duration-fast",
@@ -986,10 +1066,32 @@ function ChannelRow({
       <a
         href={KIKO_ROUTES.chat(session.id)}
         data-row=""
+        draggable={false}
         className="flex h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 rounded-[var(--yk-radius-card)] px-2.5 text-start text-body no-underline outline-none"
         aria-current={open ? "page" : undefined}
         aria-label={`${label} chat`}
         onPointerDown={handlePointerDown}
+        onPointerUp={(e) => {
+          const down = pointerDownRef.current
+          if (
+            !down ||
+            down.handled ||
+            e.button !== 0 ||
+            renaming ||
+            suppressClickRef.current ||
+            Math.hypot(e.clientX - down.x, e.clientY - down.y) >= 10
+          ) {
+            return
+          }
+          clearTimeout(pointerFallbackTimerRef.current)
+          pointerFallbackTimerRef.current = window.setTimeout(() => {
+            if (pointerDownRef.current === down && !down.handled && !suppressClickRef.current) {
+              down.handled = true
+              hidePeek()
+              onSelect()
+            }
+          }, 0)
+        }}
         onPointerEnter={(e) => {
           clearTimeout(warmTimerRef.current)
           warmTimerRef.current = window.setTimeout(
@@ -1007,6 +1109,8 @@ function ChannelRow({
         }}
         onClick={(e) => {
           e.preventDefault()
+          if (pointerDownRef.current) pointerDownRef.current.handled = true
+          clearTimeout(pointerFallbackTimerRef.current)
           hidePeek()
           if (suppressClickRef.current) return
           if (!renaming) onSelect()
@@ -1022,6 +1126,7 @@ function ChannelRow({
         </span>
         <span
           dir={dirOf(label)}
+          title={renaming ? undefined : label}
           className={cn(
             "min-w-0 flex-1 truncate font-medium",
             rowTitleMask,
@@ -1049,7 +1154,7 @@ function ChannelRow({
         ) : null}
       </a>
       <span data-part="row-end" className={rowEnd}>
-        <ChannelActionMenu
+        <LazyChannelActionMenu
           session={session}
           sections={sections}
           onMoveToSection={onMoveToSection}
@@ -1136,7 +1241,44 @@ function SettingsMenu({
   )
 }
 
-export function LeftSidebar({
+const SIDEBAR_SKELETON_WIDTHS = ["58%", "74%", "46%", "66%", "52%"] as const
+
+function useIsMobileViewport(): boolean {
+  const [mobile, setMobile] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false,
+  )
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- tracks desktop vs mobile breakpoint so closed mobile sidebar skips rendering
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
+    const mq = window.matchMedia("(max-width: 767px)")
+    setMobile(mq.matches)
+    const onChange = (event: MediaQueryListEvent) => setMobile(event.matches)
+    mq.addEventListener("change", onChange)
+    return () => mq.removeEventListener("change", onChange)
+  }, [])
+  return mobile
+}
+
+export function LeftSidebar(props: LeftSidebarProps) {
+  const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen)
+  const isMobile = useIsMobileViewport()
+
+  // On mobile cold boot, the sidebar starts closed: skip mounting all sidebar rows, hooks, and icons until opened.
+  if (!props.peek && !sidebarOpen && isMobile) {
+    return (
+      <aside
+        data-app-sidebar=""
+        data-collapsed=""
+        inert
+        className={cn("relative min-h-0 w-0 flex-none overflow-hidden bg-canvas opacity-0", props.className)}
+      />
+    )
+  }
+
+  return <LeftSidebarContent {...props} />
+}
+
+function LeftSidebarContent({
   onNavigateThread,
   peek = false,
   onPeekPointerEnter,
@@ -1145,6 +1287,7 @@ export function LeftSidebar({
   className,
 }: LeftSidebarProps) {
   const sessions = useSessions()
+  const sessionsLoaded = useAppStore((s) => s.sessionsLoaded)
   const activeThreadId = useActiveThreadId()
   const activeSubagent = useSubagentByChildThread(activeThreadId)
   const pathname = useRouterState({ select: (s) => s.location.pathname })
@@ -1962,6 +2105,8 @@ export function LeftSidebar({
                       src="/brand/yuki-fuji.svg"
                       alt=""
                       aria-hidden="true"
+                      width={36}
+                      height={38}
                       className="h-[38px] w-[36px] select-none"
                     />
                   </span>
@@ -2308,6 +2453,24 @@ export function LeftSidebar({
                     </section>
                   )}
 
+                  {/* Sidebar Loading Skeleton: pixel-matched 32px rows before first sessions list arrives */}
+                  {!sessionsLoaded && sessions.length === 0 && (
+                    <section aria-label="Loading chats" aria-busy="true">
+                      <div className="px-2.5 pt-3.5 pb-1 text-caption text-muted">Recents</div>
+                      <ul className="m-0 flex shrink-0 list-none flex-col gap-0.5 p-0">
+                        {SIDEBAR_SKELETON_WIDTHS.map((width, index) => (
+                          <li
+                            key={index}
+                            className="flex h-8 w-full items-center gap-2.5 rounded-[var(--yk-radius-card)] px-2.5"
+                          >
+                            <span className="tk-skel size-4 flex-none rounded-full" />
+                            <span className="tk-skel h-3 rounded-sm" style={{ width }} />
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
                   {/* Recents Section */}
                   {(visibleUnpinnedChannels.length > 0 ||
                     Boolean(draggingChatId) ||
@@ -2456,7 +2619,6 @@ export function LeftSidebar({
               <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <span
                   aria-hidden="true"
-                  skullet-block=""
                   className="grid size-[26px] flex-none place-items-center rounded-full bg-(--cds-fill-warning) text-caption font-semibold text-inverse"
                 >
                   {initialOf(displayName) ?? "O"}

@@ -4,6 +4,15 @@
 @import "@fontsource-variable/source-serif-4";
 
 @font-face {
+  font-family: "Allo Fallback"; /* typography-ignore: metric-matched fallback prevents Slow-4G font-swap CLS */
+  src: local("Inter"), local("Helvetica Neue"), local("Arial");
+  ascent-override: 96%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+  size-adjust: 100%;
+}
+
+@font-face {
   font-family: "Faculty Glyphic"; /* typography-ignore: Faculty Glyphic @font-face declaration */
   src: url("/fonts/FacultyGlyphic-Regular.woff2") format("woff2");
   font-weight: 400;
@@ -80,47 +89,66 @@
   }
 }
 
-/* skullet (components/ui/skeleton.tsx in the app, lib/screen-memory.ts for index.html's paint of the last screen) on the
-   design's Yuki-skeleton theme: surfaces keep their real colour, the ink becomes white bars, one sweep crosses the page. */
-:root {
-  --skullet-base: var(--yk-skeleton);
-  --skullet-highlight: var(--yk-skeleton-shimmer);
-  --skullet-radius: var(--yk-radius-control);
-  --skullet-text-top: x-height;
-  --skullet-text-bottom: baseline;
-  --skullet-animation: shimmer;
-  /* patches/skullet@0.0.3.patch: one loop in ms, the design's 2.6 s (--yk-dur-skeleton-sweep, which index.html's paint and
-     placeholder boxes use). */
-  --skullet-duration: 2600;
-  /* patches/skullet@0.0.3.patch: a painted box around one label (a button, a pill, the composer) keeps its surface. */
-  --skullet-surfaces: keep;
+/* First-party GPU-composited skeletons (X.com-inspired: 8% fg base + 30vw directional light sweep on compositor). */
+.tk-skel,
+.animate-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--yk-skeleton);
 }
-/* While loading, accent fills (a primary button, your own bubbles, a switch that is on) give way to the bar fill, and
-   icons, drawn as blocks, take the icon radius. */
-[skullet-loading] {
+
+@media (prefers-reduced-motion: no-preference) {
+  .tk-skel::after,
+  .animate-skeleton::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 30vw;
+    pointer-events: none;
+    background-image: linear-gradient(90deg, transparent, var(--yk-skeleton-shimmer), transparent);
+    animation: var(--animate-skeleton);
+    will-change: transform;
+  }
+}
+
+/* Structural skeleton surface for sample-rendered views: preserves 100% exact layout geometry with zero JS DOM measuring. */
+[data-tk-skeleton] {
   --yk-btn-primary: var(--yk-skeleton);
   --yk-bubble-me: var(--yk-skeleton);
   --yk-switch-on: var(--yk-skeleton);
 }
-[skullet-loading] svg {
-  border-radius: var(--yk-radius-card);
+[data-tk-skeleton] :is(h1, h2, h3, h4, p, span, a, button, time, label, code, li) {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  text-shadow: none !important;
 }
-[skullet-loading] [data-avatar] {
+[data-tk-skeleton] :is(h1, h2, h3, h4, p, span, time, code):not(:has(*)),
+[data-tk-skeleton] svg,
+[data-tk-skeleton] [data-avatar] {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--yk-skeleton);
+  border-radius: var(--yk-radius-control);
+}
+[data-tk-skeleton] svg {
+  opacity: 0.72;
+  color: transparent !important;
+}
+[data-tk-skeleton] [data-avatar] {
   border-radius: var(--yk-radius-full);
 }
-/* A placeholder whose content has no shape yet (a visual still building): one box, swept in step with skullet's bars. */
-.animate-skeleton {
-  background-color: var(--yk-skeleton);
-  background-image: linear-gradient(110deg, transparent 35%, var(--yk-skeleton-shimmer) 50%, transparent 65%);
-  background-attachment: fixed;
-  background-repeat: no-repeat;
-  background-size: 60vw 100vh;
-  animation: var(--animate-skeleton);
-}
-@media (prefers-reduced-motion: reduce) {
-  .animate-skeleton {
-    animation: none;
-    background-image: none;
+@media (prefers-reduced-motion: no-preference) {
+  [data-tk-skeleton] :is(h1, h2, h3, h4, p, span, time, code):not(:has(*))::after,
+  [data-tk-skeleton] [data-avatar]::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 30vw;
+    pointer-events: none;
+    background-image: linear-gradient(90deg, transparent, var(--yk-skeleton-shimmer), transparent);
+    animation: var(--animate-skeleton);
   }
 }
 
@@ -151,6 +179,17 @@
   body {
     background-color: var(--cds-page-bg);
     color: var(--cds-text-primary);
+  }
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+  button,
+  [role="button"] {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
   body {
     margin: 0;

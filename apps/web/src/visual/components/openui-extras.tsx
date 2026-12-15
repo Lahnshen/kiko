@@ -653,7 +653,7 @@ export function VisualFollowUpBlock({
               onClick={() =>
                 void triggerAction(prompt, undefined, { type: "continue_conversation" })
               }
-              className="group/follow inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] px-3 py-1.5 text-left text-footnote font-medium text-secondary transition-all duration-fast hover:border-line hover:bg-raised hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+              className="group/follow inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-[var(--viz-surface-tile,var(--yk-bg-field))] px-3 py-1.5 text-left text-footnote font-medium text-secondary transition-colors duration-fast hover:border-line hover:bg-raised hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span>{label}</span>
               <AppIcon

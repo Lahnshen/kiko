@@ -155,7 +155,16 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
 
   const renderComposer = useCallback(
     (id: string) => (
-      <Suspense fallback={<div aria-hidden="true" className="h-[104px]" />}>
+      <Suspense
+        fallback={
+          <div
+            aria-hidden="true"
+            className="mx-auto flex h-[90px] w-full max-w-[calc(var(--chat-max-w)+2*var(--chat-gutter))] items-end px-(--chat-gutter) pb-3"
+          >
+            <div className="h-[78px] w-full rounded-3xl border border-hairline bg-surface-panel/90" />
+          </div>
+        }
+      >
         <ExclusiveSlot name="chat.composer" props={{ sessionId: id }}>
           <LazyComposer sessionId={id} />
         </ExclusiveSlot>

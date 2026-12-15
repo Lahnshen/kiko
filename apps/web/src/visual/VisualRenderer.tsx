@@ -400,7 +400,7 @@ export function VisualRenderer({
             onClick={() => setExpanded(true)}
             title="Expand visual"
             aria-label="Expand visual"
-            className="absolute right-3 top-3 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-hairline bg-overlay/85 text-secondary opacity-0 backdrop-blur-md transition-all duration-fast hover:border-line hover:bg-raised hover:text-primary group-hover/viz:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+            className="absolute right-3 top-3 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-hairline bg-overlay/85 text-secondary opacity-0 backdrop-blur-md transition-[opacity,background-color,border-color,color] duration-fast hover:border-line hover:bg-raised hover:text-primary group-hover/viz:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
           >
             <AppIcon icon={ArrowExpand01Icon} className="size-3.5" />
           </button>

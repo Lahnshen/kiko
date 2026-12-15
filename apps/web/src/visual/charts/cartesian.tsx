@@ -1,5 +1,5 @@
 import { curveLinear, curveMonotoneX } from "d3-shape"
-import { useReducedMotion } from "motion/react"
+import { prefersReducedMotion } from "~/lib/motion"
 import { Area } from "../../../vendor/bklit/charts/area"
 import { AreaChart as BklitArea } from "../../../vendor/bklit/charts/area-chart"
 import { Bar } from "../../../vendor/bklit/charts/bar"
@@ -33,7 +33,7 @@ const day = 86_400_000
 type SeriesProps = ChartProps<"LineChart" | "AreaChart" | "BarChart" | "ComposedChart">
 
 function SeriesChart({ kind, ...props }: SeriesProps & { kind: "line" | "area" | "bar" | "composed" }) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const { xKey, series, title, subtitle, height = 214, unit, showGrid = true, showLegend = series.length > 1 } = props
   if (!props.data.length || !series.length) return <ChartEmpty />
   const labels = props.data.map((row, i) => String(row[xKey] ?? i + 1))
@@ -150,7 +150,7 @@ export function ComposedChart(props: ChartProps<"ComposedChart">) {
 }
 
 export function ScatterChart({ data, title, subtitle, xLabel, yLabel, height = 210 }: ChartProps<"ScatterChart">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   if (!data.length) return <ChartEmpty />
   const groups = [...new Set(data.map((d) => d.group ?? yLabel ?? "Value"))]
   const colors = seriesColors(groups.map((label) => ({ label })))
@@ -207,7 +207,7 @@ export function ScatterChart({ data, title, subtitle, xLabel, yLabel, height = 2
 }
 
 export function CandlestickChart({ data, title, subtitle, height = 222, unit }: ChartProps<"CandlestickChart">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   if (!data.length) return <ChartEmpty />
   const labels = data.map((d) => d.date)
   const rows = data.map((d, i) => ({ ...d, date: new Date(i * day) }))
@@ -280,7 +280,7 @@ export function CandlestickChart({ data, title, subtitle, height = 222, unit }: 
 }
 
 export function LiveLineChart({ points, title, subtitle, height = 172, unit, tone }: ChartProps<"LiveLineChart">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const last = points.at(-1)
   if (!last) return <ChartEmpty />
   // A transcript is a snapshot. Anchor the supplied samples to the paused

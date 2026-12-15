@@ -61,7 +61,7 @@ export function PopoverContent({
         <BasePopover.Popup
           data-slot="popover-content"
           className={cn(
-            "relative flex max-h-(--available-height) max-w-[min(var(--available-width,100vw),calc(100vw-2rem))] origin-(--transform-origin) flex-col overflow-y-auto rounded-[var(--yk-radius-modal)] border-0 bg-overlay text-body text-primary shadow-overlay outline-none focus:outline-none [-webkit-app-region:no-drag] tk-scroll transition-[scale,opacity] duration-fast ease-out data-starting-style:opacity-0 data-starting-style:scale-98 data-ending-style:opacity-0 data-ending-style:scale-98",
+            "relative flex max-h-(--available-height) max-w-[min(var(--available-width,100vw),calc(100vw-2rem))] origin-(--transform-origin) flex-col overflow-y-auto rounded-[var(--yk-radius-modal)] border-0 bg-overlay text-body text-primary shadow-overlay outline-none focus:outline-none [-webkit-app-region:no-drag] tk-scroll transition-[scale,opacity] duration-fast ease-out data-starting-style:opacity-0 data-starting-style:scale-98 data-ending-style:opacity-0 data-ending-style:scale-98 data-ending-style:pointer-events-none data-closed:pointer-events-none",
             popoverWidthClasses[width],
             popoverPaddingClasses[padding],
             className,

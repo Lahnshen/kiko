@@ -5,7 +5,7 @@ import { cn } from "~/lib/utils"
 import { Tooltip, TooltipContent, TooltipTrigger, type TooltipContentProps } from "./tooltip"
 
 const buttonBase =
-  "group/btn relative isolate inline-flex max-w-full shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--yk-radius-pill)] border-0 font-sans font-medium outline-none transition-[background-color,color,opacity] duration-base ease-out disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40 pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-icon"
+  "group/btn relative isolate inline-flex max-w-full shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--yk-radius-pill)] border-0 font-sans font-medium outline-none transition-[transform,background-color,color,opacity] duration-fast ease-out active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40 pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-icon"
 
 const primarySurface =
   "[background:var(--yk-btn-primary)] text-on-accent hover:[background:var(--yk-btn-primary-hover)] active:[background:var(--yk-btn-primary-pressed)] aria-expanded:[background:var(--yk-btn-primary-hover)] border-0"

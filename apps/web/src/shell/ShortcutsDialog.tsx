@@ -42,7 +42,7 @@ export function ShortcutsDialog() {
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="dialog-backdrop fixed inset-0 z-50 transition-opacity duration-fast" />
+        <Dialog.Backdrop className="dialog-backdrop fixed inset-0 z-50" />
         <Dialog.Popup className="glass-dialog fixed top-1/2 left-1/2 z-50 w-[min(440px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 p-5 text-primary outline-none">
           <div className="flex items-center justify-between gap-2 pb-3">
             <div className="flex items-center gap-2">
