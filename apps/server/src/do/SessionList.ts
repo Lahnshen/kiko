@@ -16,10 +16,29 @@ import { Subagents } from "../runtime/Subagents.js";
 import { DoInstance, pi } from "./DoInstance.js";
 import { DoState } from "./DoState.js";
 import { RunState, type PendingAskRecord } from "./RunState.js";
-import { heartbeatSessionId } from "./session-meta.js";
+import { HEARTBEAT_SESSION_META_KEY, heartbeatSessionId } from "./session-meta.js";
 import { StreamHub } from "./StreamHub.js";
 
 const encodeSessions = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+/** Finds pi conversations still lacking a thread row, paged by pi's numeric id so recovery stays bounded. */
+const MISSING_PI_THREADS = `SELECT CAST(c.id AS TEXT) AS session FROM pi_conversations c
+  WHERE c.id > ?1
+    AND NOT EXISTS (SELECT 1 FROM tock_threads t WHERE t.session = CAST(c.id AS TEXT))
+    AND NOT EXISTS (SELECT 1 FROM tock_subagents s WHERE s.conversation_id = CAST(c.id AS TEXT))
+  ORDER BY c.id LIMIT ?2`;
+
+type ActivityProbe =
+  | { readonly kind: "ok"; readonly heartbeat: string | undefined; readonly active: boolean }
+  | { readonly kind: "empty" }
+  | { readonly kind: "error" };
+
+interface SessionInventory {
+  /** Null when pi's inventory could not be read (not evidence that every chat is idle). */
+  readonly busy: ReadonlySet<string> | null;
+  /** Deferred missing-thread repair for the idle fast path, run only when a full list needs it. */
+  readonly repair?: () => Effect.Effect<void>;
+}
 
 /** One chat as the sidebar lists it: its row without the session, with busy, needs-you and subagent badges. */
 export type ListedThread = Omit<ThreadRow, "session"> & {
@@ -64,13 +83,55 @@ export const layer = Layer.effect(
         Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.interrupt : state.warn(key, message, Cause.squash(cause)))),
       );
 
-    const inspectSessions = Effect.gen(function* () {
+    const readActivity = (): ActivityProbe => {
+      try {
+        const row = sql
+          .exec<{ heartbeat: string | null; active: number }>(
+            `SELECT
+               (SELECT value FROM tock_meta WHERE key = ?1) AS heartbeat,
+               EXISTS(SELECT 1 FROM pi_conv_state WHERE active = 1 AND conversation_id != 0) AS active`,
+            HEARTBEAT_SESSION_META_KEY,
+          )
+          .toArray()[0];
+        if (!row) return { kind: "empty" };
+        return { kind: "ok", heartbeat: row.heartbeat ?? undefined, active: Number(row.active) === 1 };
+      } catch {
+        return { kind: "error" };
+      }
+    };
+
+    const repairMissingThreads = Effect.fn("SessionList.repairMissingThreads")(function* (heartbeat: string | undefined) {
+      let after = -1;
+      for (;;) {
+        const missing = yield* Effect.sync(() =>
+          sql.exec<{ session: string }>(MISSING_PI_THREADS, after, SESSION_BATCH).toArray(),
+        );
+        for (const { session } of missing) {
+          if (session !== heartbeat && !isTriageSession(session)) yield* threads.thread(session);
+        }
+        if (missing.length < SESSION_BATCH) return;
+        after = Number(missing[missing.length - 1]!.session);
+      }
+    });
+
+    const inspectSessions: Effect.Effect<SessionInventory> = Effect.gen(function* () {
+      const probe = yield* Effect.sync(readActivity);
+      // An idle cold wake has no persisted active work and no in-memory runners: there cannot be a busy pi session,
+      // so skip hydrating every conversation through pi's inventory. Missing-thread repair is deferred to list.
+      if (probe.kind === "ok" && !probe.active && state.runningSessions.size === 0) {
+        return { busy: new Set<string>(), repair: () => repairMissingThreads(probe.heartbeat) };
+      }
+      const heartbeat =
+        probe.kind === "ok"
+          ? probe.heartbeat
+          : probe.kind === "empty"
+            ? undefined // the probe already stood in for the heartbeat read on stores without a result row
+            : heartbeatSessionId(sql);
       const sessions = yield* pi(() => harness.sessions.list()).pipe(
         Effect.catch((cause) => Effect.as(state.warn("session.list", "pi sessions could not be listed", cause), null)),
       );
       // An unavailable session inventory is not evidence that every chat is idle.
-      if (!sessions) return null;
-      const heartbeat = heartbeatSessionId(sql);
+      if (!sessions) return { busy: null };
       for (let i = 0; i < sessions.length; i += SESSION_BATCH) {
         const ids = sessions.slice(i, i + SESSION_BATCH).map((s) => String(s.id));
         const missing = sql.exec<{ session: string }>(MISSING_THREADS, encodeSessions(ids)).toArray();
@@ -87,10 +148,10 @@ export const layer = Layer.effect(
         }
       }
       if (busyWatches.length) yield* Effect.all(busyWatches, { concurrency: "unbounded", discard: true });
-      return new Set(sessions.filter((s) => s.busy).map((s) => String(s.id))) as ReadonlySet<string>;
+      return { busy: new Set(sessions.filter((s) => s.busy).map((s) => String(s.id))) as ReadonlySet<string> };
     }).pipe(Effect.withSpan("SessionList.busySessions"));
 
-    const busySessions = Effect.map(inspectSessions, (busy) => busy ?? new Set(state.runningSessions));
+    const busySessions = Effect.map(inspectSessions, ({ busy }) => busy ?? new Set(state.runningSessions));
 
     const listed = Effect.fn("SessionList.listed")(function* (
       rows: readonly ThreadRow[],
@@ -126,7 +187,8 @@ export const layer = Layer.effect(
 
     const list = Effect.gen(function* () {
       const inventory = yield* inspectSessions;
-      const busy = inventory ?? new Set(state.runningSessions);
+      const busy = inventory.busy ?? new Set(state.runningSessions);
+      if (inventory.repair) yield* inventory.repair();
       const unsummarized = yield* threads.unsummarized();
       if (unsummarized.length > 0) {
         yield* Effect.forEach(unsummarized.slice(0, 3), ({ id, session }) => backfillSummary(id, session), { concurrency: "unbounded", discard: true });
@@ -137,7 +199,7 @@ export const layer = Layer.effect(
         }
       }
       const asks = yield* runs.listPendingAsks;
-      const settled = inventory === null ? [] : yield* threads.autoSettle(
+      const settled = inventory.busy === null ? [] : yield* threads.autoSettle(
         yield* Clock.currentTimeMillis,
         (s) => busy.has(s) || asks.has(s) || state.queuedSessions.has(s),
       );

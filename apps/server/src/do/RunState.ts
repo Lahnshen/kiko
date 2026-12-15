@@ -114,8 +114,50 @@ export const layer = (scheduler: AskScheduler) =>
       const arm = (when: number, callback: "sweepStuck" | "sweepAnswered", idempotent: boolean) =>
         pi(() => scheduler.set(when, callback, {}, { idempotent }));
 
+      /**
+       * Pending asks are only ever written through this service, so keep a lazily loaded per-instance index. The
+       * one-row probe keeps an idle sweep/reconnect to a single indexed read; only an instance with at least one ask
+       * loads the table, and a loaded index makes later lookups/sweeps free of SQLite scans.
+       */
+      let pendingAsks: Map<string, PendingAskRecord> | null = null;
+      let oauthWaiters = 0;
+
+      const isOAuthWait = (pending: PendingAskRecord | undefined): boolean =>
+        pending !== undefined &&
+        !pending.answered &&
+        pending.ask.kind === "oauth" &&
+        pending.ask.oauth !== null &&
+        pending.ask.oauth !== undefined;
+
+      const setPendingAsk = (sessionId: string, next: PendingAskRecord | undefined): void => {
+        if (pendingAsks === null) return;
+        const previous = pendingAsks.get(sessionId);
+        if (isOAuthWait(previous)) oauthWaiters -= 1;
+        if (next === undefined) pendingAsks.delete(sessionId);
+        else pendingAsks.set(sessionId, next);
+        if (isOAuthWait(next)) oauthWaiters += 1;
+      };
+
+      const loadPendingAsks = (): Map<string, PendingAskRecord> => {
+        if (pendingAsks !== null) return pendingAsks;
+        const map = new Map<string, PendingAskRecord>();
+        const any = sql.exec<{ present: number }>("SELECT 1 AS present FROM pending_asks LIMIT 1").toArray().length > 0;
+        if (any) {
+          for (const row of sql.exec<PendingAskRow & { session_id: string }>(
+            "SELECT session_id, task_id, ask, created_at, reminded, answered, answered_at FROM pending_asks",
+          )) {
+            const pending = mapPendingAskRow(row);
+            map.set(row.session_id, pending);
+            if (isOAuthWait(pending)) oauthWaiters += 1;
+          }
+        }
+        pendingAsks = map;
+        return map;
+      };
+
       const getPendingAsk = Effect.fn("RunState.getPendingAsk")((sessionId: string) =>
         Effect.sync(() => {
+          if (pendingAsks !== null) return pendingAsks.get(sessionId);
           const row = sql
             .exec<PendingAskRow>(
               "SELECT task_id, ask, created_at, reminded, answered, answered_at FROM pending_asks WHERE session_id = ?",
@@ -126,29 +168,26 @@ export const layer = (scheduler: AskScheduler) =>
         }),
       );
 
-      const listPendingAsks = Effect.sync(() => {
-        const map = new Map<string, PendingAskRecord>();
-        for (const row of sql.exec<PendingAskRow & { session_id: string }>(
-          "SELECT session_id, task_id, ask, created_at, reminded, answered, answered_at FROM pending_asks",
-        )) {
-          map.set(row.session_id, mapPendingAskRow(row));
-        }
-        return map;
-      }).pipe(Effect.withSpan("RunState.listPendingAsks"));
+      const listPendingAsks = Effect.sync(() => new Map(loadPendingAsks())).pipe(
+        Effect.withSpan("RunState.listPendingAsks"),
+      );
 
       const trackAsk = Effect.fn("RunState.trackAsk")(function* (sessionId: string, taskId: TaskId, ask: OwnerAsk | null) {
         if (ask) {
+          const createdAt = yield* Clock.currentTimeMillis;
           sql.exec(
             "INSERT OR REPLACE INTO pending_asks (session_id, task_id, ask, created_at, reminded, answered, answered_at) VALUES (?, ?, ?, ?, 0, 0, NULL)",
             sessionId,
             yield* encodeJson(taskId),
             yield* encodeJson(ask),
-            yield* Clock.currentTimeMillis,
+            createdAt,
           );
+          setPendingAsk(sessionId, { taskId, ask, createdAt, reminded: false, answered: false, answeredAt: null });
           // Armed in the background, so tracking an ask stays synchronous for the tool that opened it.
           yield* tasks.fork(logged(arm(3600, "sweepStuck", true), `trackAsk sweepStuck schedule(${sessionId})`));
         } else {
           sql.exec("DELETE FROM pending_asks WHERE session_id = ?", sessionId);
+          setPendingAsk(sessionId, undefined);
         }
         yield* hub.announce("session.needs", {
           sessionId,
@@ -166,11 +205,16 @@ export const layer = (scheduler: AskScheduler) =>
         const result = yield* pi(() => harness.signal(pending.taskId, OwnerAnswer, "answer", { answer }));
         const answered = result === "delivered" || result === "duplicate";
         if (answered) {
-          sql.exec(
+          const answeredAt = yield* Clock.currentTimeMillis;
+          const result = sql.exec(
             "UPDATE pending_asks SET answered = 1, answered_at = ? WHERE session_id = ?",
-            yield* Clock.currentTimeMillis,
+            answeredAt,
             sessionId,
           );
+          if (result.rowsWritten > 0) {
+            const current = pendingAsks?.get(sessionId) ?? pending;
+            setPendingAsk(sessionId, { ...current, answered: true, answeredAt });
+          }
           // Non-idempotent so a second answer retimes the wedge sweep instead of
           // deduplicating onto the earlier job's (now stale) fire time.
           yield* logged(arm(ANSWER_WEDGE_MS / 1000 + 5, "sweepAnswered", false), `answerAsk sweepAnswered schedule(${sessionId})`);
@@ -184,10 +228,12 @@ export const layer = (scheduler: AskScheduler) =>
         serverName?: string,
       ) {
         if (!serverId && !serverName) return 0;
+        const pending = loadPendingAsks();
+        if (oauthWaiters === 0) return 0;
         let resumed = 0;
-        for (const [sessionId, pending] of yield* listPendingAsks) {
-          if (pending.answered || pending.ask.kind !== "oauth") continue;
-          const oauth = pending.ask.oauth;
+        for (const [sessionId, record] of Array.from(pending)) {
+          if (!isOAuthWait(record)) continue;
+          const oauth = record.ask.oauth;
           if (!oauth) continue;
           const matchesId = Boolean(serverId && (oauth.serverId === serverId || oauth.serverName === serverId));
           const matchesName = Boolean(serverName && oauth.serverName === serverName);
@@ -200,8 +246,10 @@ export const layer = (scheduler: AskScheduler) =>
 
       const sweepStuck = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        for (const [sessionId, pending] of yield* listPendingAsks) {
-          if (pending.answered && now - (pending.answeredAt ?? 0) >= ANSWER_WEDGE_MS) {
+        const pending = loadPendingAsks();
+        if (pending.size === 0) return;
+        for (const [sessionId, record] of Array.from(pending)) {
+          if (record.answered && now - (record.answeredAt ?? 0) >= ANSWER_WEDGE_MS) {
             yield* logged(sessions.endRun(sessionId), `sweepStuck endRun(${sessionId})`);
             const queued = yield* hub.queuedSends(sessionId).pipe(
               Effect.catch((failure) => Effect.as(Effect.logWarning(`sweepStuck queuedSends(${sessionId}) failed`, failure), [])),
@@ -210,19 +258,21 @@ export const layer = (scheduler: AskScheduler) =>
             yield* logged(hub.announceQueue(sessionId), `sweepStuck announceQueue(${sessionId})`);
             continue;
           }
-          const age = now - pending.createdAt;
+          const age = now - record.createdAt;
           if (age >= TWENTY_FOUR_HOURS_MS) {
             yield* logged(answerAsk(sessionId, "expired_no_response"), `sweepStuck expire answerAsk(${sessionId})`);
-            yield* trackAsk(sessionId, pending.taskId, null);
-          } else if (age >= FOUR_HOURS_MS && !pending.reminded) {
-            sql.exec("UPDATE pending_asks SET reminded = 1 WHERE session_id = ?", sessionId);
+            yield* trackAsk(sessionId, record.taskId, null);
+          } else if (age >= FOUR_HOURS_MS && !record.reminded) {
+            const updated = sql.exec("UPDATE pending_asks SET reminded = 1 WHERE session_id = ?", sessionId);
+            if (updated.rowsWritten > 0) setPendingAsk(sessionId, { ...record, reminded: true });
             yield* logged(
-              sessions.notifyOwner("Waiting on your answer", pending.ask.question.slice(0, 180), "normal", sessionId),
+              sessions.notifyOwner("Waiting on your answer", record.ask.question.slice(0, 180), "normal", sessionId),
               `sweepStuck remind notifyOwner(${sessionId})`,
             );
           }
         }
-        if ((yield* listPendingAsks).size > 0) {
+        // Re-read the live index rather than SQLite: a wedge/expiry may have removed the last ask above.
+        if ((pendingAsks?.size ?? pending.size) > 0) {
           // Non-idempotent: the currently-executing sweepStuck job still exists
           // while this runs, so an idempotent re-arm would deduplicate onto it
           // and the reminder/expiry chain would die after one hour.
