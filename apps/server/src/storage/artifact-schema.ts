@@ -47,7 +47,7 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     value_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(artifact_id, scope, principal)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_artifact_datasets (
     id TEXT PRIMARY KEY,
     artifact_id TEXT NOT NULL,
@@ -145,7 +145,7 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (artifact_id, collection, id)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_artifact_errors (
     id TEXT PRIMARY KEY,
     artifact_id TEXT NOT NULL,
@@ -182,7 +182,7 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     sql_hash TEXT NOT NULL,
     applied_at INTEGER NOT NULL,
     PRIMARY KEY (artifact_id, version)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_artifact_cache (
     artifact_id TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -190,7 +190,7 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     expires_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (artifact_id, key)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_artifact_data_blobs (
     artifact_id TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -199,7 +199,7 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     bytes INTEGER NOT NULL,
     uploaded_at INTEGER NOT NULL,
     PRIMARY KEY (artifact_id, key)
-  )`,
+  ) WITHOUT ROWID`,
 ];
 
 export const ARTIFACT_INDEX_STATEMENTS: readonly string[] = [
@@ -210,8 +210,7 @@ export const ARTIFACT_INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_artifact_publications_artifact ON tock_artifact_publications(artifact_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_library_pinned ON tock_artifact_library(pinned, pin_order ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_records_collection ON tock_artifact_records(artifact_id, collection, sort_key, updated_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_artifact_records_receipt ON tock_artifact_records(artifact_id, collection, receipt_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_artifact_cache_expires ON tock_artifact_cache(expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_artifact_records_receipt ON tock_artifact_records(artifact_id, collection, receipt_id) WHERE receipt_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_receipts_artifact_created ON tock_artifact_action_receipts(artifact_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_errors_artifact_rev ON tock_artifact_errors(artifact_id, revision_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_pub_rate_limits ON tock_artifact_pub_rate_limits(publication_id, bucket_key, created_at)`,

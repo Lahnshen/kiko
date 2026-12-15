@@ -17,9 +17,9 @@ export const ACTOR_TABLE_STATEMENTS: readonly string[] = [
     k TEXT PRIMARY KEY,
     v_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS actor_log (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq INTEGER PRIMARY KEY,
     level TEXT NOT NULL DEFAULT 'info',
     message TEXT NOT NULL,
     data_json TEXT,
@@ -32,7 +32,6 @@ export const ACTOR_TABLE_STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_actor_alarms_due ON actor_alarms(due_at ASC)`,
-  `CREATE INDEX IF NOT EXISTS idx_actor_log_seq ON actor_log(seq DESC)`,
 ];
 
 export const ensuredActorSql = new WeakSet<SqlStorage>();

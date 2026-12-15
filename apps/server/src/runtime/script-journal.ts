@@ -40,10 +40,9 @@ export const SCRIPT_SCHEMA_STATEMENTS: readonly string[] = [
     error TEXT,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (run_id, seq)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS idx_script_runs_channel_status ON tock_script_runs(channel_id, status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_script_runs_updated ON tock_script_runs(updated_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_script_journal_run ON tock_script_journal(run_id, seq ASC)`,
 ];
 
 export function ensureScriptSchema(sql: SqlStorage): void {
