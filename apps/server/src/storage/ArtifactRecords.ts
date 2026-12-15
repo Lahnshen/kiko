@@ -158,6 +158,82 @@ export function appendArtifactDbEvent(
   return nextSeq;
 }
 
+function runRecordQuery(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  columnsSql: string,
+  mapItem: (row: RawRecordRow) => ArtifactRecordItem,
+  opts?: ArtifactDbQueryOptions,
+): ArtifactDbQueryResult {
+  const direction = opts?.order === "asc" ? "ASC" : "DESC";
+  const prefix = opts?.prefix?.trim() ?? "";
+  const filter = opts?.filter;
+  const hasFilter = filter !== undefined && Object.keys(filter).length > 0;
+  const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
+  const limit = Math.max(1, Math.min(ARTIFACT_LIMITS.maxRecordsPerQuery, Math.floor(opts?.limit ?? 100)));
+  const prefixClause = prefix
+    ? ` AND (substr(COALESCE(sort_key, ''), 1, length(?)) = ? OR substr(id, 1, length(?)) = ?)`
+    : "";
+  const params: Array<string | number> = [artifactId, collection];
+  if (prefix) params.push(prefix, prefix, prefix, prefix);
+  const orderBy = `ORDER BY sort_key ${direction}, updated_at ${direction}, id ${direction}`;
+
+  if (!hasFilter) {
+    const countRow = sql
+      .exec<{ total: number }>(
+        `SELECT COUNT(*) AS total
+         FROM tock_artifact_records
+         WHERE artifact_id = ? AND collection = ?${prefixClause}`,
+        ...params,
+      )
+      .toArray()[0];
+    const total = Number(countRow?.total ?? 0);
+    const rows = sql
+      .exec<RawRecordRow>(
+        `SELECT ${columnsSql}
+         FROM tock_artifact_records
+         WHERE artifact_id = ? AND collection = ?${prefixClause}
+         ${orderBy}
+         LIMIT ? OFFSET ?`,
+        ...params,
+        limit + 1,
+        offset,
+      )
+      .toArray();
+    const hasMore = rows.length > limit;
+    return {
+      items: rows.slice(0, limit).map(mapItem),
+      total,
+      hasMore,
+    };
+  }
+
+  const matched: ArtifactRecordItem[] = [];
+  let matchedCount = 0;
+  let hasMore = false;
+  const cursor = sql.exec<RawRecordRow>(
+    `SELECT ${columnsSql}
+     FROM tock_artifact_records
+     WHERE artifact_id = ? AND collection = ?${prefixClause}
+     ${orderBy}`,
+    ...params,
+  );
+  for (const row of cursor) {
+    const item = mapItem(row);
+    if (!matchesFilter(item.data, filter)) continue;
+    matchedCount += 1;
+    if (matchedCount <= offset) continue;
+    if (matched.length < limit) {
+      matched.push(item);
+    } else {
+      hasMore = true;
+      break;
+    }
+  }
+  return { items: matched, total: matchedCount, hasMore };
+}
+
 export function queryArtifactRecords(
   sql: SqlStorage,
   artifactId: string,
@@ -166,34 +242,14 @@ export function queryArtifactRecords(
 ): ArtifactDbQueryResult {
   ensureArtifactTablesOnce(sql);
   if (!isValidCollection(collection)) return { items: [], total: 0, hasMore: false };
-  const direction = opts?.order === "asc" ? "ASC" : "DESC";
-  const rows = sql
-    .exec<RawRecordRow>(
-      `SELECT artifact_id, collection, id, data_json, sort_key, version, created_at, updated_at
-       FROM tock_artifact_records
-       WHERE artifact_id = ? AND collection = ?
-       ORDER BY COALESCE(sort_key, '') ${direction}, updated_at ${direction}, id ${direction}`,
-      artifactId,
-      collection,
-    )
-    .toArray();
-  const prefix = opts?.prefix?.trim() ?? "";
-  const filter = opts?.filter;
-  const hasFilter = filter !== undefined && Object.keys(filter).length > 0;
-  const matched: ArtifactRecordItem[] = [];
-  for (const row of rows) {
-    const item = mapRow(row);
-    if (prefix) {
-      const key = item.sortKey ?? item.id;
-      if (!key.startsWith(prefix) && !item.id.startsWith(prefix)) continue;
-    }
-    if (hasFilter && !matchesFilter(item.data, filter)) continue;
-    matched.push(item);
-  }
-  const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
-  const limit = Math.max(1, Math.min(ARTIFACT_LIMITS.maxRecordsPerQuery, Math.floor(opts?.limit ?? 100)));
-  const items = matched.slice(offset, offset + limit);
-  return { items, total: matched.length, hasMore: offset + items.length < matched.length };
+  return runRecordQuery(
+    sql,
+    artifactId,
+    collection,
+    `artifact_id, collection, id, data_json, sort_key, version, created_at, updated_at`,
+    mapRow,
+    opts,
+  );
 }
 
 export function getArtifactRecord(
@@ -248,12 +304,12 @@ export function putArtifactRecord(
             error: "conflict",
             conflict: true,
             currentVersion: 0,
-            currentRecord: { id, collection, data: null, sortKey: null, version: 0, createdAt: 0, updatedAt: 0 },
+            currentRecord: { id, collection, data: null, sortKey: "", version: 0, createdAt: 0, updatedAt: 0 },
           };
     }
   }
   const nextVersion = (existing?.version ?? 0) + 1;
-  const sortKey = input.sortKey !== undefined ? input.sortKey : (existing?.sortKey ?? null);
+  const sortKey = input.sortKey !== undefined ? input.sortKey : (existing?.sortKey ?? "");
   const createdAt = existing?.createdAt ?? now;
   sql.exec(
     `INSERT INTO tock_artifact_records (artifact_id, collection, id, data_json, sort_key, version, created_at, updated_at)
@@ -314,7 +370,7 @@ export function patchArtifactRecord(
     return { ok: false, error: "record_too_large" };
   }
   const nextVersion = existing.version + 1;
-  const sortKey = input.sortKey !== undefined ? input.sortKey : existing.sortKey;
+  const sortKey = input.sortKey !== undefined ? input.sortKey : (existing.sortKey ?? "");
   sql.exec(
     `UPDATE tock_artifact_records SET data_json = ?, sort_key = ?, version = ?, updated_at = ?
      WHERE artifact_id = ? AND collection = ? AND id = ?`,
@@ -409,7 +465,7 @@ export function publicCreateArtifactRecord(
   if (utf8.encode(serialized).byteLength > ARTIFACT_LIMITS.maxRecordValueBytes) {
     return { ok: false, error: "record_too_large" };
   }
-  const sortKey = input.sortKey !== undefined ? input.sortKey : null;
+  const sortKey = input.sortKey !== undefined ? input.sortKey : "";
   sql.exec(
     `INSERT INTO tock_artifact_records (artifact_id, collection, id, data_json, sort_key, receipt_id, version, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
@@ -445,36 +501,19 @@ export function publicListArtifactRecords(
 ): ArtifactDbQueryResult {
   ensureArtifactTablesOnce(sql);
   if (!isValidCollection(collection)) return { items: [], total: 0, hasMore: false };
-  const direction = opts?.order === "asc" ? "ASC" : "DESC";
-  const rows = sql
-    .exec<RawRecordRow>(
-      `SELECT artifact_id, collection, id, data_json, sort_key, receipt_id, version, created_at, updated_at
-       FROM tock_artifact_records
-       WHERE artifact_id = ? AND collection = ?
-       ORDER BY COALESCE(sort_key, '') ${direction}, updated_at ${direction}, id ${direction}`,
-      artifactId,
-      collection,
-    )
-    .toArray();
-  const prefix = opts?.prefix?.trim() ?? "";
-  const filter = opts?.filter;
-  const hasFilter = filter !== undefined && Object.keys(filter).length > 0;
   const ownReceipt = viewerReceiptId?.trim() || "";
-  const matched: ArtifactRecordItem[] = [];
-  for (const row of rows) {
-    const base = stripReceiptFromRecord(mapRow(row));
-    if (prefix) {
-      const key = base.sortKey ?? base.id;
-      if (!key.startsWith(prefix) && !base.id.startsWith(prefix)) continue;
-    }
-    if (hasFilter && !matchesFilter(base.data, filter)) continue;
-    const rowReceipt = row.receipt_id ? String(row.receipt_id) : "";
-    matched.push(ownReceipt && rowReceipt === ownReceipt ? { ...base, receiptId: rowReceipt } : base);
-  }
-  const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
-  const limit = Math.max(1, Math.min(ARTIFACT_LIMITS.maxRecordsPerQuery, Math.floor(opts?.limit ?? 100)));
-  const items = matched.slice(offset, offset + limit);
-  return { items, total: matched.length, hasMore: offset + items.length < matched.length };
+  return runRecordQuery(
+    sql,
+    artifactId,
+    collection,
+    `artifact_id, collection, id, data_json, sort_key, receipt_id, version, created_at, updated_at`,
+    (row) => {
+      const base = stripReceiptFromRecord(mapRow(row));
+      const rowReceipt = row.receipt_id ? String(row.receipt_id) : "";
+      return ownReceipt && rowReceipt === ownReceipt ? { ...base, receiptId: rowReceipt } : base;
+    },
+    opts,
+  );
 }
 
 /** Looks up a visitor's own submission by its unguessable `rcpt_...` receipt ID. */
