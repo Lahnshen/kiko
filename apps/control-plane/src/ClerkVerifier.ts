@@ -14,6 +14,20 @@ const MAX_BEARER_TOKEN_BYTES = 8 * 1024;
 const KEYS_TIME_TO_LIVE = Duration.toMillis(Duration.hours(1));
 const REFETCH_COOLDOWN = Duration.toMillis(Duration.seconds(30));
 const FETCH_TIMEOUT = Duration.seconds(5);
+const VERIFIED_CACHE_TTL_MS = 60_000;
+const VERIFIED_CACHE_MAX_ENTRIES = 256;
+
+const textEncoder = new TextEncoder();
+
+interface CachedVerification {
+  readonly user: ClerkUser;
+  readonly expiresAt: number;
+}
+
+const sha256Hex = async (value: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+};
 
 export interface ClerkUser {
   readonly userId: string;
@@ -56,6 +70,31 @@ export const layer = Layer.effect(
     const signature = yield* Signature.Signature;
     const keysByUrl = new Map<string, FetchedKeys>();
     const failedAtByUrl = new Map<string, number>();
+    const verifiedByToken = new Map<string, CachedVerification>();
+
+    const readVerified = (key: string, now: number): ClerkUser | null => {
+      const cached = verifiedByToken.get(key);
+      if (!cached) return null;
+      if (cached.expiresAt <= now) {
+        verifiedByToken.delete(key);
+        return null;
+      }
+      // Refresh recency so this entry is not the oldest when the cache fills.
+      verifiedByToken.delete(key);
+      verifiedByToken.set(key, cached);
+      return cached.user;
+    };
+
+    const cacheVerified = (key: string, user: ClerkUser, expiresAt: number, now: number): void => {
+      if (expiresAt <= now) return;
+      verifiedByToken.delete(key);
+      verifiedByToken.set(key, { user, expiresAt });
+      while (verifiedByToken.size > VERIFIED_CACHE_MAX_ENTRIES) {
+        const oldest = verifiedByToken.keys().next().value;
+        if (oldest === undefined) break;
+        verifiedByToken.delete(oldest);
+      }
+    };
 
     const fetchKeys = Effect.fn("ClerkVerifier.fetchKeys")(function* (jwksUrl: string) {
       const startedAt = yield* Clock.currentTimeMillis;
@@ -86,6 +125,10 @@ export const layer = Layer.effect(
       if (!token) return yield* new ClerkDenied({ reason: "missing_clerk_token", status: 401 });
       if (token.length > MAX_BEARER_TOKEN_BYTES) return yield* new ClerkDenied({ reason: "invalid_clerk_token", status: 401 });
       const now = yield* Clock.currentTimeMillis;
+      const tokenHash = yield* Effect.promise(() => sha256Hex(token));
+      const cacheKey = `${jwksUrl}\0${issuer}\0${tokenHash}`;
+      const cachedUser = readVerified(cacheKey, now);
+      if (cachedUser) return cachedUser;
       const cached = keysByUrl.get(jwksUrl);
       const keys = cached && now - cached.fetchedAt < KEYS_TIME_TO_LIVE ? cached : yield* fetchKeys(jwksUrl);
       const verified = yield* verifyWith(keys, token, issuer).pipe(
@@ -99,7 +142,10 @@ export const layer = Layer.effect(
       );
       const userId = verified.registeredClaims.sub;
       if (!userId) return yield* new ClerkDenied({ reason: "missing_subject", status: 401 });
-      return { userId, email: verified.claims.email ?? null } satisfies ClerkUser;
+      const user = { userId, email: verified.claims.email ?? null } satisfies ClerkUser;
+      const tokenExpMs = (verified.registeredClaims.exp ?? 0) * 1000;
+      cacheVerified(cacheKey, user, Math.min(tokenExpMs, now + VERIFIED_CACHE_TTL_MS), now);
+      return user;
     });
 
     return ClerkVerifier.of({ verify });
