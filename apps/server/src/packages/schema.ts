@@ -87,7 +87,6 @@ export const PACKAGE_TABLE_STATEMENTS: readonly string[] = [
 export const PACKAGE_INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_tock_packages_enabled ON tock_packages(enabled, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_tock_package_deps_child ON tock_package_deps(child_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_tock_package_patches_scope ON tock_package_patches(scope)`,
   `CREATE INDEX IF NOT EXISTS idx_tock_package_actors_pkg ON tock_package_actors(package_id, status)`,
   `CREATE INDEX IF NOT EXISTS idx_tock_package_cache_expires ON tock_package_cache(expires_at)`,
 ];
