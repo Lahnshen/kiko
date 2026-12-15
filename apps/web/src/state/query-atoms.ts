@@ -1,6 +1,5 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import * as Effect from "effect/Effect"
-import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as AsyncResult from "effect/reactivity/AsyncResult"
 import * as Atom from "effect/reactivity/Atom"
@@ -23,13 +22,47 @@ export const appRegistry = AtomRegistry.make()
 export type QueryKey = readonly unknown[]
 
 const IDLE_TTL = "10 minutes"
+const MAX_TRACKED_QUERIES = 256
 
-const queryRuntime = Atom.runtime(Layer.empty)
+const reactivityAtom = Atom.make(Reactivity.make)
 
 const loaders = new Map<string, () => Promise<unknown>>()
 const domains = new Set<string>()
 const persisted = new Set<string>()
+const owners = new Map<string, symbol>()
 const keyId = (key: QueryKey) => JSON.stringify(key)
+
+function touchMap<K, V>(map: Map<K, V>, key: K, value: V): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > MAX_TRACKED_QUERIES) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function touchSet(set: Set<string>, value: string): void {
+  set.delete(value)
+  set.add(value)
+  while (set.size > MAX_TRACKED_QUERIES) {
+    const oldest = set.values().next().value
+    if (oldest === undefined) break
+    set.delete(oldest)
+  }
+}
+
+function releaseQuery(id: string, owner: symbol): void {
+  if (owners.get(id) !== owner) return
+  owners.delete(id)
+  loaders.delete(id)
+  persisted.delete(id)
+}
+
+function reactivityService(): Reactivity.Reactivity | undefined {
+  const result = appRegistry.get(reactivityAtom)
+  return AsyncResult.isSuccess(result) ? result.value : undefined
+}
 
 const persistedAnswer = (id: string) => storedJson(PERSISTED_QUERY_PREFIX + id, Schema.Unknown, undefined)
 const readPersisted = (id: string): unknown => persistedAnswer(id).read()
@@ -43,32 +76,36 @@ class QueryError extends Schema.TaggedError<QueryError, { readonly brand: unique
 
 const queryAtom = Atom.family((id: string) => {
   const domain = String((JSON.parse(id) as QueryKey)[0])
-  domains.add(domain)
+  touchSet(domains, domain)
   const initial = persisted.has(id) ? readPersisted(id) : undefined
   const load = Effect.tryPromise({
     try: () => loaders.get(id)!(),
     catch: (cause) => new QueryError({ message: cause instanceof Error ? cause.message : String(cause), cause }),
   }).pipe(Effect.tap((value) => (persisted.has(id) ? Effect.sync(() => writePersisted(id, value)) : Effect.void)))
-  return queryRuntime
-    .atom(load, initial === undefined ? undefined : { initialValue: initial })
-    .pipe(Atom.withReactivity([domain]), Atom.setIdleTTL(IDLE_TTL))
+  const base = Atom.make(load, initial === undefined ? undefined : { initialValue: initial })
+  const owner = Symbol()
+  touchMap(owners, id, owner)
+  const atom = Atom.transform(
+    base,
+    (get) => {
+      const reactivity = get(reactivityAtom)
+      if (AsyncResult.isSuccess(reactivity)) {
+        get.addFinalizer(reactivity.value.registerUnsafe([domain], () => get.refresh(base)))
+      }
+      get.addFinalizer(() => releaseQuery(id, owner))
+      get.subscribe(base, (value) => get.setSelf(value))
+      return get.once(base)
+    },
+    { initialValueTarget: base },
+  )
+  return atom.pipe(Atom.setIdleTTL(IDLE_TTL))
 })
 
 const idleAtom = Atom.make(AsyncResult.initial<unknown, QueryError>())
 
-const invalidateAtom = queryRuntime.fn((keys: ReadonlyArray<string>) => Reactivity.invalidate(keys))
-let invalidateMounted = false
-
 /** Refetches every mounted query whose domain (its key's first element) is one of `keys`. */
 export function invalidateQueries(...keys: ReadonlyArray<QueryKey>): void {
-  if (!invalidateMounted) {
-    appRegistry.mount(invalidateAtom)
-    invalidateMounted = true
-  }
-  appRegistry.set(
-    invalidateAtom,
-    keys.map((key) => String(key[0])),
-  )
+  reactivityService()?.invalidateUnsafe(keys.map((key) => String(key[0])))
 }
 
 /** Refetches every mounted query (a new socket session may have missed pushes). */
@@ -115,8 +152,8 @@ export interface QueryOptions<A> {
 export function useBackendQuery<A>(options: QueryOptions<A>): QueryView<A> {
   const enabled = options.enabled ?? true
   const id = keyId(options.queryKey)
-  loaders.set(id, options.queryFn)
-  if (options.persist) persisted.add(id)
+  touchMap(loaders, id, options.queryFn)
+  if (options.persist) touchSet(persisted, id)
   const atom = enabled ? queryAtom(id) : idleAtom
   const result = useAtomValue(atom) as AsyncResult.AsyncResult<A, QueryError>
   const refresh = useAtomRefresh(atom)
