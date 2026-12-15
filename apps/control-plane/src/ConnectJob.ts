@@ -99,7 +99,15 @@ interface JobHost {
   readonly env: ControlPlaneEnv;
 }
 
-const load = Effect.fnUntraced(function* (host: JobHost) {
+const load = Effect.fnUntraced(function* (host: JobHost, opts?: { readonly secrets?: boolean }) {
+  if (opts?.secrets === false) {
+    const rawJob = yield* Effect.promise(() => host.storage.get("job"));
+    const decodedJob = decodeJob(rawJob);
+    return {
+      job: decodedJob._tag === "Some" ? decodedJob.value : null,
+      secrets: {} as Secrets,
+    };
+  }
   const [job, secrets] = yield* Effect.promise(() => Promise.all([host.storage.get("job"), host.storage.get("secrets")]));
   const decodedJob = decodeJob(job);
   const decodedSecrets = decodeSecrets(secrets ?? {});
@@ -154,23 +162,25 @@ const exchange = Effect.fn("Deploy.exchange")(function* (host: JobHost, job: Job
       return yield* new StepFailed({ fault: "user", message: "This Cloudflare sign-in was already used. Connect Cloudflare again.", detail: "code spent" });
     }
     const { code, codeVerifier } = current;
-    yield* Effect.promise(() => host.storage.put("secrets", { ...current, code: undefined, codeVerifier: undefined }));
+    current = { ...current, code: undefined, codeVerifier: undefined };
+    yield* Effect.promise(() => host.storage.put("secrets", current));
     const tokens = yield* cloudflare.exchangeCode({ clientId: host.env.CF_OAUTH_CLIENT_ID, redirectUri: job.redirectUri, code, codeVerifier });
     current = { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenExpiresAt: tokens.expiresAt };
     yield* Effect.promise(() => host.storage.put("secrets", current));
   }
-  const { token } = yield* currentToken(host, current);
+  const { token, secrets: currentSecrets } = yield* currentToken(host, current);
+  current = currentSecrets;
   const accounts = yield* cloudflare.listAccounts(token, backendWorkerName(host.env));
   if (accounts.length === 0) {
     return yield* new StepFailed({ fault: "user", message: "No Cloudflare account was found for this sign-in.", detail: "0 accounts" });
   }
-  if (accounts.length > 1) return { ...job, state: "choose_account" as const, step: "choose_account", accounts };
-  return { ...job, state: "uploading" as const, step: "uploading", accounts, accountId: accounts[0]!.id };
+  if (accounts.length > 1) return { job: { ...job, state: "choose_account" as const, step: "choose_account", accounts }, secrets: current };
+  return { job: { ...job, state: "uploading" as const, step: "uploading", accounts, accountId: accounts[0]!.id }, secrets: current };
 });
 
 const upload = Effect.fn("Deploy.upload")(function* (host: JobHost, job: Job, secrets: Secrets) {
   const accountId = job.accountId;
-  if (!accountId) return { ...job, state: "choose_account" as const, step: "choose_account" };
+  if (!accountId) return { job: { ...job, state: "choose_account" as const, step: "choose_account" }, secrets };
   const cloudflare = yield* Cloudflare.CloudflareApi;
   const bundles = yield* ServerBundle.ServerBundle;
   const backends = yield* Backends.Backends;
@@ -196,7 +206,8 @@ const upload = Effect.fn("Deploy.upload")(function* (host: JobHost, job: Job, se
   // upload sends the same ones.
   const accessKey = current.accessKey ?? (sameWorker ? existing.accessKey : randomHex());
   const vaultMasterKey = current.vaultMasterKey ?? randomHex();
-  yield* Effect.promise(() => host.storage.put("secrets", { ...current, accessKey, vaultMasterKey }));
+  const nextSecrets = { ...current, accessKey, vaultMasterKey };
+  yield* Effect.promise(() => host.storage.put("secrets", nextSecrets));
   yield* cloudflare.uploadWorker(token, {
     accountId,
     workerName,
@@ -215,21 +226,27 @@ const upload = Effect.fn("Deploy.upload")(function* (host: JobHost, job: Job, se
     compatibilityFlags: bundle.compatibilityFlags,
   });
   return {
-    ...job,
-    state: "enabling_route" as const,
-    step: "enabling_route",
-    subdomain,
-    r2,
-    backendOrigin: backendOriginFor(workerName, subdomain),
+    job: {
+      ...job,
+      state: "enabling_route" as const,
+      step: "enabling_route",
+      subdomain,
+      r2,
+      backendOrigin: backendOriginFor(workerName, subdomain),
+    },
+    secrets: nextSecrets,
   };
 });
 
 const enableRoute = Effect.fn("Deploy.enableRoute")(function* (host: JobHost, job: Job, secrets: Secrets) {
   const cloudflare = yield* Cloudflare.CloudflareApi;
-  const { token } = yield* currentToken(host, secrets);
+  const { token, secrets: current } = yield* currentToken(host, secrets);
   yield* cloudflare.enableWorkersDev(token, job.accountId ?? "", backendWorkerName(host.env));
   const now = yield* Clock.currentTimeMillis;
-  return { ...job, state: "verifying_reachability" as const, step: "dns_pending", reachabilityStartedAt: now, attempts: 0 };
+  return {
+    job: { ...job, state: "verifying_reachability" as const, step: "dns_pending", reachabilityStartedAt: now, attempts: 0 },
+    secrets: current,
+  };
 });
 
 /** Returns the job, and when it is still waiting, how long until the next check. */
@@ -249,7 +266,7 @@ const verifyReachability = Effect.fn("Deploy.verifyReachability")(function* (hos
         detail: step,
       });
     }
-    return { job: { ...job, step, attempts }, waitMs: reachabilityDelayMs(attempts) };
+    return { job: { ...job, step, attempts }, waitMs: reachabilityDelayMs(attempts), secrets };
   }
   const backends = yield* Backends.Backends;
   const maxFileBytes = maxUploadBytes(job.r2 ?? false);
@@ -275,32 +292,36 @@ const verifyReachability = Effect.fn("Deploy.verifyReachability")(function* (hos
     detail: `${job.backendOrigin} v${host.env.KIKO_SERVER_VERSION} r2=${job.r2 ?? false}`,
     durationMs: now - job.startedAt,
   });
-  return { job: { ...job, state: "done" as const, step: "done", completedAt: now }, waitMs: null };
+  return { job: { ...job, state: "done" as const, step: "done", completedAt: now }, waitMs: null, secrets };
 });
 
 /** Runs steps until the job waits (a choice, a reachability retry) or ends. Unhandled defects propagate for alarm retry. */
 const advance = Effect.fn("ConnectJob.advance")(function* (host: JobHost) {
+  const loaded = yield* load(host);
+  let job = loaded.job;
+  let secrets = loaded.secrets;
   for (;;) {
-    const { job, secrets } = yield* load(host);
     if (!job) return;
+    const currentJob: Job = job;
+    const currentSecrets = secrets;
     const now = yield* Clock.currentTimeMillis;
-    if (job.state === "done" || job.state === "failed" || job.state === "choose_account") {
-      const expiresAt = job.updatedAt + INACTIVE_RETENTION_MS;
+    if (currentJob.state === "done" || currentJob.state === "failed" || currentJob.state === "choose_account") {
+      const expiresAt = currentJob.updatedAt + INACTIVE_RETENTION_MS;
       if (now >= expiresAt) yield* Effect.promise(() => host.storage.deleteAll());
       else yield* Effect.promise(() => host.storage.setAlarm(expiresAt));
       return;
     }
-    const state: "exchanging" | "uploading" | "enabling_route" | "verifying_reachability" = job.state;
+    const state: "exchanging" | "uploading" | "enabling_route" | "verifying_reachability" = currentJob.state;
     const outcome = yield* Effect.gen(function* () {
       switch (state) {
         case "exchanging":
-          return { job: yield* exchange(host, job, secrets), waitMs: null };
+          return { ...(yield* exchange(host, currentJob, currentSecrets)), waitMs: null };
         case "uploading":
-          return { job: yield* upload(host, job, secrets), waitMs: null };
+          return { ...(yield* upload(host, currentJob, currentSecrets)), waitMs: null };
         case "enabling_route":
-          return { job: yield* enableRoute(host, job, secrets), waitMs: null };
+          return { ...(yield* enableRoute(host, currentJob, currentSecrets)), waitMs: null };
         case "verifying_reachability":
-          return yield* verifyReachability(host, job, secrets);
+          return yield* verifyReachability(host, currentJob, currentSecrets);
       }
     }).pipe(
       Effect.catchTags({
@@ -311,30 +332,31 @@ const advance = Effect.fn("ConnectJob.advance")(function* (host: JobHost) {
     const updatedAt = yield* Clock.currentTimeMillis;
     if ("failure" in outcome) {
       const failed: Job = {
-        ...job,
+        ...currentJob,
         state: "failed",
-        step: job.state,
-        resumeState: job.state,
+        step: currentJob.state,
+        resumeState: currentJob.state,
         error: { fault: outcome.failure.fault, message: outcome.failure.message },
         updatedAt,
       };
       yield* save(host, failed);
-      yield* Effect.logWarning("connect job step failed", { jobId: job.id, step: job.state, detail: outcome.failure.detail });
+      yield* Effect.logWarning("connect job step failed", { jobId: currentJob.id, step: currentJob.state, detail: outcome.failure.detail });
       const backends = yield* Backends.Backends;
       yield* backends.recordEvent(host.env.AUTH_DB, {
-        clerkUserId: job.clerkUserId,
+        clerkUserId: currentJob.clerkUserId,
         action: "connect",
         ok: false,
         fault: outcome.failure.fault,
         detail: outcome.failure.detail,
-        durationMs: updatedAt - job.startedAt,
+        durationMs: updatedAt - currentJob.startedAt,
       });
       yield* Effect.promise(() => host.storage.setAlarm(updatedAt + INACTIVE_RETENTION_MS));
       return;
     }
-    const done = outcome.job.state === "done";
-    yield* save(host, { ...outcome.job, updatedAt }, done ? {} : undefined);
-    if (done || outcome.job.state === "choose_account") {
+    const savedJob: Job = { ...outcome.job, updatedAt };
+    const done = savedJob.state === "done";
+    yield* save(host, savedJob, done ? {} : undefined);
+    if (done || savedJob.state === "choose_account") {
       yield* Effect.promise(() => host.storage.setAlarm(updatedAt + INACTIVE_RETENTION_MS));
       return;
     }
@@ -343,11 +365,13 @@ const advance = Effect.fn("ConnectJob.advance")(function* (host: JobHost) {
       yield* Effect.promise(() => host.storage.setAlarm(updatedAt + waitMs));
       return;
     }
+    job = savedJob;
+    secrets = outcome.secrets;
   }
 });
 
 const viewFor = Effect.fnUntraced(function* (host: JobHost, clerkUserId: string) {
-  const { job } = yield* load(host);
+  const { job } = yield* load(host, { secrets: false });
   if (!job || job.clerkUserId !== clerkUserId) return null;
   return view(job, yield* backendView(host, job));
 });
@@ -369,7 +393,7 @@ export class ConnectJob extends DurableObject<ControlPlaneEnv> {
     const host = this.host;
     return this.run(
       Effect.gen(function* () {
-        const { job: existing } = yield* load(host);
+        const { job: existing } = yield* load(host, { secrets: false });
         if (existing) return view(existing, yield* backendView(host, existing));
         const now = yield* Clock.currentTimeMillis;
         const job: Job = {
@@ -399,7 +423,7 @@ export class ConnectJob extends DurableObject<ControlPlaneEnv> {
     const host = this.host;
     return this.run(
       Effect.gen(function* () {
-        const { job } = yield* load(host);
+        const { job } = yield* load(host, { secrets: false });
         if (!job || job.clerkUserId !== clerkUserId) return answer(null);
         if (job.state !== "choose_account" || !job.accounts?.some((account) => account.id === accountId)) return answer(null, true);
         const now = yield* Clock.currentTimeMillis;
@@ -415,7 +439,7 @@ export class ConnectJob extends DurableObject<ControlPlaneEnv> {
     const host = this.host;
     return this.run(
       Effect.gen(function* () {
-        const { job } = yield* load(host);
+        const { job } = yield* load(host, { secrets: false });
         if (!job || job.clerkUserId !== clerkUserId) return answer(null);
         if (job.state !== "failed" || !job.resumeState) return answer(null, true);
         const now = yield* Clock.currentTimeMillis;

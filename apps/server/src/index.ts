@@ -25,6 +25,7 @@ import { handleLink } from "./http/links.js";
 import { fixtureFetch } from "./http/link-fixtures.js";
 import { decodePathId, parseJsonBody, readCappedOr413 } from "./lib/http.js";
 import { collectServerTiming, formatServerTiming } from "./lib/server-timing.js";
+import { sha256Hex } from "./lib/crypto.js";
 import { handleInboundMcpRequest } from "./http/mcp.js";
 import { isInvalidBackupError } from "./files/backup-shared.js";
 import { verifyShareToken } from "./storage/Visuals.js";
@@ -71,6 +72,9 @@ const MAX_WEBHOOK_BYTES = 256 * 1024;
 const MAX_BACKUP_IMPORT_BYTES = 10 * 1024 * 1024;
 /** How long a WebSocket upgrade waits for the owner's Durable Object before answering 503 starting (contract C3). */
 const DO_START_BUDGET_MS = 8_000;
+const VISUAL_CACHE_ORIGIN = "https://_tock.internal";
+const VISUAL_IMMUTABLE_CACHE = "private, max-age=31536000, immutable";
+const SHARED_VISUAL_CACHE = "public, max-age=300";
 
 /** Spans that become Server-Timing metrics (contract C6). */
 const SERVER_TIMING_METRICS = {
@@ -95,6 +99,25 @@ function withCacheControl(response: Response, cacheControl: string, onlyIfUnset 
   const headers = new Headers(response.headers);
   headers.set("cache-control", cacheControl);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function defaultEdgeCache(): Cache | undefined {
+  try {
+    if (typeof caches === "undefined") return undefined;
+    return (caches as CacheStorage & { readonly default?: Cache }).default;
+  } catch {
+    return undefined;
+  }
+}
+
+function ifNoneMatch(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  const strip = (value: string) => value.trim().replace(/^W\//i, "");
+  const target = strip(etag);
+  return header.split(",").some((part) => {
+    const candidate = part.trim();
+    return candidate === "*" || strip(candidate) === target;
+  });
 }
 
 function locationHintFor(request: Request): DurableObjectLocationHint | undefined {
@@ -231,19 +254,31 @@ const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url
     if (!verified) {
       return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
     }
+    const cache = defaultEdgeCache();
+    const cacheKey = cache
+      ? new Request(`${VISUAL_CACHE_ORIGIN}/share/${encodeURIComponent(token)}?origin=${encodeURIComponent(url.origin)}`)
+      : null;
+    if (cache && cacheKey) {
+      const cached = yield* Effect.promise(() => cache.match(cacheKey).catch(() => undefined));
+      if (cached) return withCacheControl(cached, SHARED_VISUAL_CACHE);
+    }
     const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(verified.owner));
     const rendered = yield* Effect.promise(() => stub.renderSharedHtmlVisual(verified.visualId, verified.nonce, url.origin));
     if (!rendered) {
       return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
     }
-    return new Response(rendered.document, {
+    const response = new Response(rendered.document, {
       headers: {
         "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
+        "cache-control": SHARED_VISUAL_CACHE,
         "referrer-policy": "no-referrer",
         "x-content-type-options": "nosniff",
       },
     });
+    if (cache && cacheKey) {
+      yield* Effect.promise(() => cache.put(cacheKey, response.clone()).catch(() => undefined));
+    }
+    return response;
   }
 
   if (url.pathname === "/api/vitals" && request.method === "POST") {
@@ -298,6 +333,55 @@ const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url
   return null;
 });
 
+const handleHtmlVisual = Effect.fn("Worker.visual")(function* (request: Request, url: URL, env: Env, owner: string) {
+  const decoded = decodePathId(url.pathname, "/api/visuals/");
+  if (!decoded.ok) return decoded.response;
+  const version = url.searchParams.get("v")?.trim();
+  const stub = () => {
+    const hint = locationHintFor(request);
+    return env.TOCK_DO.get(env.TOCK_DO.idFromName(owner), hint ? { locationHint: hint } : undefined);
+  };
+  if (!version) {
+    const rendered = yield* Effect.promise(() => stub().renderHtmlVisual(decoded.id, url.origin));
+    if (!rendered) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+    return new Response(rendered.document, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "private, no-cache",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+  const etag = `"v-${version}"`;
+  const headers = {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": VISUAL_IMMUTABLE_CACHE,
+    etag,
+    "x-content-type-options": "nosniff",
+  };
+  if (ifNoneMatch(request.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers });
+  const cache = defaultEdgeCache();
+  const cacheKey = cache
+    ? new Request(
+        `${VISUAL_CACHE_ORIGIN}/visual/${(yield* Effect.promise(() => sha256Hex(owner))).slice(0, 32)}/${encodeURIComponent(decoded.id)}?v=${encodeURIComponent(version)}`,
+      )
+    : null;
+  if (cache && cacheKey) {
+    const cached = yield* Effect.promise(() => cache.match(cacheKey).catch(() => undefined));
+    if (cached) return new Response(cached.body, { status: 200, headers });
+  }
+  const rendered = yield* Effect.promise(() => stub().renderHtmlVisual(decoded.id, url.origin));
+  if (!rendered) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+  const response = new Response(rendered.document, { headers });
+  if (cache && cacheKey) {
+    const stored = new Response(rendered.document, {
+      headers: { ...headers, "cache-control": "public, max-age=31536000, immutable" },
+    });
+    yield* Effect.promise(() => cache.put(cacheKey, stored).catch(() => undefined));
+  }
+  return response;
+});
+
 /** Routes behind authentication, for `owner`. */
 const handleAuthed = Effect.fn("Worker.authed")(function* (
   request: Request,
@@ -307,6 +391,10 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
   nowMs: number,
   ctx?: ExecutionContext,
 ) {
+  if (url.pathname.startsWith("/api/visuals/") && request.method === "GET") {
+    return yield* handleHtmlVisual(request, url, env, owner);
+  }
+
   const hint = locationHintFor(request);
   const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(owner), hint ? { locationHint: hint } : undefined);
 
@@ -403,20 +491,6 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
 
   const packageApi = yield* handleAuthenticatedPackageRequest(request, url, stub);
   if (packageApi) return packageApi;
-
-  if (url.pathname.startsWith("/api/visuals/") && request.method === "GET") {
-    const decoded = decodePathId(url.pathname, "/api/visuals/");
-    if (!decoded.ok) return decoded.response;
-    const rendered = yield* Effect.promise(() => stub.renderHtmlVisual(decoded.id, url.origin));
-    if (!rendered) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-    return new Response(rendered.document, {
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "private, no-cache",
-        "x-content-type-options": "nosniff",
-      },
-    });
-  }
 
   if (url.pathname === "/api/skills" && request.method === "GET") {
     return Response.json({ skills: yield* Effect.promise(() => stub.listSkills()) });
