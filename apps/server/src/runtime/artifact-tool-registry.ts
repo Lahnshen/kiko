@@ -3,6 +3,8 @@ import {
   normalizeArtifactPath,
   type ArtifactActionReceipt,
   type ArtifactActionSpec,
+  type ArtifactRecord,
+  type ArtifactRevisionDetail,
   type ArtifactStreamEvent,
 } from "@kiko/protocol/artifacts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -112,6 +114,148 @@ interface CatalogArtifactEntry {
   readonly tools: readonly ArtifactToolEntry[];
 }
 
+interface ParsedArtifactRevision {
+  readonly serverSource: string;
+  readonly manifestSlug: string;
+  readonly hasDefaultHandler: boolean;
+  readonly actionSpecs: ReadonlyMap<string, ArtifactActionSpec>;
+  readonly actionNames: readonly string[];
+}
+
+interface CachedArtifactRevision {
+  readonly revisionId: string;
+  readonly parsed: ParsedArtifactRevision | null;
+}
+
+const MAX_CACHED_ARTIFACT_REVISIONS = 64;
+const artifactRevisionCacheStore = new WeakMap<
+  Artifacts["Service"],
+  Map<string, CachedArtifactRevision>
+>();
+
+function artifactRevisionCache(artifacts: Artifacts["Service"]) {
+  let cache = artifactRevisionCacheStore.get(artifacts);
+  if (!cache) {
+    cache = new Map<string, CachedArtifactRevision>();
+    artifactRevisionCacheStore.set(artifacts, cache);
+  }
+  return cache;
+}
+
+function cacheArtifactRevision(
+  cache: Map<string, CachedArtifactRevision>,
+  artifactId: string,
+  entry: CachedArtifactRevision,
+) {
+  cache.delete(artifactId);
+  cache.set(artifactId, entry);
+  while (cache.size > MAX_CACHED_ARTIFACT_REVISIONS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function parseArtifactRevision(rev: ArtifactRevisionDetail): ParsedArtifactRevision | null {
+  const serverEntry = normalizeArtifactPath(rev.manifest.serverEntry ?? "server.js");
+  const serverSource = serverEntry ? rev.files[serverEntry] : undefined;
+  if (!serverSource) return null;
+  const extracted = extractServerExportedActions(serverSource);
+  const specMap = new Map<string, ArtifactActionSpec>();
+  for (const spec of rev.manifest.actions ?? []) {
+    if (spec?.name?.trim()) specMap.set(spec.name.trim(), spec);
+  }
+
+  const actionNames: string[] = [];
+  const seenActions = new Set<string>();
+  for (const name of extracted.names) {
+    if (!seenActions.has(name)) {
+      seenActions.add(name);
+      actionNames.push(name);
+    }
+  }
+  if (extracted.hasDefaultHandler) {
+    for (const name of specMap.keys()) {
+      if (!seenActions.has(name)) {
+        seenActions.add(name);
+        actionNames.push(name);
+      }
+    }
+  }
+
+  return {
+    serverSource,
+    manifestSlug: rev.manifest.slug ?? "",
+    hasDefaultHandler: extracted.hasDefaultHandler,
+    actionSpecs: specMap,
+    actionNames,
+  };
+}
+
+function buildCatalogArtifactEntry(
+  artifact: ArtifactRecord,
+  revisionId: string,
+  parsed: ParsedArtifactRevision,
+  slug: string,
+): CatalogArtifactEntry {
+  const tools: ArtifactToolEntry[] = parsed.actionNames.map((action) => {
+    const spec = parsed.actionSpecs.get(action);
+    const schema =
+      spec?.inputSchema &&
+      typeof spec.inputSchema === "object" &&
+      !Array.isArray(spec.inputSchema)
+        ? spec.inputSchema
+        : DEFAULT_INPUT_SCHEMA;
+    return {
+      toolName: `app.${slug}.${action}`,
+      artifactId: artifact.id,
+      artifactTitle: artifact.title,
+      slug,
+      action,
+      description:
+        spec?.description?.trim() || `Invoke "${action}" on Mini-App "${artifact.title}".`,
+      inputSchema: schema,
+      readOnly: spec?.readOnly === true,
+      requiresApproval: spec?.requiresApproval === true,
+      revisionId,
+    };
+  });
+  return {
+    artifactId: artifact.id,
+    artifactTitle: artifact.title,
+    slug,
+    revisionId,
+    serverSource: parsed.serverSource,
+    hasDefaultHandler: parsed.hasDefaultHandler,
+    actionSpecs: parsed.actionSpecs,
+    tools,
+  };
+}
+
+const inspectArtifactRevision = Effect.fn("ArtifactToolRegistry.inspectRevision")(function* (
+  artifacts: Artifacts["Service"],
+  artifact: ArtifactRecord,
+) {
+  const activeRevisionId = artifact.activeRevisionId;
+  if (!activeRevisionId) return undefined;
+  const cache = artifactRevisionCache(artifacts);
+  const cached = cache.get(artifact.id);
+  if (cached && cached.revisionId === activeRevisionId) {
+    // Refresh LRU position without hydrating the revision blobs again.
+    cache.delete(artifact.id);
+    cache.set(artifact.id, cached);
+    return cached.parsed
+      ? { artifact, revisionId: cached.revisionId, parsed: cached.parsed }
+      : undefined;
+  }
+
+  const rev = yield* artifacts.getRevision(artifact.id);
+  const revisionId = rev?.id ?? activeRevisionId;
+  const parsed = rev ? parseArtifactRevision(rev) : null;
+  cacheArtifactRevision(cache, artifact.id, { revisionId, parsed });
+  return parsed ? { artifact, revisionId, parsed } : undefined;
+});
+
 const inspectActiveServerArtifacts = Effect.fn("ArtifactToolRegistry.inspect")(function* (
   artifacts: Artifacts["Service"],
 ) {
@@ -121,13 +265,12 @@ const inspectActiveServerArtifacts = Effect.fn("ArtifactToolRegistry.inspect")(f
   const catalog: CatalogArtifactEntry[] = [];
 
   for (const artifact of ordered) {
-    const rev = yield* artifacts.getRevision(artifact.id);
-    if (!rev) continue;
-    const serverEntry = normalizeArtifactPath(rev.manifest.serverEntry ?? "server.js");
-    const serverSource = serverEntry ? rev.files[serverEntry] : undefined;
-    if (!serverSource) continue;
-
-    const baseSlug = slugifyArtifactName(rev.manifest.slug || artifact.title, artifact.id);
+    const inspected = yield* inspectArtifactRevision(artifacts, artifact);
+    if (!inspected) continue;
+    const baseSlug = slugifyArtifactName(
+      inspected.parsed.manifestSlug || artifact.title,
+      artifact.id,
+    );
     let slug = baseSlug;
     if (usedSlugs.has(slug)) {
       const suffix = artifact.id.replace(/^art_/, "").slice(0, 6).toLowerCase() || "2";
@@ -139,66 +282,27 @@ const inspectActiveServerArtifacts = Effect.fn("ArtifactToolRegistry.inspect")(f
       }
     }
     usedSlugs.add(slug);
-
-    const extracted = extractServerExportedActions(serverSource);
-    const specMap = new Map<string, ArtifactActionSpec>();
-    for (const spec of rev.manifest.actions ?? []) {
-      if (spec?.name?.trim()) specMap.set(spec.name.trim(), spec);
-    }
-
-    const actionNames: string[] = [];
-    const seenActions = new Set<string>();
-    for (const name of extracted.names) {
-      if (!seenActions.has(name)) {
-        seenActions.add(name);
-        actionNames.push(name);
-      }
-    }
-    if (extracted.hasDefaultHandler) {
-      for (const name of specMap.keys()) {
-        if (!seenActions.has(name)) {
-          seenActions.add(name);
-          actionNames.push(name);
-        }
-      }
-    }
-
-    const tools: ArtifactToolEntry[] = actionNames.map((action) => {
-      const spec = specMap.get(action);
-      const schema =
-        spec?.inputSchema &&
-        typeof spec.inputSchema === "object" &&
-        !Array.isArray(spec.inputSchema)
-          ? spec.inputSchema
-          : DEFAULT_INPUT_SCHEMA;
-      return {
-        toolName: `app.${slug}.${action}`,
-        artifactId: artifact.id,
-        artifactTitle: artifact.title,
-        slug,
-        action,
-        description:
-          spec?.description?.trim() || `Invoke "${action}" on Mini-App "${artifact.title}".`,
-        inputSchema: schema,
-        readOnly: spec?.readOnly === true,
-        requiresApproval: spec?.requiresApproval === true,
-        revisionId: rev.id,
-      };
-    });
-
-    catalog.push({
-      artifactId: artifact.id,
-      artifactTitle: artifact.title,
-      slug,
-      revisionId: rev.id,
-      serverSource,
-      hasDefaultHandler: extracted.hasDefaultHandler,
-      actionSpecs: specMap,
-      tools,
-    });
+    catalog.push(
+      buildCatalogArtifactEntry(artifact, inspected.revisionId, inspected.parsed, slug),
+    );
   }
 
   return catalog;
+});
+
+const inspectSingleServerArtifact = Effect.fn("ArtifactToolRegistry.inspectOne")(function* (
+  artifacts: Artifacts["Service"],
+  artifactId: string,
+) {
+  const artifact = yield* artifacts.get(artifactId);
+  if (!artifact || artifact.lifecycle !== "active") return undefined;
+  const inspected = yield* inspectArtifactRevision(artifacts, artifact);
+  if (!inspected) return undefined;
+  const slug = slugifyArtifactName(
+    inspected.parsed.manifestSlug || artifact.title,
+    artifact.id,
+  );
+  return buildCatalogArtifactEntry(artifact, inspected.revisionId, inspected.parsed, slug);
 });
 
 /** Builds the live catalog of callable `app.<slug>.<action>` tools from active server-backed artifacts. */
@@ -240,7 +344,14 @@ export const runArtifactServerAction = Effect.fn("ArtifactToolRegistry.run")(fun
   deps: ArtifactToolRegistryDeps,
   input: RunArtifactServerActionInput,
 ) {
-  const inspected = yield* inspectActiveServerArtifacts(deps.artifacts);
+  const explicitArtifactId = input.toolName?.trim() ? undefined : input.artifactId?.trim();
+  let inspected: readonly CatalogArtifactEntry[];
+  if (explicitArtifactId) {
+    const single = yield* inspectSingleServerArtifact(deps.artifacts, explicitArtifactId);
+    inspected = single ? [single] : [];
+  } else {
+    inspected = yield* inspectActiveServerArtifacts(deps.artifacts);
+  }
 
   let targetApp: CatalogArtifactEntry | undefined;
   let targetTool: ArtifactToolEntry | undefined;
@@ -318,7 +429,13 @@ export const runArtifactServerAction = Effect.fn("ArtifactToolRegistry.run")(fun
 
   const emitReceipt = Effect.fnUntraced(function* (receipt: ArtifactActionReceipt) {
     if (!deps.emitEvent) return;
-    const tail = yield* deps.artifactLive.listEventsAfter(targetApp.artifactId, 0);
+    // Only the latest seq is needed for the emitted stream event. Seeking past the retained
+    // event window makes the store return zero event rows instead of reading and parsing the
+    // whole seq-0 tail (up to ARTIFACT_LIMITS.maxEventWindow rows).
+    const tail = yield* deps.artifactLive.listEventsAfter(
+      targetApp.artifactId,
+      Number.MAX_SAFE_INTEGER,
+    );
     yield* deps.emitEvent({
       artifactId: targetApp.artifactId,
       seq: tail.latestSeq,
