@@ -1,5 +1,6 @@
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -117,6 +118,18 @@ const make = Effect.fn("ChatLog.make")(function* (options: ChatLogOptions = {}) 
   const ringEnabled = options.ring === true;
   const rings = new Map<string, ChatRingSnapshot>();
   const ringLoaded = new Set<string>();
+  const locks = new Map<string, Semaphore.Semaphore>();
+  const withSessionLock = <A, E, R>(
+    sessionId: string,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> => {
+    let lock = locks.get(sessionId);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      locks.set(sessionId, lock);
+    }
+    return lock.withPermits(1)(effect);
+  };
 
   const loadRingState = Effect.fnUntraced(function* (sessionId: string) {
     const cached = rings.get(sessionId);
@@ -315,10 +328,14 @@ const make = Effect.fn("ChatLog.make")(function* (options: ChatLogOptions = {}) 
     if (row.sentEntry === entryId) return;
     if (ringEnabled) {
       const existing = rings.get(sessionId) ?? (yield* loadRingState(sessionId));
+      const legacyEvents =
+        existing === undefined && row.seq > 0
+          ? readEventUpdates(sessionId, Math.max(0, row.seq - KEEP), KEEP)
+          : [];
       const state = yield* putRingState(sessionId, {
         seq: existing?.seq ?? row.seq,
         sentEntry: entryId,
-        events: existing?.events ?? [],
+        events: existing?.events ?? legacyEvents,
       });
       rows.set(sessionId, { ...row, sentEntry: state.sentEntry });
       return;
@@ -359,7 +376,39 @@ const make = Effect.fn("ChatLog.make")(function* (options: ChatLogOptions = {}) 
     if (row) rows.set(sessionId, { ...row, floor });
   }
 
-  return ChatLog.of({ stream, append, ephemeral, advanceSeq, after, markSent, replayable });
+  const lockedStream = Effect.fn("ChatLog.stream")((sessionId: string) =>
+    withSessionLock(sessionId, stream(sessionId)),
+  );
+  const lockedAppend = Effect.fn("ChatLog.append")(
+    (sessionId: string, patch: ChatPatch, sentEntry?: string | undefined) =>
+      withSessionLock(sessionId, append(sessionId, patch, sentEntry)),
+  );
+  const lockedEphemeral = Effect.fn("ChatLog.ephemeral")((sessionId: string, patch: ChatPatch) =>
+    withSessionLock(sessionId, ephemeral(sessionId, patch)),
+  );
+  const lockedAdvanceSeq = Effect.fn("ChatLog.advanceSeq")((sessionId: string, targetSeq: number) =>
+    withSessionLock(sessionId, advanceSeq(sessionId, targetSeq)),
+  );
+  const lockedAfter = Effect.fn("ChatLog.after")((sessionId: string, seq: number, limit?: number) =>
+    withSessionLock(sessionId, after(sessionId, seq, limit)),
+  );
+  const lockedMarkSent = Effect.fn("ChatLog.markSent")(
+    (sessionId: string, entryId: string | undefined) =>
+      withSessionLock(sessionId, markSent(sessionId, entryId)),
+  );
+  const lockedReplayable = Effect.fn("ChatLog.replayable")(
+    (sessionId: string, streamId: string | undefined, seq: number) =>
+      withSessionLock(sessionId, replayable(sessionId, streamId, seq)),
+  );
+  return ChatLog.of({
+    stream: lockedStream,
+    append: lockedAppend,
+    ephemeral: lockedEphemeral,
+    advanceSeq: lockedAdvanceSeq,
+    after: lockedAfter,
+    markSent: lockedMarkSent,
+    replayable: lockedReplayable,
+  });
 });
 
 export const layer = Layer.effect(ChatLog, make());

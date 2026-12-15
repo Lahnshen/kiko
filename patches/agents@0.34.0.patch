@@ -37,7 +37,7 @@ index 321f17c..70721ee 100644
    enqueue(
      session: PiSessionId,
 diff --git a/dist/harness/pi/index.js b/dist/harness/pi/index.js
-index 94639f0..08853f5 100644
+index 94639f0..68b2dcf 100644
 --- a/dist/harness/pi/index.js
 +++ b/dist/harness/pi/index.js
 @@ -104,6 +104,9 @@ var _pollMs = /* @__PURE__ */ new WeakMap();
@@ -92,7 +92,7 @@ index 94639f0..08853f5 100644
  		const opening = _classPrivateFieldGet2(_opening, this);
  		_classPrivateFieldSet2(_opening, this, void 0);
  		await (await opening?.catch(() => void 0))?.pi.close(BG);
-@@ -423,30 +438,105 @@ async function _admit(hand) {
+@@ -423,30 +438,113 @@ async function _admit(hand) {
  	_classPrivateFieldSet2(_admitting, this, (_this$admitting = _classPrivateFieldGet2(_admitting, this), _this$admitting++, _this$admitting));
  	let result;
  	try {
@@ -140,6 +140,14 @@ index 94639f0..08853f5 100644
 +		return;
 +	}
 +	if (wake.active) {
++		if (!_classPrivateFieldGet2(_wakeJobArmed, this)) {
++			const safetyAt = Date.now() + 30_000;
++			try {
++				const storage = this.lifecycle.storage;
++				const existingAlarm = await storage.getAlarm();
++				if (existingAlarm === null || existingAlarm > safetyAt) await storage.setAlarm(safetyAt);
++			} catch {}
++		}
 +		if (wake.at !== void 0 && !_classPrivateFieldGet2(_wakeJobArmed, this)) await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, wake.at);
 +		_assertClassBrand(_PiHarness_brand, this, _startWaiting).call(this, pi);
 +		return;
@@ -201,7 +209,7 @@ index 94639f0..08853f5 100644
  /**
  * One run of the wake job. It never admits or replays anything: it reads
  * `pi.wake()`, which is all of pi's sessions at once. Running work is
-@@ -455,20 +545,16 @@ async function _wakeFor(wake) {
+@@ -455,20 +553,16 @@ async function _wakeFor(wake) {
  */
  async function _wakeStep() {
  	const heartbeat = { rescheduleAt: Date.now() + _classPrivateFieldGet2(_heartbeatMs, this) };
@@ -228,7 +236,7 @@ index 94639f0..08853f5 100644
  		return heartbeat;
  	}
  	if (_classPrivateFieldGet2(_admitting, this) > 0) return heartbeat;
-@@ -485,15 +571,30 @@ async function _wakeStep() {
+@@ -485,15 +579,30 @@ async function _wakeStep() {
  * with a memory-limit reset.
  */
  async function _waitWhileActive(pi) {
@@ -262,7 +270,7 @@ index 94639f0..08853f5 100644
  			await new Promise((resolve) => {
  				const timer = setTimeout(resolve, sleep);
  				_classPrivateFieldSet2(_changed, this, () => {
-@@ -505,11 +606,11 @@ async function _waitWhileActive(pi) {
+@@ -505,11 +614,11 @@ async function _waitWhileActive(pi) {
  			if (wake.at !== void 0 && Date.now() >= wake.at) pi.resume();
  			wake = pi.wake();
  		}
@@ -276,7 +284,7 @@ index 94639f0..08853f5 100644
  	}
  }
  function _wakeError(error) {
-@@ -542,7 +643,9 @@ async function _open() {
+@@ -542,7 +651,9 @@ async function _open() {
  }
  async function _doOpen(onClose) {
  	await _classPrivateFieldGet2(_lastClose, this);
@@ -287,7 +295,7 @@ index 94639f0..08853f5 100644
  	const pi = await _classPrivateFieldGet2(_options, this).harness({
  		storage,
  		context: BG,
-@@ -551,9 +654,15 @@ async function _doOpen(onClose) {
+@@ -551,9 +662,15 @@ async function _doOpen(onClose) {
  	try {
  		const closed = pi.closed;
  		pi.subscribeClose(() => onClose(pi, closed));

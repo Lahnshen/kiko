@@ -842,11 +842,14 @@ export class ConversationSqliteStorage implements Storage {
 
       this.#nextSeq = seq + 1;
 
+      const standaloneAssistants = new Set<number>();
+      if (!flushBoundary) for (const entry of entriesToWrite) if (entry.kind === "pi.assistant") standaloneAssistants.add(entry.conversationId);
       this.#settleTranscript(entriesToWrite, dirtyStates);
       const turnsToIndex: TranscriptTurn[] = [];
       const forcedStateFlush = new Set<CachedConvState>();
       for (const state of dirtyStates) {
-        if (!shouldFlushTranscript(state)) continue;
+        const standalone = standaloneAssistants.has(state.conversationId) && !hasActiveWork(state, "all");
+        if (!standalone && !shouldFlushTranscript(state)) continue;
         turnsToIndex.push(...drainBufferedTranscript(state));
         state.dirty = true;
         forcedStateFlush.add(state);
@@ -854,11 +857,7 @@ export class ConversationSqliteStorage implements Storage {
       const statesToFlushSet = new Set<CachedConvState>(flushBoundary ? dirtyStates : []);
       for (const state of forcedStateFlush) statesToFlushSet.add(state);
       const statesToFlush = Array.from(statesToFlushSet);
-      const needsSqlite =
-        conversationsToWrite.length > 0 ||
-        entriesToWrite.length > 0 ||
-        statesToFlush.length > 0 ||
-        turnsToIndex.length > 0;
+      const needsSqlite = conversationsToWrite.length > 0 || entriesToWrite.length > 0 || statesToFlush.length > 0 || turnsToIndex.length > 0;
 
       if (!needsSqlite) return;
 
@@ -1006,7 +1005,6 @@ export class ConversationSqliteStorage implements Storage {
   #advanceNextId(id: number): void {
     if (id + 1 > this.#nextId) this.#nextId = id + 1;
   }
-
 
   #persistMetaReservation(): void {
     const nextReservedId = Number.isSafeInteger(this.#nextId)
@@ -1209,6 +1207,7 @@ export class ConversationSqliteStorage implements Storage {
 
   #activeStatesForScan(): CachedConvState[] {
     const states = new Map<number, CachedConvState>();
+    const stale: number[] = [];
     for (const [id, cached] of this.#convCache) {
       if (hasActiveWork(cached, "all")) states.set(id, cached);
     }
@@ -1218,11 +1217,13 @@ export class ConversationSqliteStorage implements Storage {
       if (states.has(id) || this.#convCache.has(id)) continue;
       const row = this.#read<{ active: number; state: ArrayBuffer }>(
         "SELECT active, state FROM pi_conv_state WHERE conversation_id = ?", [id])[0];
-      if (row?.active !== 1) continue;
+      if (row?.active !== 1) { stale.push(id); continue; }
       const hydrated = hydrateConvState(id, row.state, true);
-      if (!hasActiveWork(hydrated, "all")) continue;
+      if (!hasActiveWork(hydrated, "all")) { stale.push(id); continue; }
       states.set(id, hydrated);
     }
+    if (stale.length > 0)
+      this.#write(`DELETE FROM pi_conv_active WHERE conversation_id IN (${stale.map(() => "?").join(", ")})`, stale);
     return Array.from(states.values());
   }
 

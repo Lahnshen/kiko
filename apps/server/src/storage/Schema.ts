@@ -6,7 +6,23 @@ import * as Schema from "effect/Schema";
 import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 
-const SCHEMA_VERSION = "1";
+const SCHEMA_VERSION = "2";
+
+const OBSOLETE_INDEXES: readonly string[] = [
+  "idx_script_journal_run", "idx_html_visuals_share_token", "idx_memory_failures_created", "idx_reported_at",
+  "idx_memory_items_topic", "idx_notif_queue_created", "idx_webhooks_created", "idx_plugins_updated",
+  "idx_actor_log_seq", "idx_artifact_cache_expires", "idx_tock_packages_enabled", "idx_tock_package_cache_expires",
+  "idx_artifact_revisions_artifact", "idx_artifact_datasets_artifact", "idx_artifact_events_artifact_seq",
+  "idx_artifact_mcp_grants_artifact", "idx_tock_package_patches_scope",
+];
+
+/** Indexes converted from full to partial: drop the old full definition before creating the partial one. */
+const PARTIAL_INDEX_NAMES: readonly string[] = [
+  "idx_memory_items_active", "idx_memory_items_channel", "idx_routine_runs_session", "idx_routine_runs_operation",
+  "idx_threads_parent", "idx_email_threads_message_id", "idx_artifact_records_receipt",
+];
+
+const ARTIFACT_RECEIPT_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_artifact_records_receipt ON tock_artifact_records(artifact_id, collection, receipt_id) WHERE receipt_id IS NOT NULL";
 
 const WORKSPACE_REVISIONS_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS tock_workspace_revisions (
@@ -562,17 +578,33 @@ function probeSchemaVersion(sql: SqlStorage): string | undefined {
   }
 }
 
+function ensureSettledMarkerColumn(sql: SqlStorage): void {
+  try { sql.exec("ALTER TABLE tock_threads ADD COLUMN settled_marker TEXT"); } catch (error) {
+    if (!/duplicate column name/i.test(error instanceof Error ? error.message : String(error))) throw error;
+  }
+}
+
+/** Idempotent 1 -> 2 migration for databases created before settled_marker and the partial-index pass. */
+function migrateV1ToV2(sql: SqlStorage): void {
+  ensureSettledMarkerColumn(sql);
+  for (const index of OBSOLETE_INDEXES) sql.exec(`DROP INDEX IF EXISTS ${index}`);
+  for (const index of PARTIAL_INDEX_NAMES) sql.exec(`DROP INDEX IF EXISTS ${index}`);
+  for (const stmt of INDEX_STATEMENTS) sql.exec(stmt);
+  try { sql.exec(ARTIFACT_RECEIPT_INDEX_SQL); } catch { /* artifact tables are created lazily */ }
+  sql.exec(`UPDATE tock_meta SET value = ? WHERE key = 'schema_version'`, SCHEMA_VERSION);
+}
+
 /**
- * Creates the single current schema on a fresh database, and does nothing else on every later wake:
- * no index re-assertion and no cleanup statements. A database written by another schema version is refused.
+ * Creates the single current schema on a fresh database, migrates a version-1 database once, and does nothing else
+ * on every later wake: no index re-assertion and no cleanup statements. Any other schema version is refused.
  */
 const ensure = Effect.fn("Schema.ensure")(function* () {
   const { sql } = yield* DoStorage;
   const env = yield* DoEnv;
   const found = probeSchemaVersion(sql);
-  if (found === SCHEMA_VERSION) return;
-  if (found !== undefined)
-    return yield* Effect.die(new SchemaVersionUnsupported({ found, expected: SCHEMA_VERSION }));
+  if (found === "1") migrateV1ToV2(sql);
+  if (found === "1" || found === SCHEMA_VERSION) return;
+  if (found !== undefined) return yield* Effect.die(new SchemaVersionUnsupported({ found, expected: SCHEMA_VERSION }));
 
   sql.exec(
     `CREATE TABLE IF NOT EXISTS tock_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`,
