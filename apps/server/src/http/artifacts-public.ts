@@ -48,6 +48,34 @@ function publicJson(body: unknown, status = 200, extraHeaders?: Readonly<Record<
   });
 }
 
+const FROZEN_CACHE_CONTROL = "private, max-age=300, stale-while-revalidate=3600";
+
+function stripWeakPrefix(etag: string): string {
+  const trimmed = etag.trim();
+  return trimmed.startsWith("W/") || trimmed.startsWith("w/") ? trimmed.slice(2).trim() : trimmed;
+}
+
+function ifNoneMatchMatches(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  const target = stripWeakPrefix(etag);
+  for (const rawPart of header.split(",")) {
+    const candidate = rawPart.trim();
+    if (!candidate) continue;
+    if (candidate === "*") return true;
+    if (stripWeakPrefix(candidate) === target) return true;
+  }
+  return false;
+}
+
+function frozenPublicationEtag(payload: Record<string, unknown>): string {
+  const publicationId = typeof payload.publicationId === "string" ? payload.publicationId : "";
+  const revocationEpoch = typeof payload.revocationEpoch === "number" ? payload.revocationEpoch : 0;
+  const revisionId = typeof payload.revisionId === "string" ? payload.revisionId : "";
+  const revisionNumber = typeof payload.revisionNumber === "number" ? payload.revisionNumber : 0;
+  const publishedAt = typeof payload.publishedAt === "number" ? payload.publishedAt : 0;
+  return `"${publicationId}-${revocationEpoch}-${revisionId}-${revisionNumber}-${publishedAt}"`;
+}
+
 export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(function* (
   request: Request,
   url: URL,
@@ -83,6 +111,23 @@ export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(fu
       stub.artifactCommand({ op: "resolvePublication", publicationId, secret }),
     );
     if (!resolved) return publicJson({ ok: false, error: "unavailable" }, 404);
+    if (isRecord(resolved) && resolved.refreshMode === "frozen") {
+      const etag = frozenPublicationEtag(resolved);
+      const headers = { "cache-control": FROZEN_CACHE_CONTROL, etag };
+      if (ifNoneMatchMatches(request.headers.get("if-none-match"), etag)) {
+        return new Response(null, {
+          status: 304,
+          headers: { ...PUBLIC_SECURITY_HEADERS, ...headers },
+        });
+      }
+      if (request.method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: { ...PUBLIC_SECURITY_HEADERS, ...headers },
+        });
+      }
+      return publicJson(resolved, 200, headers);
+    }
     return publicJson(resolved, 200);
   }
 

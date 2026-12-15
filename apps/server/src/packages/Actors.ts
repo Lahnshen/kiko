@@ -22,6 +22,10 @@ export function actorDoName(owner: string, packageId: string, actorId: string): 
   return `actor:${owner}:${packageId}:${actorId}`;
 }
 
+/** Free-tier actor ceilings: active actors per package and per owner (TockDO is owner-scoped). */
+export const MAX_ACTORS_PER_PACKAGE = 4;
+export const MAX_ACTORS_PER_OWNER = 8;
+
 export interface ActorStub {
   readonly initActor: (input: InitActorInput) => Promise<InitActorResult>;
   readonly callActor: (input: CallActorInput) => Promise<CallActorResult>;
@@ -187,6 +191,36 @@ const makePackageActors = Effect.fnUntraced(function* (injectedDispatcher?: Acto
         actorId,
         message: `actor_id_owned_by_other_package:${existing.packageId}`,
       });
+    }
+
+    if (!existing || existing.status !== "active") {
+      const packageCountRows = sql
+        .exec<{ readonly cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM tock_package_actors WHERE package_id = ? AND status = 'active'",
+          input.packageId,
+        )
+        .toArray();
+      const packageCount = Predicate.isNumber(packageCountRows[0]?.cnt) ? packageCountRows[0].cnt : 0;
+      if (packageCount >= MAX_ACTORS_PER_PACKAGE) {
+        return yield* new PackageActorError({
+          packageId: input.packageId,
+          actorId,
+          message: `actor_limit_exceeded:package:max_${MAX_ACTORS_PER_PACKAGE}`,
+        });
+      }
+      const ownerCountRows = sql
+        .exec<{ readonly cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM tock_package_actors WHERE status = 'active'",
+        )
+        .toArray();
+      const ownerCount = Predicate.isNumber(ownerCountRows[0]?.cnt) ? ownerCountRows[0].cnt : 0;
+      if (ownerCount >= MAX_ACTORS_PER_OWNER) {
+        return yield* new PackageActorError({
+          packageId: input.packageId,
+          actorId,
+          message: `actor_limit_exceeded:owner:max_${MAX_ACTORS_PER_OWNER}`,
+        });
+      }
     }
 
     const label = input.label ?? existing?.label ?? actorId;

@@ -6,7 +6,13 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import { describe, expect, it } from "vitest";
-import { createActorCore } from "../src/do/TockActorDO.js";
+import { createWarmActorSandbox, type ActorStorageLike } from "../src/do/actor-sandbox.js";
+import {
+  ACTOR_TABLE_STATEMENTS,
+  createActorCore,
+  ensureActorTablesOnce,
+} from "../src/do/TockActorDO.js";
+import type { Sandbox } from "../src/runtime/djs-wasm.js";
 import type { Env } from "../src/env.js";
 import {
   actorDoName,
@@ -705,5 +711,286 @@ describe("TockActorDO & PackageActors", () => {
         expect(boundExit.value.hijack.failure.message).toContain("actor_id_owned_by_other_package");
       }
     }
+  });
+
+  it("skips actor DDL on warm calls and cold-wakes with a single probe", () => {
+    const warmStatements: string[] = [];
+    let metaExists = false;
+    const warmSql = {
+      exec: (query: string) => {
+        warmStatements.push(query);
+        if (query.startsWith("SELECT 1 FROM actor_meta")) {
+          if (!metaExists) throw new Error("no such table: actor_meta");
+          return { toArray: () => [{ 1: 1 }] };
+        }
+        if (query.startsWith("CREATE TABLE IF NOT EXISTS actor_meta")) metaExists = true;
+        return { toArray: () => [] };
+      },
+    } as unknown as SqlStorage;
+
+    ensureActorTablesOnce(warmSql);
+    expect(warmStatements[0]).toContain("SELECT 1 FROM actor_meta");
+    expect(warmStatements).toHaveLength(1 + ACTOR_TABLE_STATEMENTS.length);
+
+    warmStatements.length = 0;
+    ensureActorTablesOnce(warmSql);
+    expect(warmStatements).toEqual([]);
+
+    const coldStatements: string[] = [];
+    const coldSql = {
+      exec: (query: string) => {
+        coldStatements.push(query);
+        return { toArray: () => (query.startsWith("SELECT 1 FROM actor_meta") ? [{ 1: 1 }] : []) };
+      },
+    } as unknown as SqlStorage;
+    ensureActorTablesOnce(coldSql);
+    expect(coldStatements).toEqual(["SELECT 1 FROM actor_meta LIMIT 1"]);
+  });
+
+  it("does not rewrite actor_meta.updated_at on read-only callActor", async () => {
+    let now = 1_000;
+    const clock = manualClock(() => now);
+    const sourceV1 = `export async function ping() { return "pong"; }`;
+    const sourceV2 = `export async function ping() { return "pong-v2"; }`;
+
+    await runInDurableObject(
+      testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName(`actor-meta-write-${crypto.randomUUID()}`)),
+      async (_inst, state) => {
+        const core = createActorCore(state.storage, state);
+        const run = <A, E>(eff: Effect.Effect<A, E>) =>
+          Effect.runPromise(Effect.provideService(eff, Clock.Clock, clock));
+        const readUpdatedAt = () =>
+          state.storage.sql.exec<{ readonly updated_at: number }>(
+            "SELECT updated_at FROM actor_meta WHERE id = 1",
+          ).toArray()[0]?.updated_at;
+
+        await run(
+          core.initActor({
+            owner: "owner-meta@test",
+            packageId: "@community/coworkers",
+            actorId: "meta-actor",
+            label: "Meta",
+            serverSource: sourceV1,
+          }),
+        );
+        expect(readUpdatedAt()).toBe(1_000);
+
+        now = 2_000;
+        await run(core.callActor({ action: "ping" }));
+        expect(readUpdatedAt()).toBe(1_000);
+
+        now = 3_000;
+        const upgraded = await run(core.callActor({ action: "ping", serverSource: sourceV2 }));
+        expect(upgraded.value).toBe("pong-v2");
+        expect(readUpdatedAt()).toBe(3_000);
+
+        now = 4_000;
+        await run(core.callActor({ action: "ping" }));
+        expect(readUpdatedAt()).toBe(3_000);
+      },
+    );
+  });
+
+  it("breaks SQL cursors early and prunes actor_log to the newest 500 rows", async () => {
+    const source = `
+      export async function seedAndQuery(_args, actor) {
+        await actor.sql("CREATE TABLE IF NOT EXISTS big (n INTEGER PRIMARY KEY)");
+        await actor.sql("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) INSERT INTO big (n) SELECT x FROM c");
+        return await actor.sql("SELECT n FROM big ORDER BY n ASC");
+      }
+      export async function spamLogs(args, actor) {
+        for (let i = 0; i < args.count; i += 1) {
+          await actor.log.append("info", "line_" + i);
+        }
+        return await actor.log.recent(2);
+      }
+    `;
+
+    await runInDurableObject(
+      testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName(`actor-bounds-${crypto.randomUUID()}`)),
+      async (_inst, state) => {
+        const core = createActorCore(state.storage, state);
+        await Effect.runPromise(
+          core.initActor({
+            owner: "owner-bounds@test",
+            packageId: "@community/coworkers",
+            actorId: "bounds-actor",
+            label: "Bounds",
+            serverSource: source,
+          }),
+        );
+
+        const queryRes = await Effect.runPromise(core.callActor({ action: "seedAndQuery" }));
+        const query = queryRes.value as {
+          rows: Array<{ n: number }>;
+          rowsRead: number;
+          truncated: boolean;
+        };
+        expect(query.rows).toHaveLength(500);
+        expect(query.rows[0]?.n).toBe(1);
+        expect(query.rows[499]?.n).toBe(500);
+        expect(query.truncated).toBe(true);
+        expect(query.rowsRead).toBeLessThan(1000);
+
+        const spamRes = await Effect.runPromise(
+          core.callActor({ action: "spamLogs", args: { count: 520 } }),
+        );
+        const recent = spamRes.value as Array<{ message: string }>;
+        expect(recent.map((entry) => entry.message)).toEqual(["line_518", "line_519"]);
+        const status = await Effect.runPromise(core.getStatus());
+        expect(status.logCount).toBe(500);
+      },
+    );
+  });
+
+  it("serializes concurrent sandbox leases to a single 32 MB sandbox and disposes cleanly", async () => {
+    const storage = {
+      sql: { exec: () => { throw new Error("unused"); } },
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+      deleteAlarm: async () => {},
+      deleteAll: async () => {},
+    } as unknown as ActorStorageLike;
+    let created = 0;
+    let active = 0;
+    let maxActive = 0;
+    let disposed = 0;
+    const warm = createWarmActorSandbox(
+      storage,
+      async () => {
+        created += 1;
+        return {
+          runAsync: async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            await Promise.resolve();
+            active -= 1;
+            return { value: "ok" };
+          },
+          dispose: () => {
+            disposed += 1;
+          },
+        } as unknown as Sandbox;
+      },
+      1_000,
+      32 << 20,
+    );
+    const run = async () => {
+      const lease = await warm.acquire(() => 0, []);
+      try {
+        await lease.sandbox.runAsync("", {});
+      } finally {
+        warm.release(lease.sandbox, lease.pooled, false);
+      }
+    };
+    await Promise.all([run(), run(), run(), run(), run()]);
+    expect(created).toBe(1);
+    expect(maxActive).toBe(1);
+    warm.dispose();
+    expect(disposed).toBe(1);
+  });
+
+  it("enforces per-package and per-owner active actor caps", async () => {
+    const owner = "owner-caps@test";
+    const pkgA = "@community/cap-a" as PackageId;
+    const pkgB = "@community/cap-b" as PackageId;
+    const pkgC = "@community/cap-c" as PackageId;
+    const source = `export async function ping() { return "pong"; }`;
+    const dispatcher = createRealDoDispatcher();
+
+    const exit = await runWithHub(
+      "hub-caps@test",
+      Effect.gen(function* () {
+        const actors = yield* PackageActors;
+        const pkgAResults = [];
+        for (let i = 0; i < 5; i += 1) {
+          pkgAResults.push(
+            yield* actors
+              .spawn({ owner, packageId: pkgA, actorId: `a-${i}`, label: `A${i}`, serverSource: source })
+              .pipe(Effect.result),
+          );
+        }
+        const pkgBResults = [];
+        for (let i = 0; i < 4; i += 1) {
+          pkgBResults.push(
+            yield* actors
+              .spawn({ owner, packageId: pkgB, actorId: `b-${i}`, label: `B${i}`, serverSource: source })
+              .pipe(Effect.result),
+          );
+        }
+        const pkgCOverOwner = yield* actors
+          .spawn({ owner, packageId: pkgC, actorId: "c-0", label: "C0", serverSource: source })
+          .pipe(Effect.result);
+        return { pkgAResults, pkgBResults, pkgCOverOwner };
+      }),
+      { dispatcher },
+    );
+
+    expect(Exit.isSuccess(exit)).toBe(true);
+    if (!Exit.isSuccess(exit)) return;
+    expect(exit.value.pkgAResults.slice(0, 4).every(Result.isSuccess)).toBe(true);
+    expect(Result.isFailure(exit.value.pkgAResults[4]!)).toBe(true);
+    if (Result.isFailure(exit.value.pkgAResults[4]!)) {
+      expect(exit.value.pkgAResults[4]!.failure.message).toContain("actor_limit_exceeded:package");
+    }
+    expect(exit.value.pkgBResults.every(Result.isSuccess)).toBe(true);
+    expect(Result.isFailure(exit.value.pkgCOverOwner)).toBe(true);
+    if (Result.isFailure(exit.value.pkgCOverOwner)) {
+      expect(exit.value.pkgCOverOwner.failure.message).toContain("actor_limit_exceeded:owner");
+    }
+  });
+
+  it("caps pending actor alarms at 16 and floors zero-delay alarms to the minimum delay", async () => {
+    const doName = `actor-alarm-caps-${crypto.randomUUID()}`;
+    const baseTime = Date.now() + 300_000;
+    let now = baseTime;
+    const clock = manualClock(() => now);
+    const source = `
+      export async function scheduleOne(args, actor) {
+        return await actor.alarm.schedule(args.delaySeconds, { i: 0 });
+      }
+      export async function scheduleMany(args, actor) {
+        const out = [];
+        for (let i = 0; i < args.count; i += 1) {
+          out.push(await actor.alarm.schedule(args.delaySeconds, { i }));
+        }
+        return out;
+      }
+    `;
+
+    await runInDurableObject(testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName(doName)), async (_inst, state) => {
+      const core = createActorCore(state.storage, state);
+      const run = <A, E>(eff: Effect.Effect<A, E>) =>
+        Effect.runPromise(Effect.provideService(eff, Clock.Clock, clock));
+
+      await run(
+        core.initActor({
+          owner: "owner-alarm-caps@test",
+          packageId: "@community/coworkers",
+          actorId: "alarm-caps",
+          label: "Alarm Caps",
+          serverSource: source,
+        }),
+      );
+      const first = await run(core.callActor({ action: "scheduleOne", args: { delaySeconds: 0 } }));
+      expect((first.value as { dueAt: number }).dueAt).toBe(baseTime + 1_000);
+
+      const batch = await run(core.callActor({ action: "scheduleMany", args: { count: 15, delaySeconds: 60 } }));
+      expect((batch.value as unknown[]).length).toBe(15);
+      const status = await run(core.getStatus());
+      expect(status.alarmCount).toBe(16);
+
+      const overflowExit = await Effect.runPromiseExit(
+        Effect.provideService(
+          core.callActor({ action: "scheduleOne", args: { delaySeconds: 60 } }),
+          Clock.Clock,
+          clock,
+        ),
+      );
+      expect(Exit.isFailure(overflowExit)).toBe(true);
+      if (Exit.isFailure(overflowExit)) {
+        expect(String(overflowExit.cause)).toContain("actor_alarm_limit_exceeded");
+      }
+    });
   });
 });

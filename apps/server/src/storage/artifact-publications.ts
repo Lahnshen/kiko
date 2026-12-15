@@ -35,6 +35,20 @@ export type PublicRateLimitCheckResult =
 
 const VALID_COLLECTION_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
 
+const ACCESS_FLUSH_INTERVAL_MS = 60_000;
+const ACCESS_FLUSH_DELTA = 25;
+type AccessBufferEntry = { delta: number; lastFlush: number };
+const accessBuffersBySql = new WeakMap<SqlStorage, Map<string, AccessBufferEntry>>();
+
+function accessBuffersFor(sql: SqlStorage): Map<string, AccessBufferEntry> {
+  let buffers = accessBuffersBySql.get(sql);
+  if (!buffers) {
+    buffers = new Map();
+    accessBuffersBySql.set(sql, buffers);
+  }
+  return buffers;
+}
+
 function normalizeCollections(raw?: readonly string[]): readonly string[] {
   if (!raw || raw.length === 0) return [];
   const out = new Set<string>();
@@ -62,6 +76,42 @@ export interface PublicationOpsDeps {
 
 export function makePublicationOps(deps: PublicationOpsDeps) {
   const { sql, artifacts, listDatasets, nextId, nextSecret, appendEvent } = deps;
+  const accessBuffers = accessBuffersFor(sql);
+
+  const bufferedAccessDelta = (publicationId: string): number => accessBuffers.get(publicationId)?.delta ?? 0;
+
+  const mapPublicationWithBufferedAccess = (row: Record<string, SqlStorageValue>): ArtifactPublicationRecord => {
+    const pub = mapPublicationRow(row);
+    const delta = bufferedAccessDelta(pub.id);
+    return delta > 0 ? { ...pub, accessCount: pub.accessCount + delta } : pub;
+  };
+
+  const flushAccessBuffer = (publicationId: string, now: number): void => {
+    const entry = accessBuffers.get(publicationId);
+    if (!entry || entry.delta <= 0) {
+      accessBuffers.delete(publicationId);
+      return;
+    }
+    sql.exec(
+      `UPDATE tock_artifact_publications SET access_count = access_count + ?, last_accessed_at = ? WHERE id = ?`,
+      entry.delta,
+      now,
+      publicationId,
+    );
+    accessBuffers.delete(publicationId);
+  };
+
+  const bufferAccess = (publicationId: string, now: number): void => {
+    const entry = accessBuffers.get(publicationId);
+    if (!entry) {
+      accessBuffers.set(publicationId, { delta: 1, lastFlush: now });
+      return;
+    }
+    entry.delta += 1;
+    if (entry.delta >= ACCESS_FLUSH_DELTA || now - entry.lastFlush >= ACCESS_FLUSH_INTERVAL_MS) {
+      flushAccessBuffer(publicationId, now);
+    }
+  };
 
   const createPublication = Effect.fn("ArtifactLiveStore.createPublication")(function* (input: {
     readonly artifactId: string
@@ -140,14 +190,14 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
 
     yield* appendEvent(artifact.id, "publication", { kind: "publication", publicationId: pubId, action: "created" }, null, now);
     const row = sql.exec(`SELECT * FROM tock_artifact_publications WHERE id = ?`, pubId).toArray()[0]!;
-    return { ok: true as const, publication: mapPublicationRow(row), secret };
+    return { ok: true as const, publication: mapPublicationWithBufferedAccess(row), secret };
   });
 
   const getPublication = Effect.fn("ArtifactLiveStore.getPublication")((publicationId: string) =>
     Effect.sync((): ArtifactPublicationRecord | undefined => {
       ensureArtifactTablesOnce(sql);
       const row = sql.exec(`SELECT * FROM tock_artifact_publications WHERE id = ?`, publicationId).toArray()[0];
-      return row ? mapPublicationRow(row) : undefined;
+      return row ? mapPublicationWithBufferedAccess(row) : undefined;
     }),
   );
 
@@ -157,7 +207,7 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
       return sql
         .exec(`SELECT * FROM tock_artifact_publications WHERE artifact_id = ? ORDER BY created_at DESC`, artifactId)
         .toArray()
-        .map(mapPublicationRow);
+        .map(mapPublicationWithBufferedAccess);
     }),
   );
 
@@ -203,7 +253,7 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
     if (row.expires_at !== null && row.expires_at !== undefined && now > Number(row.expires_at)) return null;
     const suppliedHash = yield* Effect.promise(() => sha256Hex(secret));
     if (!constantTimeEqual(suppliedHash, String(row.secret_hash))) return null;
-    const pub = mapPublicationRow(row);
+    const pub = mapPublicationWithBufferedAccess(row);
     const artifact = yield* artifacts.get(pub.artifactId);
     if (!artifact || artifact.lifecycle === "deleted") return null;
     return pub;
@@ -276,7 +326,7 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
   const resolvePublication = Effect.fn("ArtifactLiveStore.resolvePublication")(function* (
     publicationId: string,
     secret: string,
-  ): Effect.fn.Return<ArtifactPublicPayload | null> {
+  ): Effect.fn.Return<(ArtifactPublicPayload & { readonly revocationEpoch: number }) | null> {
     if (!secret.trim()) return null;
     ensureArtifactTablesOnce(sql);
     const row = sql.exec(`SELECT * FROM tock_artifact_publications WHERE id = ?`, publicationId).toArray()[0];
@@ -314,11 +364,7 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
       }
     }
 
-    sql.exec(
-      `UPDATE tock_artifact_publications SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?`,
-      now,
-      publicationId,
-    );
+    bufferAccess(publicationId, now);
 
     return {
       publicationId: pub.id,
@@ -344,6 +390,7 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
       allowRemix: pub.allowRemix,
       allowDownload: pub.allowDownload,
       publishedAt: pub.createdAt,
+      revocationEpoch: pub.revocationEpoch,
     };
   });
 
