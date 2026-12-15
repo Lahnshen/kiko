@@ -1,9 +1,24 @@
+import { env as workerEnv } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { servePublicArtifactFromEdge } from "../edge/public-artifacts.js";
+import type { ServerEnv } from "../env.js";
 
 const decodeSegment = Option.liftThrowable(decodeURIComponent);
 
 type TockStub = DurableObjectStub<import("../do/index.js").TockDO>;
+type EdgeEnv = Pick<ServerEnv, "FILES" | "EDGE_KV">;
+
+export interface PublicArtifactEdgeOptions {
+  readonly env?: EdgeEnv;
+  readonly FILES?: R2Bucket;
+  readonly EDGE_KV?: KVNamespace;
+  readonly r2?: R2Bucket;
+  readonly kv?: KVNamespace;
+  readonly edgeCache?: Cache | null;
+  readonly cache?: Cache | null;
+  readonly now?: number;
+}
 
 const PUBLIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "cache-control": "no-store",
@@ -39,6 +54,128 @@ function extractClientIp(request: Request): string {
   const xff = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   if (xff) return xff;
   return "unknown";
+}
+
+interface CapturedEdgeMeta {
+  refreshMode?: unknown;
+}
+
+function captureEdgeMeta(raw: unknown, captured: CapturedEdgeMeta): void {
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+  }
+  if (!isRecord(parsed)) return;
+  const meta = isRecord(parsed.meta) ? parsed.meta : parsed;
+  if (!isRecord(meta)) return;
+  captured.refreshMode = meta.refreshMode;
+}
+
+function wrapKv(kv: KVNamespace, captured: CapturedEdgeMeta): KVNamespace {
+  const get = kv.get.bind(kv) as (key: string, ...rest: unknown[]) => Promise<unknown>;
+  return {
+    async get(key: string, ...rest: unknown[]) {
+      const raw = await get(key, ...rest);
+      captureEdgeMeta(raw, captured);
+      return raw;
+    },
+  } as unknown as KVNamespace;
+}
+
+function wrapCache(cache: Cache, captured: CapturedEdgeMeta): Cache {
+  const match = cache.match.bind(cache) as (
+    input: RequestInfo | URL,
+    init?: unknown,
+  ) => Promise<Response | undefined>;
+  const put = cache.put.bind(cache) as (input: RequestInfo | URL, response: Response) => Promise<void>;
+  return {
+    async match(input: RequestInfo | URL, init?: unknown) {
+      const response = await match(input, init);
+      if (response && typeof input === "string" && input.endsWith("/meta")) {
+        try {
+          captureEdgeMeta(await response.clone().text(), captured);
+        } catch {
+          // Corrupt cached meta is ignored by the edge helper as well.
+        }
+      }
+      return response;
+    },
+    put,
+  } as unknown as Cache;
+}
+
+function unboundBinding<T>(name: string): T {
+  return {
+    get: () => {
+      throw new Error(`edge_${name}_unbound`);
+    },
+  } as unknown as T;
+}
+
+function defaultEdgeCache(): Cache | null {
+  try {
+    if (typeof caches === "undefined") return null;
+    return (caches as unknown as { readonly default?: Cache }).default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function workerBindings(): EdgeEnv {
+  try {
+    return workerEnv as unknown as EdgeEnv;
+  } catch {
+    return {};
+  }
+}
+
+function decorateEdgeResponse(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(PUBLIC_SECURITY_HEADERS)) {
+    if (name !== "cache-control") headers.set(name, value);
+  }
+  if (!headers.has("cache-control")) {
+    headers.set("cache-control", PUBLIC_SECURITY_HEADERS["cache-control"] ?? "no-store");
+  }
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+async function tryEdgePublicArtifact(
+  request: Request,
+  publicationId: string,
+  options?: PublicArtifactEdgeOptions,
+): Promise<Response | null> {
+  const env = options?.env ?? workerBindings();
+  const r2 = options?.FILES ?? options?.r2 ?? env.FILES;
+  const kv = options?.EDGE_KV ?? options?.kv ?? env.EDGE_KV;
+  const cache =
+    options?.edgeCache !== undefined
+      ? options.edgeCache
+      : options?.cache !== undefined
+        ? options.cache
+        : defaultEdgeCache();
+  if (!r2 && !kv && !cache) return null;
+
+  const captured: CapturedEdgeMeta = {};
+  let response: Response | null;
+  try {
+    response = await servePublicArtifactFromEdge(request, publicationId, {
+      r2: r2 ?? unboundBinding<R2Bucket>("r2"),
+      kv: kv ? wrapKv(kv, captured) : unboundBinding<KVNamespace>("kv"),
+      ...(cache ? { edgeCache: wrapCache(cache, captured) } : {}),
+      ...(options?.now !== undefined ? { now: options.now } : {}),
+    });
+  } catch {
+    // Missing optional bindings or transient edge failures fall back to the DO path.
+    return null;
+  }
+  if (!response) return null;
+  if (captured.refreshMode !== undefined && captured.refreshMode !== "frozen") return null;
+  return decorateEdgeResponse(response);
 }
 
 function publicJson(body: unknown, status = 200, extraHeaders?: Readonly<Record<string, string>>): Response {
@@ -80,6 +217,7 @@ export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(fu
   request: Request,
   url: URL,
   getStub: (owner: string) => TockStub,
+  edgeOptions?: PublicArtifactEdgeOptions,
 ) {
   // Accept `/a/pub/:owner/:pubId...` as well as `/p/:owner/:pubId/_error` for public error reporting.
   const pubBase = url.pathname.match(/^\/a\/pub\/([^/]+)\/([^/]+)(\/.*)?$/);
@@ -103,10 +241,14 @@ export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(fu
   if (!secret) {
     return publicJson({ ok: false, error: "unavailable" }, 404);
   }
-  const stub = getStub(owner);
 
   // GET / HEAD /a/pub/:owner/:publicationId
   if ((tail === "" || tail === "/") && (request.method === "GET" || request.method === "HEAD")) {
+    const edgeResponse = yield* Effect.promise(() =>
+      tryEdgePublicArtifact(request, publicationId, edgeOptions),
+    );
+    if (edgeResponse) return edgeResponse;
+    const stub = getStub(owner);
     const resolved = yield* Effect.promise(() =>
       stub.artifactCommand({ op: "resolvePublication", publicationId, secret }),
     );
@@ -130,6 +272,8 @@ export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(fu
     }
     return publicJson(resolved, 200);
   }
+
+  const stub = getStub(owner);
 
   // POST /a/pub/:owner/:publicationId/_error (and /p/:owner/:publicationId/_error)
   if (tail === "/_error" && request.method === "POST") {

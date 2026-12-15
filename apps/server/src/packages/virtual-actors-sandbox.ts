@@ -1,5 +1,27 @@
-import { PACKAGE_LIMITS } from "@kiko/protocol/packages";
-import type { SandboxOptions } from "../runtime/djs-wasm.js";
+import * as Effect from "effect/Effect";
+import * as ManagedRuntime from "effect/ManagedRuntime";
+import type { Sandbox, SandboxOptions } from "../runtime/djs-wasm.js";
+import {
+  layerWith as sandboxGovernorLayerWith,
+  SandboxGovernor,
+  type DisposableSandbox,
+  type SandboxGovernorService,
+  type TierLimits,
+} from "../runtime/SandboxGovernor.js";
+
+let isolateGovernorRuntime: ReturnType<typeof makeIsolateGovernorRuntime> | undefined;
+let isolateGovernor: SandboxGovernorService | undefined;
+
+const makeIsolateGovernorRuntime = () => ManagedRuntime.make(sandboxGovernorLayerWith());
+
+/** Isolate-wide fallback governor used when sandbox code runs outside Effect DI. */
+export function getIsolateSandboxGovernor(): SandboxGovernorService {
+  if (!isolateGovernor) {
+    isolateGovernorRuntime = makeIsolateGovernorRuntime();
+    isolateGovernor = isolateGovernorRuntime.runSync(SandboxGovernor);
+  }
+  return isolateGovernor;
+}
 
 /** Free-tier virtual actors floor alarm delays at 60s unless overridden for tests. */
 export const MIN_VIRTUAL_ALARM_DELAY_SECONDS = 60;
@@ -530,6 +552,19 @@ export interface SandboxActionOutcome {
   readonly logs: readonly string[];
 }
 
+type SettledActorOutcome =
+  | { readonly ok: true; readonly outcome: SandboxActionOutcome }
+  | { readonly ok: false; readonly cause: unknown };
+
+async function createGovernedActorSandbox(limits: TierLimits, options: Omit<SandboxOptions, "module">) {
+  const { createDjsSandbox } = await import("../runtime/djs-wasm.js");
+  return createDjsSandbox({
+    ...options,
+    memoryLimit: limits.memoryBytes,
+    maxFuel: limits.maxFuel,
+  });
+}
+
 export async function executeVirtualActorExport(
   input: SandboxExecutionInput,
 ): Promise<SandboxActionOutcome> {
@@ -556,11 +591,9 @@ export async function executeVirtualActorExport(
     markDirty: input.markDirty,
     pendingAlarms: input.pendingAlarms,
   });
-
-  const { createDjsSandbox } = await import("../runtime/djs-wasm.js");
-  const sandbox = await createDjsSandbox({
-    memoryLimit: PACKAGE_LIMITS.maxActionMemoryBytes,
-    maxFuel: PACKAGE_LIMITS.maxActionFuel,
+  const sandboxOptions: Omit<SandboxOptions, "module"> = {
+    memoryLimit: 0,
+    maxFuel: 0,
     jsonBoundary: true,
     frozenBuiltins: true,
     typescript: false,
@@ -573,27 +606,57 @@ export async function executeVirtualActorExport(
       debug: pushLog,
     },
     asyncFunctions: hostFunctions,
-  });
+  };
+  const governor = getIsolateSandboxGovernor();
+  if (!isolateGovernorRuntime) throw new Error("sandbox_governor_runtime_unavailable");
+  const key = `${input.state.meta.packageId}:${input.state.meta.actorId}:${input.action}`;
+  let settled: SettledActorOutcome;
   try {
-    const script = buildActorInvokeScript(input.source, prepared.body, input.passActorOnly);
-    const raw = await sandbox.runAsync(script, {
-      __meta: {
-        actorId: input.state.meta.actorId,
-        packageId: input.state.meta.packageId,
-        label: input.state.meta.label,
-        config: parseRecordJson(input.state.configJson),
-      },
-      __action: input.action,
-      __payload: input.payload,
-      __optional: input.optional,
-    });
-    const record = asPlainRecord(raw);
-    return {
-      missing: record.__tock_missing__ === true,
-      value: record.value,
-      logs,
-    };
-  } finally {
-    sandbox.dispose();
+    settled = await isolateGovernorRuntime.runPromise(
+      governor.withLease({
+        key,
+        tier: "action",
+        acquire: (limits) =>
+          Effect.promise(async (): Promise<DisposableSandbox> => {
+            try {
+              return await createGovernedActorSandbox(limits, sandboxOptions);
+            } catch (cause) {
+              throw cause instanceof Error ? cause : new Error(errorMessage(cause));
+            }
+          }),
+        run: (sandbox) =>
+          Effect.promise(async (): Promise<SettledActorOutcome> => {
+            try {
+              const script = buildActorInvokeScript(input.source, prepared.body, input.passActorOnly);
+              const raw = await (sandbox as Sandbox).runAsync(script, {
+                __meta: {
+                  actorId: input.state.meta.actorId,
+                  packageId: input.state.meta.packageId,
+                  label: input.state.meta.label,
+                  config: parseRecordJson(input.state.configJson),
+                },
+                __action: input.action,
+                __payload: input.payload,
+                __optional: input.optional,
+              });
+              const record = asPlainRecord(raw);
+              return {
+                ok: true,
+                outcome: {
+                  missing: record.__tock_missing__ === true,
+                  value: record.value,
+                  logs,
+                },
+              };
+            } catch (cause) {
+              return { ok: false, cause };
+            }
+          }),
+      }),
+    );
+  } catch (cause) {
+    throw cause instanceof Error ? cause : new Error(errorMessage(cause));
   }
+  if (!settled.ok) throw settled.cause;
+  return settled.outcome;
 }

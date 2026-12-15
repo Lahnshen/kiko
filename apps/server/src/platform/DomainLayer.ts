@@ -30,6 +30,7 @@ import * as Guards from "../runtime/Guards.js";
 import * as Subagents from "../runtime/Subagents.js";
 import * as Models from "../runtime/Models.js";
 import * as Djs from "../runtime/Djs.js";
+import * as SandboxGovernor from "../runtime/SandboxGovernor.js";
 import * as PackageActors from "../packages/Actors.js";
 import * as PackageInstaller from "../packages/Installer.js";
 import * as PackageManager from "../packages/Manager.js";
@@ -85,6 +86,7 @@ const Base = Layer.mergeAll(
   Extract.layer,
   Backup.layer,
   ScriptJournal.layer,
+  SandboxGovernor.layer,
 );
 
 /** Services built on the base tier. */
