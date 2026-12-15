@@ -1,6 +1,4 @@
 import {
-  EMPTY_PERMISSIONS,
-  parsePackageIncludeSpec,
   type ExclusiveSlotName,
   type HookEventName,
   type PackageActorRecord,
@@ -9,14 +7,15 @@ import {
   type PackageRecord,
   type PackageScope,
   type PackageToolDecl,
+  type PackageTrust,
   type PackageUpdateCandidate,
   type PackageValidationReport,
   type ResolvedPackageEntry,
+  type SemVerString,
 } from "@kiko/protocol/packages";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import { Push } from "../automation/Push.js";
 import { Mcp } from "../mcp/Mcp.js";
 import { DoStorage } from "../platform/DoStorage.js";
@@ -26,20 +25,32 @@ import { Vault } from "../storage/Vault.js";
 import { PackageActors } from "./Actors.js";
 import {
   PackageCircuitOpen,
-  PackageConflict,
   PackageInvalid,
   PackageNotFound,
   PackagePermissionDenied,
   type PackageError,
 } from "./errors.js";
-import { PackageInstaller, type PreparedPackage } from "./Installer.js";
+import { evictCompiledHooks } from "./HookMatcher.js";
+import { PackageInstaller } from "./Installer.js";
+import {
+  checkInstalledPackageUpdates,
+  installPackageFromBytesFlow,
+  installPackageFromRefFlow,
+  updateInstalledPackageFlow,
+} from "./manager-bundles.js";
+import {
+  buildManagerHostCapabilities,
+  cancelTrackedPackageAlarms,
+  readTrackedAlarmIdsByPackage,
+  type RuntimeBridgeOverrides,
+} from "./manager-host.js";
 import { PackageRegistry, type UninstallPackageResult } from "./Registry.js";
 import {
   PackageRuntime,
+  type PackageCircuitState,
   type PackageExecutionResult,
   type PackageRuntimeDescriptor,
 } from "./Runtime.js";
-import { buildManagerHostCapabilities, type RuntimeBridgeOverrides } from "./manager-host.js";
 
 export type { RuntimeBridgeOverrides };
 
@@ -82,6 +93,19 @@ export interface PackageToolListing {
   readonly tool: PackageToolDecl;
 }
 
+export interface PackageDiagnostics {
+  readonly packageId: PackageId;
+  readonly activeVersion: SemVerString;
+  readonly previousVersion: SemVerString | null;
+  readonly enabled: boolean;
+  readonly trust: PackageTrust;
+  readonly failureCount: number;
+  readonly lastError: string | null;
+  readonly circuit: PackageCircuitState;
+  readonly actors: readonly PackageActorRecord[];
+  readonly grantedPermissions: PackagePermissions;
+}
+
 export interface PackageManagerService {
   readonly installFromRef: (
     input: InstallPackageFromRefInput,
@@ -98,7 +122,12 @@ export interface PackageManagerService {
   readonly uninstall: (
     id: PackageId,
     owner?: string,
-  ) => Effect.Effect<UninstallPackageResult & { readonly destroyedActors: number }, PackageError>;
+  ) => Effect.Effect<
+    UninstallPackageResult & { readonly destroyedActors: number; readonly cancelledAlarms: number },
+    PackageError
+  >;
+  readonly getDiagnostics: (id: PackageId) => Effect.Effect<PackageDiagnostics, PackageError>;
+  readonly resetCircuit: (id: PackageId) => Effect.Effect<PackageRecord, PackageError>;
   readonly callAction: (input: {
     readonly packageId: PackageId;
     readonly action: string;
@@ -190,12 +219,36 @@ const make = Effect.gen(function* () {
   const mcp = yield* Mcp;
   const guards = yield* Guards;
 
-  const hostDeps = { sql, registry, actors, vault, push, tasks, mcp, guards };
   const buildHostCapabilities = (
     pkg: PackageRuntimeDescriptor,
     serverSource: string,
     bridge?: RuntimeBridgeOverrides,
-  ) => buildManagerHostCapabilities(hostDeps, pkg, serverSource, bridge);
+    channelId: string | null = null,
+  ) =>
+    buildManagerHostCapabilities(
+      {
+        sql,
+        registry,
+        actors,
+        vault,
+        push,
+        tasks,
+        mcp,
+        guards,
+        invokePackageTool: (callInput) =>
+          invokeTool({
+            packageId: callInput.packageId,
+            toolName: callInput.toolName,
+            args: callInput.args,
+            channelId: callInput.channelId,
+            bridge: callInput.bridge,
+          }).pipe(Effect.map((res) => res.value)),
+      },
+      pkg,
+      serverSource,
+      bridge,
+      channelId,
+    );
 
   const loadRunnablePackage = Effect.fn("PackageManager.loadRunnablePackage")(function* (
     packageId: PackageId,
@@ -222,182 +275,26 @@ const make = Effect.gen(function* () {
     return { entry, serverSource };
   });
 
-  const commitPrepared = Effect.fn("PackageManager.commitPrepared")(function* (
-    prepared: PreparedPackage,
-    opts: {
-      readonly approvePermissions?: boolean;
-      readonly enabled?: boolean;
-      readonly autoUpdate?: boolean;
-      readonly pinnedByUser?: boolean;
-      readonly deps?: readonly { readonly childId: PackageId; readonly versionRange: string }[];
-    },
-  ): Effect.fn.Return<PackageRecord, PackageError> {
-    if (!prepared.validationReport.ok) {
-      const first = prepared.validationReport.issues[0];
-      return yield* new PackageInvalid({
-        code: first?.code ?? "validation_failed",
-        stage: first?.stage ?? "manifest",
-        packageId: prepared.id,
-        message: first?.message ?? "Package failed validation.",
-      });
-    }
-    if (prepared.validationReport.permissionDiff.escalated && opts.approvePermissions === false) {
-      return yield* new PackagePermissionDenied({
-        packageId: prepared.id,
-        capability: prepared.validationReport.permissionDiff.added.join(","),
-        message: `Permission approval required for: ${prepared.validationReport.permissionDiff.added.join(", ")}`,
-      });
-    }
-    const granted: PackagePermissions = prepared.manifest.tock.permissions ?? EMPTY_PERMISSIONS;
-    const record = yield* registry.commitRevision({
-      manifest: prepared.manifest,
-      kind: prepared.manifest.tock.kind ?? "package",
-      source: prepared.source,
-      sourceRef: prepared.sourceRef,
-      trust: prepared.manifest.tock.trust ?? "sandboxed",
-      sha256: prepared.sha256,
-      files: prepared.files,
-      grantedPermissions: granted,
-      enabled: opts.enabled ?? true,
-      autoUpdate: opts.autoUpdate ?? false,
-      pinnedByUser: opts.pinnedByUser ?? true,
-      ...(opts.deps ? { deps: opts.deps } : {}),
-    });
-    yield* runtime.resetCircuit(record.id);
-    return record;
-  });
+  const bundleDeps = { registry, installer, runtime };
 
-  const installFromRef = Effect.fn("PackageManager.installFromRef")(function* (
-    input: InstallPackageFromRefInput,
-  ): Effect.fn.Return<InstallPackageResult, PackageError> {
-    const prepared = yield* installer.prepareFromRef(input.ref, {
-      marketplaceIndexUrl: input.marketplaceIndexUrl,
-      npmRegistryUrl: input.npmRegistryUrl,
-      expectedSha256: input.expectedSha256,
-    });
-    const existing = yield* registry.get(prepared.id);
-    const prevPerms = existing?.grantedPermissions;
-    const preparedWithDiff: PreparedPackage =
-      prevPerms === undefined
-        ? prepared
-        : yield* installer.prepareFromRef(input.ref, {
-            previousPermissions: prevPerms,
-            marketplaceIndexUrl: input.marketplaceIndexUrl,
-            npmRegistryUrl: input.npmRegistryUrl,
-            expectedSha256: input.expectedSha256,
-          });
+  const installFromRef = (input: InstallPackageFromRefInput) =>
+    installPackageFromRefFlow(bundleDeps, input);
 
-    const deps: { readonly childId: PackageId; readonly versionRange: string }[] = [];
-    const installedBundleChildren: PackageId[] = [];
-    const includes = preparedWithDiff.manifest.tock.includes ?? [];
-    for (const rawInclude of includes) {
-      const parsed = parsePackageIncludeSpec(rawInclude);
-      if (Option.isNone(parsed)) {
-        return yield* new PackageInvalid({
-          code: "invalid_include_spec",
-          stage: "manifest",
-          packageId: preparedWithDiff.id,
-          message: `Invalid include specifier "${rawInclude}".`,
-        });
-      }
-      deps.push({ childId: parsed.value.id, versionRange: parsed.value.range });
-      const already = yield* registry.get(parsed.value.id);
-      if (!already && (preparedWithDiff.source === "npm" || preparedWithDiff.source === "marketplace")) {
-        const childRef =
-          preparedWithDiff.source === "npm"
-            ? `npm:${parsed.value.id}@${parsed.value.range}`
-            : `marketplace:${parsed.value.id}`;
-        const childPrepared = yield* installer.prepareFromRef(childRef, {
-          marketplaceIndexUrl: input.marketplaceIndexUrl,
-          npmRegistryUrl: input.npmRegistryUrl,
-        });
-        yield* commitPrepared(childPrepared, {
-          approvePermissions: input.approvePermissions,
-          enabled: input.enabled,
-          pinnedByUser: false,
-        });
-        installedBundleChildren.push(childPrepared.id);
-      }
-    }
+  const installFromBytes = (input: InstallPackageFromBytesInput) =>
+    installPackageFromBytesFlow(bundleDeps, input);
 
-    const record = yield* commitPrepared(preparedWithDiff, {
-      approvePermissions: input.approvePermissions,
-      enabled: input.enabled,
-      autoUpdate: input.autoUpdate,
-      pinnedByUser: true,
-      deps,
-    });
-    return { record, validation: preparedWithDiff.validationReport, installedBundleChildren };
-  });
-
-  const installFromBytes = Effect.fn("PackageManager.installFromBytes")(function* (
-    input: InstallPackageFromBytesInput,
-  ): Effect.fn.Return<InstallPackageResult, PackageError> {
-    const prepared = yield* installer.prepareFromBytes({
-      bytes: input.bytes,
-      source: "upload",
-      sourceRef: input.sourceRef ?? null,
-      expectedSha256: input.expectedSha256,
-    });
-    const record = yield* commitPrepared(prepared, {
-      approvePermissions: input.approvePermissions,
-      enabled: input.enabled,
-      autoUpdate: input.autoUpdate,
-      pinnedByUser: true,
-    });
-    return { record, validation: prepared.validationReport, installedBundleChildren: [] };
-  });
-
-  const checkUpdates = Effect.fn("PackageManager.checkUpdates")(function* (opts?: {
+  const checkUpdates = (opts?: {
     readonly marketplaceIndexUrl?: string;
     readonly npmRegistryUrl?: string;
-  }): Effect.fn.Return<readonly PackageUpdateCandidate[], PackageError> {
-    const all = yield* registry.list();
-    const candidates: PackageUpdateCandidate[] = [];
-    for (const pkg of all) {
-      if (pkg.source === "builtin" || pkg.source === "upload" || pkg.source === "local") continue;
-      const candidate = yield* installer
-        .checkUpdate({
-          id: pkg.id,
-          version: pkg.activeVersion,
-          source: pkg.source,
-          sourceRef: pkg.sourceRef,
-          grantedPermissions: pkg.grantedPermissions,
-          marketplaceIndexUrl: opts?.marketplaceIndexUrl,
-          npmRegistryUrl: opts?.npmRegistryUrl,
-        })
-        .pipe(Effect.orElseSucceed(() => Option.none<PackageUpdateCandidate>()));
-      if (Option.isSome(candidate)) candidates.push(candidate.value);
-    }
-    return candidates;
-  });
+  }) =>
+    checkInstalledPackageUpdates({
+      registry,
+      installer,
+      marketplaceIndexUrl: opts?.marketplaceIndexUrl,
+      npmRegistryUrl: opts?.npmRegistryUrl,
+    });
 
-  const update = Effect.fn("PackageManager.update")(function* (
-    input: UpdatePackageInput,
-  ): Effect.fn.Return<InstallPackageResult, PackageError> {
-    const existing = yield* registry.get(input.id);
-    if (!existing) return yield* new PackageNotFound({ packageId: input.id });
-    if (!existing.sourceRef) {
-      return yield* new PackageConflict({
-        code: "no_update_source",
-        packageId: input.id,
-        message: `Package "${input.id}" has no remote update source.`,
-      });
-    }
-    const prepared = yield* installer.prepareFromRef(existing.sourceRef, {
-      previousPermissions: existing.grantedPermissions,
-      marketplaceIndexUrl: input.marketplaceIndexUrl,
-      npmRegistryUrl: input.npmRegistryUrl,
-      expectedPackageId: existing.id,
-    });
-    const record = yield* commitPrepared(prepared, {
-      approvePermissions: input.approveEscalation ?? false,
-      enabled: existing.enabled,
-      autoUpdate: existing.autoUpdate,
-      pinnedByUser: true,
-    });
-    return { record, validation: prepared.validationReport, installedBundleChildren: [] };
-  });
+  const update = (input: UpdatePackageInput) => updateInstalledPackageFlow(bundleDeps, input);
 
   const rollback = Effect.fn("PackageManager.rollback")(function* (id: PackageId) {
     const record = yield* registry.rollback(id);
@@ -406,12 +303,62 @@ const make = Effect.gen(function* () {
   });
 
   const uninstall = Effect.fn("PackageManager.uninstall")(function* (id: PackageId, owner = DEFAULT_OWNER) {
-    const actorRes = yield* actors
-      .destroyAllForPackage({ owner, packageId: id })
-      .pipe(Effect.catchTag("PackageActorError", () => Effect.succeed({ destroyedCount: 0, actorIds: [] })));
+    const plannedIds = yield* registry.previewUninstall(id);
+    const trackedAlarmsByPkg = readTrackedAlarmIdsByPackage(sql, plannedIds);
+
+    let destroyedActors = 0;
+    for (const targetId of plannedIds) {
+      const actorRes = yield* actors
+        .destroyAllForPackage({ owner, packageId: targetId })
+        .pipe(Effect.catchTag("PackageActorError", () => Effect.succeed({ destroyedCount: 0, actorIds: [] })));
+      destroyedActors += actorRes.destroyedCount;
+    }
+
     const regRes = yield* registry.uninstall(id);
+    const cancelledAlarms = yield* cancelTrackedPackageAlarms({
+      tasks,
+      removedIds: regRes.removedIds,
+      trackedAlarmsByPkg,
+    });
+
+    for (const removedId of regRes.removedIds) {
+      yield* runtime.resetCircuit(removedId);
+      evictCompiledHooks(removedId);
+    }
+
+    return { ...regRes, destroyedActors, cancelledAlarms };
+  });
+
+  const getDiagnostics = Effect.fn("PackageManager.getDiagnostics")(function* (
+    id: PackageId,
+  ): Effect.fn.Return<PackageDiagnostics, PackageError> {
+    const record = yield* registry.get(id);
+    if (!record) return yield* new PackageNotFound({ packageId: id });
+    const [enabled, circuit, actorRecords] = yield* Effect.all([
+      registry.isEnabled(id, "global"),
+      runtime.getCircuitState(id),
+      actors.list(id),
+    ]);
+    return {
+      packageId: record.id,
+      activeVersion: record.activeVersion,
+      previousVersion: record.previousVersion,
+      enabled,
+      trust: record.trust,
+      failureCount: record.failureCount,
+      lastError: record.lastError,
+      circuit,
+      actors: actorRecords,
+      grantedPermissions: record.grantedPermissions,
+    };
+  });
+
+  const resetCircuit = Effect.fn("PackageManager.resetCircuit")(function* (
+    id: PackageId,
+  ): Effect.fn.Return<PackageRecord, PackageError> {
+    const record = yield* registry.resetFailures(id);
     yield* runtime.resetCircuit(id);
-    return { ...regRes, destroyedActors: actorRes.destroyedCount };
+    return record;
   });
 
   const trackRuntimeOutcome = <A>(
@@ -437,7 +384,7 @@ const make = Effect.gen(function* () {
     const scope = scopeForChannel(input.channelId);
     const { entry, serverSource } = yield* loadRunnablePackage(input.packageId, scope);
     const pkg = toDescriptor(entry);
-    const host = buildHostCapabilities(pkg, serverSource, input.bridge);
+    const host = buildHostCapabilities(pkg, serverSource, input.bridge, input.channelId ?? null);
     return yield* trackRuntimeOutcome(
       input.packageId,
       runtime.invokeAction({
@@ -468,7 +415,7 @@ const make = Effect.gen(function* () {
       });
     }
     const pkg = toDescriptor(entry);
-    const host = buildHostCapabilities(pkg, serverSource, input.bridge);
+    const host = buildHostCapabilities(pkg, serverSource, input.bridge, input.channelId ?? null);
     return yield* trackRuntimeOutcome(
       input.packageId,
       runtime.invokeTool({
@@ -510,7 +457,7 @@ const make = Effect.gen(function* () {
       const serverSource = yield* registry.getFile(entry.id, serverPath, entry.version);
       if (!serverSource) continue;
       const pkg = toDescriptor(entry);
-      const host = buildHostCapabilities(pkg, serverSource, input.bridge);
+      const host = buildHostCapabilities(pkg, serverSource, input.bridge, input.channelId ?? null);
       const rendered = yield* trackRuntimeOutcome(
         entry.id,
         runtime.renderPromptContext({
@@ -546,7 +493,7 @@ const make = Effect.gen(function* () {
       const serverSource = yield* registry.getFile(entry.id, serverPath, entry.version);
       if (!serverSource) continue;
       const pkg = toDescriptor(entry);
-      const host = buildHostCapabilities(pkg, serverSource, input.bridge);
+      const host = buildHostCapabilities(pkg, serverSource, input.bridge, input.channelId ?? null);
       for (const hookDecl of hooks) {
         const res = yield* trackRuntimeOutcome(
           entry.id,
@@ -649,7 +596,7 @@ const make = Effect.gen(function* () {
       return { kind: "fallback" as const, packageId: winner, reason: loaded.reason };
     }
     const pkg = toDescriptor(loaded.entry);
-    const host = buildHostCapabilities(pkg, loaded.serverSource, input.bridge);
+    const host = buildHostCapabilities(pkg, loaded.serverSource, input.bridge, input.channelId ?? null);
     const outcome = yield* trackRuntimeOutcome(
       winner,
       runtime.invokeAgentLoop({
@@ -682,6 +629,8 @@ const make = Effect.gen(function* () {
     update,
     rollback,
     uninstall,
+    getDiagnostics,
+    resetCircuit,
     callAction,
     invokeTool,
     listActiveTools,

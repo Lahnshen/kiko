@@ -4,6 +4,8 @@ import {
   type PackageRecord,
   type PackageScope,
   type PackageStateSnapshot,
+  type ResolvedPackageEntry,
+  type ResolvedProfile,
 } from "@kiko/protocol/packages";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -11,11 +13,13 @@ import * as Option from "effect/Option";
 import type { DomainEvents } from "../platform/DomainEvents.js";
 import { encodeJson } from "../platform/Json.js";
 import { PackageConflict, PackageInvalid, PackageNotFound } from "./errors.js";
+import { DEFAULT_EXCLUSIVE_SLOTS } from "./InBox.js";
 import {
   decodePatchJson,
   decodeScope,
   decodeUnknownJson,
   packageTablePrefix,
+  readAllPackagesSql,
   readPackageByIdSql,
   SAFE_PLG_IDENT_RE,
   USER_PIN_PARENT,
@@ -25,6 +29,7 @@ import {
   type RawStateRow,
   type UninstallPackageResult,
 } from "./registry-sql.js";
+import { resolveProfile } from "./Resolver.js";
 
 export interface RegistryLifecycleDeps {
   readonly storage: DurableObjectStorage;
@@ -439,5 +444,130 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
     );
   });
 
-  return { rollback, uninstall, getState, patchState, recordFailure, resetFailures };
+  const resolveSafeMode = Effect.fn("PackageRegistry.resolveSafeMode")(function* (
+    scope: PackageScope,
+    epoch: number,
+  ): Effect.fn.Return<ResolvedProfile> {
+    yield* ensureReady();
+    const allPackages = readAllPackagesSql(sql);
+    const inBoxRecords = allPackages
+      .filter((pkg) => pkg.kind === "in_box")
+      .map((pkg) => ({ ...pkg, enabled: true, failureCount: 0 }));
+    const baseProfile = resolveProfile({
+      scope,
+      epoch,
+      packages: inBoxRecords,
+      patches: [],
+      safeMode: true,
+    });
+    const externalEntries: ResolvedPackageEntry[] = allPackages
+      .filter((pkg) => pkg.kind !== "in_box")
+      .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
+      .map((pkg, idx) => ({
+        id: pkg.id,
+        kind: pkg.kind,
+        version: pkg.activeVersion,
+        enabled: false,
+        degraded: pkg.failureCount >= PACKAGE_LIMITS.circuitBreakerConsecutiveFailures,
+        order: 2000 + idx,
+        config: {},
+        manifest: pkg.manifest,
+        grantedPermissions: pkg.grantedPermissions,
+      }));
+    const exclusiveSlots: Record<string, PackageId> = {};
+    for (const [slot, winnerId] of Object.entries(DEFAULT_EXCLUSIVE_SLOTS)) {
+      if (winnerId !== undefined) exclusiveSlots[slot] = winnerId;
+    }
+    const packages = [...baseProfile.packages, ...externalEntries];
+    const disabledIds = packages
+      .filter((pkg) => !pkg.enabled)
+      .map((pkg) => pkg.id)
+      .sort();
+    return { scope, epoch, packages, exclusiveSlots, disabledIds };
+  });
+
+  const previewUninstall = Effect.fn("PackageRegistry.previewUninstall")(function* (
+    id: PackageId,
+  ): Effect.fn.Return<readonly PackageId[], PackageNotFound | PackageConflict> {
+    yield* ensureReady();
+    const rootRow = sql
+      .exec<{ readonly id: string; readonly kind: string }>(
+        `SELECT id, kind FROM tock_packages WHERE id = ?`,
+        id,
+      )
+      .toArray()[0];
+    if (!rootRow) return yield* new PackageNotFound({ packageId: id });
+    if (rootRow.kind === "in_box") {
+      return yield* new PackageConflict({
+        code: "cannot_uninstall_in_box",
+        message: `Built-in package ${id} cannot be uninstalled; disable it instead`,
+        packageId: id,
+      });
+    }
+
+    const kindById = new Map<string, string>(
+      sql
+        .exec<{ readonly id: string; readonly kind: string }>(`SELECT id, kind FROM tock_packages`)
+        .toArray()
+        .map((r) => [r.id, r.kind]),
+    );
+    const deps = sql
+      .exec<{ readonly parent_id: string; readonly child_id: string; readonly pinned_by_user: number }>(
+        `SELECT parent_id, child_id, pinned_by_user FROM tock_package_deps`,
+      )
+      .toArray()
+      .map((r) => ({
+        parentId: r.parent_id,
+        childId: r.child_id,
+        pinnedByUser: Number(r.pinned_by_user) !== 0,
+      }));
+
+    let remaining = deps;
+    const queue: PackageId[] = [id];
+    const removedIds: PackageId[] = [];
+    const removedSet = new Set<PackageId>();
+
+    while (queue.length > 0) {
+      const currentId = queue.shift()!;
+      if (removedSet.has(currentId)) continue;
+      const kind = kindById.get(currentId);
+      if (!kind || kind === "in_box") continue;
+
+      const children = remaining.filter((d) => d.parentId === currentId);
+      for (const child of children) {
+        if (child.pinnedByUser) {
+          const hasUserPin = remaining.some(
+            (d) => d.parentId === USER_PIN_PARENT && d.childId === child.childId,
+          );
+          if (!hasUserPin) {
+            remaining.push({ parentId: USER_PIN_PARENT, childId: child.childId, pinnedByUser: true });
+          }
+        }
+      }
+
+      remaining = remaining.filter((d) => d.parentId !== currentId && d.childId !== currentId);
+
+      for (const child of children) {
+        if (child.pinnedByUser) continue;
+        const hasRefs = remaining.some((d) => d.childId === child.childId);
+        if (!hasRefs) queue.push(child.childId);
+      }
+
+      removedSet.add(currentId);
+      removedIds.push(currentId);
+    }
+
+    return removedIds;
+  });
+
+  return {
+    rollback,
+    uninstall,
+    previewUninstall,
+    resolveSafeMode,
+    getState,
+    patchState,
+    recordFailure,
+    resetFailures,
+  };
 }

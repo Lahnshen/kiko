@@ -66,6 +66,10 @@ export {
   type UninstallPackageResult,
 };
 
+export interface ResolveProfileOptions {
+  readonly safeMode?: boolean;
+}
+
 export interface PackageRegistryService {
   readonly list: () => Effect.Effect<readonly PackageRecord[]>;
   readonly get: (id: PackageId) => Effect.Effect<PackageRecord | undefined>;
@@ -78,7 +82,10 @@ export interface PackageRegistryService {
     path: string,
     version?: SemVerString,
   ) => Effect.Effect<string | undefined>;
-  readonly resolve: (scope?: PackageScope) => Effect.Effect<ResolvedProfile>;
+  readonly resolve: (
+    scope?: PackageScope,
+    opts?: ResolveProfileOptions,
+  ) => Effect.Effect<ResolvedProfile>;
   readonly isEnabled: (id: PackageId, scope?: PackageScope) => Effect.Effect<boolean>;
   readonly getExclusiveWinner: (
     slot: ExclusiveSlotName,
@@ -100,6 +107,9 @@ export interface PackageRegistryService {
     input: CommitPackageRevisionInput,
   ) => Effect.Effect<PackageRecord, PackageInvalid | PackageConflict>;
   readonly rollback: (id: PackageId) => Effect.Effect<PackageRecord, PackageNotFound | PackageConflict>;
+  readonly previewUninstall: (
+    id: PackageId,
+  ) => Effect.Effect<readonly PackageId[], PackageNotFound | PackageConflict>;
   readonly uninstall: (
     id: PackageId,
   ) => Effect.Effect<UninstallPackageResult, PackageNotFound | PackageConflict>;
@@ -285,8 +295,14 @@ const make = Effect.gen(function* () {
     return rev.files[normalized] ?? rev.files[`./${normalized}`];
   });
 
-  const resolve = (scope: PackageScope = "global"): Effect.Effect<ResolvedProfile> =>
+  const resolve = (
+    scope: PackageScope = "global",
+    opts?: ResolveProfileOptions,
+  ): Effect.Effect<ResolvedProfile> =>
     Effect.flatMap(SubscriptionRef.get(cacheRef), (state) => {
+      if (opts?.safeMode) {
+        return resolveSafeMode(scope, state.epoch);
+      }
       const hit = state.scopes.get(scope);
       return hit !== undefined
         ? Effect.succeed(hit.profile)
@@ -636,15 +652,23 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const { rollback, uninstall, getState, patchState, recordFailure, resetFailures } =
-    createRegistryLifecycleOps({
-      storage,
-      sql,
-      events,
-      ensureReady,
-      invalidateCache,
-      withLock,
-    });
+  const {
+    rollback,
+    uninstall,
+    previewUninstall,
+    resolveSafeMode,
+    getState,
+    patchState,
+    recordFailure,
+    resetFailures,
+  } = createRegistryLifecycleOps({
+    storage,
+    sql,
+    events,
+    ensureReady,
+    invalidateCache,
+    withLock,
+  });
 
   return PackageRegistry.of({
     list,
@@ -660,6 +684,7 @@ const make = Effect.gen(function* () {
     listPatches,
     commitRevision,
     rollback,
+    previewUninstall,
     uninstall,
     getState,
     patchState,
