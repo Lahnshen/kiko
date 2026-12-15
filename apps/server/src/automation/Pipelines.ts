@@ -10,7 +10,6 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Threads } from "../channels/Threads.js";
-import { pruneByCutoff } from "../lib/sql.js";
 import { DoSessions } from "../platform/DoSessions.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DoTasks } from "../platform/DoTasks.js";
@@ -23,6 +22,10 @@ const MAX_PIPELINE_INPUT_CHARS = 20_000;
 const MAX_INSTRUCTIONS_CHARS = 4_000;
 const MAX_NAME_CHARS = 60;
 const CRON_FIVE_FIELD_RE = /^\S+\s+\S+\s+\S+\s+\S+\s+\S+$/;
+const MAX_PIPELINES = 500;
+const MAX_RUNS_PER_PIPELINE = 100;
+const MAX_RUNS_TOTAL = 300;
+const DEFAULT_RUNS_LIST_LIMIT = 20;
 
 const PipelineStepSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("channel"), channelId: Schema.String, instructions: Schema.String }),
@@ -207,6 +210,39 @@ function mapRun(r: Record<string, SqlStorageValue>): PipelineRunRecord {
   };
 }
 
+function boundedLimit(limit: number, fallback: number, max: number): number {
+  const value = Number.isFinite(limit) ? Math.floor(limit) : fallback;
+  return Math.max(1, Math.min(max, value));
+}
+
+/** Keeps the newest `keep` rows matching `where`, breaking equal timestamps by insertion order (`rowid`). */
+function pruneNewestRuns(
+  sql: SqlStorage,
+  keep: number,
+  where?: string,
+  params: readonly SqlStorageValue[] = [],
+): void {
+  const whereClause = where ? `WHERE ${where}` : "";
+  const cutoff = sql
+    .exec<{ started_at: number; rid: number }>(
+      `SELECT started_at, rowid AS rid FROM tock_pipeline_runs ${whereClause}
+       ORDER BY started_at DESC, rowid DESC LIMIT 1 OFFSET ?`,
+      ...params,
+      keep,
+    )
+    .toArray()[0];
+  if (cutoff === undefined) return;
+  const keepClause = where ? `(${where}) AND ` : "";
+  sql.exec(
+    `DELETE FROM tock_pipeline_runs
+     WHERE ${keepClause}(started_at < ? OR (started_at = ? AND rowid <= ?))`,
+    ...params,
+    cutoff.started_at,
+    cutoff.started_at,
+    cutoff.rid,
+  );
+}
+
 /** Multi-step channel pipelines: definitions on a cron in the owner's timezone, and runs that pause for approval. */
 export class Pipelines extends Context.Service<
   Pipelines,
@@ -236,7 +272,11 @@ const make = Effect.gen(function* () {
   const sessions = yield* DoSessions;
   const threads = yield* Threads;
   const settings = yield* Settings;
-  let runInserts = 0;
+
+  const pruneRuns = (pipelineId: string): void => {
+    pruneNewestRuns(sql, MAX_RUNS_PER_PIPELINE, "pipeline_id = ?", [pipelineId]);
+    pruneNewestRuns(sql, MAX_RUNS_TOTAL);
+  };
 
   const read = (id: string): PipelineRecord | undefined => {
     const row = sql.exec(`SELECT ${PIPELINE_COLUMNS} FROM tock_pipelines WHERE id = ?`, id).toArray()[0];
@@ -262,7 +302,7 @@ const make = Effect.gen(function* () {
   const list = Effect.fn("Pipelines.list")(() =>
     Effect.sync(() =>
       sql
-        .exec(`SELECT ${PIPELINE_COLUMNS} FROM tock_pipelines ORDER BY name ASC`)
+        .exec(`SELECT ${PIPELINE_COLUMNS} FROM tock_pipelines ORDER BY name ASC, id ASC LIMIT ?`, MAX_PIPELINES)
         .toArray()
         .map(mapRow),
     ),
@@ -340,6 +380,9 @@ const make = Effect.gen(function* () {
       run.endedAt,
       run.error,
     );
+    if (run.status === "done" || run.status === "failed" || run.status === "cancelled") {
+      pruneRuns(run.pipelineId);
+    }
   });
 
   const createRun = Effect.fn("Pipelines.createRun")(function* (pipeline: PipelineRecord, inputText: string) {
@@ -360,34 +403,32 @@ const make = Effect.gen(function* () {
       error: null,
     };
     yield* saveRun(run);
-    runInserts += 1;
-    if (runInserts % 64 === 0) {
-      pruneByCutoff(sql, {
-        table: "tock_pipeline_runs",
-        orderColumn: "started_at",
-        keep: 30,
-        where: "pipeline_id = ?",
-        params: [pipeline.id],
-      });
-    }
+    pruneRuns(pipeline.id);
     return run;
   });
 
   const getRun = Effect.fn("Pipelines.getRun")((runId: string) => Effect.sync(() => readRun(runId)));
 
-  const listRuns = Effect.fn("Pipelines.listRuns")((pipelineId?: string, limit = 20) =>
-    Effect.sync(() =>
-      (pipelineId
+  const listRuns = Effect.fn("Pipelines.listRuns")((pipelineId?: string, limit = DEFAULT_RUNS_LIST_LIMIT) =>
+    Effect.sync(() => {
+      const max = pipelineId ? MAX_RUNS_PER_PIPELINE : MAX_RUNS_TOTAL;
+      const bounded = boundedLimit(limit, DEFAULT_RUNS_LIST_LIMIT, max);
+      const rows = pipelineId
         ? sql
             .exec(
-              `SELECT ${RUN_COLUMNS} FROM tock_pipeline_runs WHERE pipeline_id = ? ORDER BY started_at DESC LIMIT ?`,
+              `SELECT ${RUN_COLUMNS} FROM tock_pipeline_runs WHERE pipeline_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`,
               pipelineId,
-              limit,
+              bounded,
             )
             .toArray()
-        : sql.exec(`SELECT ${RUN_COLUMNS} FROM tock_pipeline_runs ORDER BY started_at DESC LIMIT ?`, limit).toArray()
-      ).map(mapRun),
-    ),
+        : sql
+            .exec(
+              `SELECT ${RUN_COLUMNS} FROM tock_pipeline_runs ORDER BY started_at DESC, rowid DESC LIMIT ?`,
+              bounded,
+            )
+            .toArray();
+      return rows.map(mapRun);
+    }),
   );
 
   /** Re-arms the next cron occurrence (a one-shot job) in the owner's timezone. */
