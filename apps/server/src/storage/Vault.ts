@@ -504,11 +504,24 @@ const make = Effect.gen(function* () {
     const secrets = yield* lock.withPermits(1)(
       Effect.suspend(() => allSecretsUnlocked()),
     );
-    let result = text;
+    const entries: Array<{ readonly needle: string; readonly name: string }> = [];
+    const seen = new Set<string>();
     for (const [name, { needles }] of secrets) {
       for (const needle of needles) {
-        if (result.includes(needle)) result = result.split(needle).join(`[REDACTED:${name}]`);
+        if (seen.has(needle)) continue;
+        seen.add(needle);
+        entries.push({ needle, name });
       }
+    }
+    entries.sort(
+      (a, b) =>
+        b.needle.length - a.needle.length ||
+        a.name.localeCompare(b.name) ||
+        a.needle.localeCompare(b.needle),
+    );
+    let result = text;
+    for (const { needle, name } of entries) {
+      if (result.includes(needle)) result = result.split(needle).join(`[REDACTED:${name}]`);
     }
     return result;
   });

@@ -164,7 +164,13 @@ export async function extractDeliveryId(
   rawBody: Uint8Array | string,
 ): Promise<string> {
   const normalized = normalizeHeaders(headers);
+  const signedStandardId = normalized["webhook-id"]?.trim();
+  if (signedStandardId) return signedStandardId;
+  if (normalized["webhook-signature"] !== undefined) {
+    return `sha256:${await sha256Hex(rawBody)}`;
+  }
   for (const name of DELIVERY_ID_HEADERS) {
+    if (name === "webhook-id") continue;
     const val = normalized[name]?.trim();
     if (val) return val;
   }
@@ -215,10 +221,15 @@ async function verifyStandardWebhookHeader(
   if (!keyBytes || keyBytes.byteLength === 0) return false;
   const webhookId = headers["webhook-id"]?.trim();
   const webhookTimestamp = headers["webhook-timestamp"]?.trim();
-  const payloadBytes =
-    webhookId && webhookTimestamp
-      ? prefixedPayload(`${webhookId}.${webhookTimestamp}.`, rawBody)
-      : toBytes(rawBody);
+  if (!webhookId || !webhookTimestamp || !/^\d+$/.test(webhookTimestamp)) return false;
+  const timestampSeconds = Number(webhookTimestamp);
+  if (
+    !Number.isFinite(timestampSeconds) ||
+    Math.abs(Math.floor(Date.now() / 1000) - timestampSeconds) > STRIPE_TIMESTAMP_TOLERANCE_S
+  ) {
+    return false;
+  }
+  const payloadBytes = prefixedPayload(`${webhookId}.${webhookTimestamp}.`, rawBody);
   const key = await importHmacKey(keyBytes, "verify");
   for (const candidate of headerValue.trim().split(/\s+/)) {
     const opts = candidate.startsWith("v1,")

@@ -134,10 +134,13 @@ function stripSensitiveHeaders(headers: Headers): Headers {
   return next;
 }
 
-function headersToRecord(headers: Headers): Readonly<Record<string, string>> {
+function headersToRecord(
+  headers: Headers,
+  secrets: EdgeIoTicketPayload["secrets"],
+): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
   headers.forEach((value, key) => {
-    out[key.toLowerCase()] = value;
+    out[redactWithNeedles(key.toLowerCase(), secrets)] = redactWithNeedles(value, secrets);
   });
   return out;
 }
@@ -359,8 +362,8 @@ export async function proxyHttpRequest(
     return {
       ok: true,
       status: response.status,
-      url: currentUrl.href,
-      headers: headersToRecord(response.headers),
+      url: redactWithNeedles(currentUrl.href, secrets),
+      headers: headersToRecord(response.headers, secrets),
       body: redactedBody,
       byteLength: capped.bytes.byteLength,
       secretsAttached,
@@ -552,7 +555,9 @@ export async function callStatelessMcpTool(
   return {
     ok: true,
     result: redactUnknownJson(envelope.result, options.ticket.secrets),
-    ...(returnedSessionId ? { sessionId: returnedSessionId } : {}),
+    ...(returnedSessionId
+      ? { sessionId: redactWithNeedles(returnedSessionId, options.ticket.secrets) }
+      : {}),
     status: proxied.status,
   };
 }
