@@ -1,6 +1,7 @@
 import type { ConnectJob } from "@kiko/protocol"
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
+import * as Latch from "effect/Latch"
 import * as Atom from "effect/reactivity/Atom"
 import * as Queue from "effect/Queue"
 import * as Stream from "effect/Stream"
@@ -24,78 +25,59 @@ const fetchConnectJob = Effect.fn("fetchConnectJob")(function* (jobId: string) {
   return yield* (yield* ControlPlane).job(token, jobId)
 })
 
-const connectJobStream = (jobId: string): Stream.Stream<ConnectJob, unknown> =>
+const connectJobStream = (jobId: string): Stream.Stream<ConnectJob, unknown, AuthSession | ControlPlane> =>
   Stream.callback((queue) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        let stopped = false
-        let inFlight = false
-        let attempt = 0
-        let timer: ReturnType<typeof setTimeout> | undefined
+    Effect.gen(function* () {
+      const wake = yield* Latch.make(false)
+      const onVisibility = () => {
+        Latch.openUnsafe(wake)
+      }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility)
+        }),
+        () =>
+          Effect.sync(() => {
+            if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility)
+          }),
+      )
 
-        const clearTimer = () => {
-          if (timer !== undefined) {
-            clearTimeout(timer)
-            timer = undefined
-          }
+      const waitWhileHidden = Effect.gen(function* () {
+        while (isHidden()) {
+          Latch.closeUnsafe(wake)
+          if (!isHidden()) break
+          yield* wake.await
         }
-        const removeListener = () => {
-          if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility)
-        }
-        const dispose = () => {
-          stopped = true
-          clearTimer()
-          removeListener()
-        }
-        const schedule = (delay: number) => {
-          if (stopped) return
-          clearTimer()
-          timer = setTimeout(() => {
-            timer = undefined
-            poll()
-          }, delay)
-        }
-        const poll = () => {
-          if (stopped || inFlight || isHidden()) return
-          inFlight = true
-          void runtime.runPromise(fetchConnectJob(jobId)).then(
-            (job) => {
-              inFlight = false
-              if (stopped) return
-              Queue.offerUnsafe(queue, job)
-              if (isSettled(job)) {
-                dispose()
-                Queue.endUnsafe(queue)
-                return
-              }
-              if (isHidden()) return
-              const delay = connectJobPollDelayMs(attempt)
-              attempt += 1
-              schedule(delay)
-            },
-            (error: unknown) => {
-              inFlight = false
-              if (stopped) return
-              dispose()
-              Queue.failCauseUnsafe(queue, Cause.fail(error))
-            },
+      })
+
+      const poll = Effect.gen(function* () {
+        let attempt = 0
+        while (true) {
+          yield* waitWhileHidden
+          const job = yield* fetchConnectJob(jobId).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                Queue.failCauseUnsafe(queue, Cause.fail(error))
+                return null
+              }),
+            ),
           )
-        }
-        const onVisibility = () => {
-          if (stopped) return
-          if (isHidden()) {
-            clearTimer()
+          if (job === null) return
+          Queue.offerUnsafe(queue, job)
+          if (isSettled(job)) {
+            Queue.endUnsafe(queue)
             return
           }
-          if (!inFlight && timer === undefined) poll()
+          if (isHidden()) continue
+          const delay = connectJobPollDelayMs(attempt)
+          attempt += 1
+          Latch.closeUnsafe(wake)
+          yield* wake.await.pipe(Effect.timeoutOrElse({ duration: delay, orElse: () => Effect.void }))
         }
+      })
 
-        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility)
-        poll()
-        return dispose
-      }),
-      (dispose) => Effect.sync(dispose),
-    ),
+      yield* Effect.forkScoped(poll)
+    }),
   )
 
 /** A connect job, polled until it is done or failed (C5). A failed or picked job restarts polling when refreshed. */

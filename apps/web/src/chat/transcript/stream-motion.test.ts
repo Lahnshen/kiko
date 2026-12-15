@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { describe, expect, it, vi } from "vitest"
 import { ChatMarkdown } from "~/chat/markdown/ChatMarkdown"
 import { MessageBubble } from "./MessageBubble"
-import { enterParts, openBubble } from "./stream-motion"
+import { enterParts, installRowGlide, openBubble } from "./stream-motion"
 
 describe("deterministic streaming motion & multi-segment stability", () => {
   it("keeps prose-0 DOM identity intact and scopes data-air strictly to the actively streaming prose bubble", async () => {
@@ -151,6 +151,33 @@ describe("deterministic streaming motion & multi-segment stability", () => {
       expect(bubble.dataset.tkOpening).toBeUndefined()
     } finally {
       bubble.remove()
+    }
+  })
+
+  it("does zero querySelector or animate work for idle row-glide mutations", async () => {
+    const viewport = document.createElement("div")
+    const container = document.createElement("div")
+    container.style.position = "absolute"
+    const row = document.createElement("div")
+    row.setAttribute("data-timeline-row-id", "row-1")
+    container.appendChild(row)
+    viewport.appendChild(container)
+    document.body.appendChild(viewport)
+    container.getAnimations = () => []
+    const animate = vi.fn(() => ({}) as Animation)
+    container.animate = animate
+    const querySelector = vi.spyOn(container, "querySelector")
+    const stop = installRowGlide(viewport, () => false)
+    try {
+      container.style.top = "10px"
+      await Promise.resolve()
+      container.style.top = "0px"
+      await Promise.resolve()
+      expect(querySelector).not.toHaveBeenCalled()
+      expect(animate).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      viewport.remove()
     }
   })
 
