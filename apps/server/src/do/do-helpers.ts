@@ -1,4 +1,3 @@
-import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import type { CredentialStore } from "@earendil-works/pi-ai";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -36,25 +35,7 @@ import {
 import { OWNER_WS_TAG, writeAttachment } from "./ws-codec.js";
 import { DoWork } from "./DoWork.js";
 
-type PhotonProcessor = Parameters<typeof createFitImagesExtension>[0];
-let photonImagesPromise: Promise<PhotonProcessor> | undefined;
-/** Loads Photon (and its wasm module) only when an image actually needs fitting, not on every DO cold wake. */
-const loadPhotonImages = async (): Promise<PhotonProcessor> => {
-  if (!photonImagesPromise) {
-    photonImagesPromise = import("@earendil-works/pi-durable/images/cloudflare").then(({ createCloudflarePhotonImages }) =>
-      createCloudflarePhotonImages(),
-    );
-  }
-  try {
-    return await photonImagesPromise;
-  } catch (cause) {
-    photonImagesPromise = undefined;
-    throw cause;
-  }
-};
-export const lazyPhotonImages: PhotonProcessor = {
-  prepare: async (bytes, mimeType, limits) => (await loadPhotonImages()).prepare(bytes, mimeType, limits),
-};
+export { liteImageProcessor } from "./image-fit-lite.js";
 
 /** An MCP client posted to a channel this DO does not have. */
 export class UnknownChannel extends Schema.TaggedError<UnknownChannel>()("UnknownChannel", { message: Schema.String }) {}

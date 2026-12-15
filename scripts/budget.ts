@@ -57,6 +57,8 @@ const KB = 1024
 // JS 332 -> 333 KB (Dec 15): replayable script RPCs, artifact MCP grant/tool/bundle RPCs, and 18 typed `package.*` RPC schemas.
 // JS 333 -> 334 KB (Dec 15): Phase 2 lazy frontend package slot store, PackageErrorBoundary, SlotOutlet, `/p/$packageId` lazy route, and `?safe=1` WS forwarding.
 const BUDGET = { initialJs: 334 * KB, css: 64 * KB, html: 6.5 * KB, lazyChunk: 120 * KB, routeChunk: 145 * KB, editor: 165 * KB, serverWorkerRaw: 16 * 1024 * KB }
+/** Cloudflare Workers Free hard cap: 3.00 MiB compressed (gzip) per uploaded Worker script. */
+const CLOUDFLARE_FREE_GZ_LIMIT = 3072 * KB
 
 const htmlPath = join(DIST, "index.html")
 const html = readFileSync(htmlPath, "utf8")
@@ -121,11 +123,17 @@ if (url) {
     if (value !== undefined && value > limit) blown.push(`${name} is ${value.toFixed(3)}, over ${limit}`)
   }
 }
-const serverDryRun = Bun.spawnSync(["bunx", "wrangler", "deploy", "--dry-run"], {
-  cwd: join(import.meta.dir, "../apps/server"),
-  stdout: "pipe",
-  stderr: "pipe",
-})
+const serverDir = join(import.meta.dir, "../apps/server")
+// Measure the actual deployed split bundle (wrangler.split.jsonc), not the single-bundle dev config.
+const serverBuild = Bun.spawnSync(["bun", "scripts/build.ts"], { cwd: serverDir, stdout: "pipe", stderr: "pipe" })
+const serverDryRun =
+  serverBuild.exitCode === 0
+    ? Bun.spawnSync(["bunx", "wrangler", "deploy", "--dry-run", "--config", "wrangler.split.jsonc"], {
+        cwd: serverDir,
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+    : serverBuild
 const dryRunOut = serverDryRun.stdout.toString() + "\n" + serverDryRun.stderr.toString()
 const uploadMatch = dryRunOut.match(/Total Upload:\s*([\d.]+)\s*KiB\s*\/\s*gzip:\s*([\d.]+)\s*KiB/)
 if (serverDryRun.exitCode !== 0 || !uploadMatch) {
@@ -134,10 +142,15 @@ if (serverDryRun.exitCode !== 0 || !uploadMatch) {
   const serverRawBytes = Number(uploadMatch[1]) * KB
   const serverGzBytes = Number(uploadMatch[2]) * KB
   console.log(
-    `server worker ${kb(serverRawBytes)} raw / ${kb(serverGzBytes)} gz (budget ${kb(BUDGET.serverWorkerRaw)} raw, CF limit 65536.0 KB raw)`,
+    `server worker ${kb(serverRawBytes)} raw / ${kb(serverGzBytes)} gz (budget ${kb(BUDGET.serverWorkerRaw)} raw, CF Free limit ${kb(CLOUDFLARE_FREE_GZ_LIMIT)} gz / 3.00 MiB, 65536.0 KB raw)`,
   )
   if (serverRawBytes > BUDGET.serverWorkerRaw) {
     blown.push(`server worker is ${kb(serverRawBytes)} raw, over ${kb(BUDGET.serverWorkerRaw)}`)
+  }
+  if (serverGzBytes > CLOUDFLARE_FREE_GZ_LIMIT) {
+    blown.push(
+      `server worker is ${kb(serverGzBytes)} gz, over the Cloudflare Free ${kb(CLOUDFLARE_FREE_GZ_LIMIT)} gz (3.00 MiB) cap`,
+    )
   }
 }
 
