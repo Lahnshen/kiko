@@ -22,9 +22,23 @@ import { Email } from "../channels/Email.js";
 import { allowedOrigin, defaultAppOrigin } from "../security/cors.js";
 import { Threads } from "../channels/Threads.js";
 import type { Env } from "../env.js";
+import {
+  exportArtifactBundle,
+  importArtifactBundle,
+  type ExportArtifactBundleOptions,
+  type ImportArtifactBundleOptions,
+} from "../files/artifact-bundle.js";
 import { Backup } from "../files/Backup.js";
 import { Files } from "../files/Files.js";
 import { Workspace } from "../files/Workspace.js";
+import {
+  buildArtifactToolCatalog,
+  runArtifactServerAction,
+  type ArtifactToolEntry,
+  type ListArtifactToolsOptions,
+  type RunArtifactServerActionInput,
+  type RunArtifactServerActionResult,
+} from "../runtime/artifact-tool-registry.js";
 import { Guards } from "../runtime/Guards.js";
 import { Catalog } from "../mcp/Catalog.js";
 import { Mcp } from "../mcp/Mcp.js";
@@ -45,6 +59,7 @@ import { Artifacts } from "../storage/Artifacts.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Deliverables } from "../storage/Deliverables.js";
 import { Settings } from "../storage/Settings.js";
+import { DomainEvents } from "../platform/DomainEvents.js";
 import { McpClientCapability } from "../platform/DoMcpClient.js";
 import { Surfaces } from "../storage/Surfaces.js";
 import { Tasks } from "../storage/Tasks.js";
@@ -600,6 +615,41 @@ export class TockDO extends DurableObject<Env> {
       executeArtifactCommand(cmd, {
         callBackendRpc: (tag, payload) => this.rpc.call(tag, payload),
         getAppOrigin: () => this.getAppOrigin(),
+      }),
+    );
+  }
+  async exportArtifactZip(
+    artifactId: string,
+    opts?: ExportArtifactBundleOptions,
+  ): Promise<{ readonly bytes: Uint8Array; readonly filename: string } | null> {
+    return this.started(
+      Effect.map(exportArtifactBundle(artifactId, opts), (res) =>
+        res ? { bytes: res.bytes, filename: res.filename } : null,
+      ),
+    );
+  }
+  async importArtifactZip(zipBytes: Uint8Array, opts?: ImportArtifactBundleOptions) {
+    return this.started(importArtifactBundle(zipBytes, opts));
+  }
+  async listArtifactToolsForMcp(opts?: ListArtifactToolsOptions): Promise<ArtifactToolEntry[]> {
+    return this.started(Effect.map(buildArtifactToolCatalog({ artifacts: this.artifacts }, opts), (tools) => [...tools]));
+  }
+  async callArtifactToolForMcp(input: RunArtifactServerActionInput): Promise<RunArtifactServerActionResult> {
+    return this.started(
+      Effect.gen({ self: this }, function* () {
+        const events = yield* DomainEvents;
+        return yield* runArtifactServerAction(
+          {
+            artifacts: this.artifacts,
+            artifactLive: this.artifactLive,
+            djs: this.djs,
+            vault: this.vault,
+            emitEvent: (event) => events.announce("artifact.event", event),
+            callBackendRpc: (tag, payload) => this.rpc.call(tag, payload),
+            getAppOrigin: () => this.getAppOrigin(),
+          },
+          input,
+        );
       }),
     );
   }

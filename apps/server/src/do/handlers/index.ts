@@ -1,4 +1,5 @@
 import { RpcProtocol, StreamTags } from "@kiko/protocol";
+import { artifactHandlers } from "./artifacts.js";
 import { pipelineHandlers, pushHandlers, routineHandlers } from "./automation.js";
 import { chatHandlers } from "./chat.js";
 import { fileHandlers, workspaceHandlers } from "./files.js";
@@ -41,4 +42,5 @@ export const HandlersLayer = UnaryProtocol.toLayer({
   ...routineHandlers,
   ...workspaceHandlers,
   ...fileHandlers,
+  ...artifactHandlers,
 });

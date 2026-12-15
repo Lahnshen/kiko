@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { bytesToBase64Url, bytesToHex, toBytes } from "../lib/crypto.js";
+import { deleteReturningChanged } from "../lib/sql.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { encodeJson } from "../platform/Json.js";
 import { Artifacts } from "./Artifacts.js";
@@ -80,6 +81,7 @@ export class ArtifactLiveStore extends Context.Service<
       enabled: boolean,
       pausedReason?: string | null,
     ) => Effect.Effect<ArtifactBindingRecord | undefined>;
+    readonly deleteBinding: (bindingId: string) => Effect.Effect<boolean>;
     readonly recordBindingResult: (
       bindingId: string,
       outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },
@@ -472,6 +474,13 @@ const make = Effect.gen(function* () {
     return row ? mapBindingRow(row) : undefined;
   });
 
+  const deleteBinding = Effect.fn("ArtifactLiveStore.deleteBinding")((bindingId: string) =>
+    Effect.sync(() => {
+      ensure();
+      return deleteReturningChanged(sql, `DELETE FROM tock_artifact_bindings WHERE id = ?`, bindingId);
+    }),
+  );
+
   const recordBindingResult = Effect.fn("ArtifactLiveStore.recordBindingResult")(function* (
     bindingId: string,
     outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },
@@ -653,6 +662,7 @@ const make = Effect.gen(function* () {
     getBinding,
     listBindingsForTrigger,
     setBindingEnabled,
+    deleteBinding,
     recordBindingResult,
     ...pubOps,
     recordActionReceipt,

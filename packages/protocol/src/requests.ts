@@ -233,6 +233,31 @@ export const Requests = {
   "memory.topics": { channelId: optional(NonEmpty) },
   "memory.deleteTopic": { topic: MemoryTopic, channelId: optional(NonEmpty) },
   "memory.reset": { channelId: optional(NonEmpty) },
+  "artifact.tools": {
+    query: optional(Text(200)),
+    artifactId: optional(NonEmpty),
+    slug: optional(NonEmpty),
+  },
+  "artifact.callTool": {
+    toolName: optional(NonEmpty),
+    artifactId: optional(NonEmpty),
+    slug: optional(NonEmpty),
+    action: optional(NonEmpty),
+    args: optional(Schema.Record(Schema.String, Schema.Unknown)),
+    requestId: optional(NonEmpty),
+  },
+  "artifact.exportBundle": {
+    artifactId: NonEmpty,
+    revisionId: optional(NonEmpty),
+    includeSchemaMigrations: optional(Schema.Boolean),
+  },
+  "artifact.importBundle": {
+    contentBase64: NonEmpty,
+    title: optional(NonEmptyText(140)),
+    description: optional(Text(500)),
+    activateTriggers: optional(Schema.Boolean),
+    forkFromId: optional(NonEmpty),
+  },
 } as const satisfies Record<string, Schema.Struct.Fields>
 export type RequestTag = keyof typeof Requests
 

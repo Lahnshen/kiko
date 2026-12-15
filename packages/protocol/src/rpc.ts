@@ -431,6 +431,10 @@ export const RpcProtocol = RpcGroup.make(
   unary("memory.topics", Schema.Unknown),
   unary("memory.deleteTopic", Schema.Unknown),
   unary("memory.reset", Schema.Unknown),
+  unary("artifact.tools", Schema.Unknown),
+  unary("artifact.callTool", Schema.Unknown),
+  unary("artifact.exportBundle", Schema.Unknown),
+  unary("artifact.importBundle", Schema.Unknown),
 )
 
 export type RpcProtocol = typeof RpcProtocol

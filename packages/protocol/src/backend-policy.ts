@@ -27,7 +27,7 @@ const DESTRUCTIVE_SEGMENT_RE =
 
 /** Suffixes or action segments that classify an RPC as strictly read-only (safe in background turns). */
 const READ_ONLY_SEGMENT_RE =
-  /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test)$/
+  /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test|exportBundle)$/
 
 /** RPCs whose names end in `.read` but actually mutate unread state on the server. */
 const MUTATING_READ_NAMED_RPCS: ReadonlySet<string> = new Set([

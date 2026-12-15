@@ -17,6 +17,7 @@ const decodeJsonBody = decodeJsonOr(Schema.Unknown, undefined);
 const parseUrl = Option.liftThrowable((raw: string) => new URL(raw));
 
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+import type { ArtifactToolEntry } from "../runtime/artifact-tool-registry.js";
 import type { WorkerEnv as Env } from "../worker-env.js";
 import { signOAuthEnvelope, verifyOAuthEnvelope, type McpScope } from "../mcp/McpOAuth.js";
 
@@ -86,6 +87,35 @@ const MCP_TOOLS: readonly ToolDef[] = [
       type: "object",
       properties: { routineId: { type: "string" } },
       required: ["routineId"],
+    },
+  },
+  {
+    name: "list_artifact_tools",
+    description: "List callable server.js actions exposed by the owner's active Tock Mini-App artifacts (app.<slug>.<action>).",
+    scope: "read",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        artifactId: { type: "string" },
+        slug: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "call_artifact_tool",
+    description: "Invoke a Tock Mini-App server.js action by toolName (app.<slug>.<action>) or artifactId/slug + action.",
+    scope: "read",
+    inputSchema: {
+      type: "object",
+      properties: {
+        toolName: { type: "string" },
+        artifactId: { type: "string" },
+        slug: { type: "string" },
+        action: { type: "string" },
+        args: { type: "object" },
+        requestId: { type: "string" },
+      },
     },
   },
 ];
@@ -374,23 +404,47 @@ export const handleInboundMcpRequest = Effect.fn("Worker.inboundMcp")(function* 
       return new Response(null, { status: 202 });
     }
     const visibleTools = MCP_TOOLS.filter((t) => grant.scope === "write" || t.scope === "read");
+    const readOnlyOnly = grant.scope !== "write";
     if (body.method === "tools/list") {
+      const artifactTools = (yield* Effect.promise(() =>
+        stub.listArtifactToolsForMcp({ readOnlyOnly }),
+      )) as readonly ArtifactToolEntry[];
       return rpcOk(body.id, {
-        tools: visibleTools.map((t) => ({
-          name: t.name,
-          description: t.description,
-          inputSchema: t.inputSchema,
-          annotations: { readOnlyHint: t.scope === "read" },
-        })),
+        tools: [
+          ...visibleTools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+            annotations: { readOnlyHint: t.scope === "read" },
+          })),
+          ...artifactTools.map((t) => ({
+            name: t.toolName,
+            description: t.description,
+            inputSchema: t.inputSchema,
+            annotations: { readOnlyHint: t.readOnly },
+          })),
+        ],
       });
     }
     if (body.method === "tools/call") {
       const name = String(body.params?.name ?? "");
       const args = (body.params?.arguments ?? {}) as Record<string, unknown>;
-      const tool = visibleTools.find((t) => t.name === name);
-      if (!tool) return rpcErr(body.id, -32601, `Unknown or forbidden tool: ${name}`);
+      const staticTool = visibleTools.find((t) => t.name === name);
+      const isDynamicArtifactTool = !staticTool && name.startsWith("app.");
+      if (!staticTool && !isDynamicArtifactTool) {
+        return rpcErr(body.id, -32601, `Unknown or forbidden tool: ${name}`);
+      }
       const called = yield* Effect.result(
         Effect.gen(function* () {
+          if (isDynamicArtifactTool) {
+            return yield* attempt(() =>
+              stub.callArtifactToolForMcp({
+                toolName: name,
+                args,
+                requireReadOnly: readOnlyOnly,
+              }),
+            );
+          }
           switch (name) {
             case "list_channels":
               return yield* attempt(() => stub.listChannelsForMcp());
@@ -404,6 +458,32 @@ export const handleInboundMcpRequest = Effect.fn("Worker.inboundMcp")(function* 
               return yield* attempt(() => stub.sendChannelMessageForMcp(String(args.text ?? ""), typeof args.channelId === "string" ? args.channelId : undefined));
             case "trigger_routine":
               return yield* attempt(() => stub.triggerRoutineNow(String(args.routineId ?? "")));
+            case "list_artifact_tools":
+              return yield* attempt(() =>
+                stub.listArtifactToolsForMcp({
+                  query: typeof args.query === "string" ? args.query : undefined,
+                  artifactId: typeof args.artifactId === "string" ? args.artifactId : undefined,
+                  slug: typeof args.slug === "string" ? args.slug : undefined,
+                  readOnlyOnly,
+                }),
+              );
+            case "call_artifact_tool": {
+              const callArgs =
+                args.args !== null && typeof args.args === "object" && !Array.isArray(args.args)
+                  ? (args.args as Record<string, unknown>)
+                  : undefined;
+              return yield* attempt(() =>
+                stub.callArtifactToolForMcp({
+                  toolName: typeof args.toolName === "string" ? args.toolName : undefined,
+                  artifactId: typeof args.artifactId === "string" ? args.artifactId : undefined,
+                  slug: typeof args.slug === "string" ? args.slug : undefined,
+                  action: typeof args.action === "string" ? args.action : undefined,
+                  args: callArgs,
+                  requestId: typeof args.requestId === "string" ? args.requestId : undefined,
+                  requireReadOnly: readOnlyOnly,
+                }),
+              );
+            }
           }
           return undefined;
         }),
@@ -411,6 +491,19 @@ export const handleInboundMcpRequest = Effect.fn("Worker.inboundMcp")(function* 
       if (Result.isFailure(called)) {
         const cause = called.failure.cause;
         return rpcOk(body.id, { isError: true, content: [{ type: "text", text: cause instanceof Error ? cause.message : String(cause) }] });
+      }
+      if (
+        (isDynamicArtifactTool || name === "call_artifact_tool") &&
+        called.success !== null &&
+        typeof called.success === "object" &&
+        "ok" in called.success &&
+        (called.success as { ok?: unknown; error?: unknown }).ok === false &&
+        (called.success as { error?: unknown }).error === "forbidden_write_action"
+      ) {
+        return rpcOk(body.id, {
+          isError: true,
+          content: [{ type: "text", text: `Forbidden write action for read-only token: ${name}` }],
+        });
       }
       return rpcOk(body.id, { content: [{ type: "text", text: yield* Effect.orDie(encodeJson(called.success)) }] });
     }
