@@ -5,10 +5,12 @@ import type {
   PackageScope,
   ResolvedPackageEntry,
 } from "@kiko/protocol/packages";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import type { Push } from "../automation/Push.js";
 import type { Mcp } from "../mcp/Mcp.js";
+import { AdaptiveAlarmPolicy, ALARM_COALESCE_WINDOW_MS } from "../do/actor-sql.js";
 import type { DoTasks } from "../platform/DoTasks.js";
 import type { Guards } from "../runtime/Guards.js";
 import type { Vault } from "../storage/Vault.js";
@@ -21,6 +23,28 @@ import type { PackageHostCapabilities, PackageRuntimeDescriptor } from "./Runtim
 const DEFAULT_OWNER = "owner";
 export const MAX_TOOL_CALL_DEPTH = 4;
 export const MAX_PENDING_PACKAGE_ALARMS = 16;
+
+/** In-memory adaptive tight-loop state keyed by packageId. */
+export const packageAlarmPolicy = new AdaptiveAlarmPolicy();
+
+export const resetPackageAlarmPolicy = (packageId?: PackageId): void => {
+  packageAlarmPolicy.reset(packageId);
+};
+
+const packageAlarmPayload = (task: {
+  readonly payload: unknown;
+}): { readonly alarmName?: unknown; readonly payload?: unknown } | null => {
+  const payload = task.payload as { readonly alarmName?: unknown; readonly payload?: unknown } | null | undefined;
+  return payload && typeof payload === "object" ? payload : null;
+};
+
+const sameAlarmPayload = (a: unknown, b: unknown): boolean => {
+  try {
+    return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  } catch {
+    return false;
+  }
+};
 
 export interface RuntimeBridgeOverrides {
   readonly owner?: string;
@@ -69,6 +93,7 @@ export const cancelPackageAlarms = Effect.fn("PackageManager.cancelPackageAlarms
     const removedSet = new Set<PackageId>(input.removedIds);
     const scheduledTasks = yield* input.tasks.list().pipe(Effect.orElseSucceed(() => []));
     let cancelledAlarms = 0;
+    for (const removedId of input.removedIds) packageAlarmPolicy.reset(removedId);
     for (const task of scheduledTasks) {
       if (task.callback !== "runPackageAlarm") continue;
       const payload = task.payload as { readonly packageId?: unknown } | null | undefined;
@@ -215,17 +240,48 @@ export function buildManagerHostCapabilities(
         delaySeconds,
         payload,
       ) {
+        const now = yield* Clock.currentTimeMillis;
+        const requestedDelay = Math.max(1, Math.floor(delaySeconds));
+        const targetDueAt = now + requestedDelay * 1_000;
         const scheduledTasks = yield* deps.tasks.list().pipe(Effect.orElseSucceed(() => []));
-        let pending = 0;
-        for (const task of scheduledTasks) {
-          if (isPackageAlarmOwnedBy(task, packageId)) pending += 1;
+        const packageTasks = scheduledTasks.filter((task) => isPackageAlarmOwnedBy(task, packageId));
+        let coalesced: (typeof packageTasks)[number] | undefined;
+        for (const task of packageTasks) {
+          const alarmPayload = packageAlarmPayload(task);
+          if (typeof alarmPayload?.alarmName !== "string" || alarmPayload.alarmName !== alarmName) continue;
+          const dueAt = typeof task.time === "number" && Number.isFinite(task.time) ? task.time : null;
+          if (dueAt !== null && Math.abs(dueAt - targetDueAt) <= ALARM_COALESCE_WINDOW_MS) {
+            coalesced = task;
+            break;
+          }
+          if (sameAlarmPayload(alarmPayload.payload, payload)) {
+            coalesced = task;
+            break;
+          }
         }
-        if (pending >= MAX_PENDING_PACKAGE_ALARMS) {
+        const adaptiveFloor = packageAlarmPolicy.record(packageId, now);
+        const effectiveDelay = Math.max(requestedDelay, adaptiveFloor);
+        if (coalesced) {
+          const existingPayload = packageAlarmPayload(coalesced)?.payload;
+          const dueAt = typeof coalesced.time === "number" && Number.isFinite(coalesced.time) ? coalesced.time : null;
+          const sameWindow = dueAt !== null && Math.abs(dueAt - targetDueAt) <= ALARM_COALESCE_WINDOW_MS;
+          if (sameWindow && sameAlarmPayload(existingPayload, payload) && effectiveDelay === requestedDelay) {
+            return { scheduleId: coalesced.id };
+          }
+          yield* deps.tasks.cancel(coalesced.id).pipe(Effect.orElseSucceed(() => false));
+          const task = yield* deps.tasks.schedule(effectiveDelay, "runPackageAlarm", {
+            packageId,
+            alarmName,
+            ...(payload ? { payload } : {}),
+          });
+          return { scheduleId: task.id };
+        }
+        if (packageTasks.length >= MAX_PENDING_PACKAGE_ALARMS) {
           return yield* Effect.die(
             new Error(`alarm_limit_exceeded:${packageId}:max_pending:${MAX_PENDING_PACKAGE_ALARMS}`),
           );
         }
-        const task = yield* deps.tasks.schedule(Math.max(1, Math.floor(delaySeconds)), "runPackageAlarm", {
+        const task = yield* deps.tasks.schedule(effectiveDelay, "runPackageAlarm", {
           packageId,
           alarmName,
           ...(payload ? { payload } : {}),
