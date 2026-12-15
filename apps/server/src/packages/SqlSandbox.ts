@@ -4,6 +4,8 @@ import * as Schema from "effect/Schema";
 import { ensurePackageTablesOnce } from "./schema.js";
 
 const MAX_SQL_ROWS = 500;
+const CACHE_EXPIRY_SWEEP_EVERY = 32;
+const cacheWriteCounts = new WeakMap<SqlStorage, number>();
 const MAX_CACHE_VALUE_BYTES = 128 * 1024;
 const MAX_CACHE_KEY_LEN = 128;
 const RESERVED_CACHE_KEY_PREFIX = "__tock_sys__:";
@@ -448,9 +450,16 @@ export function execPackageSql(
   validateScopedPackageSql(packageId, expanded);
   const safeBindings = bindings.map((v) => (v === undefined ? null : Predicate.isBoolean(v) ? (v ? 1 : 0) : v));
   const cursor = sql.exec(expanded, ...safeBindings);
-  const allRows = cursor.toArray() as Record<string, unknown>[];
-  const truncated = allRows.length > MAX_SQL_ROWS;
-  return { rows: truncated ? allRows.slice(0, MAX_SQL_ROWS) : allRows, rowsRead: cursor.rowsRead, rowsWritten: cursor.rowsWritten, truncated };
+  const rows: Record<string, unknown>[] = [];
+  let truncated = false;
+  for (const row of cursor) {
+    if (rows.length >= MAX_SQL_ROWS) {
+      truncated = true;
+      break;
+    }
+    rows.push(row as Record<string, unknown>);
+  }
+  return { rows, rowsRead: cursor.rowsRead, rowsWritten: cursor.rowsWritten, truncated };
 }
 
 export interface PackageSqlMigration {
@@ -580,10 +589,14 @@ export function packageCacheSet(
        value_json = excluded.value_json, expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
     packageId, k, serialized, expiresAt, nowMs,
   );
-  sql.exec(
-    `DELETE FROM tock_package_cache WHERE package_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ?`,
-    packageId, nowMs,
-  );
+  const writes = (cacheWriteCounts.get(sql) ?? 0) + 1;
+  cacheWriteCounts.set(sql, writes);
+  if (writes % CACHE_EXPIRY_SWEEP_EVERY === 0) {
+    sql.exec(
+      `DELETE FROM tock_package_cache WHERE package_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ?`,
+      packageId, nowMs,
+    );
+  }
 }
 
 export function packageCacheDelete(sql: SqlStorage, packageId: string, key: string): boolean {
@@ -650,6 +663,26 @@ function normalizePackageBlobPrefix(raw: string): string {
   return trailingSlash ? `${clean}/` : clean;
 }
 
+/**
+ * Returns the smallest string strictly greater than every string that starts
+ * with `prefix`, or null when no such upper bound exists (all code points are
+ * U+10FFFF). SQLite's BINARY collation compares UTF-8 bytes, which preserves
+ * Unicode code point order, so this produces an exact indexed range for
+ * `blob_key LIKE 'prefix%'`-equivalent prefix matching without `substr`.
+ */
+function prefixUpperBound(prefix: string): string | null {
+  const cps = Array.from(prefix);
+  while (cps.length > 0) {
+    const cp = cps[cps.length - 1]!.codePointAt(0)!;
+    if (cp < 0x10ffff) {
+      cps[cps.length - 1] = String.fromCodePoint(cp + 1);
+      return cps.join("");
+    }
+    cps.pop();
+  }
+  return null;
+}
+
 export function packageBlobList(
   sql: SqlStorage,
   packageId: string,
@@ -657,19 +690,30 @@ export function packageBlobList(
 ): readonly { readonly key: string; readonly bytes: number; readonly contentType: string }[] {
   ensurePackageTablesOnce(sql);
   const cleanPrefix = prefix && prefix.trim() ? normalizePackageBlobPrefix(prefix) : "";
-  const rows = cleanPrefix
-    ? sql
-        .exec<{ blob_key: string; bytes: number; content_type: string }>(
-          `SELECT blob_key, bytes, content_type FROM tock_package_blobs WHERE package_id = ? AND substr(blob_key, 1, ?) = ? ORDER BY blob_key ASC LIMIT 200`,
-          packageId, [...cleanPrefix].length, cleanPrefix,
-        )
-        .toArray()
-    : sql
-        .exec<{ blob_key: string; bytes: number; content_type: string }>(
-          `SELECT blob_key, bytes, content_type FROM tock_package_blobs WHERE package_id = ? ORDER BY blob_key ASC LIMIT 200`,
-          packageId,
-        )
-        .toArray();
+  let rows: { blob_key: string; bytes: number; content_type: string }[];
+  if (!cleanPrefix) {
+    rows = sql
+      .exec<{ blob_key: string; bytes: number; content_type: string }>(
+        `SELECT blob_key, bytes, content_type FROM tock_package_blobs WHERE package_id = ? ORDER BY blob_key ASC LIMIT 200`,
+        packageId,
+      )
+      .toArray();
+  } else {
+    const upper = prefixUpperBound(cleanPrefix);
+    rows = upper === null
+      ? sql
+          .exec<{ blob_key: string; bytes: number; content_type: string }>(
+            `SELECT blob_key, bytes, content_type FROM tock_package_blobs WHERE package_id = ? AND blob_key >= ? ORDER BY blob_key ASC LIMIT 200`,
+            packageId, cleanPrefix,
+          )
+          .toArray()
+      : sql
+          .exec<{ blob_key: string; bytes: number; content_type: string }>(
+            `SELECT blob_key, bytes, content_type FROM tock_package_blobs WHERE package_id = ? AND blob_key >= ? AND blob_key < ? ORDER BY blob_key ASC LIMIT 200`,
+            packageId, cleanPrefix, upper,
+          )
+          .toArray();
+  }
   return rows.map((r) => ({ key: String(r.blob_key), bytes: Number(r.bytes), contentType: String(r.content_type) }));
 }
 
