@@ -47,7 +47,7 @@ async function setupFaux(stub: DurableObjectStub<TockDO>, owner: string): Promis
 }
 
 const WS_TURN_PI_ROWS = 6;
-const WS_TURN_APP_ROWS = 3;
+const WS_TURN_APP_ROWS = 2;
 const WS_TURN_SCHEDULER_ROWS = 0;
 const WS_ROW_BUDGET = WS_TURN_PI_ROWS + WS_TURN_APP_ROWS + WS_TURN_SCHEDULER_ROWS;
 const COLD_STREAM_OPEN_SLACK = 4;
