@@ -77,8 +77,8 @@
   --yk-fill-control-pressed: oklch(100% 0 0 / .11);
   --yk-fill-control-active: var(--yk-fill-control-pressed);
   --yk-menu-hover: oklch(100% 0 0 / .06);
-  --yk-skeleton: var(--yk-fill-control);
-  --yk-skeleton-shimmer: var(--yk-state-hover);
+  --yk-skeleton: #ffffff14;
+  --yk-skeleton-shimmer: #ffffff1a;
   --yk-menu-selected: oklch(100% 0 0 / .09);
   --yk-group-band: oklch(100% 0 0 / .03);
   --yk-edge-top: inset 0 .4px 0 0 #ffffff14;
@@ -181,7 +181,7 @@
 }
 
 :root {
-  --yk-font-sans: "Allo", ui-sans-serif, system-ui, sans-serif;
+  --yk-font-sans: "Allo", "Allo Fallback", ui-sans-serif, system-ui, sans-serif;
   --yk-font-title: "Faculty Glyphic", var(--yk-font-sans);
   --yk-font-mono: "Paper Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --cds-font-size-3xs: 10px;
@@ -281,7 +281,7 @@
   --yk-dur-fast: 80ms;
   --yk-dur-base: 150ms;
   --yk-dur-slow: 300ms;
-  --yk-dur-skeleton-sweep: 2.6s;
+  --yk-dur-skeleton-sweep: 1.8s;
   --yk-ease-out: cubic-bezier(.165, .84, .44, 1);
   --yk-ease-snap: cubic-bezier(.32, .72, 0, 1);
   --yk-z-menu: 50;
