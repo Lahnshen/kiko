@@ -1,5 +1,6 @@
 import { offeredWsProtocols, wsAuthKey } from "@kiko/protocol";
 import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Signature from "effect/crypto/Signature";
 import * as Duration from "effect/Duration";
@@ -13,7 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import type { Env } from "../env.js";
-import { constantTimeEqual } from "../lib/crypto.js";
+import { constantTimeEqual, sha256Base64Url } from "../lib/crypto.js";
 import {
   accessKeyDigest,
   bearerToken,
@@ -29,6 +30,31 @@ export class AccessDenied extends Schema.TaggedError<AccessDenied, { readonly br
 }) {}
 
 const AccessClaims = Schema.Struct({ email: Schema.optionalKey(Schema.String) });
+
+const ACCESS_KEY_DIGEST_CAPACITY = 16;
+const accessKeyDigests = new Map<string, Promise<string>>();
+
+function cachedAccessKeyDigest(key: string): Promise<string> {
+  const known = accessKeyDigests.get(key);
+  if (known) return known;
+  const digest = accessKeyDigest(key);
+  accessKeyDigests.set(key, digest);
+  if (accessKeyDigests.size > ACCESS_KEY_DIGEST_CAPACITY) {
+    accessKeyDigests.delete(accessKeyDigests.keys().next().value!);
+  }
+  digest.catch(() => {
+    if (accessKeyDigests.get(key) === digest) accessKeyDigests.delete(key);
+  });
+  return digest;
+}
+
+const JWT_OWNER_CACHE_CAPACITY = 256;
+const JWT_OWNER_CACHE_TTL_MS = 60_000;
+
+interface CachedJwtOwner {
+  readonly owner: string;
+  readonly expiresAt: number;
+}
 
 function jwtReason(error: Jwt.JwtError): string {
   if (!JoseError.isJoseError(error)) return "invalid_jwt_claims";
@@ -79,9 +105,36 @@ export const layer = Layer.effect(
       { capacity: 4, timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero) },
     );
 
+    const jwtOwners = new Map<string, CachedJwtOwner>();
+
+    const cachedJwtOwner = (key: string, now: number): string | undefined => {
+      const entry = jwtOwners.get(key);
+      if (!entry) return undefined;
+      if (entry.expiresAt <= now) {
+        jwtOwners.delete(key);
+        return undefined;
+      }
+      jwtOwners.delete(key);
+      jwtOwners.set(key, entry);
+      return entry.owner;
+    };
+
+    const cacheJwtOwner = (key: string, owner: string, expiresAt: number, now: number) => {
+      if (expiresAt <= now) return;
+      jwtOwners.delete(key);
+      jwtOwners.set(key, { owner, expiresAt });
+      if (jwtOwners.size > JWT_OWNER_CACHE_CAPACITY) {
+        jwtOwners.delete(jwtOwners.keys().next().value!);
+      }
+    };
+
     const accessJwtOwner = Effect.fnUntraced(function* (request: Request, teamDomain: string, aud: string) {
       const token = request.headers.get("cf-access-jwt-assertion") ?? new URL(request.url).searchParams.get("access_token");
       if (!token) return yield* new AccessDenied({ reason: "missing_access_jwt" });
+      const tokenDigest = yield* Effect.promise(() => sha256Base64Url(token));
+      const cacheKey = `${teamDomain}\0${aud}\0${tokenDigest}`;
+      const cached = cachedJwtOwner(cacheKey, yield* Clock.currentTimeMillis);
+      if (cached !== undefined) return cached;
       const keySet = yield* Cache.get(keySets, teamDomain).pipe(
         Effect.mapError(() => new AccessDenied({ reason: "access_certs_unavailable" })),
       );
@@ -92,6 +145,11 @@ export const layer = Layer.effect(
       );
       const owner = verified.claims.email || verified.registeredClaims.sub;
       if (!owner) return yield* new AccessDenied({ reason: "missing_identity" });
+      const now = yield* Clock.currentTimeMillis;
+      const exp = verified.registeredClaims.exp;
+      const tokenExpMs = exp === undefined ? undefined : exp * 1000;
+      const expiresAt = Math.min(tokenExpMs ?? now + JWT_OWNER_CACHE_TTL_MS, now + JWT_OWNER_CACHE_TTL_MS);
+      cacheJwtOwner(cacheKey, owner, expiresAt, now);
       return owner;
     });
 
@@ -100,7 +158,7 @@ export const layer = Layer.effect(
       const keyOwner = env.EMAIL_OWNER?.trim() || DEFAULT_LOCAL_OWNER;
       const accessKey = configuredAccessKey(env);
       if (accessKey) {
-        const expected = yield* Effect.promise(() => accessKeyDigest(accessKey));
+        const expected = yield* Effect.promise(() => cachedAccessKeyDigest(accessKey));
         const presented =
           bearerToken(request) ??
           (isWebSocketUpgrade(request) ? wsAuthKey(offeredWsProtocols(request.headers.get("sec-websocket-protocol"))) : null);
