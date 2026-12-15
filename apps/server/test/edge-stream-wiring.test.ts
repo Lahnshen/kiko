@@ -732,7 +732,9 @@ describe("POST /api/chat/stream stateless edge SSE streaming", () => {
 
     await Promise.all(waitUntilTasks);
     expect(commits).toHaveLength(1);
-    expect(commits[0]?.entries[0]?.content).toBe("Hello edge!");
+    expect(commits[0]?.entries.map((entry) => entry.role)).toEqual(["user", "assistant"]);
+    expect(commits[0]?.entries[0]?.content).toBe("hi");
+    expect(commits[0]?.entries[1]?.content).toBe("Hello edge!");
     expect(commits[0]?.aborted).toBe(false);
   });
 });
