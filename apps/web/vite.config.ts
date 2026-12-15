@@ -243,10 +243,29 @@ export default defineConfig(({ command }) => {
       output: {
         // The transcript's virtual list is a large vendor only the lazy thread route uses: its own chunk keeps
         // ThreadScreen within its budget and stays cached across deploys. Only the list's own modules move.
+        // Coarse vendor chunks coalesce tiny per-module chunks into long-lived cacheable files (fewer SW cache
+        // reads at boot, better Brotli sharing). Vendor groups only capture the initial (`$initial`) graph so
+        // lazy-only modules (heavy dialogs, editors, charts) stay out of the boot closure, and use
+        // includeDependenciesRecursively: false with priority ordering so no group pulls another's shared
+        // dependencies into an import cycle. boot-app absorbs the remaining initial app modules and their static
+        // dependencies recursively; otherwise ungrouped imports land back in the entry chunk and form a cycle.
         codeSplitting: {
           groups: [
-            { name: "legend-list", test: /node_modules[\\/]@legendapp[\\/]list/, includeDependenciesRecursively: false },
-            { name: "excalidraw-sdk", test: /node_modules[\\/]@excalidraw[\\/]excalidraw/, includeDependenciesRecursively: false },
+            { name: "legend-list", test: /node_modules[\\/]@legendapp[\\/]list/, priority: 20, includeDependenciesRecursively: false },
+            { name: "excalidraw-sdk", test: /node_modules[\\/]@excalidraw[\\/]excalidraw/, priority: 20, includeDependenciesRecursively: false },
+            { name: "react-vendor", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 10, includeDependenciesRecursively: false, tags: ["$initial"] },
+            { name: "router-vendor", test: /node_modules[\\/]@tanstack[\\/]/, priority: 10, includeDependenciesRecursively: false, tags: ["$initial"] },
+            { name: "effect-vendor", test: /node_modules[\\/](effect|@effect)[\\/]/, priority: 10, includeDependenciesRecursively: false, tags: ["$initial"] },
+            { name: "base-ui-vendor", test: /node_modules[\\/](@base-ui|@floating-ui)[\\/]/, priority: 10, includeDependenciesRecursively: false, tags: ["$initial"] },
+            { name: "icons-vendor", test: /node_modules[\\/]@hugeicons[\\/]/, priority: 10, includeDependenciesRecursively: false, tags: ["$initial"] },
+            { name: "boot-vendor", test: /node_modules[\\/]/, priority: 5, includeDependenciesRecursively: false, tags: ["$initial"] },
+            {
+              name: "boot-app",
+              test: /apps[\\/]web[\\/]src[\\/](?!main\.tsx$).*\.(?:[cm]?[jt]sx?)$/,
+              priority: 5,
+              includeDependenciesRecursively: true,
+              tags: ["$initial"],
+            },
           ],
         },
       },

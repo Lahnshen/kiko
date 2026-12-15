@@ -5,9 +5,9 @@ import type { BootClosureReport } from "./build-guards"
 
 /**
  * Writes dist/sw.js with this build's id and its shell: the document at `/` (Workers assets redirects `/index.html`
- * there, and Chromium refuses a redirected response for a navigation), the boot closure (JS and CSS) and the Latin font face. The worker precaches the shell, serves navigations from the network with navigation
- * preload and falls back to the cached shell offline (Phase 5). Brand, font, vendor and immutable versioned package
- * assets are served cache-first; all other `/api/` routes pass through untouched.
+ * there, and Chromium refuses a redirected response for a navigation), the boot closure (JS and CSS) and the Latin font face. The worker precaches the shell and serves navigations cache-first from `/` with stale-while-revalidate
+ * in the background (Phase 5), so offline and dead connections paint immediately. Brand, font, vendor and immutable
+ * versioned package assets are served cache-first; all other `/api/` routes pass through untouched.
  */
 export function serviceWorker(options: { readonly buildId: string; readonly reportFile: string; readonly outDir: string }): Plugin {
   return {
@@ -29,8 +29,9 @@ export function buildServiceWorkerSource(buildId: string, shell: readonly string
 }
 
 const WORKER_TEMPLATE = `// Yuki's service worker, generated per build by vite/service-worker.ts. Precaches the app shell, serves navigations
-// with navigation preload and falls back to the cached shell when the network is gone. Brand, font and vendor files
-// and immutable versioned package assets are served cache-first; all other /api routes pass through untouched.
+// cache-first from the cached shell with background revalidation so offline and dead connections paint immediately.
+// Brand, font and vendor files and immutable versioned package assets are served cache-first; all other /api routes
+// pass through untouched.
 const BUILD = __BUILD_ID__
 const SHELL = __SHELL__
 const SHELL_CACHE_PREFIX = "yuki-shell-"
@@ -41,6 +42,9 @@ const PACKAGE_CACHE = "yuki-package-assets"
 const PACKAGE_VERSION_SEGMENT_RE = /^\\d+\\.\\d+\\.\\d+(?:[-+%][0-9A-Za-z.+%-]+)?$/
 const PACKAGE_ASSET_PATH_RE = /^\\/api\\/packages\\/pkg\\/((?:@[^/]+\\/)?[^/]+)\\/([^/]+)\\/(.+)$/
 const STATIC_PREFIXES = ["/brand/", "/fonts/", "/vendor/"]
+const SHELL_PATH = "/"
+const SERVICE_WORKER_PATH = "/sw.js"
+const REVALIDATE_TIMEOUT_MS = 5000
 const SIGN_OUT_PATH = "/api/control/signout"
 const BACKEND_CONTROL_PATH = "/api/control/backend"
 const CLEAR_ALL_MESSAGE_TYPES = new Set([
@@ -92,6 +96,55 @@ async function cacheFirst(cacheName, request, key) {
     } catch {}
   }
   return response
+}
+
+function isCacheableShellResponse(response) {
+  if (!response || !response.ok || response.type !== "basic") return false
+  const contentType = response.headers.get("content-type") || ""
+  return contentType.toLowerCase().includes("text/html")
+}
+
+async function cacheShellResponse(response) {
+  if (!isCacheableShellResponse(response)) return
+  try {
+    const cache = await caches.open(SHELL_CACHE)
+    await cache.put(SHELL_PATH, response.clone())
+  } catch {}
+}
+
+async function fetchWithTimeout(input, init) {
+  if (typeof AbortController !== "function" || typeof setTimeout !== "function") return fetch(input, init)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REVALIDATE_TIMEOUT_MS)
+  try {
+    return await fetch(input, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function revalidateShell(event) {
+  try {
+    const preloaded = await event.preloadResponse
+    const response = preloaded || (await fetchWithTimeout(SHELL_PATH, { cache: "no-cache" }))
+    await cacheShellResponse(response)
+  } catch {}
+}
+
+async function handleNavigation(event, request) {
+  const cached = await caches.match(SHELL_PATH, { cacheName: SHELL_CACHE })
+  if (cached) {
+    event.waitUntil(revalidateShell(event))
+    return cached
+  }
+  try {
+    const preloaded = await event.preloadResponse
+    const response = preloaded || (await fetch(request))
+    await cacheShellResponse(response)
+    return response
+  } catch {
+    return Response.error()
+  }
 }
 
 self.addEventListener("install", (event) => {
@@ -182,18 +235,8 @@ self.addEventListener("fetch", (event) => {
     return
   }
 
-  if (request.mode === "navigate") {
-    event.respondWith(
-      (async () => {
-        try {
-          const preloaded = await event.preloadResponse
-          return preloaded || (await fetch(request))
-        } catch {
-          const shell = await caches.match("/", { cacheName: SHELL_CACHE })
-          return shell || Response.error()
-        }
-      })(),
-    )
+  if (request.mode === "navigate" && url.pathname !== SERVICE_WORKER_PATH) {
+    event.respondWith(handleNavigation(event, request))
     return
   }
 
