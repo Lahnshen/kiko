@@ -16,13 +16,7 @@ import * as Glob from "effect/Glob";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import {
-  init as initEsmLexer,
-  parse as parseEsm,
-  type ExportSpecifier,
-  type ImportSpecifier,
-} from "es-module-lexer/minimal/js";
-import { createDjsSandbox } from "../runtime/djs-wasm.js";
+import type { ExportSpecifier, ImportSpecifier } from "es-module-lexer/minimal/js";
 import { encodeJson } from "../platform/Json.js";
 import { PackageInvalid } from "./errors.js";
 import {
@@ -49,11 +43,26 @@ const ALLOWED_UI_EXTRA_IMPORTS = new Set([
 const utf8Encoder = new TextEncoder();
 const decodeManifestJson = Schema.decodeUnknownEffect(Schema.fromJsonString(PackageManifest));
 
-let lexerInitPromise: Promise<void> | undefined;
+type EsmLexerModule = typeof import("es-module-lexer/minimal/js");
 
-const ensureLexerReady: Effect.Effect<void> = Effect.promise(
-  () => (lexerInitPromise ??= initEsmLexer()),
-);
+let esmLexerModulePromise: Promise<EsmLexerModule> | undefined;
+let esmLexerReadyPromise: Promise<EsmLexerModule> | undefined;
+let djsWasmPromise: Promise<typeof import("../runtime/djs-wasm.js")> | undefined;
+
+const loadEsmLexer = (): Promise<EsmLexerModule> =>
+  (esmLexerModulePromise ??= import("es-module-lexer/minimal/js"));
+
+const ensureEsmLexer = (): Promise<EsmLexerModule> =>
+  (esmLexerReadyPromise ??= loadEsmLexer().then(async (mod) => {
+    await mod.init();
+    return mod;
+  }));
+
+const ensureLexerReady: Effect.Effect<void> = Effect.promise(async () => {
+  await ensureEsmLexer();
+});
+
+const loadDjsWasm = () => (djsWasmPromise ??= import("../runtime/djs-wasm.js"));
 
 export interface ValidatePackageInput {
   readonly files: Readonly<Record<string, string>>;
@@ -85,15 +94,16 @@ export class PackageValidator extends Context.Service<
 
 const makeValidator = () => {
   const acquireDryRunSandbox = Effect.acquireRelease(
-    Effect.promise(() =>
-      createDjsSandbox({
+    Effect.promise(async () => {
+      const { createDjsSandbox } = await loadDjsWasm();
+      return createDjsSandbox({
         memoryLimit: DRY_RUN_MEMORY_LIMIT,
         maxFuel: DRY_RUN_MAX_FUEL,
         jsonBoundary: true,
         typescript: false,
         frozenBuiltins: true,
-      }),
-    ),
+      });
+    }),
     (sb) => Effect.sync(() => sb.dispose()),
   );
 
@@ -144,8 +154,9 @@ const makeValidator = () => {
     modulePath: string,
     issues: PackageValidationIssue[],
   ): Effect.fn.Return<Option.Option<readonly [readonly ImportSpecifier[], readonly ExportSpecifier[]]>> {
+    const lexer = yield* Effect.promise(ensureEsmLexer);
     return yield* Effect.try({
-      try: () => parseEsm(source, modulePath),
+      try: () => lexer.parse(source, modulePath),
       catch: (cause) =>
         new PackageInvalid({
           code: "esm_parse_error",

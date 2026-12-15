@@ -10,7 +10,6 @@ import * as Layer from "effect/Layer";
 import * as CircuitBreaker from "effect/persistence/CircuitBreaker";
 import * as Predicate from "effect/Predicate";
 import * as Semaphore from "effect/Semaphore";
-import { createDjsSandbox } from "../runtime/djs-wasm.js";
 import { PackageCircuitOpen, PackageSandboxError } from "./errors.js";
 import { compileGlobAllowlist, getCompiledHookMatcher, matchesHook } from "./HookMatcher.js";
 import { createRuntimeHostBridge, type HostCallHandler } from "./runtime-host.js";
@@ -52,6 +51,9 @@ import { packageTablePrefix } from "./SqlSandbox.js";
 
 const MAX_REDACT_DEPTH = 64;
 const DENY_ALL = (_value: string): boolean => false;
+
+let djsWasmPromise: Promise<typeof import("../runtime/djs-wasm.js")> | undefined;
+const loadDjsWasm = () => (djsWasmPromise ??= import("../runtime/djs-wasm.js"));
 
 interface ManagedSandbox extends PooledSandbox {
   evicted: boolean;
@@ -163,9 +165,36 @@ const make = Effect.gen(function* () {
     const { asyncFunctions, handlers } = buildHostFunctions(caps);
     const hasHostFns = Object.keys(asyncFunctions).length > 0;
 
+    const evictIfPoolFull = () => {
+      if (sandboxPool.size < MAX_SANDBOX_POOL_SIZE) return;
+      let idleVictimKey: string | undefined;
+      for (const [key, candidate] of sandboxPool.entries()) {
+        if (candidate.active === null) {
+          idleVictimKey = key;
+          break;
+        }
+      }
+      const victimKey = idleVictimKey ?? sandboxPool.keys().next().value;
+      if (victimKey === undefined) return;
+      const victim = sandboxPool.get(victimKey);
+      sandboxPool.delete(victimKey);
+      if (victim && !victim.disposed) {
+        victim.evicted = true;
+        if (victim.active === null) {
+          victim.disposed = true;
+          victim.sandbox.dispose();
+        }
+      }
+    };
+
+    // Evict an idle sandbox before allocating a replacement so the DO never
+    // keeps more than MAX_SANDBOX_POOL_SIZE QuickJS heaps resident at once.
+    evictIfPoolFull();
+
     const sandbox = yield* Effect.tryPromise({
-      try: () =>
-        createDjsSandbox({
+      try: async () => {
+        const { createDjsSandbox } = await loadDjsWasm();
+        return createDjsSandbox({
           memoryLimit: limits.memoryLimit,
           maxFuel: limits.maxFuel,
           jsonBoundary: true,
@@ -182,7 +211,8 @@ const make = Effect.gen(function* () {
             debug: pushLog,
           },
           ...(hasHostFns ? { asyncFunctions } : {}),
-        }),
+        });
+      },
       catch: (cause) =>
         new PackageSandboxError({
           packageId,
@@ -203,27 +233,7 @@ const make = Effect.gen(function* () {
     };
     holder.entry = entry;
 
-    if (sandboxPool.size >= MAX_SANDBOX_POOL_SIZE) {
-      let idleVictimKey: string | undefined;
-      for (const [key, candidate] of sandboxPool.entries()) {
-        if (candidate.active === null) {
-          idleVictimKey = key;
-          break;
-        }
-      }
-      const victimKey = idleVictimKey ?? sandboxPool.keys().next().value;
-      if (victimKey !== undefined) {
-        const victim = sandboxPool.get(victimKey);
-        sandboxPool.delete(victimKey);
-        if (victim && !victim.disposed) {
-          victim.evicted = true;
-          if (victim.active === null) {
-            victim.disposed = true;
-            victim.sandbox.dispose();
-          }
-        }
-      }
-    }
+    evictIfPoolFull();
     sandboxPool.set(poolKey, entry);
     return entry;
   });
