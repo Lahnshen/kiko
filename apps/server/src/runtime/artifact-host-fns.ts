@@ -2,13 +2,16 @@ import {
   normalizeArtifactPath,
   type ArtifactDbQueryOptions,
   type ArtifactEventPayload,
+  type ArtifactManifest,
   type ArtifactStateScope,
   type ArtifactStreamEvent,
 } from "@kiko/protocol/artifacts";
 import * as Effect from "effect/Effect";
+import type { Mcp } from "../mcp/Mcp.js";
 import type { DomainEvents } from "../platform/DomainEvents.js";
 import type { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import type { Artifacts } from "../storage/Artifacts.js";
+import { checkArtifactMcpGrant } from "../storage/artifact-mcp-grants.js";
 import { ensureArtifactTablesOnce } from "../storage/artifact-schema.js";
 import {
   artifactCacheDelete,
@@ -114,11 +117,14 @@ export function buildArtifactHostFunctions(deps: {
   readonly artifacts: Artifacts["Service"];
   readonly live: ArtifactLiveStore["Service"];
   readonly events: DomainEvents["Service"];
+  readonly mcp?: Mcp["Service"];
   readonly sql: SqlStorage;
   readonly blobsBucket?: R2Bucket;
   readonly locks: ArtifactLockManager;
   readonly heldLocks: Set<string>;
   readonly defaultArtifactId?: string | null;
+  readonly artifactManifest?: ArtifactManifest;
+  readonly trusted?: boolean;
   readonly readOnly?: boolean;
   readonly run: <A, E>(effect: Effect.Effect<A, E, never>) => Promise<A>;
 }): Record<string, (...args: unknown[]) => Promise<unknown>> {
@@ -451,6 +457,23 @@ export function buildArtifactHostFunctions(deps: {
       deps.heldLocks.delete(tk);
       deps.locks.release(tk);
       return true;
+    },
+    "kiko.artifactMcpCall": async (server?: unknown, tool?: unknown, args?: unknown, artifactId?: unknown) => {
+      const id = requireId(artifactId);
+      const serverName = String(server ?? "").trim();
+      const toolName = String(tool ?? "").trim();
+      const trusted = deps.trusted === true && !deps.readOnly;
+      const manifest =
+        deps.artifactManifest ?? (await deps.run(deps.artifacts.getRevision(id)))?.manifest;
+      const grantCheck = checkArtifactMcpGrant(deps.sql, id, manifest, serverName, toolName, trusted);
+      if (!grantCheck.allowed) {
+        throw new Error(grantCheck.reason);
+      }
+      if (!deps.mcp) {
+        throw new Error("mcp_service_unavailable");
+      }
+      const toolArgs = asRecord(args) ?? {};
+      return deps.run(deps.mcp.callTool(serverName, toolName, toolArgs));
     },
   };
 }

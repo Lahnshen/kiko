@@ -7,6 +7,7 @@ import type {
   ArtifactLifecycle,
   ArtifactManifest,
   ArtifactPatchOp,
+  ArtifactPublicationMode,
   ArtifactRefreshMode,
   ArtifactStateScope,
 } from "@kiko/protocol/artifacts";
@@ -14,16 +15,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { ArtifactDoCommand } from "../do/artifact-ops.js";
 
+export { handlePublicArtifactRequest } from "./artifacts-public.js";
+
 const decodeSegment = Option.liftThrowable(decodeURIComponent);
 
 type TockStub = DurableObjectStub<import("../do/index.js").TockDO>;
-
-const PUBLIC_SECURITY_HEADERS: HeadersInit = {
-  "cache-control": "no-store",
-  "referrer-policy": "no-referrer",
-  "x-content-type-options": "nosniff",
-  "x-robots-tag": "noindex, nofollow",
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -41,42 +37,6 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
 function parseScope(raw: string): ArtifactStateScope | null {
   return raw === "personal" || raw === "shared" || raw === "draft" ? raw : null;
 }
-
-export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(function* (
-  request: Request,
-  url: URL,
-  getStub: (owner: string) => TockStub,
-) {
-  const match = url.pathname.match(/^\/a\/pub\/([^/]+)\/([^/]+)$/);
-  if (!match || (request.method !== "GET" && request.method !== "HEAD")) return null;
-
-  const ownerOpt = decodeSegment(match[1]!);
-  const pubOpt = decodeSegment(match[2]!);
-  if (Option.isNone(ownerOpt) || Option.isNone(pubOpt)) {
-    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
-  }
-  const owner = ownerOpt.value;
-  const publicationId = pubOpt.value;
-
-  // Never read bearer secrets from query strings so secrets stay out of URLs and logs.
-  // Prefer explicit x-artifact-secret over Authorization so an authenticated gateway header cannot shadow the share secret.
-  const authHeader = request.headers.get("authorization") ?? "";
-  const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
-  const secret = (request.headers.get("x-artifact-secret") ?? "").trim() || bearer;
-  if (!secret) {
-    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
-  }
-
-  const stub = getStub(owner);
-  const resolved = yield* Effect.promise(() =>
-    stub.artifactCommand({ op: "resolvePublication", publicationId, secret }),
-  );
-  if (!resolved) {
-    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
-  }
-
-  return Response.json(resolved, { status: 200, headers: PUBLIC_SECURITY_HEADERS });
-});
 
 export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api")(function* (
   request: Request,
@@ -424,6 +384,10 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
         revisionId: typeof body.revisionId === "string" ? body.revisionId : undefined,
         title: typeof body.title === "string" ? body.title : undefined,
         refreshMode: (body.refreshMode as ArtifactRefreshMode | undefined) ?? "frozen",
+        mode: (body.mode === "submit" ? "submit" : "view") as ArtifactPublicationMode,
+        submitCollections: Array.isArray(body.submitCollections) ? body.submitCollections.map(String) : undefined,
+        readCollections: Array.isArray(body.readCollections) ? body.readCollections.map(String) : undefined,
+        wakeAgent: body.wakeAgent === true,
         projections: Array.isArray(body.projections) ? (body.projections as readonly ArtifactDatasetProjection[]) : [],
         allowRemix: body.allowRemix === true,
         allowDownload: body.allowDownload === true,
@@ -490,6 +454,70 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
         lastView: typeof body?.lastView === "string" ? body.lastView : null,
       }),
     );
+  }
+
+  // Autonomous self-healing error reporting & inspection
+  if (parts.length === 2 && parts[1] === "_error" && request.method === "POST") {
+    const body = yield* Effect.promise(() => readJsonBody(request));
+    if (!body || typeof body.message !== "string" || !body.message.trim()) {
+      return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+    }
+    const phase =
+      body.phase === "load" || body.phase === "render" || body.phase === "runtime" ? body.phase : "runtime";
+    const res = yield* run({
+      op: "reportError",
+      artifactId,
+      revisionId: typeof body.revisionId === "string" ? body.revisionId : undefined,
+      revisionNumber: typeof body.revisionNumber === "number" ? body.revisionNumber : undefined,
+      message: body.message,
+      stack: typeof body.stack === "string" ? body.stack : null,
+      phase,
+      source: typeof body.source === "string" ? body.source : "runtime",
+    });
+    const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+    return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+  }
+  if (parts.length === 2 && parts[1] === "errors" && request.method === "GET") {
+    const revisionId = url.searchParams.get("revisionId") ?? undefined;
+    const rawLimit = Number(url.searchParams.get("limit") ?? 30);
+    const res = yield* run({ op: "listErrors", artifactId, revisionId, limit: Number.isFinite(rawLimit) ? rawLimit : 30 });
+    const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+    return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+  }
+
+  // Scoped MCP capability grants for server.js
+  if (parts[1] === "mcp-grants") {
+    if (parts.length === 2 && request.method === "GET") {
+      const res = yield* run({ op: "listMcpGrants", artifactId });
+      const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    if (parts.length === 2 && request.method === "POST") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || typeof body.server !== "string" || !body.server.trim()) {
+        return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      }
+      const tools =
+        body.tools === null
+          ? null
+          : Array.isArray(body.tools)
+            ? body.tools.map(String)
+            : undefined;
+      const res = yield* run({
+        op: "approveMcpGrant",
+        artifactId,
+        server: body.server,
+        tools,
+        grantedBy: "owner",
+      });
+      const status = isRecord(res) && res.ok === true ? 200 : 400;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    if (parts.length === 3 && parts[2] && request.method === "DELETE") {
+      const tool = url.searchParams.get("tool") ?? undefined;
+      const res = yield* run({ op: "revokeMcpGrant", artifactId, server: parts[2], tool });
+      return Response.json(res, { status: 200, headers: { "cache-control": "no-store" } });
+    }
   }
 
   // Execution traces / action logs

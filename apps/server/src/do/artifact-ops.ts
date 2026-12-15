@@ -7,6 +7,7 @@ import type {
   ArtifactLifecycle,
   ArtifactManifest,
   ArtifactPatchOp,
+  ArtifactPublicationMode,
   ArtifactRefreshMode,
   ArtifactStateScope,
   ArtifactStreamEvent,
@@ -21,6 +22,11 @@ import { Djs } from "../runtime/Djs.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Artifacts } from "../storage/Artifacts.js";
 import { Vault } from "../storage/Vault.js";
+import {
+  executeArtifactExtCommand,
+  type ArtifactDoExtCommand,
+  type ArtifactExtContext,
+} from "./artifact-ops-ext.js";
 
 export type ArtifactDoCommand =
   | { readonly op: "list"; readonly lifecycle?: ArtifactLifecycle | "all"; readonly query?: string; readonly limit?: number }
@@ -89,6 +95,10 @@ export type ArtifactDoCommand =
       readonly revisionId?: string
       readonly title?: string
       readonly refreshMode?: ArtifactRefreshMode
+      readonly mode?: ArtifactPublicationMode
+      readonly submitCollections?: readonly string[]
+      readonly readCollections?: readonly string[]
+      readonly wakeAgent?: boolean
       readonly projections?: readonly ArtifactDatasetProjection[]
       readonly allowRemix?: boolean
       readonly allowDownload?: boolean
@@ -143,11 +153,13 @@ export type ArtifactDoCommand =
       readonly expectedVersion?: number
     }
   | { readonly op: "dbDelete"; readonly artifactId: string; readonly collection: string; readonly id: string }
-  | { readonly op: "listActionReceipts"; readonly artifactId: string; readonly limit?: number };
+  | { readonly op: "listActionReceipts"; readonly artifactId: string; readonly limit?: number }
+  | ArtifactDoExtCommand;
 
-export interface ArtifactCommandContext {
+export interface ArtifactCommandContext extends ArtifactExtContext {
   readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
   readonly getAppOrigin?: () => string;
+  readonly trusted?: boolean;
 }
 
 export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(function* (
@@ -233,6 +245,11 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
             reason: res.revision.reason,
           },
         });
+        yield* live.broadcastReload(res.artifact.id, {
+          revisionId: res.revision.id,
+          revisionNumber: res.revision.revisionNumber,
+          reason: res.revision.reason ?? "patch",
+        });
       }
       return res;
     }
@@ -261,6 +278,11 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
             author: res.revision.author,
             reason: res.revision.reason,
           },
+        });
+        yield* live.broadcastReload(res.artifact.id, {
+          revisionId: res.revision.id,
+          revisionNumber: res.revision.revisionNumber,
+          reason: res.revision.reason ?? "restore",
         });
       }
       return res;
@@ -462,6 +484,8 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           vault,
           artifactId: cmd.artifactId,
           revisionId: rev.id,
+          manifest: rev.manifest,
+          trusted: ctx?.trusted ?? true,
           serverSource,
           actionName: cmd.actionName,
           args: cmd.args,
@@ -651,5 +675,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
       const receipts = yield* live.listActionReceipts(cmd.artifactId, cmd.limit);
       return { ok: true as const, receipts };
     }
+    default:
+      return yield* executeArtifactExtCommand(cmd, ctx);
   }
 });

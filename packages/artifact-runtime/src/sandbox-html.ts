@@ -8,11 +8,13 @@ export interface SandboxDocumentOptions {
   readonly theme: ArtifactThemeMode
   readonly surface: ArtifactSurfaceMode
   readonly reducedMotion: boolean
+  readonly revisionId?: string
+  readonly revisionNumber?: number
   readonly customThemeCss?: string
 }
 
 /** Cache-busting revision query for unhashed runtime entrypoints in /artifact-runtime/v1/. */
-export const ARTIFACT_RUNTIME_REV = "9"
+export const ARTIFACT_RUNTIME_REV = "10"
 
 export function buildRuntimeImportMap(runtimeBaseUrl: string): { readonly imports: Record<string, string> } {
   const base = runtimeBaseUrl.replace(/\/$/, "")
@@ -107,9 +109,15 @@ export function buildSandboxDocumentHtml(options: SandboxDocumentOptions): strin
     ? options.customThemeCss.replace(/<\/style/gi, "<\\/style")
     : ""
   const customStyle = safeCustomCss ? `<style data-yuki-override>${safeCustomCss}</style>` : ""
+  const revIdAttr = options.revisionId ? ` data-revision-id="${escapeAttr(options.revisionId)}"` : ""
+  const revNumAttr =
+    typeof options.revisionNumber === "number" && Number.isInteger(options.revisionNumber) && options.revisionNumber >= 0
+      ? ` data-revision-number="${options.revisionNumber}"`
+      : ""
+  const earlyErrorScript = `<script>(function(){var q=[],seen=Object.create(null);window.__tockEarlyErrors=q;function rec(msg,stack,src){var m=String(msg||"Uncaught error").trim().slice(0,2000);if(!m||seen[m]||q.length>=5)return;seen[m]=1;var d=document.documentElement.dataset;var n=d.revisionNumber!==undefined?Number(d.revisionNumber):undefined;q.push({message:m,stack:typeof stack==="string"?stack.slice(0,4000):undefined,phase:"runtime",source:src,revisionId:d.revisionId||undefined,revisionNumber:Number.isInteger(n)&&n>=0?n:undefined});}window.addEventListener("error",function(e){rec(e&&e.message||"Uncaught error",e&&e.error&&e.error.stack,"window.error");});window.addEventListener("unhandledrejection",function(e){var r=e&&e.reason;rec(r instanceof Error?r.message:String(r||"Unhandled rejection"),r instanceof Error?r.stack:undefined,"unhandledrejection");});})();</script>`
 
   return `<!doctype html>
-<html lang="en" data-runtime-version="${ARTIFACT_RUNTIME_VERSION}" data-theme="${escapeAttr(options.theme)}" data-accent="dusk" data-surface="${escapeAttr(options.surface)}" data-reduced-motion="${options.reducedMotion ? "true" : "false"}" data-nonce="${escapeAttr(options.nonce)}" data-frame-id="${escapeAttr(options.frameInstanceId)}">
+<html lang="en" data-runtime-version="${ARTIFACT_RUNTIME_VERSION}" data-theme="${escapeAttr(options.theme)}" data-accent="dusk" data-surface="${escapeAttr(options.surface)}" data-reduced-motion="${options.reducedMotion ? "true" : "false"}" data-nonce="${escapeAttr(options.nonce)}" data-frame-id="${escapeAttr(options.frameInstanceId)}"${revIdAttr}${revNumAttr}>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -119,6 +127,7 @@ export function buildSandboxDocumentHtml(options: SandboxDocumentOptions): strin
   ${cssLinks}
   ${customStyle}
   <script type="importmap">${importMapJson}</script>
+  ${earlyErrorScript}
 </head>
 <body>
   <div id="root"></div>

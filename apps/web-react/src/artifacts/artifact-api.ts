@@ -5,7 +5,9 @@ import type {
   ArtifactDbQueryOptions,
   ArtifactLibraryItem,
   ArtifactLifecycle,
+  ArtifactMcpGrantRecord,
   ArtifactPublicPayload,
+  ArtifactPublicationMode,
   ArtifactPublicationRecord,
   ArtifactRecord,
   ArtifactRecordItem,
@@ -134,6 +136,10 @@ export const artifactApi = {
     artifactId: string,
     input: {
       readonly refreshMode: ArtifactRefreshMode
+      readonly mode?: ArtifactPublicationMode
+      readonly submitCollections?: readonly string[]
+      readonly readCollections?: readonly string[]
+      readonly wakeAgent?: boolean
       readonly projections: readonly ArtifactDatasetProjection[]
       readonly allowRemix?: boolean
       readonly allowDownload?: boolean
@@ -282,6 +288,128 @@ export const artifactApi = {
   listEventsAfter(artifactId: string, afterSeq: number) {
     return apiJson<{ readonly events: readonly ArtifactStreamEvent[]; readonly latestSeq: number; readonly gap: boolean }>(
       `/api/artifacts/${encodeURIComponent(artifactId)}/events?afterSeq=${Math.max(0, Math.floor(afterSeq))}`,
+    )
+  },
+
+  reportError(
+    artifactId: string,
+    body: {
+      readonly message: string
+      readonly stack?: string
+      readonly phase?: "load" | "render" | "runtime"
+      readonly source?: string
+      readonly revisionId?: string
+      readonly revisionNumber?: number
+    },
+  ) {
+    return apiJson<{ readonly ok: boolean; readonly accepted?: boolean; readonly selfHealQueued?: boolean }>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/_error`,
+      { method: "POST", body: JSON.stringify(body) },
+    )
+  },
+
+  reportPublicError(
+    owner: string,
+    publicationId: string,
+    secret: string,
+    body: {
+      readonly message: string
+      readonly stack?: string
+      readonly phase?: "load" | "render" | "runtime"
+      readonly source?: string
+      readonly revisionId?: string
+      readonly revisionNumber?: number
+    },
+  ) {
+    return apiJson<{ readonly ok: boolean; readonly accepted?: boolean }>(
+      `/a/pub/${encodeURIComponent(owner)}/${encodeURIComponent(publicationId)}/_error`,
+      {
+        method: "POST",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: { "x-artifact-secret": secret },
+        body: JSON.stringify(body),
+      },
+    )
+  },
+
+  publicDbCreate(
+    owner: string,
+    publicationId: string,
+    secret: string,
+    collection: string,
+    body: { readonly id?: string; readonly data: unknown; readonly sortKey?: string },
+  ) {
+    return apiJson<
+      | { readonly ok: true; readonly record: ArtifactRecordItem; readonly receiptId: string }
+      | { readonly ok: false; readonly error: string; readonly retryAfterSeconds?: number }
+    >(`/a/pub/${encodeURIComponent(owner)}/${encodeURIComponent(publicationId)}/db/${encodeURIComponent(collection)}`, {
+      method: "POST",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      headers: { "x-artifact-secret": secret },
+      body: JSON.stringify(body),
+      acceptStatuses: [403, 409, 429],
+    })
+  },
+
+  publicDbList(
+    owner: string,
+    publicationId: string,
+    secret: string,
+    collection: string,
+    opts?: ArtifactDbQueryOptions,
+    viewerReceiptId?: string | null,
+  ) {
+    const qs = new URLSearchParams()
+    if (opts?.limit !== undefined) qs.set("limit", String(opts.limit))
+    if (opts?.offset !== undefined) qs.set("offset", String(opts.offset))
+    if (opts?.order) qs.set("order", opts.order)
+    if (opts?.prefix) qs.set("prefix", opts.prefix)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ""
+    return apiJson<{ readonly ok: boolean; readonly items: readonly ArtifactRecordItem[]; readonly total: number; readonly hasMore: boolean }>(
+      `/a/pub/${encodeURIComponent(owner)}/${encodeURIComponent(publicationId)}/db/${encodeURIComponent(collection)}${suffix}`,
+      {
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          "x-artifact-secret": secret,
+          ...(viewerReceiptId ? { "x-artifact-receipt": viewerReceiptId } : {}),
+        },
+      },
+    )
+  },
+
+  publicDbGetByReceipt(owner: string, publicationId: string, secret: string, collection: string, receiptId: string) {
+    return apiJson<{ readonly ok: boolean; readonly record: ArtifactRecordItem | null }>(
+      `/a/pub/${encodeURIComponent(owner)}/${encodeURIComponent(publicationId)}/db/${encodeURIComponent(collection)}/${encodeURIComponent(receiptId)}`,
+      {
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: { "x-artifact-secret": secret },
+        acceptStatuses: [404],
+      },
+    )
+  },
+
+  listMcpGrants(artifactId: string) {
+    return apiJson<{ readonly ok: boolean; readonly grants: readonly ArtifactMcpGrantRecord[] }>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/mcp-grants`,
+    )
+  },
+
+  approveMcpGrant(artifactId: string, server: string, tools?: readonly string[] | null) {
+    return apiJson<{ readonly ok: boolean; readonly grant?: ArtifactMcpGrantRecord; readonly error?: string }>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/mcp-grants`,
+      { method: "POST", body: JSON.stringify({ server, tools }) },
+    )
+  },
+
+  revokeMcpGrant(artifactId: string, server: string, tool?: string) {
+    const qs = tool ? `?tool=${encodeURIComponent(tool)}` : ""
+    return apiJson<{ readonly ok: boolean; readonly revoked: boolean }>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/mcp-grants/${encodeURIComponent(server)}${qs}`,
+      { method: "DELETE" },
     )
   },
 

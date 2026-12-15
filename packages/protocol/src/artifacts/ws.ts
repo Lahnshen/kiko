@@ -1,6 +1,6 @@
 import type { ArtifactActionReceipt, ArtifactRecordItem, ArtifactStateScope } from "./types"
 
-export type ArtifactEventKind = "revision" | "dataset" | "state" | "db" | "publication" | "action_receipt" | "lifecycle"
+export type ArtifactEventKind = "revision" | "dataset" | "state" | "db" | "publication" | "action_receipt" | "lifecycle" | "reload"
 
 export type ArtifactEventPayload =
   | {
@@ -44,6 +44,12 @@ export type ArtifactEventPayload =
   | {
       readonly kind: "lifecycle"
       readonly lifecycle: "active" | "archived" | "deleted"
+    }
+  | {
+      readonly kind: "reload"
+      readonly revisionId: string
+      readonly revisionNumber: number
+      readonly reason?: string
     }
 
 export interface ArtifactStreamEvent {

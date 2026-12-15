@@ -431,6 +431,9 @@ export const RpcProtocol = RpcGroup.make(
   unary("memory.topics", Schema.Unknown),
   unary("memory.deleteTopic", Schema.Unknown),
   unary("memory.reset", Schema.Unknown),
+  unary("artifact.mcpGrants.list", Schema.Unknown),
+  unary("artifact.mcpGrants.approve", Schema.Unknown),
+  unary("artifact.mcpGrants.revoke", Schema.Unknown),
 )
 
 export type RpcProtocol = typeof RpcProtocol

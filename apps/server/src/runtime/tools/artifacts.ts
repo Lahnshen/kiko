@@ -6,6 +6,7 @@ import {
   type ArtifactDatasetProjection,
   type ArtifactLifecycle,
   type ArtifactPatchOp,
+  type ArtifactPublicationMode,
   type ArtifactRefreshMode,
   type ArtifactStateScope,
 } from "@kiko/protocol/artifacts";
@@ -13,7 +14,7 @@ import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { bytesToHex } from "../../lib/crypto.js";
 import { executeArtifactServerAction } from "../artifact-actions.js";
-import { handleArtifactDbOrLogsAction } from "./artifacts-db.js";
+import { handleArtifactDbOrLogsAction, handleMcpGrantApproveAction } from "./artifacts-db.js";
 import { ArtifactToolParams, emitRevisionEvent, formatArtifactUrl, inlineWsSnapshot } from "./artifacts-schema.js";
 import { errText, okJson, runEffect, type KikoToolsDeps } from "./helpers.js";
 
@@ -23,8 +24,11 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
     description:
       "Create, edit, inspect, update, bind, fork, promote, and publish living full-stack Tock Artifacts. Browser UI executes plain ES2022 .js/.mjs (NO JSX, NO TypeScript — use html`...` from @tock/runtime, @tock/artifacts hooks/bridge, @tock/ui 84 shadcn/ui families incl. Sidebar & ResizablePanelGroup, @ui-sdk/web, @tock/charts, @tock/icons 157 Hugeicons, motion/mini, plus pinned libs: @tanstack/table-core, @tanstack/virtual-core, minisearch, sortablejs, marked, dompurify, katex, sugar-high, d3-dsv, @dagrejs/dagre, dayjs, rrule, three, jszip, qrcode, valibot). DESIGN RULE: build real full-bleed desktop app shells using @tock/ui (`SidebarProvider`/`Sidebar`/`SidebarInset`, `ResizablePanelGroup`, `.yk-topbar`, `.yk-split`/`.yk-pane`, `Tabs`, `InputGroup`, `ItemGroup`, `Button`, `Badge`, `Empty`, `<Icon />`) — never hand-roll raw HTML inputs/buttons or custom-color `<style>` card soup. IMPORTANT CSP RULE: NEVER call fetch(), XHR, WebSocket, or load external CDN CSS/JS in app.js (blocked by CSP connect-src 'none'; KaTeX & Yuki CSS are already pre-loaded; external https:// <img src> is allowed). FULL-STACK BACKEND: put SQL/API/MCP/RPC logic in `server.js` exporting async functions (`export async function load(args) { ... }`), and call them from app.js ONLY via `import { actions } from '@tock/artifacts'; await actions.invoke('load', args)` or `useAction('load')`. `server.js` runs on the owner's Durable Object with full `kiko.*` (`kiko.rpc`, `kiko.callMcp`, `kiko.fetch`, `kiko.fs*`, `kiko.memory*`) PLUS `kiko.artifact.{db,state,dataset,sql,migrate,cache,blobs,withLock}` (use `{{table}}` in SQL/FTS5 queries). SCHEDULED/WEBHOOK ACTIONS: use `bind_dataset` with `datasetSlot: \"@action:<name>\"`. LIVE REACTIVITY: `bridge.db` / `useCollection` + `bridge.onDomainChange` / `useDomainEvent`. Inspect `server.js` runs/errors with `action: \"logs\"`. Always share the returned standalone `url` as a clickable Markdown link. Call `discover` to inspect `uiSubExports`, `layoutHelpers`, and `sidebarAppShell` / `fullStackServerJs` recipes.",
     parameters: ArtifactToolParams,
-    execute: (args, api) =>
-      runEffect(
+    execute: (args, api, context) => {
+      if (args.action === "mcp_grant_approve") {
+        return handleMcpGrantApproveAction(deps, args, api, context);
+      }
+      return runEffect(
         deps,
         Effect.gen(function* () {
           const targetId = args.artifactId ?? args.id;
@@ -76,6 +80,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   layout: args.layout ?? "auto",
                   datasets: datasets.map((slot) => ({ slot })),
                   actions: actions.map((name) => ({ name })),
+                  ...(args.allowedMcp ? { allowedMcp: args.allowedMcp } : {}),
                   permissions: { stateScopes, datasets, actions, export: true, navigate: true },
                 },
                 files: args.files,
@@ -171,6 +176,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   ...(args.layout ? { layout: args.layout } : {}),
                   ...(args.datasets ? { datasets: args.datasets.map((slot) => ({ slot })) } : {}),
                   ...(args.actions ? { actions: args.actions.map((name) => ({ name })) } : {}),
+                  ...(args.allowedMcp ? { allowedMcp: args.allowedMcp } : {}),
                   permissions: {
                     ...current.manifest.permissions,
                     stateScopes: nextScopes,
@@ -191,6 +197,11 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 });
               }
               yield* emitRevisionEvent(deps, result);
+              yield* deps.artifactLive.broadcastReload(result.artifact.id, {
+                revisionId: result.revision.id,
+                revisionNumber: result.revision.revisionNumber,
+                reason: result.revision.reason ?? "patch",
+              });
               return okJson({
                 ok: true,
                 artifactId: result.artifact.id,
@@ -213,6 +224,11 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               });
               if (!result.ok) return errText(result.message);
               yield* emitRevisionEvent(deps, result);
+              yield* deps.artifactLive.broadcastReload(result.artifact.id, {
+                revisionId: result.revision.id,
+                revisionNumber: result.revision.revisionNumber,
+                reason: result.revision.reason ?? "restore",
+              });
               return okJson({
                 ok: true,
                 artifactId: result.artifact.id,
@@ -380,6 +396,10 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 revisionId: args.revisionId,
                 title: args.title,
                 refreshMode: (args.refreshMode as ArtifactRefreshMode | undefined) ?? "frozen",
+                mode: (args.mode as ArtifactPublicationMode | undefined) ?? "view",
+                submitCollections: args.submitCollections,
+                readCollections: args.readCollections,
+                wakeAgent: args.wakeAgent,
                 projections,
                 allowRemix: args.allowRemix ?? false,
                 allowDownload: args.allowDownload ?? false,
@@ -467,6 +487,8 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                   vault: deps.vault,
                   artifactId: targetId,
                   revisionId: rev.id,
+                  manifest: rev.manifest,
+                  trusted: !deps.isBackgroundSession(String(api.conversationId)),
                   serverSource,
                   actionName: args.actionName,
                   args: args.actionArgs,
@@ -508,6 +530,9 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
             }
 
             case "logs":
+            case "errors":
+            case "mcp_grants_list":
+            case "mcp_grant_revoke":
             case "db_list_collections":
             case "db_query":
             case "db_get":
@@ -612,9 +637,13 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 promotedFrom: paths,
               });
             }
+
+            default:
+              return errText(`Unsupported artifact action: ${String(args.action)}`);
           }
         }),
-      ),
+      );
+    },
   });
 }
 

@@ -1,11 +1,24 @@
-import type { ArtifactDbQueryOptions, ArtifactRecordItem, ArtifactStateScope, ArtifactSurfaceMode, ArtifactThemeMode } from "./types"
+import type {
+  ArtifactDbQueryOptions,
+  ArtifactPublicationMode,
+  ArtifactRecordItem,
+  ArtifactStateScope,
+  ArtifactSurfaceMode,
+  ArtifactThemeMode,
+} from "./types"
 
 export const ARTIFACT_BRIDGE_PROTOCOL = "tock.artifact.bridge.v1"
 
 export interface ArtifactContextPayload {
   readonly artifactId: string
   readonly revisionId: string
+  readonly revisionNumber?: number
   readonly mode: "private" | "publication"
+  readonly publication?: {
+    readonly mode: ArtifactPublicationMode
+    readonly submitCollections: readonly string[]
+    readonly readCollections: readonly string[]
+  }
   readonly theme: ArtifactThemeMode
   readonly accent: "dusk"
   readonly surface: ArtifactSurfaceMode
@@ -109,6 +122,9 @@ export type SandboxToHostMessage =
       readonly message: string
       readonly stack?: string
       readonly phase: "load" | "render" | "runtime"
+      readonly revisionId?: string
+      readonly revisionNumber?: number
+      readonly source?: string
     }
   | { readonly protocol: typeof ARTIFACT_BRIDGE_PROTOCOL; readonly kind: "rpc_request"; readonly request: BridgeRpcRequest }
 
@@ -161,6 +177,7 @@ export type HostToSandboxMessage =
       readonly id?: string
     }
   | { readonly protocol: typeof ARTIFACT_BRIDGE_PROTOCOL; readonly kind: "rpc_response"; readonly response: BridgeRpcResponse }
+  | { readonly protocol: typeof ARTIFACT_BRIDGE_PROTOCOL; readonly kind: "reload"; readonly revisionId: string; readonly revisionNumber: number }
   | { readonly protocol: typeof ARTIFACT_BRIDGE_PROTOCOL; readonly kind: "dispose" }
 
 export interface ArtifactHandshakeEnvelope {
@@ -344,12 +361,19 @@ export function parseSandboxMessage(raw: unknown): SandboxToHostMessage | null {
     case "report_error": {
       if (typeof raw.message !== "string") return null
       const phase = raw.phase === "load" || raw.phase === "render" || raw.phase === "runtime" ? raw.phase : "runtime"
+      const revisionNumber =
+        typeof raw.revisionNumber === "number" && Number.isInteger(raw.revisionNumber) && raw.revisionNumber >= 0
+          ? raw.revisionNumber
+          : undefined
       return {
         protocol: ARTIFACT_BRIDGE_PROTOCOL,
         kind: "report_error",
         message: raw.message.slice(0, 2000),
         stack: typeof raw.stack === "string" ? raw.stack.slice(0, 4000) : undefined,
         phase,
+        ...(typeof raw.revisionId === "string" && raw.revisionId.length > 0 ? { revisionId: raw.revisionId.slice(0, 128) } : {}),
+        ...(revisionNumber !== undefined ? { revisionNumber } : {}),
+        ...(typeof raw.source === "string" && raw.source.length > 0 ? { source: raw.source.slice(0, 120) } : {}),
       }
     }
     case "rpc_request": {

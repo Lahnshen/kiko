@@ -1,4 +1,5 @@
 import { classifyAgentRpc, decodeAgentRpcPayload, isAgentBlockedRpc, type UnaryTag } from "@kiko/protocol";
+import type { ArtifactManifest } from "@kiko/protocol/artifacts";
 import { normalizeAgentRpcPayload } from "../lib/api-key.js";
 import { auditHtmlRender } from "@kiko/protocol/html-render";
 import { sha256Hex } from "../lib/crypto.js";
@@ -76,7 +77,8 @@ const KIKO_CODEMODE_METHODS = `
   function artifactDbGet(collection: string, id: string, artifactId?: string): Promise<unknown>;
   function artifactDbPut(collection: string, record: { id?: string; data: unknown; sortKey?: string; expectedVersion?: number }, artifactId?: string): Promise<unknown>;
   function artifactDbPatch(collection: string, id: string, patch: Record<string, unknown>, opts?: { sortKey?: string; expectedVersion?: number }, artifactId?: string): Promise<unknown>;
-  function artifactDbDelete(collection: string, id: string, artifactId?: string): Promise<unknown>;`;
+  function artifactDbDelete(collection: string, id: string, artifactId?: string): Promise<unknown>;
+  function artifactMcpCall(server: string, tool: string, args?: Record<string, unknown>, artifactId?: string): Promise<unknown>;`;
 
 export const KIKO_CODEMODE_DTS = `declare namespace kiko {${KIKO_CODEMODE_METHODS}}`;
 
@@ -156,6 +158,8 @@ export interface DjsRunOptions {
   readonly allowedMcp?: readonly string[] | null;
   readonly channelId?: string | null;
   readonly artifactId?: string | null;
+  readonly artifactManifest?: ArtifactManifest;
+  readonly artifactTrusted?: boolean;
   readonly getAppOrigin?: () => string;
   readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
 }
@@ -588,11 +592,14 @@ const make = Effect.gen(function* () {
         artifacts,
         live: artifactLive,
         events,
+        mcp,
         sql,
         blobsBucket: env.FILES,
         locks: artifactLocks,
         heldLocks,
         defaultArtifactId: opts?.artifactId,
+        artifactManifest: opts?.artifactManifest,
+        trusted: opts?.artifactTrusted !== false && !opts?.readOnly,
         readOnly: opts?.readOnly,
         run,
       }),

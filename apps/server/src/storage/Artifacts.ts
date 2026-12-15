@@ -493,6 +493,7 @@ const make = Effect.gen(function* () {
       layout: input.layout ?? input.manifest?.layout ?? "auto",
       datasets: input.manifest?.datasets,
       actions: input.manifest?.actions,
+      ...(input.manifest?.allowedMcp ? { allowedMcp: input.manifest.allowedMcp } : {}),
       permissions: {
         stateScopes: Array.isArray(rawPerms?.stateScopes) ? rawPerms.stateScopes : ["personal"],
         datasets: mergedDatasets,

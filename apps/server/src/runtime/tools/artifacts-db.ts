@@ -1,6 +1,9 @@
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import { errText, okJson, type KikoToolsDeps } from "./helpers.js";
+import { errText, okJson, OwnerAnswer, runEffect, type KikoToolsDeps } from "./helpers.js";
+
+type DurableContext = Parameters<ToolExecutionApi["readSignal"]>[2];
 
 export interface ArtifactDbToolArgs {
   readonly action: string;
@@ -17,9 +20,60 @@ export interface ArtifactDbToolArgs {
   readonly offset?: number;
   readonly expectedVersion?: number;
   readonly dbFilter?: Record<string, unknown>;
+  readonly revisionId?: string;
+  readonly mcpServer?: string;
+  readonly mcpTools?: readonly string[];
+  readonly mcpTool?: string;
 }
 
-/** Handles `logs` and `db_*` artifact tool actions cleanly outside the main tool switch. */
+/** Handles `mcp_grant_approve` with durable owner approval signal before persisting to `tock_artifact_mcp_grants`. */
+export async function handleMcpGrantApproveAction(
+  deps: KikoToolsDeps,
+  args: ArtifactDbToolArgs,
+  api: ToolExecutionApi,
+  context: DurableContext,
+) {
+  const targetId = args.artifactId ?? args.id;
+  if (!targetId || !args.mcpServer) {
+    return errText('action "mcp_grant_approve" requires artifactId and mcpServer.');
+  }
+  const sessionId = String(api.conversationId);
+  if (deps.isBackgroundSession(sessionId)) {
+    return errText("mcp_grant_approve is blocked during background/read-only turns; owner approval is required.");
+  }
+  const state = await api.readSignal(OwnerAnswer, "answer", context);
+  if (state?.kind !== "value") {
+    const toolLabel = args.mcpTools && args.mcpTools.length > 0 ? args.mcpTools.join(", ") : "all declared tools";
+    await runEffect(
+      deps,
+      deps.onAsk(sessionId, api.taskId, {
+        kind: "approval",
+        question: `Approve artifact ${targetId} to call MCP server "${args.mcpServer}" (${toolLabel})?`,
+        summary: `Grant scoped MCP access to ${args.mcpServer} (${toolLabel}) for artifact ${targetId}.`,
+        options: ["Approve", "Deny"],
+      }),
+    );
+    return { kind: "sleep" as const, signals: [OwnerAnswer.key("answer")] };
+  }
+  await runEffect(deps, deps.onAsk(sessionId, api.taskId, null));
+  if (state.value.answer !== "Approve") {
+    return okJson({ ok: false, approved: false, error: "owner_denied" });
+  }
+  return runEffect(
+    deps,
+    Effect.map(
+      deps.artifactLive.approveMcpGrant({
+        artifactId: targetId,
+        server: args.mcpServer,
+        tools: args.mcpTools,
+        grantedBy: "owner",
+      }),
+      (res) => okJson(res),
+    ),
+  );
+}
+
+/** Handles `logs`, `errors`, `mcp_grant*`, and `db_*` artifact tool actions cleanly outside the main tool switch. */
 export const handleArtifactDbOrLogsAction = Effect.fn("Artifacts.toolDbOrLogs")(function* (
   deps: KikoToolsDeps,
   args: ArtifactDbToolArgs,
@@ -31,6 +85,30 @@ export const handleArtifactDbOrLogsAction = Effect.fn("Artifacts.toolDbOrLogs")(
       if (!targetId) return errText('action "logs" requires artifactId.');
       const receipts = yield* deps.artifactLive.listActionReceipts(targetId, args.limit ?? 30);
       return okJson({ ok: true, artifactId: targetId, receipts });
+    }
+    case "errors": {
+      if (!targetId) return errText('action "errors" requires artifactId.');
+      const errors = yield* deps.artifactLive.listErrors(targetId, {
+        revisionId: args.revisionId,
+        limit: args.limit ?? 30,
+      });
+      return okJson({ ok: true, artifactId: targetId, errors });
+    }
+    case "mcp_grants_list": {
+      if (!targetId) return errText('action "mcp_grants_list" requires artifactId.');
+      const grants = yield* deps.artifactLive.listMcpGrants(targetId, true);
+      return okJson({ ok: true, artifactId: targetId, grants });
+    }
+    case "mcp_grant_revoke": {
+      if (!targetId || !args.mcpServer) {
+        return errText('action "mcp_grant_revoke" requires artifactId and mcpServer.');
+      }
+      const res = yield* deps.artifactLive.revokeMcpGrant({
+        artifactId: targetId,
+        server: args.mcpServer,
+        tool: args.mcpTool,
+      });
+      return okJson(res);
     }
     case "db_list_collections": {
       if (!targetId) return errText('action "db_list_collections" requires artifactId.');

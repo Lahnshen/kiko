@@ -88,4 +88,41 @@ describe("Control-plane artifact publications resolver", () => {
     const blockedAppRoute = await worker.fetch(new Request("https://artifacts.kiko.works/a/art_123"), artifactsEnv);
     expect(blockedAppRoute.status).toBe(404);
   });
+
+  it("supports submit mode viewer shell hooks and forwards public /_error and /db subpaths safely", async () => {
+    const artifactsEnv: ControlPlaneEnv = {
+      ...cpEnv,
+      ARTIFACTS_ORIGIN: "https://artifacts.kiko.works",
+    };
+
+    const shell = Publications.renderViewerShell("abcdef123456", "https://artifacts.kiko.works");
+    const html = await shell.text();
+    expect(html).toContain("publicationMode");
+    expect(html).toContain("submitCollections");
+    expect(html).toContain("/_error");
+    expect(html).toContain("x-artifact-receipt");
+
+    // Public subpath routes exist on artifacts.kiko.works and return generic 404 when secret is missing
+    const noSecretErr = await worker.fetch(
+      new Request("https://artifacts.kiko.works/p/abcdef123456/_error", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: "boom" }),
+      }),
+      artifactsEnv,
+    );
+    expect(noSecretErr.status).toBe(404);
+    expect(await noSecretErr.json()).toEqual({ ok: false, error: "unavailable" });
+
+    const noSecretSubmit = await worker.fetch(
+      new Request("https://artifacts.kiko.works/api/pub/abcdef123456/db/rsvps", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ data: { name: "Alice" } }),
+      }),
+      artifactsEnv,
+    );
+    expect(noSecretSubmit.status).toBe(404);
+    expect(await noSecretSubmit.json()).toEqual({ ok: false, error: "unavailable" });
+  });
 });

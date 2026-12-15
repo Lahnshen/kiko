@@ -26,6 +26,15 @@ export interface ArtifactLiveStatePush {
   readonly seq: number
 }
 
+export interface ArtifactPublicationFrameInfo {
+  readonly owner: string
+  readonly publicationId: string
+  readonly secret: string
+  readonly mode: "view" | "submit"
+  readonly submitCollections: readonly string[]
+  readonly readCollections: readonly string[]
+}
+
 export interface ArtifactFrameProps {
   readonly artifactId: string
   readonly revision: ArtifactRevisionDetail
@@ -34,6 +43,7 @@ export interface ArtifactFrameProps {
   readonly liveStatePush?: ArtifactLiveStatePush | null
   readonly surface?: ArtifactSurfaceMode
   readonly mode?: "private" | "publication"
+  readonly publication?: ArtifactPublicationFrameInfo
   readonly minHeight?: number
   readonly onRestorePrevious?: () => void
   readonly onAskAgent?: (prompt: string, selection?: { readonly elementId?: string; readonly recordId?: string; readonly snippet?: string }) => void
@@ -64,6 +74,7 @@ export function ArtifactFrame({
   liveStatePush = null,
   surface = "transparent",
   mode = "private",
+  publication,
   minHeight = 280,
   onRestorePrevious,
   onAskAgent,
@@ -137,6 +148,7 @@ export function ArtifactFrame({
               result: {
                 artifactId,
                 revisionId: revision.id,
+                revisionNumber: revision.revisionNumber,
                 mode,
                 theme: currentDocumentTheme(),
                 accent: "dusk",
@@ -215,7 +227,11 @@ export function ArtifactFrame({
           }
           case "db.query": {
             if (mode !== "private") {
-              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
+              if (!publication || !publication.readCollections.includes(req.params.collection)) {
+                return { id: req.id, ok: false, code: "permission_denied", message: "Collection read not permitted." }
+              }
+              const res = await artifactApi.publicDbList(publication.owner, publication.publicationId, publication.secret, req.params.collection, req.params)
+              return { id: req.id, ok: true, result: res }
             }
             const res = await artifactApi.dbQuery(artifactId, req.params.collection, {
               limit: req.params.limit,
@@ -228,14 +244,27 @@ export function ArtifactFrame({
           }
           case "db.get": {
             if (mode !== "private") {
-              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
+              const allowed = Boolean(publication && (publication.submitCollections.includes(req.params.collection) || publication.readCollections.includes(req.params.collection)))
+              if (!allowed || !req.params.id.startsWith("rcpt_")) {
+                return { id: req.id, ok: false, code: "permission_denied", message: "Receipt lookup not permitted." }
+              }
+              const res = await artifactApi.publicDbGetByReceipt(publication!.owner, publication!.publicationId, publication!.secret, req.params.collection, req.params.id)
+              return { id: req.id, ok: true, result: res }
             }
             const res = await artifactApi.dbGet(artifactId, req.params.collection, req.params.id)
             return { id: req.id, ok: true, result: res }
           }
           case "db.put": {
             if (mode !== "private") {
-              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
+              if (!publication || publication.mode !== "submit" || !publication.submitCollections.includes(req.params.collection)) {
+                return { id: req.id, ok: false, code: "permission_denied", message: "Collection submission not permitted." }
+              }
+              const res = await artifactApi.publicDbCreate(publication.owner, publication.publicationId, publication.secret, req.params.collection, {
+                id: req.params.id,
+                data: req.params.data,
+                sortKey: req.params.sortKey,
+              })
+              return res.ok ? { id: req.id, ok: true, result: res } : { id: req.id, ok: false, code: res.error, message: res.error }
             }
             const res = await artifactApi.dbPut(artifactId, req.params.collection, {
               id: req.params.id,
@@ -308,7 +337,7 @@ export function ArtifactFrame({
         }
       }
     },
-    [artifactId, datasetMap, mode, onAskAgent, onNavigateView, revision, surface],
+    [artifactId, datasetMap, mode, onAskAgent, onNavigateView, publication, revision, surface],
   )
 
   // Keep latest RPC handler & minHeight in refs so MessagePort never closes over stale datasets/callbacks.
@@ -369,11 +398,25 @@ export function ArtifactFrame({
             setHeight(Math.max(minHeightRef.current, parsed.height))
           }
           break
-        case "report_error":
+        case "report_error": {
           window.clearTimeout(readyTimerRef.current)
           readyTimerRef.current = undefined
           setRuntimeError({ message: parsed.message, phase: parsed.phase })
+          const errBody = {
+            message: parsed.message,
+            stack: parsed.stack,
+            phase: parsed.phase,
+            source: parsed.source,
+            revisionId: parsed.revisionId ?? revision.id,
+            revisionNumber: parsed.revisionNumber ?? revision.revisionNumber,
+          }
+          if (mode === "private") {
+            void artifactApi.reportError(artifactId, errBody).catch(() => {})
+          } else if (publication) {
+            void artifactApi.reportPublicError(publication.owner, publication.publicationId, publication.secret, errBody).catch(() => {})
+          }
           break
+        }
         case "rpc_request":
           void handleRpcRef.current(parsed.request).then((response) => {
             if (portRef.current !== channel.port1) return
@@ -415,6 +458,7 @@ export function ArtifactFrame({
       context: {
         artifactId,
         revisionId: revision.id,
+        revisionNumber: revision.revisionNumber,
         mode,
         theme: currentDocumentTheme(),
         accent: "dusk",
@@ -443,7 +487,7 @@ export function ArtifactFrame({
         value: pendingState.value,
       })
     }
-  }, [artifactId, closeActivePort, datasetMap, frameMeta, initialState, isStandalone, mode, permittedDatasets, revision, stopped, surface])
+  }, [artifactId, closeActivePort, datasetMap, frameMeta, initialState, isStandalone, mode, permittedDatasets, publication, revision, stopped, surface])
 
   // Push only monotonically newer permitted dataset snapshots to the live sandbox without reloading.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- pushes live dataset snapshots to the sandbox MessageChannel port without reloading the iframe
@@ -503,6 +547,15 @@ export function ArtifactFrame({
             id: ev.payload.id,
             ...(ev.payload.record ? { record: ev.payload.record } : {}),
           } satisfies HostToSandboxMessage)
+        } else if (ev.artifactId === artifactId && ev.payload?.kind === "reload") {
+          port.postMessage({
+            protocol: ARTIFACT_BRIDGE_PROTOCOL,
+            kind: "reload",
+            revisionId: ev.payload.revisionId,
+            revisionNumber: ev.payload.revisionNumber,
+            ...(ev.payload.reason ? { reason: ev.payload.reason } : {}),
+          } satisfies HostToSandboxMessage)
+          setReloadNonce((n) => n + 1)
         }
       }
       port.postMessage({

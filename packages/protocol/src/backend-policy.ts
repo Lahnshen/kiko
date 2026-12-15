@@ -88,6 +88,9 @@ export function isDestructiveRpc(method: string, payload?: Readonly<Record<strin
     // Changing channel MCP/skill allowlists can relax owner-configured security boundaries, so require approval.
     return patch !== undefined && (patch.allowedMcp !== undefined || patch.allowedSkills !== undefined)
   }
+  if (method === "artifact.mcpGrants.approve") {
+    return true
+  }
   return DESTRUCTIVE_SEGMENT_RE.test(method)
 }
 
@@ -150,7 +153,9 @@ export function describeDestructiveRpc(
                         ? payload.path
                         : typeof payload?.surfaceId === "string"
                           ? payload.surfaceId
-                          : typeof payload?.deliverableId === "string"
+                          : typeof payload?.artifactId === "string"
+                            ? payload.artifactId
+                            : typeof payload?.deliverableId === "string"
                             ? payload.deliverableId
                             : typeof payload?.topic === "string"
                               ? payload.topic
