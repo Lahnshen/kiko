@@ -96,7 +96,7 @@ import {
   buildKikoCtx,
   createWorkflowInternal,
   isReadOnlyArtifactCommand,
-  lazyPhotonImages,
+  liteImageProcessor,
   recoverAfterWake,
   resetSlice,
   seedCredentials,
@@ -217,7 +217,7 @@ export class TockDO extends DurableObject<Env> {
       registry.install(createBackendAccessExtension(deps));
       registry.install(createScriptsExtension(deps));
       registry.install(createArtifactsExtension(deps));
-      registry.install(createFitImagesExtension(lazyPhotonImages));
+      registry.install(createFitImagesExtension(liteImageProcessor));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
       registry.install(
         createPackagesExtension({

@@ -397,11 +397,6 @@ export const redactMcpResult = Effect.fnUntraced(function* <E>(
   return { ...parsed, content: restored.blocks };
 });
 
-type PhotonProcessor = Awaited<
-  ReturnType<typeof import("@earendil-works/pi-durable/images/cloudflare")["createCloudflarePhotonImages"]>
->;
-let cachedPhoton: PhotonProcessor | undefined;
-
 async function fitImageForCloudflareLimits(
   bytes: Uint8Array<ArrayBuffer>,
   mimeType: string,
@@ -410,12 +405,10 @@ async function fitImageForCloudflareLimits(
   | { readonly kind: "fitted"; readonly image: ToolImagePart; readonly notes: readonly string[] }
   | { readonly kind: "omitted"; readonly note: string }
 > {
-  const [{ fitImage }, { createCloudflarePhotonImages }] = await Promise.all([
-    import("@earendil-works/pi-durable/images/fit"),
-    import("@earendil-works/pi-durable/images/cloudflare"),
-  ]);
-  cachedPhoton ??= createCloudflarePhotonImages();
-  return fitImage(bytes, mimeType, { maxWidth: 2000, maxHeight: 2000, maxBytes }, cachedPhoton);
+  const { fitImage } = await import("@earendil-works/pi-durable/images/fit");
+  // Images reaching this path exceed the inline budget or need BMP conversion; without a WASM codec they cannot be
+  // fitted, so fitImage omits them with a note instead of committing an oversized payload.
+  return fitImage(bytes, mimeType, { maxWidth: 2000, maxHeight: 2000, maxBytes }, { prepare: async () => undefined });
 }
 
 export interface PrepareMcpToolOutputOptions {
