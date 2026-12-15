@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { attachmentDisposition, inlineDisposition, parseByteRange, readCappedOr413 } from "../lib/http.js";
+import { sha256Hex } from "../lib/crypto.js";
+import type { FileMeta } from "../types.js";
 import { attempt } from "./boundary.js";
 import { mimeForWorkspacePath } from "../files/mime.js";
 import { normalizeWorkspacePath } from "../files/workspace-tree.js";
@@ -11,6 +13,8 @@ import type { TockDO } from "../do/index.js";
 import type { WorkerEnv as Env } from "../worker-env.js";
 
 const ACTIVE_MIME_TYPES = new Set(["text/html", "application/xhtml+xml", "image/svg+xml"]);
+const FILE_META_CACHE_ORIGIN = "https://_tock.internal";
+const FILE_META_CACHE_CONTROL = "public, max-age=300";
 
 /** Active-content MIME types (parameters stripped, case-insensitive). */
 function isActiveMimeType(mime: string | null | undefined): boolean {
@@ -60,13 +64,103 @@ export const handleFileUpload = Effect.fn("Files.upload")(function* (
   return Response.json({ ok: false, error: "file_too_large", limit: Number(limit[1]) }, { status: 413 });
 });
 
+function defaultEdgeCache(): Cache | undefined {
+  try {
+    if (typeof caches === "undefined") return undefined;
+    return (caches as CacheStorage & { readonly default?: Cache }).default;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Stable per-owner scope from the owner's Durable Object stub (`idFromName(owner)`). */
+function ownerScopeOfStub(stub: unknown): string | null {
+  if (typeof stub !== "object" || stub === null) return null;
+  const candidate = stub as { readonly name?: unknown; readonly id?: unknown };
+  if (typeof candidate.name === "string" && candidate.name.length > 0) return candidate.name;
+  const id = candidate.id;
+  if (typeof id !== "object" || id === null) return null;
+  const idRecord = id as { readonly name?: unknown; readonly toString?: unknown };
+  if (typeof idRecord.name === "string" && idRecord.name.length > 0) return idRecord.name;
+  if (typeof idRecord.toString === "function") {
+    try {
+      const text = (idRecord.toString as () => string).call(id);
+      if (text && text !== "[object Object]") return text;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseCachedR2Locator(
+  fileId: string,
+  value: unknown,
+): { readonly meta: FileMeta; readonly r2Key: string } | null {
+  if (!isRecord(value)) return null;
+  const { meta, r2Key } = value;
+  if (typeof r2Key !== "string" || r2Key.length === 0 || !isRecord(meta)) return null;
+  if (
+    meta["id"] !== fileId ||
+    typeof meta["name"] !== "string" ||
+    typeof meta["mime"] !== "string" ||
+    typeof meta["size"] !== "number"
+  ) {
+    return null;
+  }
+  return { meta: meta as unknown as FileMeta, r2Key };
+}
+
 export const handleFileDownload = Effect.fn("Files.download")(function* (
   request: Request,
   fileId: string,
   env: Env,
   stub: DurableObjectStub<TockDO>,
 ) {
-  const found = yield* Effect.promise(async () => stub.getFileMetaOrInline(fileId));
+  const edgeCache = defaultEdgeCache();
+  const ownerScope = edgeCache ? ownerScopeOfStub(stub) : null;
+  const metaCacheKey =
+    edgeCache && ownerScope
+      ? new Request(
+          `${FILE_META_CACHE_ORIGIN}/file-meta/${(yield* Effect.promise(() => sha256Hex(ownerScope))).slice(0, 32)}/${encodeURIComponent(fileId)}`,
+        )
+      : null;
+
+  let found:
+    | { readonly kind: "r2"; readonly meta: FileMeta; readonly r2Key: string }
+    | { readonly kind: "inline"; readonly meta: FileMeta; readonly bytes: Uint8Array }
+    | null = null;
+
+  if (edgeCache && metaCacheKey) {
+    const cached = yield* Effect.promise(() => edgeCache.match(metaCacheKey).catch(() => undefined));
+    if (cached) {
+      const parsed = yield* Effect.promise(async () => {
+        try {
+          return parseCachedR2Locator(fileId, await cached.json());
+        } catch {
+          return null;
+        }
+      });
+      if (parsed) {
+        found = { kind: "r2", meta: parsed.meta, r2Key: parsed.r2Key };
+      }
+    }
+  }
+
+  if (!found) {
+    found = yield* Effect.promise(async () => stub.getFileMetaOrInline(fileId));
+    if (found?.kind === "r2" && edgeCache && metaCacheKey) {
+      const locator = Response.json(
+        { meta: found.meta, r2Key: found.r2Key },
+        { headers: { "cache-control": FILE_META_CACHE_CONTROL } },
+      );
+      yield* Effect.promise(() => edgeCache.put(metaCacheKey, locator).catch(() => undefined));
+    }
+  }
   if (!found) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
 
   const total = found.kind === "inline" ? found.bytes.byteLength : found.meta.size;
