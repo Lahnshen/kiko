@@ -28,7 +28,6 @@ import {
   type TaskQuery,
   type TaskRecord,
 } from "@earendil-works/pi-durable";
-import { sanitizeFtsQuery as sanitizeSharedFts } from "../lib/sql.js";
 import {
   type AddressIndexEntry,
   addressKey,
@@ -42,7 +41,6 @@ import {
   decodeBlob,
   type DocumentAction,
   encodeBlob,
-  extractTranscriptRows,
   freeze,
   hasActiveWork,
   hydrateConvState,
@@ -55,7 +53,6 @@ import {
   type RecordTable,
   scanStart,
   scopeKey,
-  type SerializedConvState,
   serializeConvState,
   type StoredDocumentState,
   type StoredRevision,
@@ -63,14 +60,31 @@ import {
   toSeq,
   restoreConvState,
   snapshotConvState,
-  takePendingTurn,
   type ConvStateSnapshot,
   type TranscriptHit,
   type TranscriptTurn,
 } from "./conversation-codec.js";
 import {
+  appendTranscriptRows,
+  bufferTranscriptTurn,
+  collectPersistedBufferedTurns,
+  ConversationRecordOwnerIndex,
+  drainBufferedTranscript,
+  flushAllTranscript,
+  flushPendingTranscriptForSearch,
+  indexTranscriptTurns,
+  type RecordOwnerKind,
+  searchTranscriptFts,
+  settleRawTranscriptTurn,
+  shouldFlushTranscript,
+  type TranscriptFlushDeps,
+  type TranscriptSqlRead,
+  type TranscriptSqlWrite,
+} from "./conversation-transcript.js";
+import {
   CONVERSATION_SCHEMA_VERSION,
   createConversationSchema,
+  ensureConversationActiveSchema,
   ensureConversationRecordOwnersSchema,
   readConversationMeta,
 } from "./conversation-schema.js";
@@ -82,9 +96,6 @@ const MAX_CACHED_CONV_RECORDS = 32;
 const META_BLOCK = 256;
 const SESSION_STATE_ID = 0;
 const EPHEMERAL_DOC_KIND = "pi.live";
-
-type RecordOwnerKind = "task" | "submission" | "document";
-type RecordOwner = { readonly conversationId: number; readonly kind: RecordOwnerKind };
 
 type RollbackSnapshot = {
   readonly nextId: number;
@@ -100,10 +111,6 @@ type RollbackSnapshot = {
   readonly states: Map<CachedConvState, ConvStateSnapshot>;
 };
 
-function sanitizeTranscriptFtsQuery(query: string): string {
-  return sanitizeSharedFts(query, { joiner: "AND", prefix: false, minLength: 1, maxTokens: 12 });
-}
-
 export class ConversationSqliteStorage implements Storage {
   readonly #store: DurableObjectStorage;
   readonly #maxCachedConversations: number;
@@ -114,7 +121,24 @@ export class ConversationSqliteStorage implements Storage {
   readonly #taskConvIndex = new Map<number, number>();
   readonly #docConvIndex = new Map<number, number>();
   /** Owners not yet flushed to `pi_record_owners`, keyed by conversation then record ID. */
-  readonly #pendingRecordOwners = new Map<number, Map<number, RecordOwnerKind>>();
+  readonly #recordOwners = new ConversationRecordOwnerIndex({
+    read: (sql, params) => this.#read(sql, params),
+    write: (sql, params) => this.#write(sql, params),
+    isCached: (conversationId) => this.#convCache.has(conversationId),
+    transactionSync: (fn) => this.#store.transactionSync(fn),
+    getState: (conversationId) => this.#getConvState(conversationId),
+    getCachedStates: () => this.#convCache.values(),
+  });
+  readonly #transcriptRead: TranscriptSqlRead = (sql, params) => this.#read(sql, params);
+  readonly #transcriptWrite: TranscriptSqlWrite = (sql, params) => this.#write(sql, params);
+  readonly #transcriptFlushDeps: TranscriptFlushDeps = {
+    read: this.#transcriptRead,
+    write: this.#transcriptWrite,
+    cachedStates: () => this.#convCache.values(),
+    isCached: (conversationId) => this.#convCache.has(conversationId),
+    persistState: (state) => this.#persistConvState(state),
+    transactionSync: (fn) => this.#store.transactionSync(fn),
+  };
   #sessionState: CachedConvState;
   #nextId = 2;
   #nextSeq = 1;
@@ -482,53 +506,8 @@ export class ConversationSqliteStorage implements Storage {
 
   searchTranscript(query: string, channelId?: string, limit = 10): TranscriptHit[] {
     this.#assertOpen();
-    const fts = sanitizeTranscriptFtsQuery(query);
-    if (!fts) return [];
-    const cappedLimit = Math.max(1, Math.min(100, limit));
-    let filterConvId: ConversationId | undefined;
-    if (channelId !== undefined && channelId.length > 0) {
-      if (this.#options.resolveConversationId !== undefined) {
-        filterConvId = this.#options.resolveConversationId(channelId);
-      } else {
-        const parsed = Number(channelId);
-        if (Number.isSafeInteger(parsed) && parsed >= 1)
-          filterConvId = toId<ConversationId>(parsed);
-      }
-      if (filterConvId === undefined) return [];
-    }
-    const whereClause =
-      filterConvId !== undefined
-        ? "WHERE tock_transcript_fts MATCH ? AND conversation_id = ?"
-        : "WHERE tock_transcript_fts MATCH ?";
-    const params: SqlStorageValue[] =
-      filterConvId !== undefined ? [fts, filterConvId, cappedLimit] : [fts, cappedLimit];
-    const rows = this.#read<{
-      conversation_id: number;
-      entry_id: number;
-      text: string;
-      timestamp: number | null;
-    }>(
-      `SELECT conversation_id, entry_id, text, timestamp
-       FROM tock_transcript_fts
-       ${whereClause}
-       ORDER BY bm25(tock_transcript_fts) ASC, CAST(entry_id AS INTEGER) DESC
-       LIMIT ?`,
-      params,
-    );
-    return rows.map((row) => {
-      const conversationId = toId<ConversationId>(Number(row.conversation_id));
-      const resolvedChannelId =
-        this.#options.resolveChannelId !== undefined
-          ? this.#options.resolveChannelId(conversationId)
-          : String(conversationId);
-      return {
-        conversationId,
-        channelId: resolvedChannelId,
-        entryId: toId<EntryId>(Number(row.entry_id)),
-        text: row.text,
-        ...(row.timestamp !== null ? { timestamp: Number(row.timestamp) } : {}),
-      };
-    });
+    flushPendingTranscriptForSearch(this.#transcriptFlushDeps);
+    return searchTranscriptFts(this.#transcriptRead, query, channelId, limit, this.#options);
   }
 
   async close(_context: Context): Promise<void> {
@@ -550,6 +529,7 @@ export class ConversationSqliteStorage implements Storage {
       throw new Error(`conversation_storage_unknown_schema:${row?.schema_version ?? "none"}`);
     }
     ensureConversationRecordOwnersSchema(this.#store.sql);
+    ensureConversationActiveSchema(this.#store.sql);
     this.#nextId = row.next_id;
     this.#nextSeq = row.next_seq;
     this.#reservedId = row.next_id;
@@ -659,7 +639,7 @@ export class ConversationSqliteStorage implements Storage {
       if (cached.submissions.has(id)) return "submission";
       if (cached.documents.has(id)) return "document";
     }
-    const owner = this.#lookupRecordOwner(id);
+    const owner = this.#recordOwners.lookup(id);
     if (owner !== undefined) return owner.kind;
     const entryRow = this.#read<{ id: number }>("SELECT id FROM pi_entries WHERE id = ? LIMIT 1", [
       id,
@@ -669,105 +649,7 @@ export class ConversationSqliteStorage implements Storage {
       id,
     ])[0];
     if (convRow !== undefined) return "conversation";
-    return this.#findLegacyRecordOwner(id)?.kind;
-  }
-
-  #lookupRecordOwner(id: number): RecordOwner | undefined {
-    const row = this.#read<{ conversation_id: number; kind: string }>(
-      "SELECT conversation_id, kind FROM pi_record_owners WHERE id = ? LIMIT 1",
-      [id],
-    )[0];
-    if (row === undefined) return undefined;
-    if (row.kind !== "task" && row.kind !== "submission" && row.kind !== "document") {
-      return undefined;
-    }
-    return { conversationId: row.conversation_id, kind: row.kind };
-  }
-
-  #backfillRecordOwner(id: number, conversationId: number, kind: RecordOwnerKind): void {
-    this.#write(
-      "INSERT INTO pi_record_owners (id, conversation_id, kind) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
-      [id, conversationId, kind],
-    );
-  }
-
-  #recordOwnerTableIsEmpty(): boolean {
-    return this.#read<{ id: number }>("SELECT id FROM pi_record_owners LIMIT 1", []).length === 0;
-  }
-
-  /** Legacy stores created before `pi_record_owners` fall back to this once and backfill what they find. */
-  #findLegacyRecordOwner(id: number): RecordOwner | undefined {
-    const backfillAll = this.#recordOwnerTableIsEmpty();
-    const found = this.#scanUnloadedConvStates(
-      (conversationId, parsed): RecordOwner | undefined => {
-        if (parsed.tasks.some((task) => task.id === id)) {
-          return { conversationId, kind: "task" };
-        }
-        if (parsed.submissions.some((sub) => sub.id === id)) {
-          return { conversationId, kind: "submission" };
-        }
-        if (parsed.documents.some((doc) => doc.record.id === id)) {
-          return { conversationId, kind: "document" };
-        }
-        return undefined;
-      },
-      backfillAll,
-    );
-    if (found !== undefined) {
-      this.#backfillRecordOwner(id, found.conversationId, found.kind);
-    }
-    return found;
-  }
-
-  #scanUnloadedConvStates<T>(
-    match: (conversationId: number, state: SerializedConvState) => T | undefined,
-    backfillAll = false,
-  ): T | undefined {
-    const rows = this.#read<{ conversation_id: number; state: ArrayBuffer }>(
-      "SELECT conversation_id, state FROM pi_conv_state WHERE conversation_id != 0",
-      [],
-    );
-    const backfill: Array<{
-      readonly conversationId: number;
-      readonly id: number;
-      readonly kind: RecordOwnerKind;
-    }> = [];
-    let result: T | undefined;
-    for (const row of rows) {
-      if (this.#convCache.has(row.conversation_id)) continue;
-      const parsed = decodeBlob<SerializedConvState>(row.state);
-      if (backfillAll) {
-        for (const task of parsed.tasks) {
-          backfill.push({ conversationId: row.conversation_id, id: task.id, kind: "task" });
-        }
-        for (const submission of parsed.submissions) {
-          backfill.push({
-            conversationId: row.conversation_id,
-            id: submission.id,
-            kind: "submission",
-          });
-        }
-        for (const doc of parsed.documents) {
-          backfill.push({
-            conversationId: row.conversation_id,
-            id: doc.record.id,
-            kind: "document",
-          });
-        }
-      }
-      if (result === undefined) {
-        result = match(row.conversation_id, parsed);
-      }
-      if (!backfillAll && result !== undefined) break;
-    }
-    if (backfill.length > 0) {
-      this.#store.transactionSync(() => {
-        for (const owner of backfill) {
-          this.#backfillRecordOwner(owner.id, owner.conversationId, owner.kind);
-        }
-      });
-    }
-    return result;
+    return this.#recordOwners.findLegacy(id)?.kind;
   }
 
   #prepareDocumentActions(writes: readonly StorageWrite[]): Map<number, DocumentAction> {
@@ -893,7 +775,7 @@ export class ConversationSqliteStorage implements Storage {
             this.#mintedUnused.delete(write.value.id);
             const state = this.#getConvState(write.value.conversationId);
             state.tasks.set(write.value.id, write.value);
-            this.#markRecordOwner(state.conversationId, write.value.id, "task");
+            this.#recordOwners.markPending(state.conversationId, write.value.id, "task");
             state.dirty = true;
             dirtyStates.add(state);
             this.#taskConvIndex.set(write.value.id, write.value.conversationId);
@@ -922,7 +804,7 @@ export class ConversationSqliteStorage implements Storage {
             if (write.value.requestId !== undefined) {
               state.submissionsByRequest.set(write.value.requestId, write.value.id);
             }
-            this.#markRecordOwner(state.conversationId, write.value.id, "submission");
+            this.#recordOwners.markPending(state.conversationId, write.value.id, "submission");
             state.dirty = true;
             dirtyStates.add(state);
             flushBoundary = true;
@@ -943,7 +825,7 @@ export class ConversationSqliteStorage implements Storage {
         const docKind = action.create?.kind ?? state.documents.get(id)?.record.kind;
         const isLive = docKind === EPHEMERAL_DOC_KIND;
         this.#applyDocumentActionToStore(id, action, seq, state.documents, state.documentAddresses);
-        this.#markRecordOwner(state.conversationId, id, "document");
+        this.#recordOwners.markPending(state.conversationId, id, "document");
         state.dirty = true;
         dirtyStates.add(state);
         // Piggyback pi.live onto `state` on durable flush boundaries (0 extra SQLite writes for streaming deltas)
@@ -960,8 +842,18 @@ export class ConversationSqliteStorage implements Storage {
 
       this.#nextSeq = seq + 1;
 
-      const turnsToIndex = this.#settleTranscript(entriesToWrite, dirtyStates);
-      const statesToFlush = flushBoundary ? Array.from(dirtyStates) : [];
+      this.#settleTranscript(entriesToWrite, dirtyStates);
+      const turnsToIndex: TranscriptTurn[] = [];
+      const forcedStateFlush = new Set<CachedConvState>();
+      for (const state of dirtyStates) {
+        if (!shouldFlushTranscript(state)) continue;
+        turnsToIndex.push(...drainBufferedTranscript(state));
+        state.dirty = true;
+        forcedStateFlush.add(state);
+      }
+      const statesToFlushSet = new Set<CachedConvState>(flushBoundary ? dirtyStates : []);
+      for (const state of forcedStateFlush) statesToFlushSet.add(state);
+      const statesToFlush = Array.from(statesToFlushSet);
       const needsSqlite =
         conversationsToWrite.length > 0 ||
         entriesToWrite.length > 0 ||
@@ -990,7 +882,7 @@ export class ConversationSqliteStorage implements Storage {
             [entry.conversationId, entry.id, seq, entry.head ?? null, encodeBlob(entry)],
           );
         }
-        for (const turn of turnsToIndex) this.#indexTurn(turn);
+        indexTranscriptTurns(this.#transcriptWrite, turnsToIndex);
         for (const state of statesToFlush) {
           this.#persistConvState(state);
         }
@@ -1011,12 +903,7 @@ export class ConversationSqliteStorage implements Storage {
       mintedUnused: new Set(this.#mintedUnused),
       taskConvIndex: new Map(this.#taskConvIndex),
       docConvIndex: new Map(this.#docConvIndex),
-      pendingRecordOwners: new Map(
-        Array.from(this.#pendingRecordOwners, ([conversationId, owners]) => [
-          conversationId,
-          new Map(owners),
-        ]),
-      ),
+      pendingRecordOwners: this.#recordOwners.snapshotPending(),
       convCache: new Map(this.#convCache),
       states: new Map(Array.from(states, (state) => [state, snapshotConvState(state)])),
     };
@@ -1035,10 +922,7 @@ export class ConversationSqliteStorage implements Storage {
     for (const [id, convId] of snapshot.taskConvIndex) this.#taskConvIndex.set(id, convId);
     this.#docConvIndex.clear();
     for (const [id, convId] of snapshot.docConvIndex) this.#docConvIndex.set(id, convId);
-    this.#pendingRecordOwners.clear();
-    for (const [conversationId, owners] of snapshot.pendingRecordOwners) {
-      this.#pendingRecordOwners.set(conversationId, new Map(owners));
-    }
+    this.#recordOwners.restorePending(snapshot.pendingRecordOwners);
     this.#convCache.clear();
     for (const [id, state] of snapshot.convCache) this.#convCache.set(id, state);
     for (const [state, snap] of snapshot.states) restoreConvState(state, snap);
@@ -1109,20 +993,20 @@ export class ConversationSqliteStorage implements Storage {
     for (const state of this.#convCache.values()) {
       if (state.documents.has(id)) return state;
     }
-    const owner = this.#lookupRecordOwner(id);
+    const owner = this.#recordOwners.lookup(id);
     if (owner !== undefined) {
       if (owner.kind === "document") return this.#getConvState(owner.conversationId);
       throw new Error(`Unknown document: ${id}`);
     }
-    const legacy = this.#findLegacyRecordOwner(id);
+    const legacy = this.#recordOwners.findLegacy(id);
     if (legacy?.kind === "document") return this.#getConvState(legacy.conversationId);
     throw new Error(`Unknown document: ${id}`);
   }
 
   #advanceNextId(id: number): void {
-    const candidate = id + 1;
-    if (candidate > this.#nextId) this.#nextId = candidate;
+    if (id + 1 > this.#nextId) this.#nextId = id + 1;
   }
+
 
   #persistMetaReservation(): void {
     const nextReservedId = Number.isSafeInteger(this.#nextId)
@@ -1139,6 +1023,12 @@ export class ConversationSqliteStorage implements Storage {
 
   #persistConvState(state: CachedConvState): void {
     const active = state.conversationId !== SESSION_STATE_ID && hasActiveWork(state, "all");
+    if (active) {
+      this.#write(
+        "INSERT OR IGNORE INTO pi_conv_active (conversation_id) VALUES (?)",
+        [state.conversationId],
+      );
+    }
     this.#write(
       `INSERT INTO pi_conv_state (conversation_id, active, state) VALUES (?, ?, ?)
        ON CONFLICT (conversation_id) DO UPDATE SET active = excluded.active, state = excluded.state`,
@@ -1148,86 +1038,69 @@ export class ConversationSqliteStorage implements Storage {
     state.persistedActive = active;
   }
 
-  #markRecordOwner(conversationId: number, id: number, kind: RecordOwnerKind): void {
-    let owners = this.#pendingRecordOwners.get(conversationId);
-    if (owners === undefined) {
-      owners = new Map();
-      this.#pendingRecordOwners.set(conversationId, owners);
-    }
-    owners.set(id, kind);
-  }
-
-  #flushPendingRecordOwners(conversationId: number): void {
-    const owners = this.#pendingRecordOwners.get(conversationId);
-    if (owners === undefined || owners.size === 0) return;
-    for (const [id, kind] of owners) {
-      this.#write(
-        "INSERT INTO pi_record_owners (id, conversation_id, kind) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
-        [id, conversationId, kind],
-      );
-    }
-    this.#pendingRecordOwners.delete(conversationId);
-  }
-
   #flushAllDirty(): void {
     const dirty: CachedConvState[] = [];
     const turns: TranscriptTurn[] = [];
     if (this.#sessionState.dirty) dirty.push(this.#sessionState);
     for (const state of this.#convCache.values()) {
-      if (state.pendingTranscript.length > 0) {
-        turns.push(takePendingTurn(state));
+      const flushed = flushAllTranscript(state);
+      if (flushed.length > 0) {
+        turns.push(...flushed);
         state.dirty = true;
       }
       if (state.dirty || hasActiveWork(state, "all") !== state.persistedActive) dirty.push(state);
     }
+    const persistedUpdates = collectPersistedBufferedTurns(
+      this.#transcriptRead,
+      (conversationId) => this.#convCache.has(conversationId),
+      turns,
+    );
     const needsMeta = this.#nextId > this.#reservedId || this.#nextSeq > this.#reservedSeq;
-    const hasPendingOwners = this.#pendingRecordOwners.size > 0;
-    if (dirty.length === 0 && !needsMeta && !hasPendingOwners) return;
+    const hasPendingOwners = this.#recordOwners.pending.size > 0;
+    if (
+      dirty.length === 0 &&
+      turns.length === 0 &&
+      persistedUpdates.length === 0 &&
+      !needsMeta &&
+      !hasPendingOwners
+    ) {
+      return;
+    }
     this.#store.transactionSync(() => {
       if (needsMeta) this.#persistMetaReservation();
-      for (const turn of turns) this.#indexTurn(turn);
+      indexTranscriptTurns(this.#transcriptWrite, turns);
+      for (const update of persistedUpdates) {
+        this.#write("UPDATE pi_conv_state SET state = ? WHERE conversation_id = ?", [
+          update.blob,
+          update.conversationId,
+        ]);
+      }
       for (const state of dirty) this.#persistConvState(state);
-      for (const conversationId of Array.from(this.#pendingRecordOwners.keys())) {
-        this.#flushPendingRecordOwners(conversationId);
+      for (const conversationId of this.#recordOwners.pendingConversationIds()) {
+        this.#recordOwners.flushPending(conversationId);
       }
     });
   }
 
-  /**
-   * Transcript rows of a turn still running wait in its conversation state and are indexed as one FTS row when the
-   * conversation goes idle, so a turn bills one index row instead of one per entry.
-   */
-  #settleTranscript(
-    entries: readonly EntryRecord[],
-    dirtyStates: Set<CachedConvState>,
-  ): TranscriptTurn[] {
+  #settleTranscript(entries: readonly EntryRecord[], dirtyStates: Set<CachedConvState>): void {
     const touched = new Set<CachedConvState>(dirtyStates);
     for (const entry of entries) touched.add(this.#getConvState(entry.conversationId));
-    const carried = new Set([...touched].filter((state) => state.pendingTranscript.length > 0));
     for (const entry of entries) {
-      const state = this.#getConvState(entry.conversationId);
-      for (const row of extractTranscriptRows(entry)) {
-        state.pendingTranscript.push({ ...row, entryId: entry.id });
-      }
+      appendTranscriptRows(this.#getConvState(entry.conversationId), entry);
     }
-    const turns: TranscriptTurn[] = [];
     for (const state of touched) {
       if (state.pendingTranscript.length === 0) continue;
-      const idle = !hasActiveWork(state, "all");
-      if (idle) turns.push(takePendingTurn(state));
-      if (!idle || carried.has(state)) {
+      if (hasActiveWork(state, "all")) {
         state.dirty = true;
         dirtyStates.add(state);
+        continue;
       }
+      const turn = settleRawTranscriptTurn(state);
+      if (turn === undefined) continue;
+      bufferTranscriptTurn(state, turn);
+      state.dirty = true;
+      dirtyStates.add(state);
     }
-    return turns;
-  }
-
-  #indexTurn(turn: TranscriptTurn): void {
-    this.#write(
-      "INSERT INTO tock_transcript_fts (conversation_id, entry_id, text, timestamp) VALUES (?, ?, ?, ?)",
-      [turn.conversationId, turn.entryId, turn.text, turn.timestamp],
-    );
   }
 
   #getConvState(conversationId: number): CachedConvState {
@@ -1266,13 +1139,13 @@ export class ConversationSqliteStorage implements Storage {
     if (victimKey === undefined) return;
     const victim = this.#convCache.get(victimKey)!;
     const needsPersist = victim.dirty || hasActiveWork(victim, "all") !== victim.persistedActive;
-    const hasPendingOwners = this.#pendingRecordOwners.has(victimKey);
+    const hasPendingOwners = this.#recordOwners.pending.has(victimKey);
     if (needsPersist || hasPendingOwners) {
       const needsMeta = this.#nextId > this.#reservedId || this.#nextSeq > this.#reservedSeq;
       this.#store.transactionSync(() => {
         if (needsMeta) this.#persistMetaReservation();
         if (needsPersist) this.#persistConvState(victim);
-        this.#flushPendingRecordOwners(victimKey);
+        this.#recordOwners.flushPending(victimKey);
       });
     }
     this.#convCache.delete(victimKey);
@@ -1339,13 +1212,16 @@ export class ConversationSqliteStorage implements Storage {
     for (const [id, cached] of this.#convCache) {
       if (hasActiveWork(cached, "all")) states.set(id, cached);
     }
-    const activeRows = this.#read<{ id: number; state: ArrayBuffer }>(
-      "SELECT conversation_id AS id, state FROM pi_conv_state WHERE active = 1",
-      [],
-    );
-    for (const row of activeRows) {
-      if (states.has(row.id) || this.#convCache.has(row.id)) continue;
-      states.set(row.id, hydrateConvState(row.id, row.state, true));
+    const candidates = this.#read<{ conversation_id: number }>(
+      "SELECT conversation_id FROM pi_conv_active", []);
+    for (const { conversation_id: id } of candidates) {
+      if (states.has(id) || this.#convCache.has(id)) continue;
+      const row = this.#read<{ active: number; state: ArrayBuffer }>(
+        "SELECT active, state FROM pi_conv_state WHERE conversation_id = ?", [id])[0];
+      if (row?.active !== 1) continue;
+      const hydrated = hydrateConvState(id, row.state, true);
+      if (!hasActiveWork(hydrated, "all")) continue;
+      states.set(id, hydrated);
     }
     return Array.from(states.values());
   }
@@ -1386,60 +1262,21 @@ export class ConversationSqliteStorage implements Storage {
     return this.#allConvStatesForScan();
   }
 
-  #locateInConvStates<T>(
-    id: number,
-    kind: RecordOwnerKind,
-    hintIndex: Map<number, number> | null,
-    fromCached: (state: CachedConvState) => T | undefined,
-    fromSerialized: (convId: number, parsed: SerializedConvState) => T | undefined,
-  ): T | undefined {
-    if (hintIndex !== null) {
-      const indexed = hintIndex.get(id);
-      if (indexed !== undefined) {
-        const hit = fromCached(this.#getConvState(indexed));
-        if (hit !== undefined) return hit;
-      }
-    }
-    for (const state of this.#convCache.values()) {
-      const hit = fromCached(state);
-      if (hit !== undefined) {
-        hintIndex?.set(id, state.conversationId);
-        return hit;
-      }
-    }
-    const owner = this.#lookupRecordOwner(id);
-    if (owner !== undefined) {
-      if (owner.kind !== kind) return undefined;
-      const state = this.#getConvState(owner.conversationId);
-      const hit = fromCached(state);
-      if (hit !== undefined) hintIndex?.set(id, state.conversationId);
-      return hit;
-    }
-    const backfillAll = this.#recordOwnerTableIsEmpty();
-    return this.#scanUnloadedConvStates((convId, parsed) => {
-      const hit = fromSerialized(convId, parsed);
-      if (hit !== undefined) {
-        hintIndex?.set(id, convId);
-        this.#backfillRecordOwner(id, convId, kind);
-      }
-      return hit;
-    }, backfillAll);
-  }
-
   #conversationIdForTask(taskId: number): number | undefined {
-    const indexed = this.#taskConvIndex.get(taskId);
-    if (indexed !== undefined) return indexed;
-    return this.#locateInConvStates(
-      taskId,
-      "task",
-      this.#taskConvIndex,
-      (state) => (state.tasks.has(taskId) ? state.conversationId : undefined),
-      (convId, parsed) => (parsed.tasks.some((task) => task.id === taskId) ? convId : undefined),
+    return (
+      this.#taskConvIndex.get(taskId) ??
+      this.#recordOwners.locate(
+        taskId,
+        "task",
+        this.#taskConvIndex,
+        (state) => (state.tasks.has(taskId) ? state.conversationId : undefined),
+        (convId, parsed) => (parsed.tasks.some((task) => task.id === taskId) ? convId : undefined),
+      )
     );
   }
 
   #findTask(id: number): TaskRecord<JsonValue, JsonValue, JsonValue> | undefined {
-    return this.#locateInConvStates(
+    return this.#recordOwners.locate(
       id,
       "task",
       this.#taskConvIndex,
@@ -1449,7 +1286,7 @@ export class ConversationSqliteStorage implements Storage {
   }
 
   #findSubmission(id: number): SubmissionRecord | undefined {
-    return this.#locateInConvStates(
+    return this.#recordOwners.locate(
       id,
       "submission",
       null,
@@ -1461,7 +1298,7 @@ export class ConversationSqliteStorage implements Storage {
   #findStoredDocument(id: number): StoredDocumentState | undefined {
     const sessionDoc = this.#sessionState.documents.get(id);
     if (sessionDoc !== undefined) return sessionDoc;
-    return this.#locateInConvStates(
+    return this.#recordOwners.locate(
       id,
       "document",
       this.#docConvIndex,
@@ -1502,11 +1339,9 @@ export class ConversationSqliteStorage implements Storage {
   #assertOpen(): void {
     if (this.#closed) throw new Error("ConversationSqliteStorage is closed");
   }
-
   #read<T extends Record<string, SqlStorageValue>>(sql: string, params: SqlStorageValue[]): T[] {
     return this.#store.sql.exec<T>(sql, ...params).toArray();
   }
-
   #write(sql: string, params: SqlStorageValue[]): void {
     this.#store.sql.exec(sql, ...params);
   }
