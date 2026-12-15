@@ -351,6 +351,69 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (request: Request, url
   const artifactApi = yield* handleAuthenticatedArtifactRequest(request, url, stub);
   if (artifactApi) return artifactApi;
 
+  const pkgAssetMatch = url.pathname.match(/^\/api\/packages\/pkg\/([^/]+)\/([^/]+)\/(.+)$/);
+  if (pkgAssetMatch && (request.method === "GET" || request.method === "HEAD")) {
+    const pkgIdOpt = decodeSegment(pkgAssetMatch[1]!);
+    const verOpt = decodeSegment(pkgAssetMatch[2]!);
+    const relPathOpt = decodeSegment(pkgAssetMatch[3]!);
+    if (Option.isNone(pkgIdOpt) || Option.isNone(verOpt) || Option.isNone(relPathOpt)) {
+      return Response.json({ ok: false, error: "invalid_package_asset_path" }, { status: 400 });
+    }
+    const fileContent = yield* Effect.promise(() =>
+      stub.getPackageFile(pkgIdOpt.value, relPathOpt.value, verOpt.value),
+    );
+    if (fileContent === null) {
+      return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+    }
+    const lower = relPathOpt.value.toLowerCase();
+    const contentType = lower.endsWith(".js") || lower.endsWith(".mjs")
+      ? "application/javascript; charset=utf-8"
+      : lower.endsWith(".css")
+        ? "text/css; charset=utf-8"
+        : lower.endsWith(".json")
+          ? "application/json; charset=utf-8"
+          : lower.endsWith(".svg")
+            ? "image/svg+xml"
+            : "text/plain; charset=utf-8";
+    return new Response(request.method === "HEAD" ? null : fileContent, {
+      status: 200,
+      headers: {
+        "content-type": contentType,
+        "cache-control": "private, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+
+  const pkgWebhookMatch = url.pathname.match(/^\/api\/webhooks\/pkg\/([^/]+)\/([^/]+)$/);
+  if (pkgWebhookMatch && request.method === "POST") {
+    const pkgIdOpt = decodeSegment(pkgWebhookMatch[1]!);
+    const hookOpt = decodeSegment(pkgWebhookMatch[2]!);
+    if (Option.isNone(pkgIdOpt) || Option.isNone(hookOpt)) {
+      return Response.json({ ok: false, error: "invalid_package_webhook_path" }, { status: 400 });
+    }
+    const capped = yield* readCappedOr413(request, MAX_WEBHOOK_BYTES);
+    if (!capped.ok) return capped.response;
+    const rawText = new TextDecoder().decode(capped.bytes);
+    const parsedBody = Option.getOrElse(decodeJsonBody(rawText), () => rawText);
+    const outcome = yield* Effect.result(
+      attempt(() =>
+        stub.dispatchPackageWebhook({
+          packageId: pkgIdOpt.value,
+          hookName: hookOpt.value,
+          method: request.method,
+          headers: normalizeHeaders(request.headers),
+          body: parsedBody,
+        }),
+      ),
+    );
+    if (Result.isSuccess(outcome)) {
+      const res = outcome.success as { readonly value: unknown; readonly durationMs: number };
+      return Response.json({ ok: true, value: res.value, durationMs: res.durationMs });
+    }
+    return Response.json({ ok: false, error: String(outcome.failure.cause) }, { status: 400 });
+  }
+
   if (url.pathname.startsWith("/api/visuals/") && request.method === "GET") {
     const decoded = decodePathId(url.pathname, "/api/visuals/");
     if (!decoded.ok) return decoded.response;

@@ -15,8 +15,8 @@ import * as Effect from "effect/Effect";
 import * as Glob from "effect/Glob";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Pool from "effect/Pool";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import {
   init as initEsmLexer,
   parse as parseEsm,
@@ -26,20 +26,19 @@ import {
 import { createDjsSandbox, type Sandbox } from "../runtime/djs-wasm.js";
 import { encodeJson } from "../platform/Json.js";
 import { PackageInvalid } from "./errors.js";
+import {
+  auditCssSkin,
+  collectDeclaredBackendExports,
+  normalizeRelativeBundlePath,
+  resolveBundleRelativeImport,
+  stripEsmForDryRun,
+} from "./validator-static.js";
 
 const DRY_RUN_MAX_FUEL = 200_000;
 const DRY_RUN_MEMORY_LIMIT = 8 << 20;
-const SANDBOX_POOL_MAX = 2;
 
 const ALLOWED_SERVER_BARE_IMPORTS = new Set(["@tock/kernel"]);
 const ALLOWED_UI_EXTRA_IMPORTS = new Set(["@tock/sdk", "@tock/package-sdk"]);
-const JS_EXTS = ["", ".js", ".mjs", "/index.js", "/index.mjs"] as const;
-
-const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
-const CSS_IMPORT_RE = /@import\b/i;
-const CSS_URL_RE = /\burl\s*\(/i;
-const CSS_EXPRESSION_RE = /\bexpression\s*\(/i;
-const CSS_DANGEROUS_RE = /(?:\bjavascript\s*:|-moz-binding\s*:|\bbehavior\s*:)/i;
 
 const utf8Encoder = new TextEncoder();
 const decodeManifestJson = Schema.decodeUnknownEffect(Schema.fromJsonString(PackageManifest));
@@ -61,171 +60,6 @@ export interface ValidatedPackageBundle {
   readonly report: PackageValidationReport;
 }
 
-function normalizeRelativeBundlePath(raw: string): string | null {
-  if (!raw || raw.includes("\u0000") || raw.startsWith("/") || raw.startsWith("\\")) {
-    return null;
-  }
-  let cleaned = raw.trim().replace(/\\/g, "/");
-  while (cleaned.startsWith("./")) cleaned = cleaned.slice(2);
-  if (!cleaned || cleaned.endsWith("/")) return null;
-  const parts = cleaned.split("/");
-  if (parts.some((p) => p === "" || p === "." || p === "..")) return null;
-  return parts.join("/");
-}
-
-function resolveBundleRelativeImport(
-  fromPath: string,
-  specifier: string,
-  files: Readonly<Record<string, string>>,
-): string | null {
-  const dirParts = fromPath.split("/").slice(0, -1);
-  const resolved = [...dirParts];
-  for (const seg of specifier.split("/")) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      if (resolved.length === 0) return null;
-      resolved.pop();
-    } else {
-      resolved.push(seg);
-    }
-  }
-  const base = resolved.join("/");
-  for (const suffix of JS_EXTS) {
-    const candidate = normalizeRelativeBundlePath(`${base}${suffix}`);
-    if (candidate && Object.prototype.hasOwnProperty.call(files, candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-function blankPreserveLines(text: string): string {
-  return text.replace(/[^\n]/g, " ");
-}
-
-function stripEsmForDryRun(
-  source: string,
-  imports: readonly ImportSpecifier[],
-): string {
-  const ranges: Array<{ readonly start: number; readonly end: number }> = [];
-  for (const imp of imports) {
-    // Static import or re-export (`d === -1`, excluding `import.meta` where `t === 3`)
-    if (imp.d === -1 && imp.t !== 3) {
-      let end = imp.se;
-      while (end < source.length && (source[end] === " " || source[end] === "\t")) {
-        end += 1;
-      }
-      if (source[end] === ";") end += 1;
-      ranges.push({ start: imp.ss, end });
-    }
-  }
-
-  let out = source;
-  if (ranges.length > 0) {
-    ranges.sort((a, b) => a.start - b.start);
-    const parts: string[] = [];
-    let cursor = 0;
-    for (const range of ranges) {
-      if (range.start < cursor) continue;
-      parts.push(source.slice(cursor, range.start));
-      parts.push(blankPreserveLines(source.slice(range.start, range.end)));
-      cursor = range.end;
-    }
-    parts.push(source.slice(cursor));
-    out = parts.join("");
-  }
-
-  return out
-    .replace(/^\s*export\s*\{[^}]*\}\s*;?/gm, (m) => blankPreserveLines(m))
-    .replace(
-      /^(\s*)export\s+default\s+(?=(?:(?:async\s+)?function(?:\s*\*)?|class)\s+[A-Za-z_$])/gm,
-      "$1",
-    )
-    .replace(/^(\s*)export\s+default\s+/gm, "$1const __tock_default_export__ = ")
-    .replace(/^(\s*)export\s+(?=(?:async\s+)?(?:function|class|const|let|var)\b)/gm, "$1")
-    .replace(/\bimport\.meta\b/g, '({ url: "tock://package" })');
-}
-
-function auditCssSkin(path: string, cssSource: string, issues: PackageValidationIssue[]): void {
-  const withoutComments = cssSource.replace(CSS_COMMENT_RE, "");
-  if (CSS_IMPORT_RE.test(withoutComments)) {
-    issues.push({
-      stage: "static",
-      code: "disallowed_css_import",
-      path,
-      message: `Declarative CSS "${path}" must not use @import.`,
-    });
-  }
-  if (CSS_URL_RE.test(withoutComments)) {
-    issues.push({
-      stage: "static",
-      code: "disallowed_css_url",
-      path,
-      message: `Declarative CSS "${path}" must not use url(...).`,
-    });
-  }
-  if (CSS_EXPRESSION_RE.test(withoutComments)) {
-    issues.push({
-      stage: "static",
-      code: "disallowed_css_expression",
-      path,
-      message: `Declarative CSS "${path}" must not use expression(...).`,
-    });
-  }
-  if (CSS_DANGEROUS_RE.test(withoutComments)) {
-    issues.push({
-      stage: "static",
-      code: "disallowed_css_directive",
-      path,
-      message: `Declarative CSS "${path}" contains a disallowed legacy directive.`,
-    });
-  }
-}
-
-function collectDeclaredBackendExports(manifest: PackageManifest): Array<{
-  readonly kind: "tool" | "hook" | "promptContext" | "agentLoop";
-  readonly label: string;
-  readonly exportName: string;
-}> {
-  const backend = manifest.tock.backend;
-  if (!backend) return [];
-  const required: Array<{
-    readonly kind: "tool" | "hook" | "promptContext" | "agentLoop";
-    readonly label: string;
-    readonly exportName: string;
-  }> = [];
-
-  for (const tool of backend.tools ?? []) {
-    required.push({
-      kind: "tool",
-      label: `tool "${tool.name}"`,
-      exportName: tool.export ?? tool.name,
-    });
-  }
-  for (const hook of backend.hooks ?? []) {
-    required.push({
-      kind: "hook",
-      label: `hook "${hook.id}"`,
-      exportName: hook.export,
-    });
-  }
-  if (backend.promptContext) {
-    required.push({
-      kind: "promptContext",
-      label: "promptContext",
-      exportName: backend.promptContext.export,
-    });
-  }
-  if (backend.agentLoop) {
-    required.push({
-      kind: "agentLoop",
-      label: "agentLoop",
-      exportName: backend.agentLoop.export,
-    });
-  }
-  return required;
-}
-
 /**
  * 4-Stage Atomic Package Validator:
  * - Stage 1: Manifest schema, SemVer `tock.apiVersion`, include specs, limits & entry presence
@@ -244,26 +78,28 @@ export class PackageValidator extends Context.Service<
 >()("@kiko/server/packages/Validator/PackageValidator") {}
 
 const make = Effect.gen(function* () {
-  const acquireDryRunSandbox = Effect.acquireRelease(
-    Effect.promise(() =>
+  const dryRunLock = Semaphore.makeUnsafe(1);
+  let cachedSandbox: Sandbox | null = null;
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      cachedSandbox?.dispose();
+      cachedSandbox = null;
+    }),
+  );
+
+  const getOrCreateDryRunSandbox = Effect.fnUntraced(function* () {
+    if (cachedSandbox !== null) return cachedSandbox;
+    const created = yield* Effect.promise(() =>
       createDjsSandbox({
         memoryLimit: DRY_RUN_MEMORY_LIMIT,
         maxFuel: DRY_RUN_MAX_FUEL,
         jsonBoundary: true,
         typescript: false,
       }),
-    ),
-    (sb) =>
-      Effect.sync(() => {
-        sb.dispose();
-      }),
-  );
-
-  const sandboxPool = yield* Pool.makeWithTTL({
-    acquire: acquireDryRunSandbox,
-    min: 0,
-    max: SANDBOX_POOL_MAX,
-    timeToLive: "2 minutes",
+    );
+    cachedSandbox = created;
+    return created;
   });
 
   const runServerDryRun = Effect.fnUntraced(function* (
@@ -279,35 +115,39 @@ const make = Effect.gen(function* () {
       ? `async function __tock_pkg_dry_run__(kernel) {\n${normalized}\n}\nreturn true;`
       : `async function __tock_pkg_dry_run__(kernel) {\n${normalized}\n}\nawait __tock_pkg_dry_run__(Object.freeze({ packageId: ${encodedPkgId}, config: Object.freeze({}), channelId: null }));\nreturn true;`;
 
-    return yield* Pool.use(sandboxPool, (sb: Sandbox) =>
-      Effect.tryPromise({
-        try: () => sb.runAsync(runner, {}),
-        catch: (cause) =>
-          new PackageInvalid({
-            code: "sandbox_dry_run_failed",
-            stage: "sandbox",
-            message: cause instanceof Error ? cause.message : String(cause),
+    return yield* dryRunLock.withPermits(1)(
+      Effect.gen(function* () {
+        const sb = yield* getOrCreateDryRunSandbox();
+        return yield* Effect.tryPromise({
+          try: () => sb.runAsync(runner, {}),
+          catch: (cause) =>
+            new PackageInvalid({
+              code: "sandbox_dry_run_failed",
+              stage: "sandbox",
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }).pipe(
+          Effect.as<PackageValidationIssue | null>(null),
+          Effect.catchTag("PackageInvalid", (err) => {
+            const message = err.message;
+            if (/memory|wasm|disposed|unreachable/i.test(message) && cachedSandbox === sb) {
+              cachedSandbox = null;
+              sb.dispose();
+            }
+            const issue: PackageValidationIssue = {
+              stage: "sandbox",
+              code: /fuel/i.test(message)
+                ? "sandbox_fuel_exceeded"
+                : /syntax/i.test(message)
+                  ? "sandbox_syntax_error"
+                  : "sandbox_dry_run_failed",
+              path: serverPath,
+              message: `Sandbox dry-run failed for "${serverPath}": ${message}`,
+            };
+            return Effect.succeed<PackageValidationIssue | null>(issue);
           }),
-      }).pipe(
-        Effect.as<PackageValidationIssue | null>(null),
-        Effect.catchTag("PackageInvalid", (err) => {
-          const message = err.message;
-          const shouldInvalidate = /memory|wasm|disposed|unreachable/i.test(message);
-          const issue: PackageValidationIssue = {
-            stage: "sandbox",
-            code: /fuel/i.test(message)
-              ? "sandbox_fuel_exceeded"
-              : /syntax/i.test(message)
-                ? "sandbox_syntax_error"
-                : "sandbox_dry_run_failed",
-            path: serverPath,
-            message: `Sandbox dry-run failed for "${serverPath}": ${message}`,
-          };
-          return shouldInvalidate
-            ? Pool.invalidate(sandboxPool, sb).pipe(Effect.as<PackageValidationIssue | null>(issue))
-            : Effect.succeed<PackageValidationIssue | null>(issue);
-        }),
-      ),
+        );
+      }),
     );
   });
 

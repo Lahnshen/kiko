@@ -58,6 +58,9 @@ import type {
 import { createArtifactsExtension } from "../runtime/tools/artifacts.js";
 import { createBackendAccessExtension, createKikoExtension } from "../runtime/tools/index.js";
 import { createWebFetchExtension } from "../runtime/tools/webfetch.js";
+import { createPackagesExtension } from "../packages/Extension.js";
+import { PackageManager } from "../packages/Manager.js";
+import { PackageRegistry } from "../packages/Registry.js";
 import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
 import { kikoToolsDeps, type KikoContext } from "./context.js";
 import { DoRpc } from "./rpc-server.js";
@@ -121,6 +124,8 @@ export class TockDO extends DurableObject<Env> {
   private readonly tasks: Tasks["Service"];
   private readonly deliverables: Deliverables["Service"];
   private readonly djs: Djs["Service"];
+  private readonly packageRegistry: PackageRegistry["Service"];
+  private readonly packageManager: PackageManager["Service"];
   private readonly routines: Routines.Routines["Service"];
   private readonly push: Push.Push["Service"];
   private readonly followups: Followups.Followups["Service"];
@@ -156,6 +161,21 @@ export class TockDO extends DurableObject<Env> {
       sweepStuck: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, RunState.use((runs) => runs.sweepStuck))); },
       sweepAnswered: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, RunState.use((runs) => runs.sweepStuck))); },
       runFollowup: async (p: { sessionId: string; note: string }) => { await this.domain.runPromise(SessionOps.use((ops) => ops.followup(p.sessionId, p.note))); },
+      runPackageAlarm: async (p: { packageId: string; alarmName: string; payload?: Record<string, unknown> }) => {
+        await this.domain.runPromise(
+          Effect.andThen(
+            resetSlice,
+            PackageManager.use((manager) =>
+              manager.dispatchAlarm({
+                packageId: p.packageId,
+                alarmName: p.alarmName,
+                payload: p.payload,
+                owner: this.owner,
+              }),
+            ),
+          ).pipe(Effect.catch(() => Effect.void)),
+        );
+      },
       processWebhook: async (payload: WebhookDeliveryPayload) => { await this.domain.runPromise(Effect.andThen(resetSlice, Webhooks.Webhooks.use((webhooks) => webhooks.processQueued(payload)))); },
     },
   });
@@ -170,6 +190,16 @@ export class TockDO extends DurableObject<Env> {
       registry.install(createArtifactsExtension(deps));
       registry.install(createFitImagesExtension(photonImages));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
+      registry.install(
+        createPackagesExtension({
+          run: (effect) => this.domain.runPromise(effect),
+          registry: this.packageRegistry,
+          manager: this.packageManager,
+          getOwner: () => this.owner,
+          getChannelIdForSession: (sessionId) =>
+            this.threads.threadOfSession(sessionId).pipe(Effect.map((id) => id ?? null)),
+        }),
+      );
       await this.domain.runPromise(this.modelService.ready());
       return Harness.open(storage, { models: this.models, registry, onWake, settings: { compaction: { enabled: true } } }, context);
     },
@@ -233,6 +263,8 @@ export class TockDO extends DurableObject<Env> {
           push: yield* Push.Push,
           followups: yield* Followups.Followups,
           djs: yield* Djs,
+          packageRegistry: yield* PackageRegistry,
+          packageManager: yield* PackageManager,
           rpc: yield* DoRpc,
         };
       }),
@@ -271,6 +303,8 @@ export class TockDO extends DurableObject<Env> {
     this.push = services.push;
     this.followups = services.followups;
     this.djs = services.djs;
+    this.packageRegistry = services.packageRegistry;
+    this.packageManager = services.packageManager;
     this.rpc = services.rpc;
     this.models = this.modelService.registry;
     this.credentials = this.modelService.credentials;
@@ -609,5 +643,24 @@ export class TockDO extends DurableObject<Env> {
     opts?: { model?: string; thinkingLevel?: ThinkingLevelOption; threadId?: string | null },
   ) {
     return this.started(Effect.flatMap(requestedModel(opts?.model), (model) => this.ops.prompt(text, sessionId, { ...opts, model })));
+  }
+  async getPackageFile(packageId: string, path: string, version?: string): Promise<string | null> {
+    return this.started(
+      Effect.map(this.packageRegistry.getFile(packageId, path, version), (content) => content ?? null),
+    );
+  }
+  async dispatchPackageWebhook(input: {
+    readonly packageId: string;
+    readonly hookName: string;
+    readonly method: string;
+    readonly headers: Record<string, string>;
+    readonly body: unknown;
+  }) {
+    return this.started(
+      this.packageManager.dispatchWebhook({
+        ...input,
+        owner: this.owner,
+      }),
+    );
   }
 }

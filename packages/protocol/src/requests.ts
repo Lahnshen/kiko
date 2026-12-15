@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { PackageId, PackagePatchValue, PackageScope } from "./packages/wire"
 import { CatalogSourceKind, ChannelIcon, ChannelTone, ThinkingLevel } from "./schema"
 
 const NonEmpty = Schema.String.check(Schema.isMinLength(1))
@@ -71,6 +72,13 @@ const NoteInput = Schema.Struct({
   at: optional(Schema.Int),
 })
 export type NoteInput = typeof NoteInput.Type
+
+const OptBool = optional(Schema.Boolean)
+const OptNonEmpty = optional(NonEmpty)
+const OptScope = optional(PackageScope)
+const PkgIdOnly = { id: PackageId }
+const PkgRegistryOpts = { marketplaceIndexUrl: OptNonEmpty, npmRegistryUrl: OptNonEmpty }
+const PkgInstallFlags = { approvePermissions: OptBool, enabled: OptBool, autoUpdate: OptBool }
 
 /** Every request a client sends, by tag: its payload. */
 export const Requests = {
@@ -233,6 +241,22 @@ export const Requests = {
   "memory.topics": { channelId: optional(NonEmpty) },
   "memory.deleteTopic": { topic: MemoryTopic, channelId: optional(NonEmpty) },
   "memory.reset": { channelId: optional(NonEmpty) },
+  "package.list": {},
+  "package.get": PkgIdOnly,
+  "package.resolve": { scope: OptScope },
+  "package.toggle": { id: PackageId, enabled: Schema.Boolean, scope: OptScope },
+  "package.patch": { scope: OptScope, targetId: NonEmptyText(200), patch: PackagePatchValue },
+  "package.deletePatch": { scope: OptScope, targetId: NonEmptyText(200) },
+  "package.stateGet": { id: PackageId, scope: OptScope },
+  "package.statePatch": { id: PackageId, value: Schema.Unknown, scope: OptScope, expectedVersion: optional(Schema.Int) },
+  "package.call": { id: PackageId, action: NonEmptyText(128), args: optional(Schema.Record(Schema.String, Schema.Unknown)), channelId: OptNonEmpty },
+  "package.install": { ref: NonEmptyText(512), ...PkgInstallFlags, ...PkgRegistryOpts, expectedSha256: optional(NonEmptyText(128)) },
+  "package.upload": { filename: optional(NonEmptyText(200)), contentBase64: NonEmpty, ...PkgInstallFlags },
+  "package.checkUpdates": PkgRegistryOpts,
+  "package.update": { id: PackageId, approveEscalation: OptBool, ...PkgRegistryOpts },
+  "package.rollback": PkgIdOnly,
+  "package.uninstall": PkgIdOnly,
+  "package.actors": PkgIdOnly,
 } as const satisfies Record<string, Schema.Struct.Fields>
 export type RequestTag = keyof typeof Requests
 

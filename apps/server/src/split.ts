@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { TockDO as Owner } from "./do/index.js";
+import type { TockActorDO as ActorOwner } from "./do/TockActorDO.js";
 import type { Env } from "./env.js";
 
 export { default } from "./index.js";
@@ -78,6 +79,26 @@ export class TockDO extends DurableObject<Env> implements Pick<Owner, PublicRpc>
   restoreMemoryRevision(...args: Parameters<Owner["restoreMemoryRevision"]>) { return this.#owner.restoreMemoryRevision(...args); }
   sendChannelMessageForMcp(...args: Parameters<Owner["sendChannelMessageForMcp"]>) { return this.#owner.sendChannelMessageForMcp(...args); }
   chatPrompt(...args: Parameters<Owner["chatPrompt"]>) { return this.#owner.chatPrompt(...args); }
+  getPackageFile(...args: Parameters<Owner["getPackageFile"]>) { return this.#owner.getPackageFile(...args); }
+  dispatchPackageWebhook(...args: Parameters<Owner["dispatchPackageWebhook"]>) { return this.#owner.dispatchPackageWebhook(...args); }
+}
+
+export class TockActorDO extends DurableObject<Env> {
+  #actor!: ActorOwner;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    void ctx.blockConcurrencyWhile(async () => {
+      const module = await import("./do/TockActorDO.js");
+      this.#actor = new module.TockActorDO(ctx, env);
+    });
+  }
+
+  override alarm() { return this.#actor.alarm(); }
+  initActor(...args: Parameters<ActorOwner["initActor"]>) { return this.#actor.initActor(...args); }
+  callActor(...args: Parameters<ActorOwner["callActor"]>) { return this.#actor.callActor(...args); }
+  getStatus(...args: Parameters<ActorOwner["getStatus"]>) { return this.#actor.getStatus(...args); }
+  destroyActor(...args: Parameters<ActorOwner["destroyActor"]>) { return this.#actor.destroyActor(...args); }
 }
 
 // Adding an owner RPC without forwarding it must fail the build.

@@ -7,6 +7,7 @@ import { mcpHandlers } from "./mcp.js";
 import { providerHandlers } from "./providers.js";
 import { memoryHandlers, notesHandlers, vaultHandlers } from "./memory.js";
 import { modelHandlers } from "./models.js";
+import { packageHandlers } from "./packages.js";
 import { sessionHandlers } from "./session.js";
 import { settingsHandlers } from "./settings.js";
 import { skillHandlers } from "./skills.js";
@@ -41,4 +42,5 @@ export const HandlersLayer = UnaryProtocol.toLayer({
   ...routineHandlers,
   ...workspaceHandlers,
   ...fileHandlers,
+  ...packageHandlers,
 });

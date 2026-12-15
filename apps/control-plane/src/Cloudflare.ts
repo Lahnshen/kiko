@@ -134,6 +134,7 @@ function uploadForm(input: WorkerUpload): FormData {
   ];
   if (input.fresh) {
     bindings.push(
+      { type: "durable_object_namespace", name: "TOCK_ACTOR_DO", class_name: "TockActorDO" },
       { type: "secret_text", name: "KIKO_ACCESS_KEY", text: input.accessKey },
       { type: "secret_text", name: "VAULT_MASTER_KEY", text: input.vaultMasterKey },
     );
@@ -150,8 +151,8 @@ function uploadForm(input: WorkerUpload): FormData {
     observability: { enabled: true },
     // An upgrade keeps the user's secrets (vault key, access key, provider keys) and any binding added in the dashboard.
     ...(input.fresh
-      ? { migrations: { new_tag: "v1", new_sqlite_classes: ["TockDO"] } }
-      : { keep_bindings: ["secret_text", "send_email", "r2_bucket", "plain_text"] }),
+      ? { migrations: { new_tag: "v1", new_sqlite_classes: ["TockDO", "TockActorDO"] } }
+      : { keep_bindings: ["secret_text", "send_email", "r2_bucket", "plain_text", "durable_object_namespace"] }),
   };
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));

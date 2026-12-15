@@ -3,6 +3,9 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as SemVer from "effect/SemVer"
 import * as SemVerRange from "effect/SemVerRange"
+import { isPackageId, PackageId, PackagePatchValue, PackageScope } from "./wire"
+
+export { isPackageId, PackageId, PackagePatchValue, PackageScope }
 
 /** Host API version for @tock/kernel + @tock/sdk. Minor bumps are additive; major bumps are breaking. */
 export const TOCK_PACKAGE_API_VERSION = "1.0.0" as const
@@ -24,19 +27,6 @@ export const PACKAGE_LIMITS = {
   circuitBreakerConsecutiveFailures: 3,
   circuitBreakerOpenMs: 5 * 60_000,
 } as const
-
-/** Canonical package id: `@scope/name` or `name` (lowercase alphanumeric, dots, hyphens, underscores). */
-const PACKAGE_ID_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,63}$/
-
-export const PackageId = Schema.String.check(
-  Schema.isPattern(PACKAGE_ID_RE, {
-    title: "PackageId",
-    description: "Lowercase package identifier such as @tock/memory or @alex/tock-pomodoro",
-  }),
-)
-export type PackageId = typeof PackageId.Type
-
-export const isPackageId = (value: string): value is PackageId => PACKAGE_ID_RE.test(value)
 
 export const SemVerString = Schema.String.check(
   Schema.makeFilter((value) => Result.isSuccess(SemVer.parse(value)), {
@@ -89,11 +79,6 @@ export type PackageSource = typeof PackageSource.Type
 
 export const PackageTrust = Schema.Literals(["declarative", "sandboxed", "native"])
 export type PackageTrust = typeof PackageTrust.Type
-
-export const PackageScope = Schema.String.check(
-  Schema.isPattern(/^(?:global|channel:[a-zA-Z0-9._:-]{1,128})$/),
-)
-export type PackageScope = typeof PackageScope.Type
 
 export const ExclusiveSlotName = Schema.Literals([
   "agent.loop",
@@ -273,14 +258,6 @@ export const PackageManifest = Schema.Struct({
   tock: TockManifestSection,
 })
 export type PackageManifest = typeof PackageManifest.Type
-
-export const PackagePatchValue = Schema.Struct({
-  disabled: Schema.optionalKey(Schema.Boolean),
-  config: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-  slotWinner: Schema.optionalKey(PackageId),
-  order: Schema.optionalKey(Schema.Int),
-})
-export type PackagePatchValue = typeof PackagePatchValue.Type
 
 export const PackagePatchRecord = Schema.Struct({
   scope: PackageScope,

@@ -24,6 +24,7 @@ import { encodeJson } from "../platform/Json.js";
 import { Guards } from "../runtime/Guards.js";
 import { allowedSpec, chatModelSpec, defaultModelSpec, parseModelSpec, resolveModel, usesDemo } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
+import { PackageManager } from "../packages/Manager.js";
 import { Settings, type InvalidSetting } from "../storage/Settings.js";
 import { Vault } from "../storage/Vault.js";
 import type { ModelSpec, NotificationUrgency, NotifyResult, OwnerSettings, ThinkingLevelOption, WakeSessionOptions } from "../types.js";
@@ -118,6 +119,7 @@ export const layer = Layer.effect(
       const threads = yield* Threads;
       const settings = yield* Settings;
       const guards = yield* Guards;
+      const packageManager = yield* PackageManager;
       const models = yield* Models;
       const routines = yield* Routines;
       const memory = yield* Memory;
@@ -276,6 +278,67 @@ export const layer = Layer.effect(
           { sessionId: live, threadId: opts?.threadId ?? null, text, model: opts?.model, thinkingLevel: opts?.thinkingLevel },
           yield* hub.viewed(live),
         );
+        const channelId = opts?.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
+        const completePackageLlm = Effect.fn("SessionOps.packageLoopLlm")(function* (req: {
+          readonly messages: readonly { readonly role: string; readonly content: string }[];
+          readonly model?: string;
+          readonly system?: string;
+          readonly streamToChannel?: boolean;
+        }) {
+          yield* ready;
+          const cfg = yield* settings.get();
+          const requestedSpecStr =
+            req.model
+              ? allowedSpec(env, req.model)
+              : opts?.model
+                ? `${opts.model.provider}/${opts.model.id}`
+                : chatModelSpec(env, cfg.model);
+          const resolved = resolveModel(models.registry, requestedSpecStr, env);
+          if (!resolved) {
+            return { text: "", stopReason: "no_model" };
+          }
+          const combinedPrompt = req.messages.map((m) => `[${m.role}] ${m.content}`).join("\n\n");
+          const reply = yield* pi(() =>
+            models.registry.completeSimple(
+              resolved,
+              {
+                systemPrompt: req.system ?? "",
+                messages: [{ role: "user", content: combinedPrompt, timestamp: 0 }],
+              },
+              { sessionId: `pkg-loop-${live}` },
+            ),
+          );
+          const outText = reply.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+          if (req.streamToChannel && outText) {
+            yield* hub.announce("package.loop.delta", { sessionId: live, delta: outText });
+          }
+          return { text: outText, stopReason: String(reply.stopReason ?? "stop") };
+        }, Effect.orElseSucceed(() => ({ text: "", stopReason: "error" })));
+
+        const loopResult = yield* packageManager
+          .runAgentLoop({
+            channelId,
+            loopInput: { text, sessionId: live, channelId },
+            bridge: {
+              owner: owner(),
+              llm: { complete: completePackageLlm },
+              stream: {
+                emitText: (delta) => hub.announce("package.loop.delta", { sessionId: live, delta }),
+                emitEvent: (type, payload) => hub.announce(`package.loop.${type}`, { sessionId: live, ...payload }),
+              },
+            },
+          })
+          .pipe(Effect.orElseSucceed(() => ({ kind: "builtin" as const })));
+        if (loopResult.kind === "handled") {
+          const outText =
+            typeof loopResult.result.value === "string"
+              ? loopResult.result.value
+              : loopResult.result.value && typeof loopResult.result.value === "object" && "text" in loopResult.result.value
+                ? String((loopResult.result.value as { text?: unknown }).text ?? "")
+                : yield* encodeJson(loopResult.result.value ?? "");
+          if (outText) yield* guards.noteSpoke(live);
+          return { status: "completed", text: outText };
+        }
         const res = yield* pi(() => harness.prompt(text, { session: live }));
         if (res.text) yield* guards.noteSpoke(live);
         return { status: res.status, text: res.text, reason: res.reason };

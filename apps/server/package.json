@@ -9,6 +9,7 @@
     "build:headless": "trap 'rm -rf .headless-dist ../web-react/dist/_bundles.tmp; if [ ! -e ../web-react/dist/_bundles ] && [ -e ../web-react/dist/_bundles.old ]; then mv ../web-react/dist/_bundles.old ../web-react/dist/_bundles; fi' 0; rm -rf .headless-dist ../web-react/dist/_bundles.tmp && mkdir -p ../web-react/dist && bun scripts/build.ts && wrangler deploy --dry-run --config wrangler.split.jsonc --outdir .headless-dist && HEADLESS_OUT_DIR=../web-react/dist/_bundles.tmp bun scripts/package-headless.ts && rm -rf ../web-react/dist/_bundles.old && if [ -e ../web-react/dist/_bundles ]; then mv ../web-react/dist/_bundles ../web-react/dist/_bundles.old; fi && mv ../web-react/dist/_bundles.tmp ../web-react/dist/_bundles && rm -rf ../web-react/dist/_bundles.old .headless-dist",
     "typecheck": "effect-tsgo tsrs --noEmit && effect-tsgo tsrs --noEmit -p tsconfig.scripts.json",
     "verify:pi-ai": "bun scripts/verify-pi-ai.ts",
+    "bench:packages": "bun scripts/bench-packages.ts",
     "test": "vitest run",
     "mutants": "mutant-cafe",
     "build": "bun scripts/build.ts"

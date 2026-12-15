@@ -631,6 +631,7 @@ describe("TockActorDO & PackageActors", () => {
     const pkg = "@community/coworkers" as PackageId;
 
     // 1. Missing binding: spawn fails with PackageActorError, list returns [], destroyAllForPackage on 0 actors succeeds
+    const envWithoutBinding = { ...testEnv, TOCK_ACTOR_DO: undefined } as unknown as Env;
     const missingExit = await runWithHub(
       "hub-missing-bind@test",
       Effect.gen(function* () {
@@ -648,6 +649,7 @@ describe("TockActorDO & PackageActors", () => {
           .pipe(Effect.result);
         return { empty, destroyed, spawnResult };
       }),
+      { envOverride: envWithoutBinding },
     );
 
     expect(Exit.isSuccess(missingExit)).toBe(true);

@@ -7,10 +7,11 @@
   "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
   "durable_objects": {
     "bindings": [
-      { "name": "TOCK_DO", "class_name": "TockDO" }
+      { "name": "TOCK_DO", "class_name": "TockDO" },
+      { "name": "TOCK_ACTOR_DO", "class_name": "TockActorDO" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TockDO"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TockDO", "TockActorDO"] }],
   "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }],
   "assets": {
     "directory": "../web-react/dist",

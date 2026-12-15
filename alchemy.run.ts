@@ -88,6 +88,10 @@ export default Alchemy.Stack(
           className: "TockDO",
           storage: "sqlite",
         }),
+        TOCK_ACTOR_DO: Cloudflare.DurableObject("TOCK_ACTOR_DO", {
+          className: "TockActorDO",
+          storage: "sqlite",
+        }),
         FILES: files,
         VAULT_MASTER_KEY: vaultMasterKey,
         DEFAULT_TIMEZONE: defaultTimezone,
