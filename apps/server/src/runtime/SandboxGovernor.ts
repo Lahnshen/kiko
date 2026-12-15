@@ -64,6 +64,13 @@ export interface WithLeaseOptions<A, E> {
 export const DEFAULT_MAX_CONCURRENT_SANDBOXES = 2;
 export const DEFAULT_TOTAL_MEMORY_BUDGET_BYTES = 32 << 20;
 export const MIN_SANDBOX_MEMORY_BYTES = 8 << 20;
+const MAX_NESTED_SANDBOX_DEPTH = 4;
+
+/** Tracks re-entrant sandbox lease depth on the current fiber so nested cross-package calls never deadlock. */
+const SandboxLeaseDepth = Context.Reference<number>(
+  "@kiko/server/runtime/SandboxLeaseDepth",
+  { defaultValue: () => 0 },
+);
 
 const DEFAULT_HOOK_LIMITS: TierLimits = {
   memoryBytes: 16 << 20,
@@ -314,8 +321,49 @@ const make = Effect.fn("SandboxGovernor.make")(function* (config: SandboxGoverno
           maxConcurrentSandboxes: config.maxConcurrentSandboxes,
         });
 
+      const runWithGrant = (
+        granted: number,
+        nextDepth: number,
+      ): Effect.Effect<A, E> => {
+        const poolKey = `${opts.tier}\u0000${opts.key}\u0000${granted}`;
+        return Effect.acquireUseRelease(
+          acquireLease(poolKey, opts.tier, granted, opts.acquire),
+          (acquired) =>
+            opts.run(acquired.sandbox, acquired.lease).pipe(
+              Effect.provideService(SandboxLeaseDepth, nextDepth),
+            ),
+          (acquired, exit) =>
+            Effect.sync(() => {
+              if (config.maxPoolSize > 0 && Exit.isSuccess(exit)) {
+                returnToPool(acquired.poolKey, acquired.sandbox);
+              } else {
+                disposeSandbox(acquired.sandbox);
+              }
+            }),
+        ).pipe(Effect.ensuring(releaseReservation(granted)));
+      };
+
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          const depth = yield* SandboxLeaseDepth;
+          if (depth >= MAX_NESTED_SANDBOX_DEPTH) {
+            totalTimeouts += 1;
+            return yield* busy();
+          }
+          // Re-entrant calls (e.g. pkg-a -> kernel.tools -> pkg-b) inherit the parent's slot
+          // with a compact slice so a solo 32 MiB caller cannot deadlock on its own headroom.
+          if (depth > 0) {
+            const granted = yield* Effect.sync(() => {
+              const remaining = config.totalMemoryBudgetBytes - activeMemoryBytes;
+              const slice = Math.min(requestedBytes, Math.max(MIN_SANDBOX_MEMORY_BYTES, remaining));
+              active += 1;
+              activeMemoryBytes += slice;
+              if (active > peakConcurrent) peakConcurrent = active;
+              return slice;
+            });
+            return yield* restore(runWithGrant(granted, depth + 1));
+          }
+
           const acquiredPermit = yield* restore(
             semaphore.take(1).pipe(
               Effect.as(true),
@@ -344,19 +392,7 @@ const make = Effect.fn("SandboxGovernor.make")(function* (config: SandboxGoverno
                 }),
               );
               if (granted === undefined) return yield* busy();
-              const poolKey = `${opts.tier}\u0000${opts.key}\u0000${granted}`;
-              return yield* Effect.acquireUseRelease(
-                acquireLease(poolKey, opts.tier, granted, opts.acquire),
-                (acquired) => opts.run(acquired.sandbox, acquired.lease),
-                (acquired, exit) =>
-                  Effect.sync(() => {
-                    if (config.maxPoolSize > 0 && Exit.isSuccess(exit)) {
-                      returnToPool(acquired.poolKey, acquired.sandbox);
-                    } else {
-                      disposeSandbox(acquired.sandbox);
-                    }
-                  }),
-              ).pipe(Effect.ensuring(releaseReservation(granted)));
+              return yield* runWithGrant(granted, depth + 1);
             }),
           ).pipe(Effect.ensuring(semaphore.release(1)));
         }),

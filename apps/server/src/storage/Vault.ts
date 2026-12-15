@@ -281,6 +281,8 @@ const make = Effect.gen(function* () {
 
   /** Every decryptable secret, using the cached name list so repeated redaction avoids SQLite. Callers hold the lock. */
   const allSecretsUnlocked = Effect.fnUntraced(function* () {
+    // Always verify the master key up front so redaction fails closed even when the vault is empty.
+    yield* key;
     let names = cachedNames;
     if (!names) {
       names = sql

@@ -95,6 +95,8 @@ const make = Effect.gen(function* () {
   const signature = yield* Signature.Signature;
   const vapid = { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT };
   const vapidJwtCache = new Map<string, { readonly jwt: string; readonly signedAt: number }>();
+  /** In-memory presence timestamps updated on throttled read RPCs without extra SQLite writes. */
+  const lastSeenOverrides = new Map<string, number>();
 
   const subscribe = Effect.fn("Push.subscribe")(function* (
     endpoint: string,
@@ -118,12 +120,15 @@ const make = Effect.gen(function* () {
       label,
       now,
     );
+    lastSeenOverrides.delete(endpoint);
     return { endpoint, p256dh, auth, createdAt: now };
   });
 
   const listDevices = Effect.fn("Push.listDevices")(function* (seen?: string) {
+    let seenNow: number | undefined;
     if (seen !== undefined) {
       const now = yield* Clock.currentTimeMillis;
+      seenNow = now;
       // Throttle presence writes to once per hour so repeated UI opens never write on a read RPC.
       sql.exec(
         `UPDATE tock_push_subs SET last_seen_at = ?
@@ -139,19 +144,29 @@ const make = Effect.gen(function* () {
          FROM tock_push_subs ORDER BY created_at DESC`,
       )
       .toArray()
-      .map(
-        (r): PushDevice => ({
-          endpoint: String(r.endpoint),
+      .map((r): PushDevice => {
+        const endpoint = String(r.endpoint);
+        const persistedLastSeen = Number(r.last_seen_at ?? r.created_at);
+        if (seen !== undefined && endpoint === seen && seenNow !== undefined) {
+          const prev = Math.max(persistedLastSeen, lastSeenOverrides.get(endpoint) ?? 0);
+          lastSeenOverrides.set(endpoint, Math.max(seenNow, prev));
+        }
+        const lastSeenAt = Math.max(persistedLastSeen, lastSeenOverrides.get(endpoint) ?? 0);
+        return {
+          endpoint,
           label: String(r.label),
-          lastSeenAt: Number(r.last_seen_at ?? r.created_at),
+          lastSeenAt,
           lastDeliveredAt: r.last_delivered_at === null ? null : Number(r.last_delivered_at),
           failedAt: r.failed_at === null ? null : Number(r.failed_at),
-        }),
-      );
+        };
+      });
   });
 
   const unsubscribe = Effect.fn("Push.unsubscribe")((endpoint: string) =>
-    Effect.sync(() => deleteReturningChanged(sql, `DELETE FROM tock_push_subs WHERE endpoint = ?`, endpoint)),
+    Effect.sync(() => {
+      lastSeenOverrides.delete(endpoint);
+      return deleteReturningChanged(sql, `DELETE FROM tock_push_subs WHERE endpoint = ?`, endpoint);
+    }),
   );
 
   const listSubscriptions = (): PushSubscriptionRecord[] =>
