@@ -56,8 +56,7 @@ const MAX_REDACT_DEPTH = 64;
 const DENY_ALL = (_value: string): boolean => false;
 const NOOP_SANDBOX: DisposableSandbox = { dispose: () => {} };
 
-let djsWasmPromise: Promise<typeof import("../runtime/djs-wasm.js")> | undefined;
-const loadDjsWasm = () => (djsWasmPromise ??= import("../runtime/djs-wasm.js"));
+const loadDjsWasm = () => import("../runtime/djs-wasm.js");
 
 interface ManagedSandbox extends PooledSandbox {
   evicted: boolean;
