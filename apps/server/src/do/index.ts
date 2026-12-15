@@ -194,7 +194,7 @@ export class TockDO extends DurableObject<Env> {
       const deps = {
         ...kikoToolsDeps(this.kikoCtx),
         isInBoxEnabled: (id: PackageId, scope: Parameters<PackageRegistry["Service"]["isEnabled"]>[1]) =>
-          this.packageRegistry.isEnabled(id, scope),
+          this.safeModeActive ? Effect.succeed(true) : this.packageRegistry.isEnabled(id, scope),
       };
       registry.install(createKikoExtension(deps));
       registry.install(createBackendAccessExtension(deps));
@@ -207,6 +207,7 @@ export class TockDO extends DurableObject<Env> {
           registry: this.packageRegistry,
           manager: this.packageManager,
           getOwner: () => this.owner,
+          isSafeMode: () => this.safeModeActive,
           getChannelIdForSession: (sessionId) =>
             this.threads.threadOfSession(sessionId).pipe(Effect.map((id) => id ?? null)),
         }),
@@ -218,6 +219,7 @@ export class TockDO extends DurableObject<Env> {
 
   readonly lifecycle = Lifecycle.install(this).use(this.scheduler).use(this.harness).use(this.mcpClient);
   private readonly firstAnswer = Promise.withResolvers<void>();
+  private safeModeActive = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -402,6 +404,9 @@ export class TockDO extends DurableObject<Env> {
   private answer(request: Request) {
     return Effect.gen({ self: this }, function* () {
         yield* resetSlice;
+        this.safeModeActive =
+          request.headers.get("x-tock-safe-mode") === "1" ||
+          new URL(request.url).searchParams.get("safe") === "1";
         const browserOrigin = allowedOrigin(request, this.env);
         const nextOrigin =
           browserOrigin ||

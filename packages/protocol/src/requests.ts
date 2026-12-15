@@ -243,7 +243,7 @@ export const Requests = {
   "memory.reset": { channelId: optional(NonEmpty) },
   "package.list": {},
   "package.get": PkgIdOnly,
-  "package.resolve": { scope: OptScope },
+  "package.resolve": { scope: OptScope, safeMode: OptBool },
   "package.toggle": { id: PackageId, enabled: Schema.Boolean, scope: OptScope },
   "package.patch": { scope: OptScope, targetId: NonEmptyText(200), patch: PackagePatchValue },
   "package.deletePatch": { scope: OptScope, targetId: NonEmptyText(200) },

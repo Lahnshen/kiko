@@ -1,7 +1,5 @@
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
-import { PackageActors } from "../../packages/Actors.js";
-import { PackageNotFound } from "../../packages/errors.js";
 import { PackageManager } from "../../packages/Manager.js";
 import { PackageRegistry } from "../../packages/Registry.js";
 import { PackageRuntime } from "../../packages/Runtime.js";
@@ -20,7 +18,10 @@ export const packageHandlers = {
   }),
   "package.resolve": Effect.fn("Rpc.package.resolve")(function* (payload: Payload<"package.resolve">) {
     const registry = yield* PackageRegistry;
-    return yield* registry.resolve(payload.scope ?? "global");
+    return yield* registry.resolve(
+      payload.scope ?? "global",
+      payload.safeMode ? { safeMode: true } : undefined,
+    );
   }),
   "package.toggle": Effect.fn("Rpc.package.toggle")(function* (payload: Payload<"package.toggle">) {
     const registry = yield* PackageRegistry;
@@ -128,35 +129,13 @@ export const packageHandlers = {
     return yield* manager.listActors(payload.id);
   }),
   "package.diagnostics": Effect.fn("Rpc.package.diagnostics")(function* (payload: Payload<"package.diagnostics">) {
-    const registry = yield* PackageRegistry;
-    const runtime = yield* PackageRuntime;
-    const actors = yield* PackageActors;
-    const record = yield* registry.get(payload.id);
-    if (!record) {
-      return yield* Effect.fail(new PackageNotFound({ packageId: payload.id })).pipe(asRpcFailure);
-    }
-    const [circuit, actorList] = yield* Effect.all([
-      runtime.getCircuitState(payload.id),
-      actors.list(payload.id),
-    ]);
-    return {
-      packageId: record.id,
-      activeVersion: record.activeVersion,
-      previousVersion: record.previousVersion,
-      enabled: record.enabled,
-      trust: record.trust,
-      failureCount: record.failureCount,
-      lastError: record.lastError,
-      circuit,
-      actors: actorList,
-      grantedPermissions: record.grantedPermissions,
-    };
+    const manager = yield* PackageManager;
+    return yield* manager.getDiagnostics(payload.id).pipe(asRpcFailure);
   }),
   "package.resetCircuit": Effect.fn("Rpc.package.resetCircuit")(function* (payload: Payload<"package.resetCircuit">) {
-    const registry = yield* PackageRegistry;
+    const manager = yield* PackageManager;
     const runtime = yield* PackageRuntime;
-    yield* registry.resetFailures(payload.id).pipe(asRpcFailure);
-    yield* runtime.resetCircuit(payload.id);
+    yield* manager.resetCircuit(payload.id).pipe(asRpcFailure);
     const circuit = yield* runtime.getCircuitState(payload.id);
     return {
       ok: true as const,
