@@ -8,6 +8,7 @@ import type {
   ArtifactManifest,
   ArtifactPatchOp,
   ArtifactPublicationMode,
+  ArtifactPublicationRecord,
   ArtifactRefreshMode,
   ArtifactStateScope,
   ArtifactStreamEvent,
@@ -17,6 +18,9 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { reconcileArtifactTriggers } from "../automation/artifact-triggers.js";
+import { materializePublicArtifact, revokePublicArtifactEdge } from "../edge/public-artifacts.js";
+import { sha256Hex } from "../lib/crypto.js";
+import { DoEnv } from "../platform/DoEnv.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { executeArtifactServerAction } from "../runtime/artifact-actions.js";
 import { buildArtifactToolCatalog, runArtifactServerAction } from "../runtime/artifact-tool-registry.js";
@@ -24,6 +28,7 @@ import { Djs } from "../runtime/Djs.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Artifacts } from "../storage/Artifacts.js";
 import { Vault } from "../storage/Vault.js";
+import { DoInstance } from "./DoInstance.js";
 import {
   executeArtifactExtCommand,
   type ArtifactDoExtCommand,
@@ -176,8 +181,17 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
   const events = yield* DomainEvents;
   const djs = yield* Djs;
   const vault = yield* Vault;
+  const env = yield* DoEnv;
+  const owner = (yield* DoInstance).owner();
 
   const emit = (event: ArtifactStreamEvent) => events.announce("artifact.event", event);
+  const edgeSync = Effect.fn("Artifacts.edgeSync")(function* (pub: ArtifactPublicationRecord | undefined, secret: string) {
+    if (!pub || pub.refreshMode !== "frozen" || !env.FILES || !env.EDGE_KV) return;
+    const payload = yield* live.resolvePublication(pub.id, secret).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    const secretHash = yield* Effect.promise(() => sha256Hex(secret)).pipe(Effect.catchCause(() => Effect.succeed("")));
+    if (!payload || !secretHash) return;
+    yield* Effect.ignoreCause(Effect.promise(() => materializePublicArtifact({ r2: env.FILES!, kv: env.EDGE_KV! }, { pubId: pub.id, owner, artifactId: pub.artifactId, secretHash, revocationEpoch: pub.revocationEpoch, mode: pub.mode, refreshMode: pub.refreshMode, submitCollections: pub.submitCollections, readCollections: pub.readCollections, wakeAgent: pub.wakeAgent, expiresAt: pub.expiresAt, revokedAt: pub.revokedAt, payload })));
+  });
   const inlineWsSnapshot = (snapshot: unknown): unknown => {
     try {
       const encoded = JSON.stringify(snapshot ?? null);
@@ -371,6 +385,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           createdAt: res.publication.createdAt,
           payload: { kind: "publication", publicationId: res.publication.id, action: "created" },
         });
+        yield* edgeSync(res.publication, res.secret);
       }
       return res;
     }
@@ -390,6 +405,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           createdAt: now,
           payload: { kind: "publication", publicationId: cmd.publicationId, action: "rotated" },
         });
+        yield* edgeSync((yield* live.getPublication(cmd.publicationId)) ?? { ...existing, revocationEpoch: existing.revocationEpoch + 1 }, res.secret);
       }
       return res;
     }
@@ -409,6 +425,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           createdAt: now,
           payload: { kind: "publication", publicationId: cmd.publicationId, action: "revoked" },
         });
+        if (env.EDGE_KV) yield* Effect.ignoreCause(Effect.promise(() => revokePublicArtifactEdge({ kv: env.EDGE_KV! }, cmd.publicationId)));
       }
       return { revoked };
     }

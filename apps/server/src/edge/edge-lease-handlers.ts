@@ -259,7 +259,7 @@ async function executeEdgeChatStreamPayload(
     );
   }
 
-  const aiGatewayUrl = lease.providerRequest.aiGatewayUrl ?? env.AI_GATEWAY_URL;
+  const aiGatewayUrl = lease.providerRequest.aiGatewayUrl;
   const resolvedUrl = resolveLlmUpstreamUrl({
     upstreamUrl: lease.providerRequest.url,
     ...(aiGatewayUrl !== undefined ? { aiGatewayUrl } : {}),
@@ -319,11 +319,12 @@ async function executeEdgeChatStreamPayload(
         turnId: lease.turnId,
         sessionId: lease.sessionId,
         seq: 0,
-        entries:
-          summary.text.length > 0 || summary.toolCalls.length > 0
+        entries: [
+          { role: "user", content: body.text },
+          ...(summary.text.length > 0 || summary.toolCalls.length > 0
             ? [
                 {
-                  role: "assistant",
+                  role: "assistant" as const,
                   content: summary.text,
                   ...(summary.reasoning ? { reasoning: summary.reasoning } : {}),
                   ...(summary.toolCalls.length > 0 ? { toolCalls: summary.toolCalls } : {}),
@@ -331,7 +332,8 @@ async function executeEdgeChatStreamPayload(
                   usage: summary.usage,
                 },
               ]
-            : [],
+            : []),
+        ],
         commitToken: lease.commitToken,
         aborted: summary.aborted,
         ...(summary.aborted && summary.text.length > 0 ? { partialText: summary.text } : {}),
@@ -471,7 +473,7 @@ async function pollLivingManifests(
         const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(owner));
         const leaseStub = stub as unknown as EdgeLeaseDoStub;
         if (typeof leaseStub.commitLivingDelta === "function") {
-          await leaseStub.commitLivingDelta({
+          const committed = await leaseStub.commitLivingDelta({
             routineId: watch.routineId,
             sourceEventId: `${watch.sourceKey}:${result.contentHash.slice(0, 16)}`,
             sourceKey: watch.sourceKey,
@@ -481,6 +483,9 @@ async function pollLivingManifests(
             payload: result.body,
             checkedAt: now,
           });
+          if (committed.ok && !committed.deduplicated && typeof stub.triggerRoutineNow === "function") {
+            await stub.triggerRoutineNow(watch.routineId);
+          }
         } else {
           await stub.triggerRoutineNow(watch.routineId);
         }

@@ -640,9 +640,9 @@ export class TockDO extends DurableObject<Env> {
     return this.started(EdgeLease.commitTockTurnSlice(commit, this.env));
   }
   async commitLivingDelta?(delta: EdgeLease.LivingDeltaCommit): Promise<EdgeLease.LivingDeltaCommitResult> {
-    return this.readOnly(EdgeLease.commitTockLivingDelta(delta));
+    return this.started(EdgeLease.commitTockLivingDelta(delta));
   }
   async compactColdArchive?(options?: EdgeLease.CompactColdArchiveOptions): Promise<EdgeLease.CompactColdArchiveResult> {
-    return this.readOnly(EdgeLease.compactColdArchive(options));
+    return this.started(EdgeLease.compactColdArchive(options));
   }
 }

@@ -585,9 +585,12 @@ export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(
   const auth = model ? yield* Effect.promise(() => models.registry.getAuth(model)).pipe(Effect.orElseSucceed(() => undefined)) : undefined;
   const api = model?.api ?? "openai-completions"; const modelId = model?.id ?? "deepseek-v4.1-flash"; const providerId = model?.provider ?? "opencode-go";
   const base = (auth?.auth.baseUrl ?? model?.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
-  const url = /^https?:\/\//.test(base) ? (api === "anthropic-messages" ? `${base}/messages` : api === "google-generative-ai" ? `${base}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse` : `${base}${api === "openai-responses" ? "/responses" : "/chat/completions"}`) : "https://api.openai.com/v1/chat/completions";
+  const anthropicUrl = base.endsWith("/v1") ? `${base}/messages` : `${base}/v1/messages`;
+  const url = /^https?:\/\//.test(base) ? (api === "anthropic-messages" ? anthropicUrl : api === "google-generative-ai" ? `${base}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse` : `${base}${api === "openai-responses" ? "/responses" : "/chat/completions"}`) : "https://api.openai.com/v1/chat/completions";
   const headers: Record<string, string> = { "content-type": "application/json" };
   for (const [k, v] of Object.entries({ ...model?.headers, ...auth?.auth.headers })) if (typeof v === "string" && v) headers[k] = v;
+  const isOpencode = providerId === "opencode" || providerId === "opencode-go" || [base, model?.baseUrl ?? ""].some((u) => { try { return new URL(u).hostname === "opencode.ai"; } catch { return false; } });
+  if (isOpencode && sessionId && !Object.keys(headers).some((k) => k.toLowerCase() === "x-opencode-session")) headers["x-opencode-session"] = sessionId;
   const key = auth?.auth.apiKey?.trim(); const origin = (() => { try { const u = new URL(url); return u.protocol === "https:" ? u.origin : ""; } catch { return ""; } })();
   const extraGrants = key && origin ? [createSealedSecretGrant({ name: "LLM_KEY", origin, value: key })] : [];
   const headerName = api === "anthropic-messages" ? "x-api-key" : api === "google-generative-ai" ? "x-goog-api-key" : "authorization";
@@ -641,14 +644,13 @@ export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(fu
   return yield* commitTurnSlice(commit, { owner, masterKey, persistEntries });
 });
 
-/** Idempotently records a living-source delta and advances the watched routine's last hash. */
+/** Idempotently records a living-source delta without advancing the routine's last hash, so execute() still sees the change. */
 export const commitTockLivingDelta = Effect.fn("EdgeLease.commitTockLivingDelta")(function* (delta: LivingDeltaCommit) {
   const sql = (yield* DoInstance).ctx.storage.sql;
   return yield* commitLivingDelta(delta, {
     hasCommitted: (routineId, sourceEventId, hash) => Effect.sync(() => sql.exec<{ key: string }>("SELECT key FROM tock_meta WHERE key = ?", `edge_living:${routineId}:${sourceEventId}:${hash}`).toArray().length > 0),
     applyDelta: (d, at) => Effect.sync(() => {
       setMetaValue(sql, `edge_living:${d.routineId}:${d.sourceEventId}:${d.hash}`, String(at));
-      sql.exec("UPDATE tock_routines SET last_hash = ?, last_run_at = ?, updated_at = ? WHERE id = ?", d.hash, at, at, d.routineId);
     }),
   });
 });
