@@ -1,0 +1,83 @@
+{
+  "name": "@tock/coworkers",
+  "version": "1.0.0",
+  "description": "Multi-actor swappable agent loop delegating prompts across isolated Maya and Kai coworker actors",
+  "license": "MIT",
+  "tock": {
+    "apiVersion": "^1.0.0",
+    "kind": "package",
+    "trust": "sandboxed",
+    "entries": {
+      "server": "dist/server.js",
+      "ui": "dist/ui.js"
+    },
+    "slots": {
+      "exclusive": [
+        {
+          "slot": "agent.loop",
+          "export": "runCoworkersLoop"
+        }
+      ],
+      "additive": [
+        {
+          "slot": "sidebar.nav",
+          "id": "coworkers",
+          "title": "Coworkers",
+          "export": "CoworkersNav"
+        }
+      ]
+    },
+    "backend": {
+      "agentLoop": {
+        "export": "runCoworkersLoop",
+        "supportsStreaming": true
+      },
+      "tools": [
+        {
+          "name": "coworker_assign",
+          "description": "Delegate a focused task to a persistent coworker actor (maya or kai).",
+          "export": "coworker_assign",
+          "readOnly": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "coworkerId": {
+                "type": "string",
+                "enum": ["maya", "kai"],
+                "description": "Target coworker identifier."
+              },
+              "task": {
+                "type": "string",
+                "description": "Task instruction for the coworker actor."
+              }
+            },
+            "required": ["coworkerId", "task"]
+          }
+        },
+        {
+          "name": "coworker_list",
+          "description": "List the coworker roster alongside active actor statuses and recent delegations.",
+          "export": "coworker_list",
+          "readOnly": true,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ]
+    },
+    "state": {
+      "schemaVersion": 1,
+      "syncToClient": true,
+      "default": {
+        "assignments": [],
+        "activeIds": []
+      }
+    },
+    "permissions": {
+      "storage": "own",
+      "llm": true,
+      "actors": true
+    }
+  }
+}

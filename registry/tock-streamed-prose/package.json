@@ -1,0 +1,38 @@
+{
+  "name": "@tock/streamed-prose",
+  "version": "1.0.0",
+  "description": "Minimalist editorial streamed prose renderer replacing chat bubbles via the chat.message exclusive slot",
+  "license": "MIT",
+  "tock": {
+    "apiVersion": "^1.0.0",
+    "kind": "package",
+    "trust": "sandboxed",
+    "entries": {
+      "ui": "dist/ui.js"
+    },
+    "slots": {
+      "exclusive": [
+        {
+          "slot": "chat.message",
+          "export": "StreamedProseMessage"
+        }
+      ]
+    },
+    "settingsSchema": {
+      "type": "object",
+      "properties": {
+        "maxWidthCh": {
+          "type": "number",
+          "default": 68,
+          "minimum": 40,
+          "maximum": 120
+        },
+        "showTimestamp": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "permissions": {}
+  }
+}

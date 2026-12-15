@@ -1,0 +1,109 @@
+{
+  "name": "@tock/pomodoro",
+  "version": "1.0.0",
+  "description": "Agent-aware Pomodoro focus timer with live overlay, header pill, prompt context, and completion alarms",
+  "license": "MIT",
+  "tock": {
+    "apiVersion": "^1.0.0",
+    "kind": "package",
+    "trust": "sandboxed",
+    "entries": {
+      "server": "dist/server.js",
+      "ui": "dist/ui.js"
+    },
+    "slots": {
+      "additive": [
+        {
+          "slot": "chrome.overlay",
+          "id": "pomodoro-overlay",
+          "title": "Pomodoro Timer",
+          "export": "PomodoroOverlay"
+        },
+        {
+          "slot": "header.action",
+          "id": "pomodoro-pill",
+          "title": "Pomodoro",
+          "export": "PomodoroHeaderPill"
+        }
+      ]
+    },
+    "backend": {
+      "tools": [
+        {
+          "name": "pomodoro_start",
+          "description": "Start a Pomodoro focus timer session and schedule a completion alarm.",
+          "export": "pomodoro_start",
+          "readOnly": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "minutes": {
+                "type": "number",
+                "description": "Session length in minutes (defaults to package setting, 25)."
+              },
+              "label": {
+                "type": "string",
+                "description": "Optional focus task label."
+              }
+            }
+          }
+        },
+        {
+          "name": "pomodoro_stop",
+          "description": "Stop the active Pomodoro timer and cancel its scheduled alarm.",
+          "export": "pomodoro_stop",
+          "readOnly": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "pomodoro_status",
+          "description": "Return current Pomodoro timer state and formatted remaining time.",
+          "export": "pomodoro_status",
+          "readOnly": true,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "promptContext": {
+        "export": "renderPromptContext",
+        "maxChars": 400
+      },
+      "alarms": ["pomodoro_tick"]
+    },
+    "state": {
+      "schemaVersion": 1,
+      "syncToClient": true,
+      "default": {
+        "status": "idle",
+        "label": "",
+        "durationMinutes": 25,
+        "startedAt": null,
+        "endsAt": null,
+        "completedAt": null,
+        "scheduleId": null,
+        "completedCount": 0
+      }
+    },
+    "settingsSchema": {
+      "type": "object",
+      "properties": {
+        "defaultMinutes": {
+          "type": "number",
+          "default": 25,
+          "minimum": 1,
+          "maximum": 180
+        }
+      }
+    },
+    "permissions": {
+      "storage": "own",
+      "alarms": true,
+      "notify": true
+    }
+  }
+}
