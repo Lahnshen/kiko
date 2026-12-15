@@ -131,12 +131,33 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   /** OpenUI parsing and validation (the visual catalog, lang-core and zod) load with the first surface read, not at startup. */
   const visual = yield* Effect.cached(Effect.promise(() => import("@kiko/protocol/visual")));
-  const get = Effect.fn("Surfaces.get")(function* (id: string) {
+  const readRow = (id: string): Record<string, unknown> | undefined =>
+    sql.exec(`SELECT ${SURFACE_COLUMNS} FROM tock_surfaces WHERE id = ?`, id).toArray()[0] as
+      | Record<string, unknown>
+      | undefined;
+  const loadRow = Effect.fnUntraced(function* (id: string) {
     const { isVisualSpec } = yield* visual;
-    const row = sql
-      .exec(`SELECT ${SURFACE_COLUMNS} FROM tock_surfaces WHERE id = ?`, id)
-      .toArray()[0];
-    return row ? mapRow(row, isVisualSpec) : undefined;
+    const row = readRow(id);
+    return row ? { row, record: mapRow(row, isVisualSpec) } : undefined;
+  });
+  const sameRow = (
+    row: Record<string, unknown>,
+    expected: {
+      readonly title: string;
+      readonly status: string;
+      readonly specJson: string;
+      readonly channelId?: string | null;
+    },
+  ) =>
+    String(row.title ?? "") === expected.title &&
+    String(row.status ?? "open") === expected.status &&
+    String(row.spec_json ?? "") === expected.specJson &&
+    (expected.channelId === undefined ||
+      (row.channel_id === null || row.channel_id === undefined ? null : String(row.channel_id)) ===
+        expected.channelId);
+  const get = Effect.fn("Surfaces.get")(function* (id: string) {
+    const loaded = yield* loadRow(id);
+    return loaded?.record;
   });
 
   const list = Effect.fn("Surfaces.list")(function* (opts?: {
@@ -214,7 +235,8 @@ const make = Effect.gen(function* () {
     const id = (
       input.id?.trim().replace(/[^a-zA-Z0-9._-]/g, "-") || (yield* random.uuidV4())
     ).slice(0, 64);
-    const existing = yield* get(id);
+    const loaded = yield* loadRow(id);
+    const existing = loaded?.record;
     if (
       existing &&
       existing.channelId &&
@@ -243,6 +265,13 @@ const make = Effect.gen(function* () {
       data: checked.data,
       ...(palette !== undefined ? { palette } : {}),
     });
+    if (
+      loaded &&
+      existing &&
+      sameRow(loaded.row, { title, status: "open", specJson, channelId })
+    ) {
+      return { ok: true, surface: existing, warnings: checked.warnings };
+    }
 
     sql.exec(
       `INSERT INTO tock_surfaces (id, channel_id, title, spec_json, status, version, updated_at)
@@ -304,7 +333,8 @@ const make = Effect.gen(function* () {
     const id = (
       input.id?.trim().replace(/[^a-zA-Z0-9._-]/g, "-") || (yield* random.uuidV4())
     ).slice(0, 64);
-    const existing = yield* get(id);
+    const loaded = yield* loadRow(id);
+    const existing = loaded?.record;
     if (
       existing &&
       existing.channelId &&
@@ -336,6 +366,18 @@ const make = Effect.gen(function* () {
       data,
       openui: checked.code,
     });
+    if (
+      loaded &&
+      existing &&
+      sameRow(loaded.row, { title, status: "open", specJson, channelId })
+    ) {
+      return {
+        ok: true,
+        surface: existing,
+        warnings: checked.warnings,
+        summary: checked.summary,
+      };
+    }
 
     sql.exec(
       `INSERT INTO tock_surfaces (id, channel_id, title, spec_json, status, version, updated_at)
@@ -397,8 +439,9 @@ const make = Effect.gen(function* () {
         readonly problems?: readonly { readonly path: string; readonly message: string }[];
       }
   > {
-    const existing = yield* get(input.id);
-    if (!existing) return { ok: false, error: `Visual "${input.id}" not found.` };
+    const loaded = yield* loadRow(input.id);
+    const existing = loaded?.record;
+    if (!existing || !loaded) return { ok: false, error: `Visual "${input.id}" not found.` };
     if (!existing.openui && input.code === undefined) {
       return {
         ok: false,
@@ -449,6 +492,9 @@ const make = Effect.gen(function* () {
       data,
       openui: nextCode,
     });
+    if (sameRow(loaded.row, { title, status, specJson })) {
+      return { ok: true, surface: existing, warnings, ...(summary ? { summary } : {}) };
+    }
 
     sql.exec(
       `UPDATE tock_surfaces SET title = ?, spec_json = ?, status = ?, version = ?, updated_at = ? WHERE id = ?`,
@@ -494,8 +540,9 @@ const make = Effect.gen(function* () {
         readonly problems?: readonly { readonly path: string; readonly message: string }[];
       }
   > {
-    const existing = yield* get(input.id);
-    if (!existing) return { ok: false, error: `Surface "${input.id}" not found.` };
+    const loaded = yield* loadRow(input.id);
+    const existing = loaded?.record;
+    if (!existing || !loaded) return { ok: false, error: `Surface "${input.id}" not found.` };
 
     const nextData = input.dataPatches?.length
       ? applyDataPatches(existing.data, input.dataPatches)
@@ -534,6 +581,9 @@ const make = Effect.gen(function* () {
       ...(preservedOpenui !== undefined ? { openui: preservedOpenui } : {}),
       ...(preservedVisualSpec !== undefined ? { visualSpec: preservedVisualSpec } : {}),
     });
+    if (sameRow(loaded.row, { title, status, specJson })) {
+      return { ok: true, surface: existing, warnings };
+    }
 
     sql.exec(
       `UPDATE tock_surfaces SET title = ?, spec_json = ?, status = ?, version = ?, updated_at = ? WHERE id = ?`,
@@ -626,6 +676,7 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<SurfaceRecord | null> {
     const existing = yield* get(id);
     if (!existing) return null;
+    if (existing.status === "closed") return existing;
     const now = yield* Clock.currentTimeMillis;
     sql.exec(`UPDATE tock_surfaces SET status = 'closed', updated_at = ? WHERE id = ?`, now, id);
     yield* events.changed("surfaces", {
