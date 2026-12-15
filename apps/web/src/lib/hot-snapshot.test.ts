@@ -245,11 +245,14 @@ describe("hot snapshot active thread", () => {
     expect(image?.model?.[0]?.content).toEqual([{ type: "text", text: "look at this" }])
     const tool = entries.find((entry) => entry.id === "tool")
     expect(tool?.model?.[0]).toMatchObject({ content: [], body: { omitted: true } })
-    expect((tool?.model?.[0]?.body as { bytes: number }).bytes).toBeGreaterThan(2 * 1024)
+    const toolBody = tool?.model?.[0]?.body as { bytes?: number } | undefined
+    expect(toolBody?.bytes).toBeGreaterThan(2 * 1024)
     const call = entries.find((entry) => entry.id === "call")
-    const block = (call?.model?.[0]?.content as Array<Record<string, unknown>>)[0]
+    const callContent = call?.model?.[0]?.content as Array<Record<string, unknown>> | undefined
+    const block = callContent?.[0]
     expect(block).toMatchObject({ arguments: {}, argumentsOmitted: { omitted: true } })
-    expect((block?.argumentsOmitted as { bytes: number }).bytes).toBeGreaterThan(2 * 1024)
+    const argsOmitted = block?.argumentsOmitted as { bytes?: number } | undefined
+    expect(argsOmitted?.bytes).toBeGreaterThan(2 * 1024)
     expect(entries.find((entry) => entry.id === "ok")).toMatchObject({
       model: [{ role: "user", content: "done" }],
     })

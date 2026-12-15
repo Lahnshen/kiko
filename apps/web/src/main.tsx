@@ -17,9 +17,8 @@ import { installContextChipPalette } from "~/lib/context-chips"
 import { installKeyboardFocusModality } from "~/lib/keyboard-focus"
 import { initTheme } from "~/lib/theme"
 import { CACHE_SCHEMA_VERSION } from "~/lib/idb"
-import { handleChunkLoadErrors, preloadChunk } from "~/lib/chunkReloadGuard"
+import { handleChunkLoadErrors } from "~/lib/chunkReloadGuard"
 import "~/lib/l0"
-import { loadComposer } from "~/lib/route-chunks"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
@@ -33,7 +32,7 @@ import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
 import { isStandaloneArtifactPath, router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
-import { bootApp, noMeta, useAppStore, type Session } from "~/state/app-store"
+import { bootApp, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
 import { reloadPage } from "~/lib/reload"
 
@@ -94,6 +93,12 @@ function hydrateFromHotSnapshot(): void {
     },
   }))
   useAppStore.setState((s) => (s.sessionsLoaded ? s : { sessions, sessionsLoaded: true }))
+  if (hot.activeThread && hot.activeThread.entries.length > 0) {
+    hydrateHotThread(hot.activeThread.id, hot.activeThread.entries, {
+      ...(hot.activeThread.hasOlder !== undefined ? { hasOlder: hot.activeThread.hasOlder } : {}),
+      ...(hot.activeThread.stream !== undefined ? { stream: hot.activeThread.stream } : {}),
+    })
+  }
 }
 
 function installHotSnapshotSync(): void {
@@ -106,10 +111,21 @@ function installHotSnapshotSync(): void {
       if (summary) summaries.push(summary)
     }
     const owner = getBackendConfig()?.backendOrigin
+    const activeId = state.activeThreadId
+    const activeCommitted = activeId ? state.committed[activeId] : undefined
+    const activeThread =
+      activeId && activeCommitted?.loaded && activeCommitted.entries.length > 0
+        ? {
+            id: activeId,
+            entries: activeCommitted.entries,
+            hasOlder: activeCommitted.hasOlder,
+          }
+        : undefined
     return {
       schemaVersion: CACHE_SCHEMA_VERSION,
       ...(owner !== undefined ? { owner } : {}),
       sessions: summaries,
+      ...(activeThread !== undefined ? { activeThread } : {}),
     }
   })
 
@@ -186,13 +202,6 @@ async function start(): Promise<void> {
         { once: true },
       )
     }
-  }
-
-  // A returning user's L0 paint is up: fetch the shell and the thread screen now, in parallel with auth (B3).
-  if (chatBoot && window.__kikoL0) {
-    preloadChunk(() => import("~/shell/AppShell"))
-    preloadChunk(() => import("~/chat/ThreadScreen"))
-    preloadChunk(loadComposer)
   }
 
   // Standalone public artifacts render without auth, websocket subscriptions, or the chat store. Everything else
