@@ -29,7 +29,7 @@ export function Checkbox({ className, indeterminate, ...props }: CheckboxProps) 
       data-slot="checkbox"
       indeterminate={indeterminate}
       className={cn(
-        "grid size-4 shrink-0 cursor-pointer place-items-center rounded-[var(--yk-radius-control)] border-0 bg-control shadow-[inset_0_0_0_1px_var(--yk-line-strong)] outline-none transition-[background,background-color,color] duration-fast ease-out hover:bg-control-hover data-[checked]:shadow-none data-[checked]:[background:var(--yk-btn-primary)] data-[checked]:text-white data-[indeterminate]:shadow-none data-[indeterminate]:[background:var(--yk-btn-primary)] data-[indeterminate]:text-white data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        "grid size-4 shrink-0 cursor-pointer place-items-center rounded-[var(--yk-radius-control)] border-0 bg-control shadow-[inset_0_0_0_1px_var(--yk-line-strong)] outline-none transition-[background-color,color,opacity] duration-fast ease-out hover:bg-control-hover data-[checked]:shadow-none data-[checked]:[background:var(--yk-btn-primary)] data-[checked]:text-white data-[indeterminate]:shadow-none data-[indeterminate]:[background:var(--yk-btn-primary)] data-[indeterminate]:text-white data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
         className,
       )}
       {...props}
@@ -65,7 +65,7 @@ export function Switch({
       data-slot="switch"
       aria-label={ariaLabel ?? label}
       className={cn(
-        "relative inline-flex shrink-0 cursor-pointer items-center rounded-full border-0 bg-[var(--yk-switch-off)] p-0.5 shadow-[inset_0_0_0_1px_var(--yk-line-strong)] outline-none transition-[background,background-color] duration-snap ease-out data-[checked]:shadow-none data-[checked]:[background:var(--yk-switch-on)] data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        "relative inline-flex shrink-0 cursor-pointer items-center rounded-full border-0 bg-[var(--yk-switch-off)] p-0.5 shadow-[inset_0_0_0_1px_var(--yk-line-strong)] outline-none transition-[background-color,opacity] duration-snap ease-out data-[checked]:shadow-none data-[checked]:[background:var(--yk-switch-on)] data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
         isSm ? "h-4 w-7" : "h-5 w-[34px]",
         className,
       )}

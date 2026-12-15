@@ -35,7 +35,6 @@ const SEED = Number(arg("seed-turns", "6"))
 const TOLERANCE = 1
 const BUBBLE_BLANK_LIMIT = 40
 // A reveal is a smooth scrollBy (at most ~70px a frame); a jump to the end moves the whole distance in one.
-const SNAP_LIMIT = 100
 const VIEWPORT = '[data-timeline-viewport]:not([data-kept])'
 const COMPOSER = '[role="textbox"][aria-label^="Message"]'
 
@@ -264,11 +263,11 @@ if (runs("toggles")) for (const where of WHERE) {
       const moved = spread(tops)
       const snap = Math.max(0, ...tops.slice(1).map((t, i) => Math.abs(t - tops[i])))
       const changes = directionChanges(tops)
-      // An expand may glide the row up to reveal content that opened under the composer (t3code
-      // revealExpandedDisclosure): one direction, upward, never a one-frame snap. A collapse holds the row, except at the
-      // very end, where it may fall by what the browser can no longer scroll, in one direction.
+      // An expand may reveal content that opened under the composer (t3code revealExpandedDisclosure, instant since
+      // cac621bd): one direction, upward, with no overshoot/bounce. A collapse holds the row, except at the very end,
+      // where it may fall by what the browser can no longer scroll, in one direction.
       const rowOk = !expanded
-        ? changes === 0 && tops[tops.length - 1] <= tops[0] && snap <= SNAP_LIMIT
+        ? changes === 0 && tops[tops.length - 1] <= tops[0]
         : where === "end"
           ? changes === 0
           : moved <= TOLERANCE

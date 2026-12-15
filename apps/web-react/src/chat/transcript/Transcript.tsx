@@ -488,7 +488,7 @@ export function Transcript({
         disclosure={sharedDisclosure}
         followEnd={following}
         emptyState={emptyState}
-        isNewEmptySession={!session || session.messageCount === 0}
+        isNewEmptySession={session !== undefined && session.messageCount === 0}
         listHeaderContent={listHeaderContent}
         listFooter={listFooter}
         onScrollViewport={handleScrollViewport}

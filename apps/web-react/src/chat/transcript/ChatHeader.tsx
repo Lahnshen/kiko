@@ -29,6 +29,7 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog"
 import { AppIcon } from "~/components/ui/huge-icon"
+import { holdFrame } from "~/shell/resize"
 import {
   Menu,
   MenuContent,
@@ -386,6 +387,7 @@ export function ChatHeader({ sessionId, onNavigateThread, className }: ChatHeade
               side="bottom"
               onClick={() => {
                 sidebarPeek.close()
+                holdFrame("sidebar")
                 toggleSidebar(true)
               }}
             >
@@ -399,7 +401,10 @@ export function ChatHeader({ sessionId, onNavigateThread, className }: ChatHeade
             variant="ghost-muted"
             label="Chats"
             side="bottom"
-            onClick={() => toggleSidebar(true)}
+            onClick={() => {
+              holdFrame("sidebar")
+              toggleSidebar(true)
+            }}
           >
             <AppIcon icon={SidebarLeft01Icon} size={18} />
           </IconButton>
@@ -650,7 +655,10 @@ export function ChatHeader({ sessionId, onNavigateThread, className }: ChatHeade
             label={rightSidebarOpen ? "Hide right sidebar" : "Show right sidebar"}
             aria-pressed={Boolean(rightSidebarOpen)}
             side="bottom"
-            onClick={() => toggleRightSidebar?.()}
+            onClick={() => {
+              holdFrame("sidebar")
+              toggleRightSidebar?.()
+            }}
           >
             <AppIcon icon={SidebarRight01Icon} size={18} />
           </IconButton>

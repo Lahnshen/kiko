@@ -14,6 +14,8 @@ export interface ControlPlaneEnv {
   readonly BACKEND_WORKER_NAME?: string;
   /** Workers Analytics Engine dataset for real-user monitoring (plan P4.4). */
   readonly RUM?: AnalyticsEngineDataset;
+  /** Platform-only read-only Composio catalog API key for edge-cached /api/control/composio/* directory endpoints. */
+  readonly COMPOSIO_API_KEY?: string;
 }
 
 export const backendOriginFor = (workerName: string, subdomain: string): string =>
