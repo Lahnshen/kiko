@@ -16,6 +16,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { Push } from "../automation/Push.js";
 import { Mcp } from "../mcp/Mcp.js";
 import { DoStorage } from "../platform/DoStorage.js";
@@ -30,13 +31,6 @@ import {
   type PackageError,
 } from "./errors.js";
 import { evictCompiledHooks } from "./HookMatcher.js";
-import { PackageInstaller } from "./Installer.js";
-import {
-  checkInstalledPackageUpdates,
-  installPackageFromBytesFlow,
-  installPackageFromRefFlow,
-  updateInstalledPackageFlow,
-} from "./manager-bundles.js";
 import {
   buildManagerHostCapabilities,
   cancelPackageAlarms,
@@ -208,10 +202,20 @@ const toDescriptor = (entry: ResolvedPackageEntry): PackageRuntimeDescriptor => 
   config: entry.config,
 });
 
+let bundleFlowsPromise: Promise<typeof import("./manager-bundles.js")> | undefined;
+const loadBundleFlows = () => (bundleFlowsPromise ??= import("./manager-bundles.js"));
+
+type InstallerModule = typeof import("./Installer.js");
+let installerModulePromise: Promise<InstallerModule> | undefined;
+const loadInstallerModule = () => (installerModulePromise ??= import("./Installer.js"));
+
+let installerTagPromise: Promise<InstallerModule["PackageInstaller"]> | undefined;
+const loadInstallerTag = () =>
+  (installerTagPromise ??= loadInstallerModule().then((mod) => mod.PackageInstaller));
+
 const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
   const registry = yield* PackageRegistry;
-  const installer = yield* PackageInstaller;
   const runtime = yield* PackageRuntime;
   const actors = yield* PackageActors;
   const vault = yield* Vault;
@@ -276,26 +280,55 @@ const make = Effect.gen(function* () {
     return { entry, serverSource };
   });
 
-  const bundleDeps = { registry, installer, runtime };
+  const resolveInstaller = Effect.fn("PackageManager.resolveInstaller")(function* () {
+    const PackageInstaller = yield* Effect.promise(loadInstallerTag);
+    const installer = yield* Effect.serviceOption(PackageInstaller);
+    if (Option.isNone(installer)) {
+      return yield* new PackageInvalid({
+        code: "installer_unavailable",
+        stage: "manifest",
+        message: "Package installer service is unavailable.",
+      });
+    }
+    return installer.value;
+  });
 
-  const installFromRef = (input: InstallPackageFromRefInput) =>
-    installPackageFromRefFlow(bundleDeps, input);
+  const installFromRef = Effect.fn("PackageManager.installFromRef")(function* (
+    input: InstallPackageFromRefInput,
+  ) {
+    const installer = yield* resolveInstaller();
+    const flows = yield* Effect.promise(loadBundleFlows);
+    return yield* flows.installPackageFromRefFlow({ registry, installer, runtime }, input);
+  });
 
-  const installFromBytes = (input: InstallPackageFromBytesInput) =>
-    installPackageFromBytesFlow(bundleDeps, input);
+  const installFromBytes = Effect.fn("PackageManager.installFromBytes")(function* (
+    input: InstallPackageFromBytesInput,
+  ) {
+    const installer = yield* resolveInstaller();
+    const flows = yield* Effect.promise(loadBundleFlows);
+    return yield* flows.installPackageFromBytesFlow({ registry, installer, runtime }, input);
+  });
 
-  const checkUpdates = (opts?: {
+  const checkUpdates = Effect.fn("PackageManager.checkUpdates")(function* (opts?: {
     readonly marketplaceIndexUrl?: string;
     readonly npmRegistryUrl?: string;
-  }) =>
-    checkInstalledPackageUpdates({
+  }) {
+    if (!(yield* registry.hasExternalPackages())) return [];
+    const installer = yield* resolveInstaller();
+    const flows = yield* Effect.promise(loadBundleFlows);
+    return yield* flows.checkInstalledPackageUpdates({
       registry,
       installer,
       marketplaceIndexUrl: opts?.marketplaceIndexUrl,
       npmRegistryUrl: opts?.npmRegistryUrl,
     });
+  });
 
-  const update = (input: UpdatePackageInput) => updateInstalledPackageFlow(bundleDeps, input);
+  const update = Effect.fn("PackageManager.update")(function* (input: UpdatePackageInput) {
+    const installer = yield* resolveInstaller();
+    const flows = yield* Effect.promise(loadBundleFlows);
+    return yield* flows.updateInstalledPackageFlow({ registry, installer, runtime }, input);
+  });
 
   const rollback = Effect.fn("PackageManager.rollback")(function* (id: PackageId) {
     const record = yield* registry.rollback(id);
@@ -438,6 +471,7 @@ const make = Effect.gen(function* () {
   const listActiveTools = Effect.fn("PackageManager.listActiveTools")(function* (
     scope: PackageScope = "global",
   ): Effect.fn.Return<readonly PackageToolListing[]> {
+    if (!(yield* registry.hasExternalPackages())) return [];
     const profile = yield* registry.resolve(scope);
     const out: PackageToolListing[] = [];
     for (const pkg of profile.packages) {
@@ -453,6 +487,7 @@ const make = Effect.gen(function* () {
     readonly channelId?: string | null;
     readonly bridge?: RuntimeBridgeOverrides;
   }): Effect.fn.Return<string> {
+    if (!(yield* registry.hasExternalPackages())) return "";
     const scope = scopeForChannel(input.channelId);
     const profile = yield* registry.resolve(scope);
     const sections: string[] = [];
@@ -488,6 +523,7 @@ const make = Effect.gen(function* () {
     readonly path?: string | null;
     readonly bridge?: RuntimeBridgeOverrides;
   }) {
+    if (!(yield* registry.hasExternalPackages())) return [];
     const scope = scopeForChannel(input.channelId);
     const profile = yield* registry.resolve(scope);
     const matched = selectMatchedHooks({
