@@ -1,5 +1,4 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import type { TockDO } from "../src/do/index.js";
 import { ArtifactLiveStore } from "../src/storage/ArtifactLiveStore.js";
