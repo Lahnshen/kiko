@@ -175,12 +175,25 @@ const topOf = (style: string | null) => {
  */
 export function installRowGlide(viewport: HTMLElement, active: () => boolean): () => void {
   const rowOf = (container: Element) => container.querySelector("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id") ?? null
-  const shown = new WeakMap<Element, string | null>()
+  let shown = new WeakMap<Element, string | null>()
+  let idle = false
   let lastActive = Number.NEGATIVE_INFINITY
   const observer = new MutationObserver((records) => {
     const now = performance.now()
+    const wasLive = now - lastActive < TURN_TAIL_MS && !still()
     if (active()) lastActive = now
     const live = now - lastActive < TURN_TAIL_MS && !still()
+    if (!live) {
+      if (!idle) {
+        shown = new WeakMap()
+        idle = true
+      }
+      return
+    }
+    if (idle || !wasLive) {
+      shown = new WeakMap()
+      idle = false
+    }
     const colSlideAt = lastColumnSlideAt.get(viewport) ?? Number.NEGATIVE_INFINITY
     const columnHandled = now - colSlideAt < COORDINATION_WINDOW_MS
     for (const record of records) {
@@ -189,7 +202,7 @@ export function installRowGlide(viewport: HTMLElement, active: () => boolean): (
       const row = rowOf(container)
       const before = shown.get(container)
       shown.set(container, row)
-      if (!live || columnHandled || row === null || before !== row) continue
+      if (columnHandled || row === null || before !== row) continue
       const from = topOf(record.oldValue)
       const to = topOf(container.getAttribute("style"))
       if (from === null || to === null || to >= from || from - to > 600) continue
@@ -219,6 +232,7 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
   let height = contentOf()?.offsetHeight ?? 0
   let input = Number.NEGATIVE_INFINITY
   let lastActive = Number.NEGATIVE_INFINITY
+  let wasIdle = false
   let slideGen = 0
 
   const touched = (event: Event) => {
@@ -267,6 +281,19 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
   }
 
   const settle = () => {
+    const now = performance.now()
+    if (active()) lastActive = now
+    if (now - lastActive > TURN_TAIL_MS || still()) {
+      wasIdle = true
+      return
+    }
+    if (wasIdle) {
+      // Resync without reading layout during idle frames, and skip sliding on the first active frame.
+      wasIdle = false
+      top = viewport.scrollTop
+      height = contentOf()?.offsetHeight ?? 0
+      return
+    }
     const nextTop = viewport.scrollTop
     const nextHeight = contentOf()?.offsetHeight ?? 0
     const moved = nextTop - top
@@ -277,9 +304,7 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
       return
     }
     height = nextHeight
-    const now = performance.now()
-    if (active()) lastActive = now
-    if (now - lastActive > TURN_TAIL_MS || now - input < 1000 || still()) return
+    if (now - input < 1000) return
     const distance = viewport.scrollHeight - nextTop - viewport.clientHeight
     // Tolerates LegendList's 2-step estimate-then-measure scroll when growing at the end so step 1 never snaps.
     const atEnd = distance <= 2 || (moved > 0 && grew > 0 && distance <= Math.max(64, grew + 16))

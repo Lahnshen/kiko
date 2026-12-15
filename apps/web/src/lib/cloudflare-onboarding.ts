@@ -132,14 +132,50 @@ function browserTimeZone(): string {
 }
 
 // StrictMode double effects and remounts must never spend the single-use authorization code twice.
-const inFlightConnects = new Map<string, Promise<string>>()
+const IN_FLIGHT_CONNECT_TTL_MS = 60_000
+const MAX_IN_FLIGHT_CONNECTS = 16
+const inFlightConnects = new Map<string, { readonly promise: Promise<string>; expiresAt: number }>()
+
+function pruneInFlightConnects(now: number): void {
+  for (const [code, entry] of inFlightConnects) {
+    if (entry.expiresAt <= now) inFlightConnects.delete(code)
+  }
+}
+
+function getInFlightConnect(code: string): Promise<string> | undefined {
+  pruneInFlightConnects(Date.now())
+  return inFlightConnects.get(code)?.promise
+}
+
+function rememberInFlightConnect(code: string, promise: Promise<string>): void {
+  const now = Date.now()
+  pruneInFlightConnects(now)
+  if (!inFlightConnects.has(code) && inFlightConnects.size >= MAX_IN_FLIGHT_CONNECTS) {
+    const oldest = inFlightConnects.keys().next().value
+    if (oldest !== undefined) inFlightConnects.delete(oldest)
+  }
+  inFlightConnects.delete(code)
+  inFlightConnects.set(code, { promise, expiresAt: now + IN_FLIGHT_CONNECT_TTL_MS })
+}
+
+function settleInFlightConnect(code: string, promise: Promise<string>, failed: boolean): void {
+  const now = Date.now()
+  pruneInFlightConnects(now)
+  const entry = inFlightConnects.get(code)
+  if (entry?.promise !== promise) return
+  if (failed) {
+    inFlightConnects.delete(code)
+    return
+  }
+  inFlightConnects.set(code, { promise, expiresAt: now + IN_FLIGHT_CONNECT_TTL_MS })
+}
 
 /**
  * Hands the `/connect/callback` code to the control plane, which exchanges it server-side exactly once and runs the
  * deploy as a job (C5). Resolves with the job id.
  */
 export function startConnectJob(clerkToken: string, params: { readonly code: string; readonly state?: string | null }): Promise<string> {
-  const existing = inFlightConnects.get(params.code)
+  const existing = getInFlightConnect(params.code)
   if (existing) return existing
 
   const promise = (async () => {
@@ -158,10 +194,10 @@ export function startConnectJob(clerkToken: string, params: { readonly code: str
     return jobId
   })()
 
-  inFlightConnects.set(params.code, promise)
+  rememberInFlightConnect(params.code, promise)
   void promise.then(
-    () => window.setTimeout(() => inFlightConnects.delete(params.code), 60_000),
-    () => inFlightConnects.delete(params.code),
+    () => settleInFlightConnect(params.code, promise, false),
+    () => settleInFlightConnect(params.code, promise, true),
   )
   return promise
 }
