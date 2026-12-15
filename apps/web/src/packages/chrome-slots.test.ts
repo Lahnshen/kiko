@@ -12,6 +12,7 @@ vi.mock("@tanstack/react-router", () => ({
 }))
 
 vi.mock("~/state/queries", () => ({
+  queryKeys: { workspaceFiles: ["workspace", "list"] },
   useRoutinesQuery: () => ({ data: [] }),
 }))
 

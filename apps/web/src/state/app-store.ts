@@ -1101,8 +1101,18 @@ const warmingHistory = new Set<string>()
 export function warmThread(sessionId: string): void {
   if (!sessionId || typeof sessionId !== "string" || !sessionId.trim()) return
   paintCachedThread(sessionId)
-  if (chats.get(sessionId)?.streamId) void prefetchHistory(sessionId, HISTORY_ON_WARM)
-  else warmingHistory.add(sessionId)
+  const chat = chats.get(sessionId)
+  const streamed = streams.has(sessionId)
+  if (chat?.streamId) void prefetchHistory(sessionId, HISTORY_ON_WARM)
+  if (streamed) {
+    if (!chat?.streamId) warmingHistory.add(sessionId)
+    return
+  }
+  // Hover/peek warm is background work: keep a bounded set of warm subscriptions so sweeping the
+  // sidebar cannot fire a fresh chat.subscribe snapshot for every row crossed.
+  const active = useAppStore.getState().activeThreadId
+  if (sessionId !== active && !isThreadWorking(sessionId) && streams.size >= limits["prefetch-chats"]) return
+  if (!chat?.streamId) warmingHistory.add(sessionId)
   streamChat(sessionId)
 }
 

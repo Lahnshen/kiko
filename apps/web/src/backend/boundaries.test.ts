@@ -14,7 +14,7 @@ import { BACKEND_CONFIG_KEY, BackendConfig, type StoredBackend } from "./Backend
 import { BackendSync } from "./BackendSync"
 import { callBackend, isBackendConnected, reconnectNow, subscribeBackend } from "./calls"
 import { ConnectionSupervisor } from "./ConnectionSupervisor"
-import { chooseConnectAccount, connectJobAtom, retryConnectJob } from "./connect-job"
+import { chooseConnectAccount, connectJobAtom, connectJobPollDelayMs, retryConnectJob } from "./connect-job"
 
 const KEY = `pk_test_${btoa("clerk.example.test$")}`
 const ORIGIN = "https://kiko.user.workers.dev"
@@ -40,10 +40,11 @@ backend.http = (url) => {
   if (url.pathname === "/api/v1/health") return json(HEALTHY)
   if (url.pathname === "/api/control/health") return json({ webBuildId: null, latestServerVersion: "0.4.0", cfOAuthClientId: "", cfOAuthRedirectUri: "" })
   if (url.pathname === "/api/control/backend") return controlBackend()
-  if (url.pathname === "/api/control/jobs/job-1") {
+  if (url.pathname === "/api/control/jobs/job-1" || url.pathname === "/api/control/jobs/job-2") {
     jobPolls++
     const state = jobStates.length > 1 ? jobStates.shift()! : jobStates[0]!
-    return json({ id: "job-1", state, step: state, startedAt: 1, updatedAt: 2 })
+    const id = url.pathname.split("/").pop()!
+    return json({ id, state, step: state, startedAt: 1, updatedAt: 2 })
   }
   return new Response(null, { status: 404 })
 }
@@ -202,6 +203,27 @@ describe("connect jobs", () => {
     expect(states[0]).toBe("uploading")
     expect(jobPolls).toBe(polls)
   }, 12_000)
+
+  it("backs off connect-job polling and pauses it while the tab is hidden", async () => {
+    expect([0, 1, 2, 3, 9].map(connectJobPollDelayMs)).toEqual([1_500, 3_000, 5_000, 8_000, 8_000])
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+    jobStates = ["uploading", "done"]
+    const before = jobPolls
+    const atom = connectJobAtom("job-2")
+    const unmount = registry.mount(atom)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(jobPolls).toBe(before)
+      visibility.mockReturnValue("visible")
+      document.dispatchEvent(new Event("visibilitychange"))
+      await until(() => jobPolls === before + 1, 1_000)
+      await until(() => jobPolls === before + 2, 3_000)
+      expect(jobPolls).toBe(before + 2)
+    } finally {
+      unmount()
+      visibility.mockRestore()
+    }
+  }, 8_000)
 
   it("post the chosen account and a retry with the user's token", async () => {
     const seen: string[] = []

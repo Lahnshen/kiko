@@ -31,7 +31,7 @@ import { runtime } from "~/lib/runtime"
 import { AuthBridgeHost } from "~/backend/auth-react"
 import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
-import { router } from "~/router"
+import { isStandaloneArtifactPath, router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
 import { bootApp, noMeta, useAppStore, type Session } from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
@@ -157,6 +157,7 @@ function seedServiceWorkerCache(): void {
 
 async function start(): Promise<void> {
   if (window.__kikoUnsupported) return
+  const chatBoot = !isStandaloneArtifactPath(location.pathname)
   handleChunkLoadErrors()
   initTheme()
   installContextChipPalette()
@@ -170,8 +171,10 @@ async function start(): Promise<void> {
       console.error("[fixtures] Failed to install fixtures, continuing boot:", err)
     }
   } else {
-    hydrateFromHotSnapshot()
-    installHotSnapshotSync()
+    if (chatBoot) {
+      hydrateFromHotSnapshot()
+      installHotSnapshotSync()
+    }
     // Production builds ship a versioned shell worker (vite/service-worker.ts): offline reloads still paint from cache.
     if (import.meta.env.PROD && "serviceWorker" in navigator) {
       addEventListener(
@@ -186,24 +189,27 @@ async function start(): Promise<void> {
   }
 
   // A returning user's L0 paint is up: fetch the shell and the thread screen now, in parallel with auth (B3).
-  if (window.__kikoL0) {
+  if (chatBoot && window.__kikoL0) {
     preloadChunk(() => import("~/shell/AppShell"))
     preloadChunk(() => import("~/chat/ThreadScreen"))
     preloadChunk(loadComposer)
   }
 
-  // The app's services start now (B3: the socket dials in parallel with the first render). The store boots once a
+  // Standalone public artifacts render without auth, websocket subscriptions, or the chat store. Everything else
+  // boots the app's services now (B3: the socket dials in parallel with the first render), and the store boots once a
   // backend is known: at once for a returning user's cached config, after onboarding for a new one.
-  runtime.runFork(Layer.launch(LiveSync.layer))
-  runtime.runFork(
-    Effect.flatMap(BackendConfig, (config) =>
-      config.connectionChanges.pipe(
-        Stream.filter((stored) => Option.isSome(stored) || !clerkPublishableKey()),
-        Stream.runHead,
-        Effect.andThen(Effect.sync(bootApp)),
+  if (chatBoot) {
+    runtime.runFork(Layer.launch(LiveSync.layer))
+    runtime.runFork(
+      Effect.flatMap(BackendConfig, (config) =>
+        config.connectionChanges.pipe(
+          Stream.filter((stored) => Option.isSome(stored) || !clerkPublishableKey()),
+          Stream.runHead,
+          Effect.andThen(Effect.sync(bootApp)),
+        ),
       ),
-    ),
-  )
+    )
+  }
 
   await appStylesheet()
   const rootEl = document.getElementById("app")
@@ -217,9 +223,9 @@ async function start(): Promise<void> {
     }).render(
       <StrictMode>
         <ErrorBoundary variant="page" label="Kiko">
-          <AuthBridgeHost />
+          {chatBoot && <AuthBridgeHost />}
           <RegistryContext.Provider value={appRegistry}>
-            <BackendQueriesContext value={true}>
+            <BackendQueriesContext value={chatBoot}>
               <RouterProvider router={router} />
             </BackendQueriesContext>
           </RegistryContext.Provider>
