@@ -20,6 +20,8 @@ import * as ServerBundle from "./ServerBundle.js";
 export { ConnectJob } from "./ConnectJob.js";
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
+const MAX_RUM_BODY_BYTES = 16 * 1024;
+const HEALTH_CACHE_TTL_MS = 30_000;
 const ALLOWED_ORIGINS = "https://app.kiko.works";
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -33,6 +35,8 @@ const JSON_RESPONSE_INIT = { headers: JSON_HEADERS };
 
 const json = (data: unknown, status = 200): Response =>
   Response.json(data, status === 200 ? JSON_RESPONSE_INIT : { status, headers: JSON_HEADERS });
+
+const stringifyJson = (value: unknown): string => JSON.stringify(value);
 
 const withCookie = (response: Response, cookie: string): Response => {
   response.headers.append("set-cookie", cookie);
@@ -95,10 +99,11 @@ const ownerTimezone = (requested: string | undefined) => {
 const readBody = Effect.fn("ControlPlane.readBody")(function* <A, E>(
   request: Request,
   decode: (text: string) => Effect.Effect<A, E>,
+  maxBytes = MAX_JSON_BODY_BYTES,
 ) {
   const declared = Number(request.headers.get("content-length") ?? "");
-  if (declared > MAX_JSON_BODY_BYTES) return yield* new BadRequest({ error: "request_body_too_large", status: 413 });
-  const bytes = yield* readCapped(request.body, MAX_JSON_BODY_BYTES).pipe(
+  if (declared > maxBytes) return yield* new BadRequest({ error: "request_body_too_large", status: 413 });
+  const bytes = yield* readCapped(request.body, maxBytes).pipe(
     Effect.mapError(() => new BadRequest({ error: "invalid_body", status: 400 })),
   );
   if (bytes === null) return yield* new BadRequest({ error: "request_body_too_large", status: 413 });
@@ -131,6 +136,44 @@ const webBuildId = Effect.fnUntraced(function* (assets: Fetcher) {
   const buildId = Option.getOrNull(Option.map(decodeBuildMeta(text), (meta) => meta.buildId));
   buildMetaCache.set(assets, { buildId, expiresAt: now + BUILD_META_TTL_MS });
   return buildId;
+});
+
+interface CachedHealth {
+  readonly version: string;
+  readonly clientId: string;
+  readonly redirectUri: string;
+  readonly payload: string;
+  readonly expiresAt: number;
+}
+const healthCache = new WeakMap<Fetcher, CachedHealth>();
+
+const healthPayload = Effect.fnUntraced(function* (env: ControlPlaneEnv) {
+  const now = yield* Clock.currentTimeMillis;
+  const cached = healthCache.get(env.ASSETS);
+  if (
+    cached &&
+    cached.expiresAt > now &&
+    cached.version === env.KIKO_SERVER_VERSION &&
+    cached.clientId === env.CF_OAUTH_CLIENT_ID &&
+    cached.redirectUri === env.CF_OAUTH_REDIRECT_URI
+  ) {
+    return cached.payload;
+  }
+  const health: ControlPlaneHealth = {
+    webBuildId: yield* webBuildId(env.ASSETS),
+    latestServerVersion: env.KIKO_SERVER_VERSION,
+    cfOAuthClientId: env.CF_OAUTH_CLIENT_ID,
+    cfOAuthRedirectUri: env.CF_OAUTH_REDIRECT_URI,
+  };
+  const payload = stringifyJson({ ok: true, service: "kiko-control-plane", releaseVersion: CURRENT_RELEASE.version, ...health });
+  healthCache.set(env.ASSETS, {
+    version: env.KIKO_SERVER_VERSION,
+    clientId: env.CF_OAUTH_CLIENT_ID,
+    redirectUri: env.CF_OAUTH_REDIRECT_URI,
+    payload,
+    expiresAt: now + HEALTH_CACHE_TTL_MS,
+  });
+  return payload;
 });
 
 const JOB_ROUTE = /^\/api\/control\/jobs\/([0-9a-f]{32})(\/account|\/retry)?$/;
@@ -338,13 +381,9 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   }
 
   if (url.pathname === "/api/control/health" && request.method === "GET") {
-    const health: ControlPlaneHealth = {
-      webBuildId: yield* webBuildId(env.ASSETS),
-      latestServerVersion: env.KIKO_SERVER_VERSION,
-      cfOAuthClientId: env.CF_OAUTH_CLIENT_ID,
-      cfOAuthRedirectUri: env.CF_OAUTH_REDIRECT_URI,
-    };
-    return json({ ok: true, service: "kiko-control-plane", releaseVersion: CURRENT_RELEASE.version, ...health });
+    return new Response(yield* healthPayload(env), {
+      headers: { "content-type": "application/json", "cache-control": "public, max-age=30", ...SECURITY_HEADERS },
+    });
   }
 
   // Whether this deploy can deploy: the packed backend reads and unpacks (once per isolate). The production walk asks.
@@ -371,7 +410,7 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   // Real-user monitoring is anonymous and unauthenticated (it is sent with sendBeacon during unload), so it carries
   // no user id: one data point per event, indexed by build.
   if (url.pathname === "/api/control/rum" && request.method === "POST") {
-    const batch = yield* readBody(request, decodeRumBatch);
+    const batch = yield* readBody(request, decodeRumBatch, MAX_RUM_BODY_BYTES);
     const country = (request as Request & { cf?: { country?: string } }).cf?.country ?? "XX";
     for (const event of batch.events) {
       env.RUM?.writeDataPoint(

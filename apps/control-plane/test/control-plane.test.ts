@@ -715,3 +715,80 @@ describe("Durable Object v1 -> v2 TockActorDO upgrade migration", () => {
     expect(state.uploads[1]!.migrations).toBeUndefined();
   });
 });
+
+describe("W68 connect job storage reads", () => {
+  it("loads only job state for existing start, read, chooseAccount and retry", async () => {
+    const jobId = crypto.randomUUID().replace(/-/g, "");
+    const stub = jobStub(jobId);
+    const reads: string[] = [];
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAll();
+      await state.storage.deleteAlarm();
+      const originalGet = state.storage.get.bind(state.storage);
+      (state.storage as { get: typeof state.storage.get }).get = ((key: string) => {
+        reads.push(key);
+        return originalGet(key);
+      }) as typeof state.storage.get;
+      try {
+        await instance.start({
+          jobId,
+          clerkUserId: "user_w68_read",
+          email: null,
+          code: "code-w68-read",
+          codeVerifier: "verifier",
+          redirectUri: "https://app.kiko.works/connect/callback",
+          timezone: "UTC",
+        });
+        await state.storage.deleteAlarm();
+        expect(reads).toEqual(["job"]);
+        reads.length = 0;
+
+        await instance.read("user_w68_read");
+        expect(reads).toEqual(["job"]);
+        reads.length = 0;
+
+        await instance.chooseAccount("user_w68_read", "acct1aaaaaaaa");
+        expect(reads).toEqual(["job"]);
+        reads.length = 0;
+
+        await instance.retry("user_w68_read");
+        expect(reads).toEqual(["job"]);
+      } finally {
+        (state.storage as { get: typeof state.storage.get }).get = originalGet;
+      }
+    });
+  });
+
+  it("loads job and secrets once across a multi-step alarm", async () => {
+    await fake({ nxdomainAnswers: 2 });
+    const jobId = crypto.randomUUID().replace(/-/g, "");
+    const stub = jobStub(jobId);
+    const reads: string[] = [];
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAll();
+      await instance.start({
+        jobId,
+        clerkUserId: "user_w68_advance",
+        email: null,
+        code: "code-w68-advance",
+        codeVerifier: "verifier",
+        redirectUri: "https://app.kiko.works/connect/callback",
+        timezone: "UTC",
+      });
+      await state.storage.deleteAlarm();
+      const originalGet = state.storage.get.bind(state.storage);
+      (state.storage as { get: typeof state.storage.get }).get = ((key: string) => {
+        reads.push(key);
+        return originalGet(key);
+      }) as typeof state.storage.get;
+      try {
+        await instance.alarm();
+      } finally {
+        (state.storage as { get: typeof state.storage.get }).get = originalGet;
+      }
+    });
+
+    expect(reads).toEqual(["job", "secrets"]);
+    expect((await job("user_w68_advance", jobId)).state).toBe("verifying_reachability");
+  });
+});
