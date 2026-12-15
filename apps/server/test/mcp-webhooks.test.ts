@@ -414,7 +414,7 @@ describe("Workstream 4: Generic MCP Engine + Edge-Verified Push Webhooks", () =>
 
     // Composio / Standard Webhooks (webhook-id + webhook-timestamp + webhook-signature v1,<base64>)
     const whId = "msg_123";
-    const whTs = "1700000000";
+    const whTs = String(Math.floor(Date.now() / 1000));
     const swSig = `v1,${await signHmacSha256(secret, `${whId}.${whTs}.${bodyStr}`, "base64")}`;
     expect(
       (
