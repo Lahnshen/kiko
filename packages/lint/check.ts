@@ -5,6 +5,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join, normalize } from "node:path"
+import { auditPackageCompleteness } from "./package-audit"
 
 export const stripComments = (source: string) =>
   source
@@ -274,6 +275,10 @@ export function runRepoChecks(repoRoot: string): string[] {
     }
     for (const file of serverFiles) if (!state.get(file)) visit(file)
   }
+
+  problems.push(
+    ...auditPackageCompleteness(repoRoot, { enforceSlotMounts: false, enforceRpcGates: false }).problems,
+  )
 
   return problems
 }

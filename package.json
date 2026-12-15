@@ -17,6 +17,8 @@
     "alchemy:deploy": "bun run check && alchemy deploy",
     "typecheck": "bun run --filter '*' typecheck",
     "lint": "oxlint --deny-warnings apps packages scripts alchemy.run.ts && bun packages/lint/check.ts",
+    "packages:audit": "bun scripts/packages-audit.ts",
+    "packages:build": "bun scripts/packages-build.ts",
     "verify:artifacts": "bun scripts/verify-artifact-sandbox.ts",
     "verify:browser": "bun scripts/verify-live-browser.ts",
     "verify:backend-access": "bun scripts/verify-backend-access.ts",
