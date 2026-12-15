@@ -73,10 +73,61 @@ describe("link resolver", () => {
 
   it("caps oversized icons and refuses non-image bodies", async () => {
     const big: Fetcher = async (input) =>
-      input.endsWith("/") ? html('<link rel="icon" href="/big.png">') : input.endsWith("big.png") ? new Response(new Uint8Array(200 * 1024), { headers: { "content-type": "image/png" } }) : new Response("<html>", { headers: { "content-type": "text/html" } });
+      input.endsWith("/") ? html('<link rel="icon" href="/big.png">') : input.endsWith("big.png") ? new Response(new Uint8Array(300 * 1024), { headers: { "content-type": "image/png" } }) : new Response("<html>", { headers: { "content-type": "text/html" } });
     expect(await Effect.runPromise(resolveIcon("example.com", big))).toBeNull();
     const icon = await Effect.runPromise(resolveIcon("github.com", fixtureFetch));
     expect(icon?.type).toBe("image/svg+xml");
+  });
+
+  it("falls through broken SPA svg icon links to valid apple-touch-icon/png candidates", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const spaSite: Fetcher = async (input) => {
+      if (input === "https://doop.example/") {
+        return html(
+          '<link rel="icon" href="/favicon.ico" sizes="32x32">' +
+            '<link rel="icon" href="/favicon.png" type="image/png" sizes="96x96">' +
+            '<link rel="icon" href="/favicon.svg" type="image/svg+xml">' +
+            '<link rel="apple-touch-icon" href="/apple-touch-icon.png">',
+        );
+      }
+      if (input === "https://doop.example/favicon.svg") {
+        // SPA fallback returning HTML instead of an SVG.
+        return new Response("<!doctype html><html><body>SPA</body></html>", {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      if (input === "https://doop.example/apple-touch-icon.png") {
+        return new Response(pngBytes, { headers: { "content-type": "image/png" } });
+      }
+      return new Response(null, { status: 404 });
+    };
+    const icon = await Effect.runPromise(resolveIcon("doop.example", spaSite));
+    expect(icon?.type).toBe("image/png");
+    expect(icon?.body).toEqual(pngBytes);
+  });
+
+  it("falls back to parent domain for API/MCP subdomains but never shared hosting roots", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const seen: string[] = [];
+    const fetcher: Fetcher = async (input) => {
+      seen.push(input);
+      if (input === "https://acme.example/apple-touch-icon.png") {
+        return new Response(pngBytes, { headers: { "content-type": "image/png" } });
+      }
+      if (input === "https://vercel.app/favicon.ico") {
+        return new Response(pngBytes, { headers: { "content-type": "image/png" } });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const mcpSubdomainIcon = await Effect.runPromise(resolveIcon("mcp.acme.example", fetcher));
+    expect(mcpSubdomainIcon?.type).toBe("image/png");
+    expect(seen).toContain("https://acme.example/apple-touch-icon.png");
+
+    seen.length = 0;
+    const sharedHostIcon = await Effect.runPromise(resolveIcon("my-app.vercel.app", fetcher));
+    expect(sharedHostIcon).toBeNull();
+    expect(seen.some((u) => u.startsWith("https://vercel.app/"))).toBe(false);
   });
 
   it("serves previews and icon bytes from the endpoint and caches them", async () => {

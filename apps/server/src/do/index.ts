@@ -23,9 +23,23 @@ import { Email, type InboundEmailResult } from "../channels/Email.js";
 import { allowedOrigin, defaultAppOrigin } from "../security/cors.js";
 import { Threads } from "../channels/Threads.js";
 import type { Env } from "../env.js";
+import {
+  exportArtifactBundle,
+  importArtifactBundle,
+  type ExportArtifactBundleOptions,
+  type ImportArtifactBundleOptions,
+} from "../files/artifact-bundle.js";
 import { Backup } from "../files/Backup.js";
 import { Files } from "../files/Files.js";
 import { Workspace } from "../files/Workspace.js";
+import {
+  buildArtifactToolCatalog,
+  runArtifactServerAction,
+  type ArtifactToolEntry,
+  type ListArtifactToolsOptions,
+  type RunArtifactServerActionInput,
+  type RunArtifactServerActionResult,
+} from "../runtime/artifact-tool-registry.js";
 import { Guards } from "../runtime/Guards.js";
 import { Catalog } from "../mcp/Catalog.js";
 import { Mcp } from "../mcp/Mcp.js";
@@ -36,6 +50,7 @@ import { Reports } from "../memory/Reports.js";
 import { Skills } from "../memory/Skills.js";
 import { Memory } from "../memory/Memory.js";
 import { Djs } from "../runtime/Djs.js";
+import { Scripts } from "../runtime/Scripts.js";
 import { OPENCODE_PROVIDER } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
 import { Subagents } from "../runtime/Subagents.js";
@@ -46,6 +61,7 @@ import { Artifacts } from "../storage/Artifacts.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Deliverables } from "../storage/Deliverables.js";
 import { Settings } from "../storage/Settings.js";
+import { DomainEvents } from "../platform/DomainEvents.js";
 import { McpClientCapability } from "../platform/DoMcpClient.js";
 import { Surfaces } from "../storage/Surfaces.js";
 import { Tasks } from "../storage/Tasks.js";
@@ -57,7 +73,11 @@ import type {
   ThinkingLevelOption,
 } from "../types.js";
 import { createArtifactsExtension } from "../runtime/tools/artifacts.js";
-import { createBackendAccessExtension, createKikoExtension } from "../runtime/tools/index.js";
+import {
+  createBackendAccessExtension,
+  createKikoExtension,
+  createScriptsExtension,
+} from "../runtime/tools/index.js";
 import { createWebFetchExtension } from "../runtime/tools/webfetch.js";
 import { isSafeModeRequest } from "../packages/edge.js";
 import { createPackagesExtension } from "../packages/Extension.js";
@@ -129,6 +149,7 @@ export class TockDO extends DurableObject<Env> {
   private readonly djs: Djs["Service"];
   private readonly packageRegistry: PackageRegistry["Service"];
   private readonly packageManager: PackageManager["Service"];
+  private readonly scripts: Scripts["Service"];
   private readonly routines: Routines.Routines["Service"];
   private readonly push: Push.Push["Service"];
   private readonly followups: Followups.Followups["Service"];
@@ -171,21 +192,12 @@ export class TockDO extends DurableObject<Env> {
       sweepAnswered: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, RunState.use((runs) => runs.sweepStuck))); },
       runFollowup: async (p: { sessionId: string; note: string }) => { await this.whenInBox("@tock/routines", SessionOps.use((ops) => ops.followup(p.sessionId, p.note))); },
       runPackageAlarm: async (p: { packageId: string; alarmName: string; payload?: Record<string, unknown> }) => {
-        await this.domain.runPromise(
-          Effect.andThen(
-            resetSlice,
-            PackageManager.use((manager) =>
-              manager.dispatchAlarm({
-                packageId: p.packageId,
-                alarmName: p.alarmName,
-                payload: p.payload,
-                owner: this.owner,
-              }),
-            ),
-          ).pipe(Effect.catch(() => Effect.void)),
-        );
+        await this.domain.runPromise(Effect.andThen(resetSlice, PackageManager.use((m) => m.dispatchAlarm({ ...p, owner: this.owner }))).pipe(Effect.catch(() => Effect.void)));
       },
       processWebhook: async (payload: WebhookDeliveryPayload) => { await this.whenInBox("@tock/routines", Effect.andThen(resetSlice, Webhooks.Webhooks.use((webhooks) => webhooks.processQueued(payload)))); },
+      resumeScript: async (p: { runId: string }) => {
+        await this.domain.runPromise(Effect.andThen(resetSlice, Scripts.use((s) => s.resumeRun(p.runId, { callBackendRpc: (tag, payload) => this.rpc.call(tag, payload), getAppOrigin: () => this.getAppOrigin() }))));
+      },
     },
   });
 
@@ -200,6 +212,7 @@ export class TockDO extends DurableObject<Env> {
       };
       registry.install(createKikoExtension(deps));
       registry.install(createBackendAccessExtension(deps));
+      registry.install(createScriptsExtension(deps));
       registry.install(createArtifactsExtension(deps));
       registry.install(createFitImagesExtension(photonImages));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
@@ -281,6 +294,7 @@ export class TockDO extends DurableObject<Env> {
           djs: yield* Djs,
           packageRegistry: yield* PackageRegistry,
           packageManager: yield* PackageManager,
+          scripts: yield* Scripts,
           rpc: yield* DoRpc,
         };
       }),
@@ -321,6 +335,7 @@ export class TockDO extends DurableObject<Env> {
     this.djs = services.djs;
     this.packageRegistry = services.packageRegistry;
     this.packageManager = services.packageManager;
+    this.scripts = services.scripts;
     this.rpc = services.rpc;
     this.models = this.modelService.registry;
     this.credentials = this.modelService.credentials;
@@ -331,7 +346,7 @@ export class TockDO extends DurableObject<Env> {
       workspace: this.workspace, routines: this.routines, pipelines: this.pipelines, reports: this.reports,
       surfaces: this.surfaces, artifacts: this.artifacts, artifactLive: this.artifactLive, visuals: this.visuals, emails: this.emails, webhooks: this.webhooks,
       tasks: this.tasks, deliverables: this.deliverables, push: this.push, followups: this.followups, notes: this.notes,
-      djs: this.djs, models: this.models, credentials: this.credentials, threads: this.threads,
+      djs: this.djs, scripts: this.scripts, models: this.models, credentials: this.credentials, threads: this.threads,
       stream: this.stream, runState: this.runState, runningSessions: this.runningSessions,
       backgroundSessions: this.backgroundSessions, syncedModels: this.syncedModels, naming: this.naming,
       getOwner: () => this.owner,
@@ -380,6 +395,7 @@ export class TockDO extends DurableObject<Env> {
         );
         yield* this.stream.restoreSubscribedWatches;
         yield* this.routines.syncBuiltins(yield* this.settingsStore.get());
+        yield* this.scripts.recoverStrandedRuns();
       }).pipe(Effect.catchCause((cause) => Effect.sync(() => this.warn("wake-recovery", "recovery after wake failed", Cause.squash(cause))))),
     );
   }
@@ -552,17 +568,9 @@ export class TockDO extends DurableObject<Env> {
       }),
     );
   }
-  async setProviderCredential(providerId: string, apiKey: string) {
-    return this.started(
-      Effect.as(Effect.promise(() => this.credentials.modify(providerId, async () => ({ type: "api_key", key: apiKey }))), { saved: true as const, providerId }),
-    );
-  }
-  async deleteProviderCredential(providerId: string) {
-    return this.started(Effect.as(Effect.promise(() => this.credentials.delete(providerId)), { deleted: true as const, providerId }));
-  }
-  async configureSession(sessionId: string, opts: { model?: string; thinkingLevel?: ThinkingLevelOption }) {
-    return this.started(Effect.flatMap(requestedModel(opts.model), (model) => this.ops.configure(sessionId, { ...opts, model })));
-  }
+  async setProviderCredential(providerId: string, apiKey: string) { return this.started(Effect.as(Effect.promise(() => this.credentials.modify(providerId, async () => ({ type: "api_key", key: apiKey }))), { saved: true as const, providerId })); }
+  async deleteProviderCredential(providerId: string) { return this.started(Effect.as(Effect.promise(() => this.credentials.delete(providerId)), { deleted: true as const, providerId })); }
+  async configureSession(sessionId: string, opts: { model?: string; thinkingLevel?: ThinkingLevelOption }) { return this.started(Effect.flatMap(requestedModel(opts.model), (model) => this.ops.configure(sessionId, { ...opts, model }))); }
   async getHealth() {
     return this.started(
       Effect.gen({ self: this }, function* () {
@@ -574,14 +582,8 @@ export class TockDO extends DurableObject<Env> {
       }),
     );
   }
-  async updateSettings(patch: Partial<Omit<OwnerSettings, "updatedAt">>): Promise<OwnerSettings> {
-    return this.started(this.ops.updateSettings(patch));
-  }
-  async setSecret(name: string, value: string, description = "", scopes = "", origin = "") {
-    return this.started(
-      Effect.as(Effect.andThen(this.vault.set(name, value, description, scopes, origin), this.mcp.invalidateSecret(name)), { saved: true as const }),
-    );
-  }
+  async updateSettings(patch: Partial<Omit<OwnerSettings, "updatedAt">>): Promise<OwnerSettings> { return this.started(this.ops.updateSettings(patch)); }
+  async setSecret(name: string, value: string, description = "", scopes = "", origin = "") { return this.started(Effect.as(Effect.andThen(this.vault.set(name, value, description, scopes, origin), this.mcp.invalidateSecret(name)), { saved: true as const })); }
   async listSecrets() { return this.started(this.vault.listMeta()); }
   async uploadFile(name: string, mime: string, bytes: Uint8Array, sessionId?: string): Promise<FileMeta> { return this.started(this.files.put(name, mime, bytes, sessionId ?? null)); }
   async getFile(id: string) { return this.started(this.files.get(id)); }
@@ -596,9 +598,7 @@ export class TockDO extends DurableObject<Env> {
       }),
     );
   }
-  async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null }) {
-    return this.started(this.files.registerR2(input));
-  }
+  async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null }) { return this.started(this.files.registerR2(input)); }
   async listFiles(sessionId?: string) { return this.started(this.files.list(sessionId)); }
   async searchFiles(query: string, limit = 10) { return this.started(this.files.search(query, limit)); }
   renderHtmlVisual(visualId: string, origin?: string) { return this.started(this.visuals.renderDocument(visualId, origin)); }
@@ -610,25 +610,15 @@ export class TockDO extends DurableObject<Env> {
   async indexMcpTools(serverName: string, tools: ReadonlyArray<{ name: string; description: string; inputSchemaJson: string; readOnly: boolean }>) { return this.started(this.mcp.indexMcpTools(serverName, tools)); }
   async searchMcpTools(query: string, opts?: { serverName?: string; limit?: number }) { return this.started(this.mcp.searchMcpTools(query, opts)); }
   async triggerRoutineNow(routineId: string) {
-    return this.started(
-      Effect.flatMap(this.packageRegistry.isEnabled("@tock/routines", "global"), (on) =>
-        on ? this.routines.execute(routineId, false) : Effect.succeed({ ran: false, skippedUnchanged: false, wokeModel: false }),
-      ),
-    );
+    return this.started(Effect.flatMap(this.packageRegistry.isEnabled("@tock/routines", "global"), (on) => on ? this.routines.execute(routineId, false) : Effect.succeed({ ran: false, skippedUnchanged: false, wokeModel: false })));
   }
   async upsertWebhook(input: Webhooks.WebhookUpsertInput) { return this.started(this.webhooks.upsertHook(input)); }
   async listWebhooks() { return this.started(this.webhooks.listHooks()); }
   async deleteWebhook(id: string) { return this.started(this.webhooks.deleteHook(id)); }
   async listWebhookErrors(hookId?: string, limit = 25) { return this.started(this.webhooks.listErrors(hookId, limit)); }
-  async enqueueWebhook(input: { hookId: string; deliveryId: string; token: string; headers: Record<string, string>; rawBody: string; payload: unknown; verifiedAtEdge: boolean; filterPlugin?: string; channelId?: string }) {
-    return this.started(this.webhooks.enqueue({ ...input, rawBody: new TextEncoder().encode(input.rawBody) }));
-  }
+  async enqueueWebhook(input: { hookId: string; deliveryId: string; token: string; headers: Record<string, string>; rawBody: string; payload: unknown; verifiedAtEdge: boolean; filterPlugin?: string; channelId?: string }) { return this.started(this.webhooks.enqueue({ ...input, rawBody: new TextEncoder().encode(input.rawBody) })); }
   async handleEmail(from: string, to: string, subject: string, rawBody: string, messageId?: string | null): Promise<InboundEmailResult> {
-    return this.started(
-      Effect.flatMap(this.packageRegistry.isEnabled("@tock/email", "global"), (on) =>
-        on ? this.emails.handleInbound(from, to, subject, rawBody, messageId) : Effect.succeed<InboundEmailResult>({ accepted: false, emailId: "" }),
-      ),
-    );
+    return this.started(Effect.flatMap(this.packageRegistry.isEnabled("@tock/email", "global"), (on) => on ? this.emails.handleInbound(from, to, subject, rawBody, messageId) : Effect.succeed<InboundEmailResult>({ accepted: false, emailId: "" })));
   }
   async resumePipeline(runId: string, approved = true, note?: string): Promise<Pipelines.PipelineRunRecord> { return this.started(this.pipelines.resume(runId, approved, note)); }
   async scheduleFollowup(when: FollowupWhenInput, note: string, sessionId = ROOT_SESSION) { return this.started(this.followups.schedule(when, note, sessionId)); }
@@ -661,37 +651,32 @@ export class TockDO extends DurableObject<Env> {
     );
   }
   async artifactCommand(cmd: ArtifactDoCommand): Promise<unknown> {
+    return this.started(executeArtifactCommand(cmd, { callBackendRpc: (tag, payload) => this.rpc.call(tag, payload), getAppOrigin: () => this.getAppOrigin() }));
+  }
+  async exportArtifactZip(artifactId: string, opts?: ExportArtifactBundleOptions): Promise<{ readonly bytes: Uint8Array; readonly filename: string } | null> {
+    return this.started(Effect.map(exportArtifactBundle(artifactId, opts), (res) => (res ? { bytes: res.bytes, filename: res.filename } : null)));
+  }
+  async importArtifactZip(zipBytes: Uint8Array, opts?: ImportArtifactBundleOptions) { return this.started(importArtifactBundle(zipBytes, opts)); }
+  async listArtifactToolsForMcp(opts?: ListArtifactToolsOptions): Promise<ArtifactToolEntry[]> {
+    return this.started(Effect.map(buildArtifactToolCatalog({ artifacts: this.artifacts }, opts), (tools) => [...tools]));
+  }
+  async callArtifactToolForMcp(input: RunArtifactServerActionInput): Promise<RunArtifactServerActionResult> {
     return this.started(
-      executeArtifactCommand(cmd, {
-        callBackendRpc: (tag, payload) => this.rpc.call(tag, payload),
-        getAppOrigin: () => this.getAppOrigin(),
-      }),
+      DomainEvents.use((events) =>
+        runArtifactServerAction(
+          { artifacts: this.artifacts, artifactLive: this.artifactLive, djs: this.djs, vault: this.vault, emitEvent: (e) => events.announce("artifact.event", e), callBackendRpc: (t, p) => this.rpc.call(t, p), getAppOrigin: () => this.getAppOrigin() },
+          input,
+        ),
+      ),
     );
   }
-  async chatPrompt(
-    text: string,
-    sessionId = ROOT_SESSION,
-    opts?: { model?: string; thinkingLevel?: ThinkingLevelOption; threadId?: string | null; safeMode?: boolean },
-  ) {
+  async chatPrompt(text: string, sessionId = ROOT_SESSION, opts?: { model?: string; thinkingLevel?: ThinkingLevelOption; threadId?: string | null; safeMode?: boolean }) {
     return this.started(Effect.flatMap(requestedModel(opts?.model), (model) => this.ops.prompt(text, sessionId, { ...opts, model, safeMode: opts?.safeMode ?? this.isSafeModeActive() })));
   }
   async getPackageFile(packageId: string, path: string, version?: string): Promise<string | null> {
-    return this.started(
-      Effect.map(this.packageRegistry.getFile(packageId, path, version), (content) => content ?? null),
-    );
+    return this.started(Effect.map(this.packageRegistry.getFile(packageId, path, version), (content) => content ?? null));
   }
-  async dispatchPackageWebhook(input: {
-    readonly packageId: string;
-    readonly hookName: string;
-    readonly method: string;
-    readonly headers: Record<string, string>;
-    readonly body: unknown;
-  }) {
-    return this.started(
-      this.packageManager.dispatchWebhook({
-        ...input,
-        owner: this.owner,
-      }),
-    );
+  async dispatchPackageWebhook(input: { readonly packageId: string; readonly hookName: string; readonly method: string; readonly headers: Record<string, string>; readonly body: unknown }) {
+    return this.started(this.packageManager.dispatchWebhook({ ...input, owner: this.owner }));
   }
 }

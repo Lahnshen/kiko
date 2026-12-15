@@ -57,8 +57,9 @@ export const BUILTIN_PACKAGE_SPECS: readonly BuiltinPackageSpec[] = [
   }),
   defineBuiltinPackage({
     id: "@tock/artifacts",
-    description: "Built-in living artifacts, revisions, datasets, and server actions",
-    tools: ["artifact"],
+    description: "Built-in living artifacts, revisions, datasets, bundles, and server actions",
+    tools: ["artifact", "list_artifact_tools", "call_artifact_tool"],
+    rpcHandlers: ["artifacts"],
     permissions: { storage: "own", webhooks: true },
   }),
   defineBuiltinPackage({
@@ -119,8 +120,9 @@ export const BUILTIN_PACKAGE_SPECS: readonly BuiltinPackageSpec[] = [
   }),
   defineBuiltinPackage({
     id: "@tock/codemode",
-    description: "Built-in sandboxed QuickJS codemode tool execution",
-    tools: ["codemode"],
+    description: "Built-in sandboxed QuickJS codemode and durable replayable scripts",
+    tools: ["codemode", "run_script", "script_wait", "script_cancel"],
+    rpcHandlers: ["scripts"],
     permissions: { storage: "own" },
   }),
   defineBuiltinPackage({

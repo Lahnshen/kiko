@@ -54,8 +54,8 @@ const KB = 1024
 // store had pulled 5.3 KB gz into the boot bundle and still passed under 340; a ceiling this close catches that.
 // JS 329 -> 331 KB (Dec 13): @excalidraw/excalidraw's @radix-ui/react-popover shares 0.6 KB of @floating-ui/react-dom helpers with @base-ui/react; boot-closure stays unchanged at 449 modules (289.0 KB brotli, under 293 KB).
 // JS 331 -> 332 KB (Dec 14): /mcp/oauth/callback SPA bridge route, ChatSynced.pendingOAuth, cross-tab OAuth sync, and thread-timeline/app-store resilience guards (+0.3 KB gz); boot-closure stays ~290.2 KB brotli (< 293 KB).
-// JS 332 -> 333 KB (Dec 15): 16 typed `package.*` RPC schemas in `@kiko/protocol` (`packages/wire.ts`, zero SemVer in browser bundle, +0.3 KB gz to 332.1 KB); boot-closure stays 291.2 KB brotli (< 293 KB).
-// JS 333 -> 334 KB (Dec 15): Phase 2 lazy frontend package slot store, PackageErrorBoundary, SlotOutlet, `/p/$packageId` lazy route, and `?safe=1` WS forwarding (+0.8 KB gz to 333.3 KB); boot-closure stays 292.3 KB brotli (< 293 KB, 451 modules).
+// JS 332 -> 333 KB (Dec 15): replayable script RPCs, artifact MCP grant/tool/bundle RPCs, and 18 typed `package.*` RPC schemas.
+// JS 333 -> 334 KB (Dec 15): Phase 2 lazy frontend package slot store, PackageErrorBoundary, SlotOutlet, `/p/$packageId` lazy route, and `?safe=1` WS forwarding.
 const BUDGET = { initialJs: 334 * KB, css: 64 * KB, html: 6.5 * KB, lazyChunk: 120 * KB, routeChunk: 145 * KB, editor: 165 * KB, serverWorkerRaw: 16 * 1024 * KB }
 
 const htmlPath = join(DIST, "index.html")

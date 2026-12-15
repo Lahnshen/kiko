@@ -487,12 +487,16 @@ const make = Effect.gen(function* () {
     const manifest: ArtifactManifest = {
       entry,
       ...(input.manifest?.serverEntry ? { serverEntry: input.manifest.serverEntry } : {}),
+      ...(input.manifest?.slug ? { slug: input.manifest.slug } : {}),
       runtimeVersion: input.manifest?.runtimeVersion ?? ARTIFACT_RUNTIME_VERSION,
       title: input.title.trim(),
       description: input.description ?? input.manifest?.description,
       layout: input.layout ?? input.manifest?.layout ?? "auto",
       datasets: input.manifest?.datasets,
       actions: input.manifest?.actions,
+      ...(input.manifest?.allowedMcp ? { allowedMcp: input.manifest.allowedMcp } : {}),
+      ...(input.manifest?.triggers ? { triggers: input.manifest.triggers } : {}),
+      ...(input.manifest?.requirements ? { requirements: input.manifest.requirements } : {}),
       permissions: {
         stateScopes: Array.isArray(rawPerms?.stateScopes) ? rawPerms.stateScopes : ["personal"],
         datasets: mergedDatasets,

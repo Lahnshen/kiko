@@ -396,6 +396,7 @@ const SYNC_DOMAINS = [
   "catalog",
   "models",
   "vault",
+  "scripts",
 ] as const
 export const SyncDomain = Schema.Literals(SYNC_DOMAINS)
 export type SyncDomain = typeof SyncDomain.Type
@@ -638,3 +639,45 @@ const McpServerViewSchema = Open({
   authUrl: LenientOptional(Schema.String),
 })
 export const McpServerViews = LenientArray(McpServerViewSchema)
+
+export const SCRIPT_RUN_STATUSES = [
+  "running",
+  "waiting_approval",
+  "waiting_input",
+  "yielded",
+  "completed",
+  "failed",
+  "cancelled",
+] as const
+export const ScriptRunStatus = Schema.Literals(SCRIPT_RUN_STATUSES)
+export type ScriptRunStatus = typeof ScriptRunStatus.Type
+
+export type ScriptInterrupt =
+  | {
+      readonly kind: "approval"
+      readonly seq: number
+      readonly title: string
+      readonly details?: string | undefined
+      readonly toolKey?: string | undefined
+      readonly opKind?: string | undefined
+      readonly args?: Readonly<Record<string, unknown>> | undefined
+    }
+  | {
+      readonly kind: "input"
+      readonly seq: number
+      readonly prompt: string
+      readonly schema?: Readonly<Record<string, unknown>> | undefined
+    }
+
+export interface ScriptRunView {
+  readonly id: string
+  readonly channelId: string | null
+  readonly purpose: string
+  readonly status: ScriptRunStatus
+  readonly trustedTools: readonly string[]
+  readonly pendingInterrupt: ScriptInterrupt | null
+  readonly resultJson: string | null
+  readonly error: string | null
+  readonly createdAt: number
+  readonly updatedAt: number
+}

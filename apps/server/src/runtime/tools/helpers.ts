@@ -10,6 +10,7 @@ import {
 import type { ChannelConfig } from "../../channels/channel-config.js";
 import type { ThreadRow } from "../../channels/thread-row.js";
 import type { Djs } from "../Djs.js";
+import type { Scripts } from "../Scripts.js";
 import type { TaskRecord, Tasks } from "../../storage/Tasks.js";
 import type { Mcp } from "../../mcp/Mcp.js";
 import type { Memory } from "../../memory/Memory.js";
@@ -120,6 +121,7 @@ export interface KikoToolsDeps {
   visuals: Visuals["Service"];
   tasks: Tasks["Service"];
   djs: Djs["Service"];
+  scripts: Scripts["Service"];
   // What the Durable Object answers for the tools, as effects the tools run at their own boundary (`runEffect`).
   getLastUserQuery: (conversationId: string) => Effect.Effect<string>;
   getVisualContext: (conversationId: string) => Effect.Effect<string>;

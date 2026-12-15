@@ -5,6 +5,7 @@ import {
   type ArtifactEventKind,
   type ArtifactEventPayload,
   type ArtifactPublicPayload,
+  type ArtifactPublicationMode,
   type ArtifactPublicationRecord,
   type ArtifactRefreshMode,
 } from "@kiko/protocol/artifacts";
@@ -15,6 +16,34 @@ import { encodeJson } from "../platform/Json.js";
 import type { Artifacts } from "./Artifacts.js";
 import { mapPublicationRow, parseJsonSafe } from "./artifact-mappers.js";
 import { ensureArtifactTablesOnce } from "./artifact-schema.js";
+
+export interface PublicSubmitRateLimitConfig {
+  readonly windowMs: number
+  readonly maxPerIp: number
+  readonly maxPerPublication: number
+}
+
+export const DEFAULT_PUBLIC_SUBMIT_RATE_LIMITS: PublicSubmitRateLimitConfig = {
+  windowMs: 60_000,
+  maxPerIp: 10,
+  maxPerPublication: 60,
+};
+
+export type PublicRateLimitCheckResult =
+  | { readonly allowed: true }
+  | { readonly allowed: false; readonly scope: "ip" | "publication"; readonly retryAfterSeconds: number };
+
+const VALID_COLLECTION_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+function normalizeCollections(raw?: readonly string[]): readonly string[] {
+  if (!raw || raw.length === 0) return [];
+  const out = new Set<string>();
+  for (const name of raw) {
+    const trimmed = name.trim();
+    if (trimmed && VALID_COLLECTION_RE.test(trimmed)) out.add(trimmed);
+  }
+  return [...out];
+}
 
 export interface PublicationOpsDeps {
   readonly sql: SqlStorage
@@ -39,6 +68,10 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
     readonly revisionId?: string
     readonly title?: string
     readonly refreshMode?: ArtifactRefreshMode
+    readonly mode?: ArtifactPublicationMode
+    readonly submitCollections?: readonly string[]
+    readonly readCollections?: readonly string[]
+    readonly wakeAgent?: boolean
     readonly projections?: readonly ArtifactDatasetProjection[]
     readonly allowRemix?: boolean
     readonly allowDownload?: boolean
@@ -57,6 +90,10 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
     const secret = yield* nextSecret();
     const secretHash = yield* Effect.promise(() => sha256Hex(secret));
     const refreshMode = input.refreshMode ?? "frozen";
+    const mode: ArtifactPublicationMode = input.mode === "submit" ? "submit" : "view";
+    const submitCollections = mode === "submit" ? normalizeCollections(input.submitCollections) : [];
+    const readCollections = normalizeCollections(input.readCollections);
+    const wakeAgent = mode === "submit" && Boolean(input.wakeAgent);
     const projections = input.projections ?? [];
 
     const allDatasets = yield* listDatasets(artifact.id);
@@ -75,17 +112,23 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
 
     const projectionsJson = yield* encodeJson(projections);
     const frozenDatasetsJson = yield* encodeJson(frozenDatasets);
+    const submitCollectionsJson = yield* encodeJson(submitCollections);
+    const readCollectionsJson = yield* encodeJson(readCollections);
     sql.exec(
       `INSERT INTO tock_artifact_publications (
-        id, artifact_id, revision_id, title, refresh_mode, projections_json, frozen_datasets_json,
-        secret_hash, allow_remix, allow_download, expires_at, revoked_at, revocation_epoch,
-        access_count, last_accessed_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, NULL, ?)`,
+        id, artifact_id, revision_id, title, refresh_mode, mode, submit_collections_json, read_collections_json,
+        wake_agent, projections_json, frozen_datasets_json, secret_hash, allow_remix, allow_download,
+        expires_at, revoked_at, revocation_epoch, access_count, last_accessed_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, NULL, ?)`,
       pubId,
       artifact.id,
       rev.id,
       input.title?.trim() || artifact.title,
       refreshMode,
+      mode,
+      submitCollectionsJson,
+      readCollectionsJson,
+      wakeAgent ? 1 : 0,
       projectionsJson,
       frozenDatasetsJson,
       secretHash,
@@ -148,6 +191,88 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
     return { ok: true as const, secret };
   });
 
+  const verifyPublicationSecret = Effect.fn("ArtifactLiveStore.verifyPublicationSecret")(function* (
+    publicationId: string,
+    secret: string,
+  ): Effect.fn.Return<ArtifactPublicationRecord | null> {
+    if (!secret.trim()) return null;
+    ensureArtifactTablesOnce(sql);
+    const row = sql.exec(`SELECT * FROM tock_artifact_publications WHERE id = ?`, publicationId).toArray()[0];
+    if (!row || row.revoked_at !== null) return null;
+    const now = yield* Clock.currentTimeMillis;
+    if (row.expires_at !== null && row.expires_at !== undefined && now > Number(row.expires_at)) return null;
+    const suppliedHash = yield* Effect.promise(() => sha256Hex(secret));
+    if (!constantTimeEqual(suppliedHash, String(row.secret_hash))) return null;
+    const pub = mapPublicationRow(row);
+    const artifact = yield* artifacts.get(pub.artifactId);
+    if (!artifact || artifact.lifecycle === "deleted") return null;
+    return pub;
+  });
+
+  const checkPublicSubmitRateLimit = Effect.fn("ArtifactLiveStore.checkPublicSubmitRateLimit")(function* (
+    publicationId: string,
+    clientIp: string,
+    limits?: Partial<PublicSubmitRateLimitConfig>,
+  ): Effect.fn.Return<PublicRateLimitCheckResult> {
+    ensureArtifactTablesOnce(sql);
+    const windowMs = Math.max(1_000, Math.floor(limits?.windowMs ?? DEFAULT_PUBLIC_SUBMIT_RATE_LIMITS.windowMs));
+    const maxPerIp = Math.max(1, Math.floor(limits?.maxPerIp ?? DEFAULT_PUBLIC_SUBMIT_RATE_LIMITS.maxPerIp));
+    const maxPerPublication = Math.max(
+      1,
+      Math.floor(limits?.maxPerPublication ?? DEFAULT_PUBLIC_SUBMIT_RATE_LIMITS.maxPerPublication),
+    );
+    const now = yield* Clock.currentTimeMillis;
+    const cutoff = now - windowMs;
+    const ipHash = yield* Effect.promise(() => sha256Hex(clientIp.trim() || "unknown"));
+    const ipBucket = `ip:${ipHash.slice(0, 32)}`;
+    const pubBucket = "pub";
+
+    sql.exec(
+      `DELETE FROM tock_artifact_pub_rate_limits WHERE publication_id = ? AND created_at <= ?`,
+      publicationId,
+      cutoff,
+    );
+
+    const checkBucket = (bucket: string, limit: number): number | null => {
+      const rows = sql
+        .exec<{ created_at: number }>(
+          `SELECT created_at FROM tock_artifact_pub_rate_limits
+           WHERE publication_id = ? AND bucket_key = ? AND created_at > ?
+           ORDER BY created_at ASC`,
+          publicationId,
+          bucket,
+          cutoff,
+        )
+        .toArray();
+      if (rows.length < limit) return null;
+      const oldest = Number(rows[0]!.created_at);
+      return Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    };
+
+    const ipRetry = checkBucket(ipBucket, maxPerIp);
+    if (ipRetry !== null) {
+      return { allowed: false, scope: "ip", retryAfterSeconds: ipRetry };
+    }
+    const pubRetry = checkBucket(pubBucket, maxPerPublication);
+    if (pubRetry !== null) {
+      return { allowed: false, scope: "publication", retryAfterSeconds: pubRetry };
+    }
+
+    sql.exec(
+      `INSERT INTO tock_artifact_pub_rate_limits (publication_id, bucket_key, created_at) VALUES (?, ?, ?)`,
+      publicationId,
+      ipBucket,
+      now,
+    );
+    sql.exec(
+      `INSERT INTO tock_artifact_pub_rate_limits (publication_id, bucket_key, created_at) VALUES (?, ?, ?)`,
+      publicationId,
+      pubBucket,
+      now,
+    );
+    return { allowed: true };
+  });
+
   const resolvePublication = Effect.fn("ArtifactLiveStore.resolvePublication")(function* (
     publicationId: string,
     secret: string,
@@ -199,8 +324,12 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
       publicationId: pub.id,
       artifactId: pub.artifactId,
       revisionId: rev.id,
+      revisionNumber: rev.revisionNumber,
       title: pub.title,
       refreshMode: pub.refreshMode,
+      mode: pub.mode,
+      submitCollections: pub.submitCollections,
+      readCollections: pub.readCollections,
       manifest: {
         ...rev.manifest,
         permissions: {
@@ -224,6 +353,8 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
     listPublications,
     revokePublication,
     rotatePublicationSecret,
+    verifyPublicationSecret,
+    checkPublicSubmitRateLimit,
     resolvePublication,
   };
 }

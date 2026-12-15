@@ -3,15 +3,10 @@ import {
   type ArtifactActionReceipt,
   type ArtifactBindingRecord,
   type ArtifactBindingTrigger,
-  type ArtifactDatasetProjection,
   type ArtifactDatasetRecord,
   type ArtifactDbQueryOptions,
   type ArtifactEventKind,
   type ArtifactEventPayload,
-  type ArtifactPublicPayload,
-  type ArtifactPublicationRecord,
-  type ArtifactRecordItem,
-  type ArtifactRefreshMode,
   type ArtifactStreamEvent,
 } from "@kiko/protocol/artifacts";
 import * as Clock from "effect/Clock";
@@ -20,10 +15,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { bytesToBase64Url, bytesToHex, toBytes } from "../lib/crypto.js";
+import { DomainEvents } from "../platform/DomainEvents.js";
+import { deleteReturningChanged } from "../lib/sql.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { encodeJson } from "../platform/Json.js";
 import { Artifacts } from "./Artifacts.js";
+import { makeArtifactErrorOps } from "./artifact-errors.js";
+import type { ArtifactLiveStoreService } from "./artifact-live-types.js";
 import { mapBindingRow, mapDatasetRow, parseJsonSafe } from "./artifact-mappers.js";
+import { makeArtifactMcpGrantOps } from "./artifact-mcp-grants.js";
 import { makePublicationOps } from "./artifact-publications.js";
 import { ensureArtifactTablesOnce } from "./artifact-schema.js";
 import {
@@ -31,117 +31,22 @@ import {
   getArtifactRecord,
   listArtifactCollections,
   patchArtifactRecord,
+  publicCreateArtifactRecord,
+  publicGetArtifactRecordByReceipt,
+  publicListArtifactRecords,
   putArtifactRecord,
   queryArtifactRecords,
-  type ArtifactCollectionSummary,
-  type ArtifactDbDeleteResult,
-  type ArtifactDbPatchResult,
-  type ArtifactDbPutResult,
-  type ArtifactDbQueryResult,
 } from "./ArtifactRecords.js";
 import { listArtifactActionReceipts } from "./ArtifactSql.js";
 
-export class ArtifactLiveStore extends Context.Service<
-  ArtifactLiveStore,
-  {
-    readonly getDataset: (artifactId: string, slot: string) => Effect.Effect<ArtifactDatasetRecord | undefined>;
-    readonly listDatasets: (artifactId: string) => Effect.Effect<readonly ArtifactDatasetRecord[]>;
-    readonly upsertDatasetSnapshot: (input: {
-      readonly artifactId: string
-      readonly slot: string
-      readonly snapshot: unknown
-      readonly cursor?: string | null
-      readonly sourceEventId?: string | null
-      readonly sourceTimestamp?: number | null
-      readonly freshnessMs?: number | null
-      readonly causeId?: string | null
-    }) => Effect.Effect<
-      | { readonly ok: true; readonly applied: boolean; readonly dataset: ArtifactDatasetRecord; readonly eventSeq?: number }
-      | { readonly ok: false; readonly error: string }
-    >;
-    readonly recordDatasetFailure: (artifactId: string, slot: string, error: string) => Effect.Effect<void>;
-    readonly upsertBinding: (input: {
-      readonly id?: string
-      readonly artifactId: string
-      readonly datasetSlot: string
-      readonly trigger: ArtifactBindingTrigger
-      readonly selectedFields?: readonly string[]
-      readonly transformScript?: string | null
-      readonly enabled?: boolean
-    }) => Effect.Effect<ArtifactBindingRecord>;
-    readonly listBindings: (artifactId: string) => Effect.Effect<readonly ArtifactBindingRecord[]>;
-    readonly listBindingsForTrigger: (
-      triggerKind: "routine" | "webhook",
-      triggerRef: string,
-    ) => Effect.Effect<readonly ArtifactBindingRecord[]>;
-    readonly getBinding: (bindingId: string) => Effect.Effect<ArtifactBindingRecord | undefined>;
-    readonly setBindingEnabled: (
-      bindingId: string,
-      enabled: boolean,
-      pausedReason?: string | null,
-    ) => Effect.Effect<ArtifactBindingRecord | undefined>;
-    readonly recordBindingResult: (
-      bindingId: string,
-      outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },
-    ) => Effect.Effect<void>;
-    readonly getPublication: (publicationId: string) => Effect.Effect<ArtifactPublicationRecord | undefined>;
-    readonly createPublication: (input: {
-      readonly artifactId: string
-      readonly revisionId?: string
-      readonly title?: string
-      readonly refreshMode?: ArtifactRefreshMode
-      readonly projections?: readonly ArtifactDatasetProjection[]
-      readonly allowRemix?: boolean
-      readonly allowDownload?: boolean
-      readonly expiresAt?: number | null
-    }) => Effect.Effect<
-      | { readonly ok: true; readonly publication: ArtifactPublicationRecord; readonly secret: string }
-      | { readonly ok: false; readonly error: string }
-    >;
-    readonly listPublications: (artifactId: string) => Effect.Effect<readonly ArtifactPublicationRecord[]>;
-    readonly revokePublication: (publicationId: string) => Effect.Effect<boolean>;
-    readonly rotatePublicationSecret: (
-      publicationId: string,
-    ) => Effect.Effect<{ readonly ok: true; readonly secret: string } | { readonly ok: false; readonly error: string }>;
-    readonly resolvePublication: (
-      publicationId: string,
-      secret: string,
-    ) => Effect.Effect<ArtifactPublicPayload | null>;
-    readonly recordActionReceipt: (input: {
-      readonly artifactId: string
-      readonly actionName: string
-      readonly requestId: string
-      readonly status: ArtifactActionReceipt["status"]
-      readonly result?: unknown
-      readonly error?: string | null
-      readonly durationMs?: number
-      readonly logs?: readonly string[]
-    }) => Effect.Effect<ArtifactActionReceipt>;
-    readonly getActionReceipt: (artifactId: string, requestId: string) => Effect.Effect<ArtifactActionReceipt | undefined>;
-    readonly listActionReceipts: (artifactId: string, limit?: number) => Effect.Effect<readonly ArtifactActionReceipt[]>;
-    readonly dbQuery: (artifactId: string, collection: string, opts?: ArtifactDbQueryOptions) => Effect.Effect<ArtifactDbQueryResult>;
-    readonly dbGet: (artifactId: string, collection: string, id: string) => Effect.Effect<ArtifactRecordItem | null>;
-    readonly dbPut: (artifactId: string, collection: string, input: { readonly id?: string; readonly data: unknown; readonly sortKey?: string; readonly expectedVersion?: number }) => Effect.Effect<ArtifactDbPutResult>;
-    readonly dbPatch: (artifactId: string, collection: string, id: string, input: { readonly patch: Readonly<Record<string, unknown>>; readonly sortKey?: string; readonly expectedVersion?: number }) => Effect.Effect<ArtifactDbPatchResult>;
-    readonly dbDelete: (artifactId: string, collection: string, id: string) => Effect.Effect<ArtifactDbDeleteResult>;
-    readonly dbListCollections: (artifactId: string) => Effect.Effect<readonly ArtifactCollectionSummary[]>;
-    readonly appendEvent: (
-      artifactId: string,
-      kind: ArtifactEventKind,
-      payload: ArtifactEventPayload,
-      causeId: string | null,
-      now: number,
-    ) => Effect.Effect<number>;
-    readonly listEventsAfter: (
-      artifactId: string,
-      afterSeq: number,
-    ) => Effect.Effect<{ readonly events: readonly ArtifactStreamEvent[]; readonly latestSeq: number; readonly gap: boolean }>;
-  }
->()("@kiko/server/storage/ArtifactLiveStore") {}
+export class ArtifactLiveStore extends Context.Service<ArtifactLiveStore, ArtifactLiveStoreService>()(
+  "@kiko/server/storage/ArtifactLiveStore",
+) {}
 
 const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
   const artifacts = yield* Artifacts;
+  const events = yield* DomainEvents;
   const random = yield* SecureRandom.SecureRandom;
 
   const ensure = () => ensureArtifactTablesOnce(sql);
@@ -472,6 +377,13 @@ const make = Effect.gen(function* () {
     return row ? mapBindingRow(row) : undefined;
   });
 
+  const deleteBinding = Effect.fn("ArtifactLiveStore.deleteBinding")((bindingId: string) =>
+    Effect.sync(() => {
+      ensure();
+      return deleteReturningChanged(sql, `DELETE FROM tock_artifact_bindings WHERE id = ?`, bindingId);
+    }),
+  );
+
   const recordBindingResult = Effect.fn("ArtifactLiveStore.recordBindingResult")(function* (
     bindingId: string,
     outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },
@@ -642,6 +554,42 @@ const make = Effect.gen(function* () {
     Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => deleteArtifactRecord(sql, artifactId, collection, id, now)));
   const dbListCollections = (artifactId: string) =>
     Effect.sync(() => listArtifactCollections(sql, artifactId));
+  const publicDbCreate = (
+    artifactId: string,
+    collection: string,
+    input: { readonly id?: string; readonly data: unknown; readonly sortKey?: string },
+  ) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      Effect.sync(() => publicCreateArtifactRecord(sql, artifactId, collection, input, now)),
+    );
+  const publicDbList = (
+    artifactId: string,
+    collection: string,
+    opts?: ArtifactDbQueryOptions,
+    viewerReceiptId?: string | null,
+  ) => Effect.sync(() => publicListArtifactRecords(sql, artifactId, collection, opts, viewerReceiptId));
+  const publicDbGetByReceipt = (artifactId: string, collection: string, receiptId: string) =>
+    Effect.sync(() => publicGetArtifactRecordByReceipt(sql, artifactId, collection, receiptId));
+
+  const errorOps = makeArtifactErrorOps({ sql, artifacts, nextId });
+  const mcpGrantOps = makeArtifactMcpGrantOps({ sql, artifacts, nextId });
+
+  const broadcastReload = Effect.fn("ArtifactLiveStore.broadcastReload")(function* (
+    artifactId: string,
+    input: { readonly revisionId: string; readonly revisionNumber: number; readonly reason?: string },
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const payload: ArtifactEventPayload = {
+      kind: "reload",
+      revisionId: input.revisionId,
+      revisionNumber: input.revisionNumber,
+      ...(input.reason ? { reason: input.reason } : {}),
+    };
+    const seq = yield* appendEvent(artifactId, "reload", payload, null, now);
+    const ev: ArtifactStreamEvent = { artifactId, seq, causeId: null, createdAt: now, payload };
+    yield* events.announce("artifact.event", ev);
+    return ev;
+  });
 
   return {
     getDataset,
@@ -653,6 +601,7 @@ const make = Effect.gen(function* () {
     getBinding,
     listBindingsForTrigger,
     setBindingEnabled,
+    deleteBinding,
     recordBindingResult,
     ...pubOps,
     recordActionReceipt,
@@ -664,6 +613,12 @@ const make = Effect.gen(function* () {
     dbPatch,
     dbDelete,
     dbListCollections,
+    publicDbCreate,
+    publicDbList,
+    publicDbGetByReceipt,
+    ...errorOps,
+    ...mcpGrantOps,
+    broadcastReload,
     appendEvent,
     listEventsAfter,
   };

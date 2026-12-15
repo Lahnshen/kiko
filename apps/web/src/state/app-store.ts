@@ -957,6 +957,7 @@ function applySubagentBatch(
       grouped.set(explicitParentId, [])
     }
 
+    let changed = false
     const nextByParent = { ...prev.subagentsByParent }
     const nextByChild = { ...prev.subagentByChildThread }
     const nextSidebar = { ...prev.sidebarSubagentsByParent }
@@ -966,21 +967,43 @@ function applySubagentBatch(
       // Merge per taskId instead of replacing the parent's list: a partial batch (one
       // subagent updated) must not drop its siblings, and a stale record must not
       // overwrite a newer one already held for the same task.
+      const prevList = prev.subagentsByParent[parentId]
       const byTask = new Map<string, SubagentRecord>()
-      for (const existing of prev.subagentsByParent[parentId] ?? EMPTY_SUBAGENTS) {
+      for (const existing of prevList ?? EMPTY_SUBAGENTS) {
         byTask.set(existing.taskId, existing)
       }
       for (const sub of list) {
         const held = byTask.get(sub.taskId)
         if (!held || sub.updatedAt >= held.updatedAt) byTask.set(sub.taskId, sub)
       }
-      const sorted = sortSubagents([...byTask.values()])
-      nextByParent[parentId] = sorted
-      nextSidebar[parentId] = toSidebarBadges(sorted)
+      const sorted = byTask.size === 0 ? EMPTY_SUBAGENTS : sortSubagents([...byTask.values()])
+      const unchanged =
+        prevList !== undefined &&
+        prevList.length === sorted.length &&
+        prevList.every((item, i) => {
+          const nextItem = sorted[i]!
+          return (
+            item.taskId === nextItem.taskId &&
+            item.status === nextItem.status &&
+            item.updatedAt === nextItem.updatedAt &&
+            item.label === nextItem.label &&
+            item.childThreadId === nextItem.childThreadId
+          )
+        })
+      if (!unchanged) {
+        changed = true
+        nextByParent[parentId] = sorted
+        nextSidebar[parentId] = sorted.length === 0 ? [] : toSidebarBadges(sorted)
+      }
       const parentSession = prev.sessions.find((s) => s.id === parentId)
       for (const sub of sorted) {
-        nextByChild[sub.childThreadId] = sub
+        const prevChild = nextByChild[sub.childThreadId]
+        if (!prevChild || prevChild.updatedAt !== sub.updatedAt || prevChild.status !== sub.status) {
+          changed = true
+          nextByChild[sub.childThreadId] = sub
+        }
         if (parentSession && !nextParents[sub.childThreadId]) {
+          changed = true
           nextParents[sub.childThreadId] = {
             id: parentId,
             title: titleOf(parentSession),
@@ -990,8 +1013,14 @@ function applySubagentBatch(
     }
 
     if (parentForThread?.parent) {
-      nextParents[parentForThread.childThreadId] = parentForThread.parent
+      const prevParent = nextParents[parentForThread.childThreadId]
+      if (!prevParent || prevParent.id !== parentForThread.parent.id || prevParent.title !== parentForThread.parent.title) {
+        changed = true
+        nextParents[parentForThread.childThreadId] = parentForThread.parent
+      }
     }
+
+    if (!changed) return prev
 
     return {
       subagentsByParent: nextByParent,

@@ -34,6 +34,8 @@ import * as PackageManager from "../packages/Manager.js";
 import * as PackageRegistry from "../packages/Registry.js";
 import * as PackageRuntime from "../packages/Runtime.js";
 import * as PackageValidator from "../packages/Validator.js";
+import * as ScriptJournal from "../runtime/script-journal.js";
+import * as Scripts from "../runtime/Scripts.js";
 import * as Artifacts from "../storage/Artifacts.js";
 import * as ArtifactLiveStore from "../storage/ArtifactLiveStore.js";
 import * as Deliverables from "../storage/Deliverables.js";
@@ -63,6 +65,7 @@ const Base = Layer.mergeAll(
   Workspace.layer,
   Extract.layer,
   Backup.layer,
+  ScriptJournal.layer,
 );
 
 /** Services built on the base tier. */
@@ -96,7 +99,7 @@ const Composite = Layer.mergeAll(
 /** Services built on the composite tier. */
 const Top = Layer.mergeAll(Catalog.layer, Djs.layer, PackageInstaller.layer);
 
-const Hooks = Layer.mergeAll(Webhooks.layer, PackageManager.layer);
+const Hooks = Layer.mergeAll(Webhooks.layer, PackageManager.layer, Scripts.layer);
 
 const Automation = Routines.layer;
 

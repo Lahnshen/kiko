@@ -7,6 +7,7 @@ import type {
   ArtifactLifecycle,
   ArtifactManifest,
   ArtifactPatchOp,
+  ArtifactPublicationMode,
   ArtifactRefreshMode,
   ArtifactStateScope,
   ArtifactStreamEvent,
@@ -15,12 +16,19 @@ import type { UnaryTag } from "@kiko/protocol";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { reconcileArtifactTriggers } from "../automation/artifact-triggers.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { executeArtifactServerAction } from "../runtime/artifact-actions.js";
+import { buildArtifactToolCatalog, runArtifactServerAction } from "../runtime/artifact-tool-registry.js";
 import { Djs } from "../runtime/Djs.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Artifacts } from "../storage/Artifacts.js";
 import { Vault } from "../storage/Vault.js";
+import {
+  executeArtifactExtCommand,
+  type ArtifactDoExtCommand,
+  type ArtifactExtContext,
+} from "./artifact-ops-ext.js";
 
 export type ArtifactDoCommand =
   | { readonly op: "list"; readonly lifecycle?: ArtifactLifecycle | "all"; readonly query?: string; readonly limit?: number }
@@ -89,6 +97,10 @@ export type ArtifactDoCommand =
       readonly revisionId?: string
       readonly title?: string
       readonly refreshMode?: ArtifactRefreshMode
+      readonly mode?: ArtifactPublicationMode
+      readonly submitCollections?: readonly string[]
+      readonly readCollections?: readonly string[]
+      readonly wakeAgent?: boolean
       readonly projections?: readonly ArtifactDatasetProjection[]
       readonly allowRemix?: boolean
       readonly allowDownload?: boolean
@@ -143,11 +155,16 @@ export type ArtifactDoCommand =
       readonly expectedVersion?: number
     }
   | { readonly op: "dbDelete"; readonly artifactId: string; readonly collection: string; readonly id: string }
-  | { readonly op: "listActionReceipts"; readonly artifactId: string; readonly limit?: number };
+  | { readonly op: "listActionReceipts"; readonly artifactId: string; readonly limit?: number }
+  | { readonly op: "listTools"; readonly query?: string; readonly artifactId?: string; readonly slug?: string; readonly readOnlyOnly?: boolean }
+  | { readonly op: "callTool"; readonly toolName?: string; readonly artifactId?: string; readonly slug?: string; readonly action?: string; readonly args?: Record<string, unknown>; readonly requestId?: string; readonly requireReadOnly?: boolean }
+  | { readonly op: "reconcileTriggers"; readonly artifactId: string; readonly pauseAll?: boolean }
+  | ArtifactDoExtCommand;
 
-export interface ArtifactCommandContext {
+export interface ArtifactCommandContext extends ArtifactExtContext {
   readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
   readonly getAppOrigin?: () => string;
+  readonly trusted?: boolean;
 }
 
 export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(function* (
@@ -204,15 +221,9 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           seq: res.eventSeq,
           causeId: null,
           createdAt: res.revision.createdAt,
-          payload: {
-            kind: "revision",
-            revisionId: res.revision.id,
-            revisionNumber: res.revision.revisionNumber,
-            title: res.artifact.title,
-            author: res.revision.author,
-            reason: res.revision.reason,
-          },
+          payload: { kind: "revision", revisionId: res.revision.id, revisionNumber: res.revision.revisionNumber, title: res.artifact.title, author: res.revision.author, reason: res.revision.reason },
         });
+        yield* reconcileArtifactTriggers(res.artifact.id);
       }
       return res;
     }
@@ -224,15 +235,14 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           seq: res.eventSeq,
           causeId: null,
           createdAt: res.revision.createdAt,
-          payload: {
-            kind: "revision",
-            revisionId: res.revision.id,
-            revisionNumber: res.revision.revisionNumber,
-            title: res.artifact.title,
-            author: res.revision.author,
-            reason: res.revision.reason,
-          },
+          payload: { kind: "revision", revisionId: res.revision.id, revisionNumber: res.revision.revisionNumber, title: res.artifact.title, author: res.revision.author, reason: res.revision.reason },
         });
+        yield* live.broadcastReload(res.artifact.id, {
+          revisionId: res.revision.id,
+          revisionNumber: res.revision.revisionNumber,
+          reason: res.revision.reason ?? "patch",
+        });
+        yield* reconcileArtifactTriggers(res.artifact.id);
       }
       return res;
     }
@@ -253,15 +263,14 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           seq: res.eventSeq,
           causeId: null,
           createdAt: res.revision.createdAt,
-          payload: {
-            kind: "revision",
-            revisionId: res.revision.id,
-            revisionNumber: res.revision.revisionNumber,
-            title: res.artifact.title,
-            author: res.revision.author,
-            reason: res.revision.reason,
-          },
+          payload: { kind: "revision", revisionId: res.revision.id, revisionNumber: res.revision.revisionNumber, title: res.artifact.title, author: res.revision.author, reason: res.revision.reason },
         });
+        yield* live.broadcastReload(res.artifact.id, {
+          revisionId: res.revision.id,
+          revisionNumber: res.revision.revisionNumber,
+          reason: res.revision.reason ?? "restore",
+        });
+        yield* reconcileArtifactTriggers(res.artifact.id);
       }
       return res;
     }
@@ -276,6 +285,7 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           createdAt: updated.updatedAt,
           payload: { kind: "lifecycle", lifecycle: cmd.lifecycle },
         });
+        yield* reconcileArtifactTriggers(cmd.artifactId);
       }
       return { artifact: updated ?? null };
     }
@@ -462,6 +472,8 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           vault,
           artifactId: cmd.artifactId,
           revisionId: rev.id,
+          manifest: rev.manifest,
+          trusted: ctx?.trusted ?? true,
           serverSource,
           actionName: cmd.actionName,
           args: cmd.args,
@@ -560,15 +572,9 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
           seq: res.eventSeq,
           causeId: null,
           createdAt: res.revision.createdAt,
-          payload: {
-            kind: "revision",
-            revisionId: res.revision.id,
-            revisionNumber: res.revision.revisionNumber,
-            title: res.artifact.title,
-            author: res.revision.author,
-            reason: res.revision.reason,
-          },
+          payload: { kind: "revision", revisionId: res.revision.id, revisionNumber: res.revision.revisionNumber, title: res.artifact.title, author: res.revision.author, reason: res.revision.reason },
         });
+        yield* reconcileArtifactTriggers(res.artifact.id, { pauseAll: true });
       }
       return res;
     }
@@ -651,5 +657,16 @@ export const executeArtifactCommand = Effect.fn("Artifacts.executeCommand")(func
       const receipts = yield* live.listActionReceipts(cmd.artifactId, cmd.limit);
       return { ok: true as const, receipts };
     }
+    case "listTools":
+      return { tools: yield* buildArtifactToolCatalog({ artifacts }, cmd) };
+    case "callTool":
+      return yield* runArtifactServerAction(
+        { artifacts, artifactLive: live, djs, vault, emitEvent: emit, callBackendRpc: ctx?.callBackendRpc, getAppOrigin: ctx?.getAppOrigin },
+        cmd,
+      );
+    case "reconcileTriggers":
+      return yield* reconcileArtifactTriggers(cmd.artifactId, { pauseAll: cmd.pauseAll });
+    default:
+      return yield* executeArtifactExtCommand(cmd, ctx);
   }
 });

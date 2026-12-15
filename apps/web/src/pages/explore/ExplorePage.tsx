@@ -72,6 +72,7 @@ import {
   SectionHeader,
   extractHost,
   isComposioCatalogItem,
+  isComposioEndpointUrl,
   isHiddenCategory,
   isMcpServerConnected,
   slugifyCategory,
@@ -408,7 +409,9 @@ export function ExplorePage(): ReactElement {
     const extraConnected: CatalogItem[] = []
     for (const srv of mcpQuery.data ?? []) {
       const urlKey = srv.url.trim().replace(/\/+$/, "").toLowerCase()
-      const matchedHub = hubByEndpoint.get(urlKey)
+      const matchedHub =
+        hubByEndpoint.get(urlKey) ??
+        (isComposioEndpointUrl(srv.url) ? managedHubs.find((h) => h.id === "composio") : undefined)
       if (matchedHub) {
         const connected = isMcpServerConnected(srv)
         extraConnected.push({

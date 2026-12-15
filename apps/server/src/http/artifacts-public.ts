@@ -1,0 +1,200 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+const decodeSegment = Option.liftThrowable(decodeURIComponent);
+
+type TockStub = DurableObjectStub<import("../do/index.js").TockDO>;
+
+const PUBLIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-robots-tag": "noindex, nofollow",
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed: unknown = await request.json();
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractSecret(request: Request): string {
+  // Never read bearer secrets from query strings so secrets stay out of URLs and logs.
+  // Prefer explicit x-artifact-secret over Authorization so an authenticated gateway header cannot shadow the share secret.
+  const authHeader = request.headers.get("authorization") ?? "";
+  const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+  return (request.headers.get("x-artifact-secret") ?? "").trim() || bearer;
+}
+
+function extractClientIp(request: Request): string {
+  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+  const xff = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  if (xff) return xff;
+  return "unknown";
+}
+
+function publicJson(body: unknown, status = 200, extraHeaders?: Readonly<Record<string, string>>): Response {
+  return Response.json(body, {
+    status,
+    headers: { ...PUBLIC_SECURITY_HEADERS, ...extraHeaders },
+  });
+}
+
+export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(function* (
+  request: Request,
+  url: URL,
+  getStub: (owner: string) => TockStub,
+) {
+  // Accept `/a/pub/:owner/:pubId...` as well as `/p/:owner/:pubId/_error` for public error reporting.
+  const pubBase = url.pathname.match(/^\/a\/pub\/([^/]+)\/([^/]+)(\/.*)?$/);
+  const shortError = !pubBase && request.method === "POST"
+    ? url.pathname.match(/^\/p\/([^/]+)\/([^/]+)\/_error$/)
+    : null;
+  if (!pubBase && !shortError) return null;
+
+  const rawOwner = pubBase ? pubBase[1]! : shortError![1]!;
+  const rawPubId = pubBase ? pubBase[2]! : shortError![2]!;
+  const tail = pubBase ? (pubBase[3] ?? "") : "/_error";
+
+  const ownerOpt = decodeSegment(rawOwner);
+  const pubOpt = decodeSegment(rawPubId);
+  if (Option.isNone(ownerOpt) || Option.isNone(pubOpt)) {
+    return publicJson({ ok: false, error: "unavailable" }, 404);
+  }
+  const owner = ownerOpt.value;
+  const publicationId = pubOpt.value;
+  const secret = extractSecret(request);
+  if (!secret) {
+    return publicJson({ ok: false, error: "unavailable" }, 404);
+  }
+  const stub = getStub(owner);
+
+  // GET / HEAD /a/pub/:owner/:publicationId
+  if ((tail === "" || tail === "/") && (request.method === "GET" || request.method === "HEAD")) {
+    const resolved = yield* Effect.promise(() =>
+      stub.artifactCommand({ op: "resolvePublication", publicationId, secret }),
+    );
+    if (!resolved) return publicJson({ ok: false, error: "unavailable" }, 404);
+    return publicJson(resolved, 200);
+  }
+
+  // POST /a/pub/:owner/:publicationId/_error (and /p/:owner/:publicationId/_error)
+  if (tail === "/_error" && request.method === "POST") {
+    const body = yield* Effect.promise(() => readJsonBody(request));
+    if (!body || typeof body.message !== "string" || !body.message.trim()) {
+      return publicJson({ ok: false, error: "invalid_body" }, 400);
+    }
+    const phase =
+      body.phase === "load" || body.phase === "render" || body.phase === "runtime" ? body.phase : "runtime";
+    const res = yield* Effect.promise(() =>
+      stub.artifactCommand({
+        op: "reportPublicError",
+        publicationId,
+        secret,
+        revisionId: typeof body.revisionId === "string" ? body.revisionId : undefined,
+        revisionNumber: typeof body.revisionNumber === "number" ? body.revisionNumber : undefined,
+        message: body.message as string,
+        stack: typeof body.stack === "string" ? body.stack : null,
+        phase,
+        source: typeof body.source === "string" ? body.source : "public_runtime",
+      }),
+    );
+    const status = isRecord(res) && res.ok === false && res.error === "unavailable" ? 404 : 200;
+    return publicJson(res, status);
+  }
+
+  // Public submit & read collection endpoints: /a/pub/:owner/:publicationId/db/:collection[/:receiptId | /receipt/:receiptId]
+  const dbParts = tail
+    .slice(1)
+    .split("/")
+    .map((p) => Option.getOrElse(decodeSegment(p), () => ""));
+  if (dbParts[0] === "db" && dbParts[1]) {
+    const collection = dbParts[1];
+    // POST /db/:collection — create-only submission with sliding-window rate limits + private receipt ID
+    if (dbParts.length === 2 && request.method === "POST") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || !("data" in body)) {
+        return publicJson({ ok: false, error: "invalid_body" }, 400);
+      }
+      const res = yield* Effect.promise(() =>
+        stub.artifactCommand({
+          op: "publicDbCreate",
+          publicationId,
+          secret,
+          collection,
+          clientIp: extractClientIp(request),
+          id: typeof body.id === "string" ? body.id : undefined,
+          data: body.data,
+          sortKey: typeof body.sortKey === "string" ? body.sortKey : undefined,
+        }),
+      );
+      if (isRecord(res) && res.status === 429) {
+        const retryAfter = typeof res.retryAfterSeconds === "number" ? String(Math.max(1, res.retryAfterSeconds)) : "60";
+        return publicJson(
+          { ok: false, error: "rate_limited", scope: res.scope, retryAfterSeconds: Number(retryAfter) },
+          429,
+          { "retry-after": retryAfter },
+        );
+      }
+      const status = isRecord(res) && typeof res.status === "number" ? res.status : 200;
+      return publicJson(res, status);
+    }
+
+    // GET /db/:collection — list allowed readCollections (strips other visitors' receipt IDs)
+    if (dbParts.length === 2 && request.method === "GET") {
+      const limitParam = url.searchParams.get("limit");
+      const offsetParam = url.searchParams.get("offset");
+      const orderParam = url.searchParams.get("order");
+      const prefixParam = url.searchParams.get("prefix");
+      const viewerReceiptId = request.headers.get("x-artifact-receipt")?.trim() || null;
+      const res = yield* Effect.promise(() =>
+        stub.artifactCommand({
+          op: "publicDbList",
+          publicationId,
+          secret,
+          collection,
+          opts: {
+            ...(limitParam !== null && Number.isFinite(Number(limitParam)) ? { limit: Number(limitParam) } : {}),
+            ...(offsetParam !== null && Number.isFinite(Number(offsetParam)) ? { offset: Number(offsetParam) } : {}),
+            ...(orderParam === "asc" || orderParam === "desc" ? { order: orderParam } : {}),
+            ...(prefixParam ? { prefix: prefixParam } : {}),
+          },
+          viewerReceiptId,
+        }),
+      );
+      const status = isRecord(res) && typeof res.status === "number" ? res.status : 200;
+      return publicJson(res, status);
+    }
+
+    // GET /db/:collection/:receiptId OR GET /db/:collection/receipt/:receiptId
+    const receiptId =
+      dbParts.length === 3 && dbParts[2]
+        ? dbParts[2]
+        : dbParts.length === 4 && dbParts[2] === "receipt" && dbParts[3]
+          ? dbParts[3]
+          : null;
+    if (receiptId && request.method === "GET") {
+      const res = yield* Effect.promise(() =>
+        stub.artifactCommand({
+          op: "publicDbGetByReceipt",
+          publicationId,
+          secret,
+          collection,
+          receiptId,
+        }),
+      );
+      const status = isRecord(res) && typeof res.status === "number" ? res.status : 200;
+      return publicJson(res, status);
+    }
+  }
+
+  return null;
+});

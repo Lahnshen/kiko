@@ -4,7 +4,7 @@ import {
   type HostToSandboxMessage,
 } from "@kiko/protocol/artifacts"
 import { Component, h, render, type ComponentChildren, type ComponentType } from "preact"
-import { defaultBridge } from "./bridge-client.js"
+import { defaultBridge, installGlobalErrorCapture } from "./bridge-client.js"
 import { detectUiSdkSubpaths } from "./catalog.js"
 import { linkArtifactModules, type LinkedArtifactModules } from "./module-linker.js"
 
@@ -125,7 +125,7 @@ export function startArtifactSandbox(): void {
           {
             onError: (err) => {
               renderFailed = true
-              defaultBridge.host.reportError(err.message || "Render error", "render", err.stack)
+              defaultBridge.host.reportError(err.message || "Render error", "render", err.stack, "error_boundary")
             },
           },
           h(App, {}),
@@ -165,17 +165,11 @@ export function startArtifactSandbox(): void {
         ),
         rootEl,
       )
-      defaultBridge.host.reportError(err.message, "load", err.stack)
+      defaultBridge.host.reportError(err.message, "load", err.stack, "module_load")
     }
   }
 
-  window.addEventListener("error", (event) => {
-    defaultBridge.host.reportError(event.message || "Uncaught error", "runtime", event.error?.stack)
-  })
-  window.addEventListener("unhandledrejection", (event) => {
-    const reason = event.reason instanceof Error ? event.reason : new Error(String(event.reason))
-    defaultBridge.host.reportError(reason.message || "Unhandled rejection", "runtime", reason.stack)
-  })
+  const removeErrorCapture = installGlobalErrorCapture(defaultBridge)
 
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     if (handshakeComplete || !expectedNonce || !expectedFrameId) return
@@ -204,6 +198,7 @@ export function startArtifactSandbox(): void {
         }
       },
       () => {
+        removeErrorCapture()
         cleanupMounted()
       },
     )

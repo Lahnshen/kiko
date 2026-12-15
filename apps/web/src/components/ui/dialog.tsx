@@ -7,7 +7,7 @@ import { buttonClass, type ButtonSize } from "./button"
 import { ScrollArea } from "./scroll-area"
 
 export const DIALOG_BACKDROP_CLASS =
-  "fixed inset-0 z-50 bg-[var(--yk-bg-scrim)] transition-all duration-base data-starting-style:opacity-0 data-ending-style:opacity-0"
+  "fixed inset-0 z-50 bg-[var(--yk-bg-scrim)] transition-opacity duration-base data-starting-style:opacity-0 data-ending-style:opacity-0"
 
 export const DIALOG_VIEWPORT_CLASS =
   "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto p-4 [-webkit-app-region:no-drag] max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12"

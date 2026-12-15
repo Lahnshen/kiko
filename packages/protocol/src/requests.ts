@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema"
 import { PackageId, PackagePatchValue, PackageScope } from "./packages/wire"
-import { CatalogSourceKind, ChannelIcon, ChannelTone, ThinkingLevel } from "./schema"
+import { CatalogSourceKind, ChannelIcon, ChannelTone, ScriptRunStatus, ThinkingLevel } from "./schema"
 
 const NonEmpty = Schema.String.check(Schema.isMinLength(1))
 const Text = (max: number) => Schema.String.check(Schema.isMaxLength(max))
@@ -79,6 +79,8 @@ const OptScope = optional(PackageScope)
 const PkgIdOnly = { id: PackageId }
 const PkgRegistryOpts = { marketplaceIndexUrl: OptNonEmpty, npmRegistryUrl: OptNonEmpty }
 const PkgInstallFlags = { approvePermissions: OptBool, enabled: OptBool, autoUpdate: OptBool }
+export const ScriptInterruptDecision = Schema.Literals(["approve", "approve_all", "deny", "submit"])
+export type ScriptInterruptDecision = typeof ScriptInterruptDecision.Type
 
 /** Every request a client sends, by tag: its payload. */
 export const Requests = {
@@ -259,6 +261,50 @@ export const Requests = {
   "package.actors": PkgIdOnly,
   "package.diagnostics": PkgIdOnly,
   "package.resetCircuit": PkgIdOnly,
+  "script.list": { channelId: optional(NonEmpty), status: optional(ScriptRunStatus), limit: optional(IntIn(1, 50)) },
+  "script.get": { runId: NonEmpty },
+  "script.resolve": {
+    runId: NonEmpty,
+    decision: ScriptInterruptDecision,
+    values: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  },
+  "script.cancel": { runId: NonEmpty, reason: optional(Text(500)) },
+  "artifact.mcpGrants.list": { artifactId: NonEmpty },
+  "artifact.mcpGrants.approve": {
+    artifactId: NonEmpty,
+    server: NonEmpty,
+    tools: optional(Schema.NullOr(Schema.Array(NonEmpty))),
+  },
+  "artifact.mcpGrants.revoke": {
+    artifactId: NonEmpty,
+    server: NonEmpty,
+    tool: optional(NonEmpty),
+  },
+  "artifact.tools": {
+    query: optional(Text(200)),
+    artifactId: optional(NonEmpty),
+    slug: optional(NonEmpty),
+  },
+  "artifact.callTool": {
+    toolName: optional(NonEmpty),
+    artifactId: optional(NonEmpty),
+    slug: optional(NonEmpty),
+    action: optional(NonEmpty),
+    args: optional(Schema.Record(Schema.String, Schema.Unknown)),
+    requestId: optional(NonEmpty),
+  },
+  "artifact.exportBundle": {
+    artifactId: NonEmpty,
+    revisionId: optional(NonEmpty),
+    includeSchemaMigrations: optional(Schema.Boolean),
+  },
+  "artifact.importBundle": {
+    contentBase64: NonEmpty,
+    title: optional(NonEmptyText(140)),
+    description: optional(Text(500)),
+    activateTriggers: optional(Schema.Boolean),
+    forkFromId: optional(NonEmpty),
+  },
 } as const satisfies Record<string, Schema.Struct.Fields>
 export type RequestTag = keyof typeof Requests
 

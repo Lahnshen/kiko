@@ -24,6 +24,7 @@ import {
   RoutineRecordSchema,
   RoutineRecords,
   RunFailure,
+  type ScriptRunView,
   SessionList,
   SkillRecords,
   SubagentRecord,
@@ -168,7 +169,18 @@ const ResponseSchemas = {
   }),
 } as const
 
-export type ResponseOf<Tag extends RequestTag> = Tag extends keyof typeof ResponseSchemas ? (typeof ResponseSchemas)[Tag]["Type"] : unknown
+interface TypedScriptResponses {
+  readonly "script.list": readonly ScriptRunView[]
+  readonly "script.get": ScriptRunView | null
+  readonly "script.resolve": ScriptRunView
+  readonly "script.cancel": ScriptRunView
+}
+
+export type ResponseOf<Tag extends RequestTag> = Tag extends keyof typeof ResponseSchemas
+  ? (typeof ResponseSchemas)[Tag]["Type"]
+  : Tag extends keyof TypedScriptResponses
+    ? TypedScriptResponses[Tag]
+    : unknown
 export type PayloadOf<Tag extends RequestTag> = Schema.Struct<(typeof Requests)[Tag]>["Type"]
 
 const SurfaceDocumentPayload = Schema.declare<SurfaceDocument>(
@@ -191,6 +203,7 @@ const OtherServerEvent = Schema.Literals([
   "mcp.failure",
   "subagent.status",
   "notes.sync",
+  "script.updated",
 ])
 
 const UnknownAppEvent = Schema.Struct({
@@ -449,6 +462,17 @@ export const RpcProtocol = RpcGroup.make(
   unary("package.actors", Schema.Unknown),
   unary("package.diagnostics", Schema.Unknown),
   unary("package.resetCircuit", Schema.Unknown),
+  unary("script.list", Schema.Unknown),
+  unary("script.get", Schema.Unknown),
+  unary("script.resolve", Schema.Unknown),
+  unary("script.cancel", Schema.Unknown),
+  unary("artifact.mcpGrants.list", Schema.Unknown),
+  unary("artifact.mcpGrants.approve", Schema.Unknown),
+  unary("artifact.mcpGrants.revoke", Schema.Unknown),
+  unary("artifact.tools", Schema.Unknown),
+  unary("artifact.callTool", Schema.Unknown),
+  unary("artifact.exportBundle", Schema.Unknown),
+  unary("artifact.importBundle", Schema.Unknown),
 )
 
 export type RpcProtocol = typeof RpcProtocol

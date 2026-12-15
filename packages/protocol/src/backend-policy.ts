@@ -19,6 +19,7 @@ export const AGENT_BLOCKED_RPCS: ReadonlySet<string> = new Set<string>([
   "chat.abort",
   "ask.answer",
   "surface.action",
+  "script.resolve",
 ])
 
 /** Suffixes or action segments that classify an RPC as destructive (requires owner approval). */
@@ -27,7 +28,7 @@ const DESTRUCTIVE_SEGMENT_RE =
 
 /** Suffixes or action segments that classify an RPC as strictly read-only (safe in background turns). */
 const READ_ONLY_SEGMENT_RE =
-  /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test|resolve|stateGet|actors|checkUpdates|diagnostics)$/
+  /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test|resolve|stateGet|actors|checkUpdates|diagnostics|exportBundle)$/
 
 /** RPCs whose names end in `.read` but actually mutate unread state on the server. */
 const MUTATING_READ_NAMED_RPCS: ReadonlySet<string> = new Set([
@@ -94,6 +95,9 @@ export function isDestructiveRpc(method: string, payload?: Readonly<Record<strin
   if (method === "package.checkUpdates") {
     return payload?.marketplaceIndexUrl !== undefined || payload?.npmRegistryUrl !== undefined
   }
+  if (method === "artifact.mcpGrants.approve") {
+    return true
+  }
   return DESTRUCTIVE_SEGMENT_RE.test(method)
 }
 
@@ -143,6 +147,7 @@ const DESTRUCTIVE_TARGET_KEYS = [
   "fileId",
   "path",
   "surfaceId",
+  "artifactId",
   "deliverableId",
   "topic",
   "id",

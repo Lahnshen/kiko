@@ -5,6 +5,7 @@ import {
   type ArtifactDatasetProjection,
   type ArtifactDatasetRecord,
   type ArtifactLibraryItem,
+  type ArtifactPublicationMode,
   type ArtifactPublicationRecord,
   type ArtifactRecord,
   type ArtifactRefreshMode,
@@ -140,12 +141,17 @@ export function mapBindingRow(row: Record<string, SqlStorageValue>): ArtifactBin
 export function mapPublicationRow(row: Record<string, SqlStorageValue>): ArtifactPublicationRecord {
   const refreshMode: ArtifactRefreshMode =
     row.refresh_mode === "live" || row.refresh_mode === "follow_releases" ? row.refresh_mode : "frozen";
+  const mode: ArtifactPublicationMode = row.mode === "submit" ? "submit" : "view";
   return {
     id: String(row.id),
     artifactId: String(row.artifact_id),
     revisionId: String(row.revision_id),
     title: String(row.title),
     refreshMode,
+    mode,
+    submitCollections: parseJsonSafe<readonly string[]>(row.submit_collections_json, []),
+    readCollections: parseJsonSafe<readonly string[]>(row.read_collections_json, []),
+    wakeAgent: Boolean(row.wake_agent),
     projections: parseJsonSafe<readonly ArtifactDatasetProjection[]>(row.projections_json, []),
     allowRemix: Boolean(row.allow_remix),
     allowDownload: Boolean(row.allow_download),

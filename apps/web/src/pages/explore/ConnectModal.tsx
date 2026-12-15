@@ -281,11 +281,16 @@ function ConnectModalForm({
         setErrorMessage(`Paste your ${activeHub.keyLabel ?? "API key"} to continue.`)
         return
       }
+      const trimmedKey = apiKey.trim()
+      const headerName =
+        activeHub.id === "composio" && trimmedKey.startsWith("ak_")
+          ? "x-api-key"
+          : (activeHub.keyHeader ?? "Authorization")
       await runVerifiedHeaderConnect({
         serverName: activeHub.name,
         endpointUrl: endpoint,
-        secret: apiKey,
-        headerName: activeHub.keyHeader ?? "Authorization",
+        secret: trimmedKey,
+        headerName,
         prefix: activeHub.keyPrefix ?? "Bearer ",
         description: `${activeHub.keyLabel ?? "API key"} for ${activeHub.name}`,
       })

@@ -7,23 +7,28 @@ import type {
   ArtifactLifecycle,
   ArtifactManifest,
   ArtifactPatchOp,
+  ArtifactPublicationMode,
   ArtifactRefreshMode,
   ArtifactStateScope,
 } from "@kiko/protocol/artifacts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import type { ArtifactDoCommand } from "../do/artifact-ops.js";
+import {
+  isInvalidArtifactBundleError,
+  MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES,
+} from "../files/artifact-bundle.js";
+import { base64ToBytes } from "../lib/crypto.js";
+import { attachmentDisposition, readCappedOr413 } from "../lib/http.js";
+import { attempt } from "./boundary.js";
+
+export { handlePublicArtifactRequest } from "./artifacts-public.js";
 
 const decodeSegment = Option.liftThrowable(decodeURIComponent);
+const decodeBase64 = Option.liftThrowable(base64ToBytes);
 
 type TockStub = DurableObjectStub<import("../do/index.js").TockDO>;
-
-const PUBLIC_SECURITY_HEADERS: HeadersInit = {
-  "cache-control": "no-store",
-  "referrer-policy": "no-referrer",
-  "x-content-type-options": "nosniff",
-  "x-robots-tag": "noindex, nofollow",
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -42,42 +47,6 @@ function parseScope(raw: string): ArtifactStateScope | null {
   return raw === "personal" || raw === "shared" || raw === "draft" ? raw : null;
 }
 
-export const handlePublicArtifactRequest = Effect.fn("Http.artifacts.public")(function* (
-  request: Request,
-  url: URL,
-  getStub: (owner: string) => TockStub,
-) {
-  const match = url.pathname.match(/^\/a\/pub\/([^/]+)\/([^/]+)$/);
-  if (!match || (request.method !== "GET" && request.method !== "HEAD")) return null;
-
-  const ownerOpt = decodeSegment(match[1]!);
-  const pubOpt = decodeSegment(match[2]!);
-  if (Option.isNone(ownerOpt) || Option.isNone(pubOpt)) {
-    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
-  }
-  const owner = ownerOpt.value;
-  const publicationId = pubOpt.value;
-
-  // Never read bearer secrets from query strings so secrets stay out of URLs and logs.
-  // Prefer explicit x-artifact-secret over Authorization so an authenticated gateway header cannot shadow the share secret.
-  const authHeader = request.headers.get("authorization") ?? "";
-  const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
-  const secret = (request.headers.get("x-artifact-secret") ?? "").trim() || bearer;
-  if (!secret) {
-    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
-  }
-
-  const stub = getStub(owner);
-  const resolved = yield* Effect.promise(() =>
-    stub.artifactCommand({ op: "resolvePublication", publicationId, secret }),
-  );
-  if (!resolved) {
-    return Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_SECURITY_HEADERS });
-  }
-
-  return Response.json(resolved, { status: 200, headers: PUBLIC_SECURITY_HEADERS });
-});
-
 export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api")(function* (
   request: Request,
   url: URL,
@@ -89,6 +58,76 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
 
   if (url.pathname === "/api/artifacts/catalog" && request.method === "GET") {
     return Response.json(ARTIFACT_RUNTIME_CATALOG, { headers: { "cache-control": "private, max-age=300" } });
+  }
+
+  if (url.pathname === "/api/artifacts/tools" && request.method === "GET") {
+    const query = url.searchParams.get("q") ?? undefined;
+    const artifactIdParam = url.searchParams.get("artifactId") ?? undefined;
+    const slug = url.searchParams.get("slug") ?? undefined;
+    const readOnlyOnly = url.searchParams.get("readOnlyOnly") === "true" || url.searchParams.get("readOnlyOnly") === "1";
+    const data = yield* run({ op: "listTools", query, artifactId: artifactIdParam, slug, readOnlyOnly });
+    return Response.json(data, { headers: { "cache-control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/artifacts/import" && request.method === "POST") {
+    const ct = (request.headers.get("content-type") ?? "").toLowerCase();
+    let zipBytes: Uint8Array;
+    let title = url.searchParams.get("title") ?? undefined;
+    let description = url.searchParams.get("description") ?? undefined;
+    let activateTriggers =
+      url.searchParams.get("activateTriggers") === "true" || url.searchParams.get("activateTriggers") === "1";
+    let forkFromId = url.searchParams.get("forkFrom") ?? undefined;
+
+    if (ct.includes("application/json")) {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || typeof body.contentBase64 !== "string" || !body.contentBase64.trim()) {
+        return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      }
+      if (body.contentBase64.length > Math.ceil((MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES * 4) / 3) + 64) {
+        return Response.json({ ok: false, error: "payload_too_large" }, { status: 413 });
+      }
+      const decoded = decodeBase64(body.contentBase64);
+      if (Option.isNone(decoded)) {
+        return Response.json({ ok: false, error: "invalid_base64" }, { status: 400 });
+      }
+      zipBytes = decoded.value;
+      if (typeof body.title === "string") title = body.title;
+      if (typeof body.description === "string") description = body.description;
+      if (typeof body.activateTriggers === "boolean") activateTriggers = body.activateTriggers;
+      if (typeof body.forkFrom === "string") forkFromId = body.forkFrom;
+    } else {
+      const capped = yield* readCappedOr413(request, MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES);
+      if (!capped.ok) return capped.response;
+      zipBytes = capped.bytes;
+    }
+
+    if (zipBytes.byteLength === 0) {
+      return Response.json({ ok: false, error: "empty_bundle" }, { status: 400 });
+    }
+
+    const imported = yield* Effect.result(
+      attempt(() =>
+        stub.importArtifactZip(zipBytes, {
+          title,
+          description,
+          activateTriggers,
+          forkFromId,
+          author: "owner",
+        }),
+      ),
+    );
+    if (Result.isSuccess(imported)) {
+      const payload = imported.success as Record<string, unknown>;
+      return Response.json(
+        { ok: true, ...payload },
+        { status: 201, headers: { "cache-control": "no-store" } },
+      );
+    }
+    const refused = imported.failure.cause;
+    if (isInvalidArtifactBundleError(refused)) {
+      return Response.json({ ok: false, error: refused.message }, { status: 400 });
+    }
+    return yield* Effect.die(refused);
   }
 
   if (url.pathname === "/api/artifacts" && request.method === "GET") {
@@ -424,6 +463,10 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
         revisionId: typeof body.revisionId === "string" ? body.revisionId : undefined,
         title: typeof body.title === "string" ? body.title : undefined,
         refreshMode: (body.refreshMode as ArtifactRefreshMode | undefined) ?? "frozen",
+        mode: (body.mode === "submit" ? "submit" : "view") as ArtifactPublicationMode,
+        submitCollections: Array.isArray(body.submitCollections) ? body.submitCollections.map(String) : undefined,
+        readCollections: Array.isArray(body.readCollections) ? body.readCollections.map(String) : undefined,
+        wakeAgent: body.wakeAgent === true,
         projections: Array.isArray(body.projections) ? (body.projections as readonly ArtifactDatasetProjection[]) : [],
         allowRemix: body.allowRemix === true,
         allowDownload: body.allowDownload === true,
@@ -492,6 +535,70 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
     );
   }
 
+  // Autonomous self-healing error reporting & inspection
+  if (parts.length === 2 && parts[1] === "_error" && request.method === "POST") {
+    const body = yield* Effect.promise(() => readJsonBody(request));
+    if (!body || typeof body.message !== "string" || !body.message.trim()) {
+      return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+    }
+    const phase =
+      body.phase === "load" || body.phase === "render" || body.phase === "runtime" ? body.phase : "runtime";
+    const res = yield* run({
+      op: "reportError",
+      artifactId,
+      revisionId: typeof body.revisionId === "string" ? body.revisionId : undefined,
+      revisionNumber: typeof body.revisionNumber === "number" ? body.revisionNumber : undefined,
+      message: body.message,
+      stack: typeof body.stack === "string" ? body.stack : null,
+      phase,
+      source: typeof body.source === "string" ? body.source : "runtime",
+    });
+    const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+    return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+  }
+  if (parts.length === 2 && parts[1] === "errors" && request.method === "GET") {
+    const revisionId = url.searchParams.get("revisionId") ?? undefined;
+    const rawLimit = Number(url.searchParams.get("limit") ?? 30);
+    const res = yield* run({ op: "listErrors", artifactId, revisionId, limit: Number.isFinite(rawLimit) ? rawLimit : 30 });
+    const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+    return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+  }
+
+  // Scoped MCP capability grants for server.js
+  if (parts[1] === "mcp-grants") {
+    if (parts.length === 2 && request.method === "GET") {
+      const res = yield* run({ op: "listMcpGrants", artifactId });
+      const status = isRecord(res) && res.ok === false && res.error === "artifact_not_found" ? 404 : 200;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    if (parts.length === 2 && request.method === "POST") {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || typeof body.server !== "string" || !body.server.trim()) {
+        return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      }
+      const tools =
+        body.tools === null
+          ? null
+          : Array.isArray(body.tools)
+            ? body.tools.map(String)
+            : undefined;
+      const res = yield* run({
+        op: "approveMcpGrant",
+        artifactId,
+        server: body.server,
+        tools,
+        grantedBy: "owner",
+      });
+      const status = isRecord(res) && res.ok === true ? 200 : 400;
+      return Response.json(res, { status, headers: { "cache-control": "no-store" } });
+    }
+    if (parts.length === 3 && parts[2] && request.method === "DELETE") {
+      const tool = url.searchParams.get("tool") ?? undefined;
+      const res = yield* run({ op: "revokeMcpGrant", artifactId, server: parts[2], tool });
+      return Response.json(res, { status: 200, headers: { "cache-control": "no-store" } });
+    }
+  }
+
   // Execution traces / action logs
   if (parts.length === 2 && parts[1] === "logs" && request.method === "GET") {
     const rawLimit = Number(url.searchParams.get("limit") ?? 50);
@@ -506,6 +613,28 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
     const rawAfter = Number(url.searchParams.get("afterSeq") ?? 0);
     const afterSeq = Number.isFinite(rawAfter) ? Math.max(0, Math.floor(rawAfter)) : 0;
     return Response.json(yield* run({ op: "listEventsAfter", artifactId, afterSeq }));
+  }
+
+  // Portable .tockapp.zip export (zero secrets / private user data)
+  if (parts.length === 2 && parts[1] === "export.tockapp.zip" && request.method === "GET") {
+    const revisionId = url.searchParams.get("revisionId") ?? undefined;
+    const includeSchemaMigrations =
+      url.searchParams.get("includeSchemaMigrations") === "true" ||
+      url.searchParams.get("includeSchemaMigrations") === "1";
+    const exported = yield* Effect.promise(() =>
+      stub.exportArtifactZip(artifactId, { revisionId, includeSchemaMigrations }),
+    );
+    if (!exported) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+    return new Response(exported.bytes, {
+      status: 200,
+      headers: {
+        "content-type": "application/zip",
+        "content-length": String(exported.bytes.byteLength),
+        "content-disposition": attachmentDisposition(exported.filename),
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
   }
 
   // Portable source export (zero credentials / publications)

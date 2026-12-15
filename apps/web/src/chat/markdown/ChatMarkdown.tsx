@@ -79,7 +79,7 @@ const DEFAULT_MARKDOWN_DATA: MarkdownDataContextValue = {
 const MarkdownDataContext = createContext<MarkdownDataContextValue>(DEFAULT_MARKDOWN_DATA)
 
 function MarkdownQueriesBridge({ children }: { readonly children: ReactNode }) {
-  const { data: storedFiles = [] } = useStoredFilesQuery()
+  const { data: storedFiles = NO_ITEMS } = useStoredFilesQuery()
   const skillsQuery = useSkillsQuery()
   const skills = skillsQuery.data ?? NO_ITEMS
 

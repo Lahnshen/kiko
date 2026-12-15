@@ -21,6 +21,7 @@ export interface ScheduledCallbacks {
   readonly runFollowup: { readonly sessionId: string; readonly note: string };
   readonly runPackageAlarm: { readonly packageId: string; readonly alarmName: string; readonly payload?: Record<string, unknown> };
   readonly processWebhook: WebhookDeliveryPayload;
+  readonly resumeScript: { readonly runId: string };
   readonly sweepStuck: Record<string, never>;
   readonly sweepAnswered: Record<string, never>;
 }

@@ -496,3 +496,55 @@ export function extractServerExportedActions(source: string): {
 
   return { names: [...names], hasDefaultHandler }
 }
+
+const TRIGGER_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const MAX_TRIGGERS_PER_KIND = 20
+
+/** Validates optional `manifest.triggers` entries (keys, uniqueness, required fields). */
+export function validateArtifactManifestTriggers(
+  triggers: import("@kiko/protocol/artifacts").ArtifactTriggersSpec | undefined,
+  issues: import("@kiko/protocol/artifacts").ArtifactValidationIssue[],
+): void {
+  if (!triggers) return
+  const crons = triggers.crons ?? []
+  const webhooks = triggers.webhooks ?? []
+  if (crons.length > MAX_TRIGGERS_PER_KIND) {
+    issues.push({ code: "invalid_manifest", message: `Too many cron triggers (${crons.length} > ${MAX_TRIGGERS_PER_KIND}).` })
+  }
+  if (webhooks.length > MAX_TRIGGERS_PER_KIND) {
+    issues.push({ code: "invalid_manifest", message: `Too many webhook triggers (${webhooks.length} > ${MAX_TRIGGERS_PER_KIND}).` })
+  }
+  const seenCron = new Set<string>()
+  for (const cron of crons) {
+    if (!cron || typeof cron.key !== "string" || !TRIGGER_KEY_RE.test(cron.key.trim())) {
+      issues.push({ code: "invalid_manifest", message: `Invalid cron trigger key: "${String(cron?.key ?? "")}".` })
+      continue
+    }
+    const key = cron.key.trim()
+    if (seenCron.has(key)) {
+      issues.push({ code: "invalid_manifest", message: `Duplicate cron trigger key: "${key}".` })
+    }
+    seenCron.add(key)
+    if (typeof cron.schedule !== "string" || !cron.schedule.trim()) {
+      issues.push({ code: "invalid_manifest", message: `Cron trigger "${key}" requires a non-empty schedule.` })
+    }
+    if (typeof cron.action !== "string" || !VALID_ACTION_NAME_RE.test(cron.action.trim())) {
+      issues.push({ code: "invalid_manifest", message: `Cron trigger "${key}" has invalid action "${String(cron.action ?? "")}".` })
+    }
+  }
+  const seenHook = new Set<string>()
+  for (const hook of webhooks) {
+    if (!hook || typeof hook.key !== "string" || !TRIGGER_KEY_RE.test(hook.key.trim())) {
+      issues.push({ code: "invalid_manifest", message: `Invalid webhook trigger key: "${String(hook?.key ?? "")}".` })
+      continue
+    }
+    const key = hook.key.trim()
+    if (seenHook.has(key)) {
+      issues.push({ code: "invalid_manifest", message: `Duplicate webhook trigger key: "${key}".` })
+    }
+    seenHook.add(key)
+    if (typeof hook.action !== "string" || !VALID_ACTION_NAME_RE.test(hook.action.trim())) {
+      issues.push({ code: "invalid_manifest", message: `Webhook trigger "${key}" has invalid action "${String(hook.action ?? "")}".` })
+    }
+  }
+}
