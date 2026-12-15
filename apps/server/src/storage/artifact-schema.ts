@@ -205,11 +205,8 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
 export const ARTIFACT_INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_artifacts_lifecycle_updated ON tock_artifacts(lifecycle, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifacts_thread ON tock_artifacts(source_thread_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_artifact_revisions_artifact ON tock_artifact_revisions(artifact_id, revision_number DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_artifact_datasets_artifact ON tock_artifact_datasets(artifact_id, slot)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_bindings_artifact ON tock_artifact_bindings(artifact_id)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_bindings_trigger ON tock_artifact_bindings(trigger_kind, trigger_ref)`,
-  `CREATE INDEX IF NOT EXISTS idx_artifact_events_artifact_seq ON tock_artifact_events(artifact_id, seq DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_publications_artifact ON tock_artifact_publications(artifact_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_library_pinned ON tock_artifact_library(pinned, pin_order ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_records_collection ON tock_artifact_records(artifact_id, collection, sort_key, updated_at DESC)`,
@@ -217,7 +214,6 @@ export const ARTIFACT_INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_artifact_cache_expires ON tock_artifact_cache(expires_at)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_receipts_artifact_created ON tock_artifact_action_receipts(artifact_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_errors_artifact_rev ON tock_artifact_errors(artifact_id, revision_id, created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_artifact_mcp_grants_artifact ON tock_artifact_mcp_grants(artifact_id, server)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_pub_rate_limits ON tock_artifact_pub_rate_limits(publication_id, bucket_key, created_at)`,
 ];
 

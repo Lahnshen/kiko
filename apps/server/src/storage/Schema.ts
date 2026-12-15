@@ -557,6 +557,17 @@ class SchemaVersionUnsupported extends Schema.TaggedError<SchemaVersionUnsupport
   }
 }
 
+function probeSchemaVersion(sql: SqlStorage): string | undefined {
+  try {
+    return sql
+      .exec<{ value: string }>(`SELECT value FROM tock_meta WHERE key = 'schema_version'`)
+      .toArray()[0]?.value;
+  } catch {
+    // `tock_meta` does not exist yet on a fresh database; create the schema below.
+    return undefined;
+  }
+}
+
 /**
  * Creates the single current schema on a fresh database, and does nothing else on every later wake:
  * no index re-assertion and no cleanup statements. A database written by another schema version is refused.
@@ -564,14 +575,12 @@ class SchemaVersionUnsupported extends Schema.TaggedError<SchemaVersionUnsupport
 const ensure = Effect.fn("Schema.ensure")(function* () {
   const { sql } = yield* DoStorage;
   const env = yield* DoEnv;
-  sql.exec(`CREATE TABLE IF NOT EXISTS tock_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-  const found = sql
-    .exec<{ value: string }>(`SELECT value FROM tock_meta WHERE key = 'schema_version'`)
-    .toArray()[0]?.value;
+  const found = probeSchemaVersion(sql);
   if (found === SCHEMA_VERSION) return;
   if (found !== undefined)
     return yield* Effect.die(new SchemaVersionUnsupported({ found, expected: SCHEMA_VERSION }));
 
+  sql.exec(`CREATE TABLE IF NOT EXISTS tock_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
   for (const stmt of V1_STATEMENTS) sql.exec(stmt);
   for (const stmt of INDEX_STATEMENTS) sql.exec(stmt);
 
