@@ -68,6 +68,8 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
       }
       const items = await deps.run(
         Effect.gen(function* () {
+          const hasExternal = yield* deps.registry.hasExternalPackages();
+          if (!hasExternal) return [];
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           return yield* deps.manager.listActiveTools(scopeOf(channelId));
         }),
@@ -132,6 +134,8 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
     if (isSafeMode()) return "";
     return deps.run(
       Effect.gen(function* () {
+        const hasExternal = yield* deps.registry.hasExternalPackages();
+        if (!hasExternal) return "";
         const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
         const activeTools = yield* deps.manager.listActiveTools(scopeOf(channelId));
         const contexts = yield* deps.manager.renderActivePromptContexts({
@@ -154,13 +158,23 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
   const packageToolHooks = hook(ToolTask, {
     beforeTool: (call, api) => {
       if (isSafeMode()) return undefined;
+      const owningInBox = inBoxPackageForTool(call.name);
       return deps.run(
         Effect.gen(function* () {
+          const hasExternal = yield* deps.registry.hasExternalPackages();
+          if (!hasExternal) {
+            // No external packages: only the In-Box capability gate remains.
+            if (!owningInBox) return undefined;
+            const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
+            const scope = scopeOf(channelId);
+            const enabled = yield* deps.registry.isEnabled(owningInBox, scope);
+            return enabled ? undefined : { block: `package_disabled:${owningInBox}` };
+          }
+
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           const scope = scopeOf(channelId);
 
           // 1. O(1) In-Box capability gate (~1 µs cached Set lookup)
-          const owningInBox = inBoxPackageForTool(call.name);
           if (owningInBox) {
             const enabled = yield* deps.registry.isEnabled(owningInBox, scope);
             if (!enabled) {
@@ -195,6 +209,8 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
       if (isSafeMode()) return undefined;
       return deps.run(
         Effect.gen(function* () {
+          const hasExternal = yield* deps.registry.hasExternalPackages();
+          if (!hasExternal) return undefined;
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           const hookResults = yield* deps.manager.dispatchHooks({
             event: "afterTool",
@@ -228,6 +244,8 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
       if (isSafeMode()) return undefined;
       return deps.run(
         Effect.gen(function* () {
+          const hasExternal = yield* deps.registry.hasExternalPackages();
+          if (!hasExternal) return undefined;
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           const hookResults = yield* deps.manager.dispatchHooks({
             event: "beforeCompact",
@@ -265,6 +283,8 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
       if (isSafeMode()) return undefined;
       return deps.run(
         Effect.gen(function* () {
+          const hasExternal = yield* deps.registry.hasExternalPackages();
+          if (!hasExternal) return undefined;
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           yield* deps.manager.dispatchHooks({
             event: "beforeTurn",
@@ -283,6 +303,8 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
       if (isSafeMode()) return;
       await deps.run(
         Effect.gen(function* () {
+          const hasExternal = yield* deps.registry.hasExternalPackages();
+          if (!hasExternal) return;
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           yield* deps.manager.dispatchHooks({
             event: "onMessage",
@@ -301,6 +323,8 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
       if (isSafeMode()) return undefined;
       return deps.run(
         Effect.gen(function* () {
+          const hasExternal = yield* deps.registry.hasExternalPackages();
+          if (!hasExternal) return undefined;
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           const hookResults = yield* deps.manager.dispatchHooks({
             event: "afterTurn",

@@ -92,18 +92,29 @@ export const PACKAGE_INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_tock_package_cache_expires ON tock_package_cache(expires_at)`,
 ];
 
+const ensuredPackageSql = new WeakSet<SqlStorage>();
+
+/** Forces the next `ensurePackageTablesOnce(sql)` call to re-probe/recreate tables (e.g. after `deleteAll()` or import). */
+export function resetPackageTablesCache(sql: SqlStorage): void {
+  ensuredPackageSql.delete(sql);
+}
+
 /**
  * Ensures all package tables and indexes exist idempotently.
- * Uses a 1-row `tock_packages` probe instead of a `sqlite_master` scan or stale `WeakSet`
- * so `storage.deleteAll()` never breaks and existing DOs pay at most 1 row read.
+ * Warm calls are a zero-query `WeakSet` fast path; the first call per `SqlStorage` uses a 1-row
+ * `tock_packages` probe (not a `sqlite_master` scan). Call `resetPackageTablesCache(sql)` after a
+ * storage wipe/import that drops tables.
  */
 export function ensurePackageTablesOnce(sql: SqlStorage): void {
+  if (ensuredPackageSql.has(sql)) return;
   try {
     sql.exec(`SELECT 1 FROM tock_packages LIMIT 1`).toArray();
+    ensuredPackageSql.add(sql);
     return;
   } catch {
     // Table missing on fresh DO, legacy upgrade, or post-deleteAll reset.
   }
   for (const stmt of PACKAGE_TABLE_STATEMENTS) sql.exec(stmt);
   for (const stmt of PACKAGE_INDEX_STATEMENTS) sql.exec(stmt);
+  ensuredPackageSql.add(sql);
 }
