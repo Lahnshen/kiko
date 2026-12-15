@@ -1,4 +1,6 @@
 import { MAIN_THREAD_ID, type WorkspaceSearchHit } from "@kiko/protocol";
+import type { PackageScope } from "@kiko/protocol/packages";
+import { BUILTIN_RPC_HANDLER_TO_PACKAGE } from "@kiko/protocol/packages/builtins";
 import { ROOT_SESSION } from "agents/harness/pi";
 import * as Effect from "effect/Effect";
 import { isThreadId, Threads } from "../../channels/Threads.js";
@@ -11,7 +13,19 @@ import {
 } from "../../files/workspace-tree.js";
 import { DomainEvents } from "../../platform/DomainEvents.js";
 import { asRpcFailure, toRpcFailure } from "./failure.js";
+import { requireInBoxEnabled, scopeFromChannel, scopeFromSession } from "./inbox-gate.js";
 import type { Payload } from "./types.js";
+
+const FILES_PACKAGE = BUILTIN_RPC_HANDLER_TO_PACKAGE.files ?? "@tock/files";
+
+const workspaceScope = (raw?: string): PackageScope => {
+  if (!raw) return "global";
+  try {
+    return scopeFromChannel(channelIdFromWorkspacePath(normalizeWorkspacePath(raw)));
+  } catch {
+    return "global";
+  }
+};
 
 const normalized = (path: string) =>
   Effect.try({ try: () => normalizeWorkspacePath(path), catch: toRpcFailure });
@@ -41,6 +55,7 @@ const threadOf = Effect.fn("Rpc.file.threadOf")(function* (sessionId: string | n
 
 export const fileHandlers = {
   "file.list": Effect.fn("Rpc.file.list")(function* (payload: Payload<"file.list">) {
+    yield* requireInBoxEnabled(FILES_PACKAGE, yield* scopeFromSession(payload.sessionId));
     const files = yield* Files;
     const threads = yield* Threads;
     const requested = payload.sessionId;
@@ -56,6 +71,7 @@ export const fileHandlers = {
     );
   }),
   "file.delete": Effect.fn("Rpc.file.delete")(function* (payload: Payload<"file.delete">) {
+    yield* requireInBoxEnabled(FILES_PACKAGE);
     const files = yield* Files;
     const events = yield* DomainEvents;
     const deleted = yield* files.delete(payload.fileId);
@@ -66,6 +82,7 @@ export const fileHandlers = {
 
 export const workspaceHandlers = {
   "workspace.list": Effect.fn("Rpc.workspace.list")(function* (payload: Payload<"workspace.list">) {
+    yield* requireInBoxEnabled(FILES_PACKAGE, workspaceScope(payload.prefix));
     const workspace = yield* Workspace;
     const opts =
       payload.includeScratch !== undefined ? { includeScratch: payload.includeScratch } : undefined;
@@ -77,6 +94,7 @@ export const workspaceHandlers = {
     };
   }),
   "workspace.read": Effect.fn("Rpc.workspace.read")(function* (payload: Payload<"workspace.read">) {
+    yield* requireInBoxEnabled(FILES_PACKAGE, workspaceScope(payload.path));
     const workspace = yield* Workspace;
     const norm = yield* normalized(payload.path);
     const entry = yield* workspace.readEntry(norm).pipe(asRpcFailure);
@@ -99,6 +117,7 @@ export const workspaceHandlers = {
   "workspace.write": Effect.fn("Rpc.workspace.write")(function* (
     payload: Payload<"workspace.write">,
   ) {
+    yield* requireInBoxEnabled(FILES_PACKAGE, workspaceScope(payload.path));
     const workspace = yield* Workspace;
     const written = yield* workspace
       .write(payload.path, payload.content)
@@ -107,6 +126,10 @@ export const workspaceHandlers = {
     return written;
   }),
   "workspace.move": Effect.fn("Rpc.workspace.move")(function* (payload: Payload<"workspace.move">) {
+    const fromScope = workspaceScope(payload.fromPath);
+    const toScope = workspaceScope(payload.toPath);
+    yield* requireInBoxEnabled(FILES_PACKAGE, fromScope);
+    if (toScope !== fromScope) yield* requireInBoxEnabled(FILES_PACKAGE, toScope);
     const workspace = yield* Workspace;
     const moved = yield* workspace
       .move(payload.fromPath, payload.toPath)
@@ -117,6 +140,7 @@ export const workspaceHandlers = {
   "workspace.mkdir": Effect.fn("Rpc.workspace.mkdir")(function* (
     payload: Payload<"workspace.mkdir">,
   ) {
+    yield* requireInBoxEnabled(FILES_PACKAGE, workspaceScope(payload.path));
     const workspace = yield* Workspace;
     const created = yield* workspace.mkdir(payload.path).pipe(asRpcFailure);
     yield* announceUpdated(created.path, "write");
@@ -125,6 +149,7 @@ export const workspaceHandlers = {
   "workspace.delete": Effect.fn("Rpc.workspace.delete")(function* (
     payload: Payload<"workspace.delete">,
   ) {
+    yield* requireInBoxEnabled(FILES_PACKAGE, workspaceScope(payload.path));
     const workspace = yield* Workspace;
     const norm = yield* normalized(payload.path);
     const { deleted, deletedCount } = yield* workspace
@@ -136,6 +161,7 @@ export const workspaceHandlers = {
   "workspace.rollback": Effect.fn("Rpc.workspace.rollback")(function* (
     payload: Payload<"workspace.rollback">,
   ) {
+    yield* requireInBoxEnabled(FILES_PACKAGE, workspaceScope(payload.path));
     const workspace = yield* Workspace;
     const entry = yield* workspace
       .rollback(payload.path, payload.revisionId)
@@ -148,6 +174,7 @@ export const workspaceHandlers = {
   "workspace.search": Effect.fn("Rpc.workspace.search")(function* (
     payload: Payload<"workspace.search">,
   ) {
+    yield* requireInBoxEnabled(FILES_PACKAGE);
     const workspace = yield* Workspace;
     const files = yield* Files;
     const limit = payload.limit ?? 20;

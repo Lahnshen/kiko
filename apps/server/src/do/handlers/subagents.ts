@@ -1,9 +1,13 @@
+import { BUILTIN_RPC_HANDLER_TO_PACKAGE } from "@kiko/protocol/packages/builtins";
 import * as Effect from "effect/Effect";
 import { Threads } from "../../channels/Threads.js";
 import { Subagents } from "../../runtime/Subagents.js";
 import { cancelSubagentTask, DoInstance } from "../DoInstance.js";
 import { asRpcFailure } from "./failure.js";
+import { requireInBoxEnabled, scopeFromChannel } from "./inbox-gate.js";
 import type { Payload } from "./types.js";
+
+const SUBAGENTS_PACKAGE = BUILTIN_RPC_HANDLER_TO_PACKAGE.subagents ?? "@tock/subagents";
 
 /** Aborts a child run in the harness; the slot is released by the caller. */
 const cancelRun = Effect.fnUntraced(function* (taskId: string, conversationId: string) {
@@ -18,10 +22,12 @@ export const subagentHandlers = {
     if (payload.childThreadId) {
       const record = yield* subagents.getByChildThreadId(payload.childThreadId);
       const parent = yield* threads.parentOf(payload.childThreadId);
-      const parentId = payload.parentThreadId ?? record?.parentThreadId;
+      const parentId = payload.parentThreadId ?? record?.parentThreadId ?? parent?.id;
+      yield* requireInBoxEnabled(SUBAGENTS_PACKAGE, scopeFromChannel(parentId ?? payload.childThreadId));
       const list = parentId ? yield* subagents.listByParent(parentId) : record ? [record] : [];
       return { subagents: list, parent };
     }
+    yield* requireInBoxEnabled(SUBAGENTS_PACKAGE, scopeFromChannel(payload.parentThreadId));
     if (payload.parentThreadId) {
       return {
         subagents: yield* subagents.listByParent(payload.parentThreadId),
@@ -33,6 +39,7 @@ export const subagentHandlers = {
   "subagent.stop": Effect.fn("Rpc.subagent.stop")(function* (payload: Payload<"subagent.stop">) {
     const subagents = yield* Subagents;
     const slot = yield* subagents.getByTaskId(payload.taskId);
+    yield* requireInBoxEnabled(SUBAGENTS_PACKAGE, scopeFromChannel(slot?.parentThreadId));
     const active = slot !== undefined && (slot.status === "queued" || slot.status === "running");
     if (active) {
       yield* cancelRun(payload.taskId, slot.conversationId);
@@ -43,6 +50,7 @@ export const subagentHandlers = {
   "subagent.stopAll": Effect.fn("Rpc.subagent.stopAll")(function* (
     payload: Payload<"subagent.stopAll">,
   ) {
+    yield* requireInBoxEnabled(SUBAGENTS_PACKAGE, scopeFromChannel(payload.parentThreadId));
     const subagents = yield* Subagents;
     const active = yield* subagents.listActiveByParent(payload.parentThreadId);
     for (const sub of active) {
