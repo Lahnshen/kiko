@@ -21,7 +21,7 @@
       "entry": ["test/**/*.test.ts", "canary/**/*.canary.ts"],
       "ignore": ["test/fixtures/**"]
     },
-    "apps/web-react": {
+    "apps/web": {
       "entry": [
         "src/**/*.test.ts",
         "src/fixtures/connection.ts",

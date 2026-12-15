@@ -2,7 +2,7 @@
 /**
  * Real-Chromium end-to-end verification of the Tock Artifact sandbox runtime.
  *
- * Serves `apps/web-react/public/` using Cloudflare Workers Assets' exact `_headers`
+ * Serves `apps/web/public/` using Cloudflare Workers Assets' exact `_headers`
  * matching/append/detach rules, boots `buildSandboxDocumentHtml()` inside a real
  * opaque-origin `<iframe sandbox="allow-scripts" srcdoc>`, runs the real
  * `MessageChannel` handshake + `init`, and verifies:
@@ -25,7 +25,7 @@ import { buildSandboxDocumentHtml } from "../packages/artifact-runtime/src/sandb
 import { renderViewerShell } from "../apps/control-plane/src/Publications.js"
 
 const ROOT = resolve(import.meta.dir, "..")
-const PUBLIC_DIR = join(ROOT, "apps/web-react/public")
+const PUBLIC_DIR = join(ROOT, "apps/web/public")
 const HEADERS_RAW = readFileSync(join(PUBLIC_DIR, "_headers"), "utf8")
 const HEADER_RULES = parseCloudflareHeaders(HEADERS_RAW)
 

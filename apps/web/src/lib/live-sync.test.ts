@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest"
 import { createLiveSyncHub, normalizeAppEvent, type DomainChangeEvent } from "./live-sync"
 
-describe("web-react live-sync + query invalidation", () => {
+describe("web live-sync + query invalidation", () => {
   it("normalizes canonical domain.changed and legacy AppEvents consistently", () => {
     const canonical = normalizeAppEvent({
       seq: 1,

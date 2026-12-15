@@ -1,6 +1,6 @@
 /**
  * The structural checks oxlint can't express. Run by `bun run lint` / `bun run check`.
- * - 4-tier client DAG (zero cycles) and packages/client dead-file reachability from apps/web-react/src and apps/server/src.
+ * - 4-tier client DAG (zero cycles) and packages/client dead-file reachability from apps/web/src and apps/server/src.
  * - Server layer direction, zero local import cycles and the per-file line ceiling.
  */
 import { readdirSync, readFileSync } from "node:fs"
@@ -85,7 +85,7 @@ export function checkClientArchitecture(
   }
   for (const file of fileSet) if (!state.get(file)) visit(file)
 
-  // Reachability check from apps/web-react/src and apps/server/src (closing knip's "./*" export loophole)
+  // Reachability check from apps/web/src and apps/server/src (closing knip's "./*" export loophole)
   const CONSUMER_CLIENT_IMPORT = /@kiko\/client\/([^"']+)/g
   const roots = new Set<string>()
   for (const [consumerFile, raw] of consumerFiles) {
@@ -109,7 +109,7 @@ export function checkClientArchitecture(
   for (const file of [...fileSet].sort()) {
     if (file.endsWith("/test-fixtures.ts")) continue
     if (!reachable.has(file)) {
-      problems.push(`${file}: dead client file — unreachable from apps/web-react/src or apps/server/src (hidden by package.json "./*" export). Delete or import it.`)
+      problems.push(`${file}: dead client file — unreachable from apps/web/src or apps/server/src (hidden by package.json "./*" export). Delete or import it.`)
     }
   }
 
@@ -124,7 +124,7 @@ export function runRepoChecks(repoRoot: string): string[] {
       entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)],
     )
 
-  // 4-tier client DAG + zero cycles + reachability (consumers: apps/web-react/src and apps/server/src)
+  // 4-tier client DAG + zero cycles + reachability (consumers: apps/web/src and apps/server/src)
   const clientMap = new Map<string, string>()
   for (const file of walk("packages/client/src")) {
     if (file.endsWith(".ts") && !file.endsWith(".d.ts") && !file.endsWith(".test.ts")) {
@@ -132,7 +132,7 @@ export function runRepoChecks(repoRoot: string): string[] {
     }
   }
   const consumerMap = new Map<string, string>()
-  for (const file of walk("apps/web-react/src")) {
+  for (const file of walk("apps/web/src")) {
     if (/[.]tsx?$/.test(file) && !file.endsWith(".test.ts")) consumerMap.set(file, read(file))
   }
   for (const file of walk("apps/server/src")) {

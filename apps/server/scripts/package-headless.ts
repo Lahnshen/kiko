@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Packs the headless Kiko server Worker from `.headless-dist/` into one file, `kiko-server.bundle`, in
- * `apps/web-react/dist/_bundles/` (or `$HEADLESS_OUT_DIR` / argv[2], used by `build:headless` to stage into
+ * `apps/web/dist/_bundles/` (or `$HEADLESS_OUT_DIR` / argv[2], used by `build:headless` to stage into
  * `_bundles.tmp` and swap atomically); the control plane reads it in one subrequest (@kiko/protocol server-bundle). With:
  * - Single-source-of-truth `compatibility_date` & `compatibility_flags` from `wrangler.split.jsonc` (the deployed shape)
  * - Every emitted sidecar module (`.wasm`, `.mjs`, `.js`, `.bin`, `.txt`)
@@ -14,7 +14,7 @@ import { isAbsolute, resolve } from "node:path"
 const serverDir = resolve(import.meta.dir, "..")
 const distDir = resolve(serverDir, ".headless-dist")
 const outArg = process.env.HEADLESS_OUT_DIR ?? process.argv[2]
-const outDir = outArg ? (isAbsolute(outArg) ? resolve(outArg) : resolve(serverDir, outArg)) : resolve(serverDir, "../web-react/dist/_bundles")
+const outDir = outArg ? (isAbsolute(outArg) ? resolve(outArg) : resolve(serverDir, outArg)) : resolve(serverDir, "../web/dist/_bundles")
 const wranglerPath = resolve(serverDir, "wrangler.split.jsonc")
 
 /** String-aware JSONC comment stripper: `//`/`/*` inside strings (e.g. `"https://…"`, `" // "`) are preserved. */

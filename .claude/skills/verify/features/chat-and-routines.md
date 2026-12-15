@@ -14,7 +14,7 @@
 ## Driving it with bun test
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"
-bun test apps/web-react/src packages/lint/lint.test.ts
+bun test apps/web/src packages/lint/lint.test.ts
 ```
 Observable end state:
 - All chat/transcript/toast/UI/lint tests pass (`0 fail`).

@@ -80,7 +80,7 @@ const OptionSchema = z.object({
 
 /**
  * Shared Zod prop schemas for every Kiko OpenUI component.
- * Used by both @kiko/protocol (validation + prompt generation) and @kiko/web-react (React Renderer).
+ * Used by both @kiko/protocol (validation + prompt generation) and @kiko/web (React Renderer).
  */
 export const KIKO_COMPONENT_SCHEMAS = {
   // ── 1. Layout & Structure ────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 /**
  * Failure-mode E2E suite: drives the built app through the local control-plane Worker as if it were app.kiko.works.
- *   node apps/web-react/e2e/run.ts --origin http://localhost:8801 [scenario-name ...]
+ *   node apps/web/e2e/run.ts --origin http://localhost:8801 [scenario-name ...]
  * Exits 1 when any selected scenario fails.
  */
 import { closeAll, makeEnv, type Scenario } from "./harness.ts"

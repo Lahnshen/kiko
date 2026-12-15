@@ -8,9 +8,9 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "bun run --filter @kiko/server dev & bun run --filter @kiko/web-react dev",
+    "dev": "bun run --filter @kiko/server dev & bun run --filter @kiko/web dev",
     "dev:server": "bun run --cwd apps/server dev",
-    "build": "bun run --cwd apps/web-react build",
+    "build": "bun run --cwd apps/web build",
     "deploy": "bun scripts/deploy.ts",
     "alchemy:dev": "alchemy dev",
     "alchemy:plan": "alchemy plan",
@@ -38,7 +38,7 @@
     "boot-closure": "bun scripts/boot-closure.ts",
     "scroll-check": "bun scripts/scroll-drift.ts",
     "stability-check": "node scripts/stability-check.mjs",
-    "check": "bun run --cwd apps/web-react test && bun run typecheck && bun run lint && bun run knip:check:files && bun run test && bun run build && bun run budget && bun run boot-closure",
+    "check": "bun run --cwd apps/web test && bun run typecheck && bun run lint && bun run knip:check:files && bun run test && bun run build && bun run budget && bun run boot-closure",
     "prepare": "git config core.hooksPath .githooks"
   },
   "devDependencies": {

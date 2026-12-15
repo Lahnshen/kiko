@@ -1,5 +1,5 @@
 {
-  "name": "@kiko/web-react",
+  "name": "@kiko/web",
   "version": "0.2.0",
   "private": true,
   "type": "module",

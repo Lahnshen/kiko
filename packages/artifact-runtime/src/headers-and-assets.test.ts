@@ -6,7 +6,7 @@ import { evaluateCloudflareHeaders, parseCloudflareHeaders } from "./cf-headers.
 import { buildRuntimeImportMap } from "./sandbox-html.js"
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
-const WEB_PUBLIC = join(REPO_ROOT, "apps/web-react/public")
+const WEB_PUBLIC = join(REPO_ROOT, "apps/web/public")
 const RUNTIME_DIR = join(WEB_PUBLIC, "artifact-runtime/v1")
 const HEADERS_FILE = join(WEB_PUBLIC, "_headers")
 const WRANGLER_FILE = join(REPO_ROOT, "apps/control-plane/wrangler.jsonc")

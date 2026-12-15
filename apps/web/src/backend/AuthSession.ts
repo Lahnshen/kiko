@@ -80,7 +80,7 @@ export class AuthSession extends Context.Service<
     readonly attachClerk: (handle: ClerkHandle) => Effect.Effect<void>
     readonly publish: (state: AuthState) => Effect.Effect<void>
   }
->()("@kiko/web-react/backend/AuthSession") {}
+>()("@kiko/web/backend/AuthSession") {}
 
 export const layer = Layer.effect(
   AuthSession,

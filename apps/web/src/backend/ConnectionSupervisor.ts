@@ -121,7 +121,7 @@ export class ConnectionSupervisor extends Context.Service<
     /** Dial now: the user pressed Retry, or something the supervisor waits on changed. */
     readonly wake: Effect.Effect<void>
   }
->()("@kiko/web-react/backend/ConnectionSupervisor") {}
+>()("@kiko/web/backend/ConnectionSupervisor") {}
 
 export const layer = Layer.effect(
   ConnectionSupervisor,

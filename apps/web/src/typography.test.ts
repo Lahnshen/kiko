@@ -275,7 +275,7 @@ describe("tailwind-merge themeScales parity", () => {
 })
 
 describe("typography zero-drift source scanner", () => {
-  it("has zero violations of Rules T1-T6 across apps/web-react/src", () => {
+  it("has zero violations of Rules T1-T6 across apps/web/src", () => {
     expect(scanTypographyViolations()).toEqual([])
   })
 })

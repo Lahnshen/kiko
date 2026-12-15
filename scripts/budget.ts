@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { gzipSync } from "node:zlib"
 
-const DIST = join(import.meta.dir, "../apps/web-react/dist")
+const DIST = join(import.meta.dir, "../apps/web/dist")
 const KB = 1024
 /** Today's numbers with a little headroom (initial JS 368.1, CSS 40.2 at the boot work: the static shell, the app CSS with its chunk, the sprite in the document, the icon engine gone and the chat engine lazy). The editor chunk (TipTap, ProseMirror) loads right after first paint under the composer's static shell, so it has its own budget; it took @tiptap/markdown's marked copy when the content chunk group went (bundle.md F3). */
 // CSS 38 → 40 KB (Nov 29): in-place feedback (undo strips, ack rings, t3 toasts) replaced layers with states on the

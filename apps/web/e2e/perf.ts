@@ -1,7 +1,7 @@
 /**
  * Client A/B perf harness (P4.1, seeded from the audit's trace.mjs). Runs each probe alternately against two local
  * stacks and prints medians and ranges.
- *   node apps/web-react/e2e/perf.ts --a http://localhost:5201 --b http://localhost:8801 [--runs 5] [--profile desktop|mobile] [--probe name]
+ *   node apps/web/e2e/perf.ts --a http://localhost:5201 --b http://localhost:8801 [--runs 5] [--profile desktop|mobile] [--probe name]
  * Probes:
  *   returning-content  a signed-in returning user: ms until their last screen is on screen, as index.html's skullet
  *                      paint of it (lib/screen-memory.ts) or as the app itself

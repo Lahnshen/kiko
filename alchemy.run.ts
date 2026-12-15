@@ -68,7 +68,7 @@ export default Alchemy.Stack(
         logs: { enabled: true, invocationLogs: true },
       },
       assets: {
-        directory: "./apps/web-react/dist",
+        directory: "./apps/web/dist",
         htmlHandling: "auto-trailing-slash",
         notFoundHandling: "single-page-application",
         runWorkerFirst: [

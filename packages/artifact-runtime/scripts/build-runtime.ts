@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Builds the pinned, self-hosted artifact sandbox runtime assets into
- * apps/web-react/public/artifact-runtime/v1/ (completely outside the Vite host boot graph).
+ * apps/web/public/artifact-runtime/v1/ (completely outside the Vite host boot graph).
  * Uses code splitting for @ui-sdk/web subpaths so shared @ui-sdk/core primitives are cached once.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -13,7 +13,7 @@ import { generateYukiTokensCss } from "./sync-yuki-tokens.js"
 
 const PKG_DIR = join(import.meta.dir, "..")
 const REPO_ROOT = join(PKG_DIR, "../..")
-const OUT_DIR = join(REPO_ROOT, "apps/web-react/public/artifact-runtime/v1")
+const OUT_DIR = join(REPO_ROOT, "apps/web/public/artifact-runtime/v1")
 
 rmSync(OUT_DIR, { recursive: true, force: true })
 mkdirSync(OUT_DIR, { recursive: true })
@@ -247,12 +247,12 @@ for (const [srcName, outName] of [
 const fontsOutDir = join(OUT_DIR, "fonts")
 mkdirSync(fontsOutDir, { recursive: true })
 const fontCopies: readonly (readonly [string, string])[] = [
-  [join(REPO_ROOT, "apps/web-react/src/fonts/allo-latin.woff2"), "allo-latin.woff2"],
-  [join(REPO_ROOT, "apps/web-react/src/fonts/allo-latin-ext.woff2"), "allo-latin-ext.woff2"],
-  [join(REPO_ROOT, "apps/web-react/src/fonts/allo-cyrillic-greek.woff2"), "allo-cyrillic-greek.woff2"],
-  [join(REPO_ROOT, "apps/web-react/src/fonts/allo-symbols.woff2"), "allo-symbols.woff2"],
-  [join(REPO_ROOT, "apps/web-react/public/fonts/FacultyGlyphic-Regular.woff2"), "FacultyGlyphic-Regular.woff2"],
-  [join(REPO_ROOT, "apps/web-react/public/fonts/PaperMono-Variable.woff2"), "PaperMono-Variable.woff2"],
+  [join(REPO_ROOT, "apps/web/src/fonts/allo-latin.woff2"), "allo-latin.woff2"],
+  [join(REPO_ROOT, "apps/web/src/fonts/allo-latin-ext.woff2"), "allo-latin-ext.woff2"],
+  [join(REPO_ROOT, "apps/web/src/fonts/allo-cyrillic-greek.woff2"), "allo-cyrillic-greek.woff2"],
+  [join(REPO_ROOT, "apps/web/src/fonts/allo-symbols.woff2"), "allo-symbols.woff2"],
+  [join(REPO_ROOT, "apps/web/public/fonts/FacultyGlyphic-Regular.woff2"), "FacultyGlyphic-Regular.woff2"],
+  [join(REPO_ROOT, "apps/web/public/fonts/PaperMono-Variable.woff2"), "PaperMono-Variable.woff2"],
 ]
 for (const [src, dest] of fontCopies) {
   if (existsSync(src)) {
@@ -260,8 +260,8 @@ for (const [src, dest] of fontCopies) {
   }
 }
 
-// 3. Sync Yuki tokens fresh from apps/web-react/src/tokens.css & compile unified yuki-ui-sdk.css
-const tokensSource = readFileSync(join(REPO_ROOT, "apps/web-react/src/tokens.css"), "utf8")
+// 3. Sync Yuki tokens fresh from apps/web/src/tokens.css & compile unified yuki-ui-sdk.css
+const tokensSource = readFileSync(join(REPO_ROOT, "apps/web/src/tokens.css"), "utf8")
 const generatedTokens = generateYukiTokensCss(tokensSource)
 writeFileSync(join(PKG_DIR, "src/styles/yuki-tokens.css"), generatedTokens, "utf8")
 

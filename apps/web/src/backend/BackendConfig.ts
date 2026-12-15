@@ -50,7 +50,7 @@ export class BackendConfig extends Context.Service<
     readonly connectionChanges: Stream.Stream<Option.Option<StoredBackend>>
     readonly set: (next: Option.Option<StoredBackend>) => Effect.Effect<void>
   }
->()("@kiko/web-react/backend/BackendConfig") {}
+>()("@kiko/web/backend/BackendConfig") {}
 
 export const layer = Layer.effect(
   BackendConfig,

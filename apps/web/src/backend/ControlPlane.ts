@@ -87,7 +87,7 @@ export class ControlPlane extends Context.Service<
     /** Ends the gateway session cookie; needs no Clerk token, which sign-out has already dropped. */
     readonly signout: Effect.Effect<void, ControlPlaneError>
   }
->()("@kiko/web-react/backend/ControlPlane") {}
+>()("@kiko/web/backend/ControlPlane") {}
 
 export const layer = Layer.effect(
   ControlPlane,

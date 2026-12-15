@@ -33,7 +33,7 @@ export class BackendSync extends Context.Service<
     readonly latestWebBuildId: SubscriptionRef.SubscriptionRef<Option.Option<string>>
     readonly refresh: Effect.Effect<Option.Option<StoredBackend>, AuthUnavailable | ControlPlaneError>
   }
->()("@kiko/web-react/backend/BackendSync") {}
+>()("@kiko/web/backend/BackendSync") {}
 
 export const layer = Layer.effect(
   BackendSync,

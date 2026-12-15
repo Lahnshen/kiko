@@ -144,7 +144,7 @@ describe("client architecture (packages/lint/check.ts)", () => {
       ["packages/client/src/state/b.ts", `export const x = 1`],
       ["packages/client/src/dead.ts", `export const unused = true`],
     ])
-    const consumers = new Map([["apps/web-react/src/app.tsx", `import "@kiko/client/contracts/a"`]])
+    const consumers = new Map([["apps/web/src/app.tsx", `import "@kiko/client/contracts/a"`]])
     const errors = checkClientArchitecture(badClient, consumers)
     expect(errors.some((e) => e.includes("client tier-0 module must not import tier-2"))).toBe(true)
     expect(errors.some((e) => e.includes("packages/client/src/dead.ts: dead client file"))).toBe(true)
@@ -154,7 +154,7 @@ describe("client architecture (packages/lint/check.ts)", () => {
       ["packages/client/src/shared/b.ts", `import { a } from "./a"\nexport const b = () => a()`],
     ])
     expect(
-      checkClientArchitecture(cyclicClient, new Map([["apps/web-react/src/app.tsx", `import "@kiko/client/shared/a"`]])).some((e) =>
+      checkClientArchitecture(cyclicClient, new Map([["apps/web/src/app.tsx", `import "@kiko/client/shared/a"`]])).some((e) =>
         e.includes("client import cycle:"),
       ),
     ).toBe(true)
@@ -165,7 +165,7 @@ describe("client architecture (packages/lint/check.ts)", () => {
       ["packages/client/src/lib/decode.worker.ts", `export const worker = true`],
       ["packages/client/src/timeline/t.ts", `import type { A } from "../contracts/a"\nimport "../lib/decode"\nexport const t: A = "ok"`],
     ])
-    const cleanConsumers = new Map([["apps/web-react/src/app.tsx", `import "@kiko/client/timeline/t"`]])
+    const cleanConsumers = new Map([["apps/web/src/app.tsx", `import "@kiko/client/timeline/t"`]])
     expect(checkClientArchitecture(cleanClient, cleanConsumers)).toEqual([])
   })
 })

@@ -14,7 +14,7 @@
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"
 bun scripts/verify-v3-ui.ts
-bun test apps/web-react/src/typography.test.ts apps/web-react/src/components/ui/ui.test.ts
+bun test apps/web/src/typography.test.ts apps/web/src/components/ui/ui.test.ts
 ```
 Observable end state:
 - `verify-v3-ui.ts` prints `PASSED`

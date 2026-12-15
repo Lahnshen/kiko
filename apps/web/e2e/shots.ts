@@ -1,6 +1,6 @@
 /**
  * Screenshots of the sidebar's channel icons and the icon & color picker, from a seeded cache with no backend.
- *   node apps/web-react/e2e/shots.ts --origin http://localhost:8801 --out <dir> --label after
+ *   node apps/web/e2e/shots.ts --origin http://localhost:8801 --out <dir> --label after
  */
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
