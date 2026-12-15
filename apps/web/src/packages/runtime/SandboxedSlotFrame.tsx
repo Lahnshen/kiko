@@ -3,39 +3,12 @@ import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { callBackend } from "~/backend/calls"
 import { registerSandboxedSlotRenderer } from "../SlotOutlet"
+import { clearSlotBundleCache, loadSlotBundle } from "./slot-bundle-cache"
 
+export { clearSlotBundleCache }
 export const SANDBOX_MIN_HEIGHT = 48
 export const SANDBOX_MAX_HEIGHT = 4000
 const DEFAULT_INITIAL_HEIGHT = 240
-const BUNDLE_CACHE_MAX_ENTRIES = 32
-const bundleCache = new Map<string, Promise<string>>()
-
-export function clearSlotBundleCache(): void {
-  bundleCache.clear()
-}
-
-function loadSlotBundle(assetUrl: string): Promise<string> {
-  const cached = bundleCache.get(assetUrl)
-  if (cached) return cached
-
-  const request = fetch(assetUrl).then((response) => {
-    if (!response.ok) {
-      throw new Error(`Failed to fetch package slot bundle ${assetUrl} (${response.status})`)
-    }
-    return response.text()
-  })
-  const tracked = request.catch((error: unknown) => {
-    bundleCache.delete(assetUrl)
-    throw error
-  })
-  bundleCache.set(assetUrl, tracked)
-  while (bundleCache.size > BUNDLE_CACHE_MAX_ENTRIES) {
-    const oldest = bundleCache.keys().next().value
-    if (oldest === undefined) break
-    bundleCache.delete(oldest)
-  }
-  return tracked
-}
 
 const THEME_CSS_VARS = [
   "--background",
