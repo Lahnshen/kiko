@@ -546,16 +546,17 @@ describe("ConnectionSupervisor deadlines", () => {
       Effect.gen(function* () {
         yield* signedInWithBackend
         yield* advance(50)
+        backend.silent = true
         const connection = yield* ConnectionSupervisor
         const pending = yield* Effect.forkScoped(connection.call("settings.get", {}))
         yield* advance(14_000)
         const early = pending.pollUnsafe()
         yield* advance(1_500)
         const exit = yield* Fiber.await(pending)
-        const probed = backend.requests.includes("owner.get")
+        const ownerGetProbed = backend.requests.includes("owner.get")
         yield* advance(8_500)
         yield* advance(1_000)
-        return { early, exit, probed, phase: yield* SubscriptionRef.get(connection.phase), sockets: backend.sockets.length }
+        return { early, exit, ownerGetProbed, phase: yield* SubscriptionRef.get(connection.phase), sockets: backend.sockets.length }
       }),
     )
     vi.useRealTimers()
@@ -563,7 +564,7 @@ describe("ConnectionSupervisor deadlines", () => {
     expect(Exit.isFailure(result.exit) && result.exit.cause.reasons[0]?._tag === "Fail" && requestErrorOf(result.exit.cause.reasons[0].error)).toMatchObject({
       code: "disconnected",
     })
-    expect(result.probed).toBe(true)
+    expect(result.ownerGetProbed).toBe(false)
     expect(result.sockets).toBe(2)
     expect(result.phase).toEqual({ _tag: "Connected", generation: 2 })
   })
@@ -701,22 +702,59 @@ describe("ConnectionSupervisor deadlines", () => {
     expect(result).toEqual({ during: "Your backend isn't answering", after: null, connected: true })
   })
 
-  it("checks a session's liveness when the tab returns after a long absence", async () => {
+  it("checks a session's liveness when the tab returns after a long absence without an owner.get RPC", async () => {
     vi.useFakeTimers(FAKE)
     backend.rpc = () => "hang"
     const result = await run(
       Effect.gen(function* () {
         yield* signedInWithBackend
         yield* advance(50)
+        const connection = yield* ConnectionSupervisor
         setHidden(true)
         yield* advance(16_000)
         setHidden(false)
         yield* advance(9_000)
+        const afterShortAbsence = backend.sockets.length
+        setHidden(true)
+        yield* advance(61_000)
+        setHidden(false)
+        yield* advance(9_000)
         yield* advance(2_000)
-        return { probed: backend.requests.includes("owner.get"), sockets: backend.sockets.length }
+        return {
+          ownerGet: backend.requests.includes("owner.get"),
+          afterShortAbsence,
+          sockets: backend.sockets.length,
+          phase: yield* SubscriptionRef.get(connection.phase),
+        }
       }),
     )
     vi.useRealTimers()
-    expect(result).toEqual({ probed: true, sockets: 2 })
+    expect(result).toEqual({
+      ownerGet: false,
+      afterShortAbsence: 1,
+      sockets: 1,
+      phase: { _tag: "Connected", generation: 1 },
+    })
+  })
+
+  it("replaces a session that no longer answers pings after returning from a long absence", async () => {
+    vi.useFakeTimers(FAKE)
+    backend.rpc = () => "hang"
+    const result = await run(
+      Effect.gen(function* () {
+        yield* signedInWithBackend
+        yield* advance(50)
+        const connection = yield* ConnectionSupervisor
+        setHidden(true)
+        yield* advance(61_000)
+        backend.silent = true
+        setHidden(false)
+        yield* advance(9_000)
+        yield* advance(2_000)
+        return { ownerGet: backend.requests.includes("owner.get"), sockets: backend.sockets.length, phase: yield* SubscriptionRef.get(connection.phase) }
+      }),
+    )
+    vi.useRealTimers()
+    expect(result).toEqual({ ownerGet: false, sockets: 2, phase: { _tag: "Connected", generation: 2 } })
   })
 })

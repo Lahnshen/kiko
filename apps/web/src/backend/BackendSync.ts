@@ -1,4 +1,5 @@
 import { reloadPage } from "~/lib/reload"
+import * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
@@ -15,7 +16,9 @@ import { ControlPlane, type ControlPlaneError } from "./ControlPlane"
 
 declare const __KIKO_WEB_BUILD_ID__: string
 
-const RELEASE_CHECK_EVERY = "60 seconds"
+const RELEASE_CHECK_EVERY = "15 minutes"
+/** Rapid tab switches must not each ask the control plane for a release check. */
+const RELEASE_CHECK_COOLDOWN_MS = 5 * 60_000
 
 const sameAuth = (a: AuthState, b: AuthState): boolean =>
   a._tag === b._tag && (a._tag !== "SignedIn" || (b._tag === "SignedIn" && a.user.id === b.user.id))
@@ -56,8 +59,12 @@ export const layer = Layer.effect(
       return next
     })
 
+    let lastReleaseCheckAt: number | undefined
     const checkRelease = Effect.fn("BackendSync.checkRelease")(function* () {
       if (document.visibilityState === "hidden") return
+      const now = yield* Clock.currentTimeMillis
+      if (lastReleaseCheckAt !== undefined && now - lastReleaseCheckAt < RELEASE_CHECK_COOLDOWN_MS) return
+      lastReleaseCheckAt = now
       const answer = yield* Effect.option(controlPlane.health)
       if (Option.isNone(answer)) return
       const health = answer.value

@@ -420,6 +420,8 @@ describe("BackendSync release checks", () => {
 
   it("keeps checking after a check fails", async () => {
     let failures = 1
+    let now = 1_700_000_000_000
+    vi.spyOn(Date, "now").mockImplementation(() => now)
     localStorage.setItem(BackendConfig.BACKEND_CONFIG_KEY, JSON.stringify(backendFor("user_1")))
     const control = fakeControlPlane({
       backend: (id) => Effect.succeedSome(backendFor(id)),
@@ -439,6 +441,7 @@ describe("BackendSync release checks", () => {
         setVisibility("visible")
         yield* until(() => healthCalls() === 1)
         const afterFailure = yield* SubscriptionRef.get(sync.latestWebBuildId)
+        now += 5 * 60_000
         setVisibility("visible")
         yield* until(() => healthCalls() === 2)
         yield* Effect.sleep("5 millis")
@@ -448,7 +451,7 @@ describe("BackendSync release checks", () => {
     expect(latest).toEqual([Option.none(), Option.some("build-2")])
   })
 
-  it("checks every minute while signed in", async () => {
+  it("checks every fifteen minutes while signed in", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] })
     const control = signedInWith(() => health(null))
     await run(
@@ -459,12 +462,40 @@ describe("BackendSync release checks", () => {
         yield* auth.publish(user("user_1"))
         for (let i = 0; i < 20; i++) yield* Effect.promise(() => vi.advanceTimersByTimeAsync(0))
         const first = control.calls.filter((call) => call === "health").length
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(60_000))
-        const afterMinute = control.calls.filter((call) => call === "health").length
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(60_000))
-        const afterTwo = control.calls.filter((call) => call === "health").length
-        expect([first, afterMinute, afterTwo]).toEqual([first, first + 1, first + 2])
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(15 * 60_000))
+        const afterQuarterHour = control.calls.filter((call) => call === "health").length
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(15 * 60_000))
+        const afterHalfHour = control.calls.filter((call) => call === "health").length
+        expect([first, afterQuarterHour, afterHalfHour]).toEqual([first, first + 1, first + 2])
       }),
     )
+  })
+
+  it("allows the first visibility check, then suppresses rapid tab switches", async () => {
+    let now = 1_700_000_000_000
+    vi.spyOn(Date, "now").mockImplementation(() => now)
+    const control = signedInWith(() => health("build-2"))
+    const healthCalls = () => control.calls.filter((call) => call === "health").length
+    const counts = await run(
+      control.layer,
+      Effect.gen(function* () {
+        const sync = yield* BackendSync.BackendSync
+        const auth = yield* AuthSession.AuthSession
+        yield* auth.attachClerk(clerk)
+        yield* auth.publish(user("user_1"))
+        yield* until(() => control.calls.length === 1 && !SubscriptionRef.getUnsafe(sync.syncing))
+        setVisibility("visible")
+        yield* until(() => healthCalls() === 1)
+        setVisibility("hidden")
+        setVisibility("visible")
+        yield* Effect.sleep("5 millis")
+        const duringCooldown = healthCalls()
+        now += 5 * 60_000
+        setVisibility("visible")
+        yield* until(() => healthCalls() === 2)
+        return [duringCooldown, healthCalls()]
+      }),
+    )
+    expect(counts).toEqual([1, 2])
   })
 })
