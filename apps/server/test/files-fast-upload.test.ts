@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import type { TockDO } from "../src/do/index.js";
 import { presignR2Url, signAwsSigV4Query, type R2S3Credentials } from "../src/edge/r2-presign.js";
+import { base64UrlToBytes, sha256Hex } from "../src/lib/crypto.js";
 import {
   handleFileFastUploadRequest,
   handleFileMultipartAbort,
@@ -33,6 +34,27 @@ const CREDENTIALS: R2S3Credentials = {
 const MASTER_KEY = "test-master-key-32-bytes-minimum-1234";
 const OWNER = "fast-upload-owner@test";
 const SHA = "a".repeat(64);
+
+function checksumFor(hex: string): ArrayBuffer {
+  const bytes = new Uint8Array(32);
+  for (let index = 0; index < 32; index += 1) {
+    bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+  }
+  return bytes.buffer;
+}
+
+async function shaKey(ownerHash: string, sha256: string, name: string, mime: string): Promise<string> {
+  const mimeSegment = (await sha256Hex(mime)).slice(0, 16);
+  return `files/${ownerHash}/sha256/${sha256}/${mimeSegment}/${name}`;
+}
+
+function tokenPayload(token: string): Record<string, unknown> {
+  const body = token.slice(token.indexOf("_") + 1);
+  return JSON.parse(new TextDecoder().decode(base64UrlToBytes(body.slice(0, body.indexOf("."))))) as Record<
+    string,
+    unknown
+  >;
+}
 
 function makeEnv(overrides: Record<string, unknown> = {}): WorkerEnv {
   return { VAULT_MASTER_KEY: MASTER_KEY, FILES_S3: S3_CREDENTIALS, ...overrides } as unknown as WorkerEnv;
@@ -79,6 +101,9 @@ function makeStub(owner: string, calls: RegisterCall[] = []): DurableObjectStub<
 function multipartBucket(options: {
   readonly uploadId?: string;
   readonly headSize?: (key: string) => number | null;
+  readonly headObject?: (key: string) => unknown | null;
+  readonly storedObject?: (key: string, size: number) => Record<string, unknown>;
+  readonly getBytes?: (key: string) => Uint8Array | string | null;
   readonly completedSize?: number;
 } = {}) {
   const uploadId = options.uploadId ?? "upload-123";
@@ -86,16 +111,31 @@ function multipartBucket(options: {
     createCalls: [] as { key: string; contentType?: string }[],
     completeCalls: [] as { key: string; uploadId: string; parts: readonly { partNumber: number; etag: string }[] }[],
     abortCalls: [] as { key: string; uploadId: string }[],
+    deleteCalls: [] as string[],
     storedSizes: new Map<string, number>(),
   };
   const bucket = {
     head: async (key: string) => {
+      if (options.headObject) return options.headObject(key);
       if (options.headSize) {
         const size = options.headSize(key);
         return size === null ? null : { size };
       }
       const size = state.storedSizes.get(key);
-      return size === undefined ? null : { size };
+      if (size === undefined) return null;
+      return options.storedObject ? options.storedObject(key, size) : { size };
+    },
+    get: async (key: string) => {
+      const raw = options.getBytes?.(key) ?? null;
+      if (raw === null) return null;
+      const bytes = typeof raw === "string" ? new TextEncoder().encode(raw) : raw;
+      return {
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      } as unknown as R2ObjectBody;
+    },
+    delete: async (key: string) => {
+      state.deleteCalls.push(key);
+      state.storedSizes.delete(key);
     },
     createMultipartUpload: async (key: string, opts?: { httpMetadata?: { contentType?: string } }) => {
       state.createCalls.push({ key, contentType: opts?.httpMetadata?.contentType });
@@ -212,18 +252,26 @@ describe("handleFilePresignPut SHA-256 dedup", () => {
     expect(body.ok).toBe(true);
     expect(body.alreadyExists).toBeUndefined();
     const ownerHash = await hashOwner(OWNER);
-    const key = `files/${ownerHash}/sha256/${SHA}/photo.png`;
+    const key = await shaKey(ownerHash, SHA, "photo.png", "image/png");
     expect(headKeys).toEqual([key]);
     expect(new URL(body.putUrl).pathname).toBe(`/test-bucket/${key}`);
+    expect(tokenPayload(body.completeToken)).toMatchObject({ sha256: SHA, mime: "image/png" });
   });
 
   it("returns alreadyExists and registers metadata in one RTT on a dedup hit", async () => {
     const ownerHash = await hashOwner(OWNER);
-    const key = `files/${ownerHash}/sha256/${SHA}/photo.png`;
+    const key = await shaKey(ownerHash, SHA, "photo.png", "image/png");
     const registerCalls: RegisterCall[] = [];
     const env = makeEnv({
       FILES: {
-        head: async (requestedKey: string) => (requestedKey === key ? { size: 1234 } : null),
+        head: async (requestedKey: string) =>
+          requestedKey === key
+            ? {
+                size: 1234,
+                httpMetadata: { contentType: "image/png" },
+                checksums: { sha256: checksumFor(SHA) },
+              }
+            : null,
       } as unknown as R2Bucket,
     });
     const res = await Effect.runPromise(
@@ -267,9 +315,15 @@ describe("handleFilePresignPut SHA-256 dedup", () => {
 
   it("falls back to a completeToken when no getStub is available on a dedup hit", async () => {
     const ownerHash = await hashOwner(OWNER);
-    const key = `files/${ownerHash}/sha256/${SHA}/photo.png`;
+    const key = await shaKey(ownerHash, SHA, "photo.png", "image/png");
     const env = makeEnv({
-      FILES: { head: async () => ({ size: 1234 }) } as unknown as R2Bucket,
+      FILES: {
+        head: async () => ({
+          size: 1234,
+          httpMetadata: { contentType: "image/png" },
+          checksums: { sha256: checksumFor(SHA) },
+        }),
+      } as unknown as R2Bucket,
     });
     const res = await Effect.runPromise(
       handleFilePresignPut(
@@ -295,7 +349,9 @@ describe("handleFilePresignPut SHA-256 dedup", () => {
 
   it("does not treat a size mismatch as a dedup hit and rejects malformed sha256", async () => {
     const env = makeEnv({
-      FILES: { head: async () => ({ size: 999 }) } as unknown as R2Bucket,
+      FILES: {
+        head: async () => ({ size: 999, httpMetadata: { contentType: "image/png" } }),
+      } as unknown as R2Bucket,
     });
     const mismatch = await Effect.runPromise(
       handleFilePresignPut(
@@ -330,18 +386,218 @@ describe("handleFilePresignPut SHA-256 dedup", () => {
   });
 });
 
+describe("SHA-256 dedup integrity, MIME binding, and complete verification", () => {
+  it("does not dedup when the stored MIME differs or the stored digest cannot be verified", async () => {
+    const ownerHash = await hashOwner(OWNER);
+    const htmlKey = await shaKey(ownerHash, SHA, "report.bin", "text/html");
+    const env = makeEnv({
+      FILES: {
+        head: async () => ({
+          size: 1234,
+          httpMetadata: { contentType: "image/png" },
+          checksums: { sha256: checksumFor(SHA) },
+        }),
+      } as unknown as R2Bucket,
+    });
+    const relabeled = await Effect.runPromise(
+      handleFilePresignPut(
+        postJson("/api/files/presign-put", {
+          name: "report.bin",
+          mime: "text/html",
+          size: 1234,
+          sha256: SHA,
+        }),
+        env,
+        OWNER,
+      ),
+    );
+    const relabeledBody = (await relabeled.json()) as { alreadyExists?: boolean; putUrl: string };
+    expect(relabeledBody.alreadyExists).toBeUndefined();
+    expect(new URL(relabeledBody.putUrl).pathname).toBe(`/test-bucket/${htmlKey}`);
+
+    const unverifiedEnv = makeEnv({
+      FILES: {
+        head: async () => ({
+          size: 1234,
+          httpMetadata: { contentType: "image/png" },
+        }),
+      } as unknown as R2Bucket,
+    });
+    const unverified = await Effect.runPromise(
+      handleFilePresignPut(
+        postJson("/api/files/presign-put", {
+          name: "photo.png",
+          mime: "image/png",
+          size: 1234,
+          sha256: SHA,
+        }),
+        unverifiedEnv,
+        OWNER,
+      ),
+    );
+    expect(((await unverified.json()) as { alreadyExists?: boolean }).alreadyExists).toBeUndefined();
+  });
+
+  it("deletes a mismatched stored object on a dedup hit instead of returning alreadyExists", async () => {
+    const ownerHash = await hashOwner(OWNER);
+    const key = await shaKey(ownerHash, SHA, "photo.png", "image/png");
+    const deleted: string[] = [];
+    const env = makeEnv({
+      FILES: {
+        head: async () => ({
+          size: 1234,
+          httpMetadata: { contentType: "image/png" },
+        }),
+        get: async () => ({
+          arrayBuffer: async () => new TextEncoder().encode("wrong bytes").buffer,
+        }),
+        delete: async (requested: string) => {
+          deleted.push(requested);
+        },
+      } as unknown as R2Bucket,
+    });
+    const res = await Effect.runPromise(
+      handleFilePresignPut(
+        postJson("/api/files/presign-put", {
+          name: "photo.png",
+          mime: "image/png",
+          size: 1234,
+          sha256: SHA,
+        }),
+        env,
+        OWNER,
+      ),
+    );
+    const body = (await res.json()) as { alreadyExists?: boolean; putUrl: string };
+    expect(body.alreadyExists).toBeUndefined();
+    expect(new URL(body.putUrl).pathname).toBe(`/test-bucket/${key}`);
+    expect(deleted).toEqual([key]);
+  });
+
+  it("trusts customMetadata sha256Verified only when the recorded sha matches", async () => {
+    const ownerHash = await hashOwner(OWNER);
+    const key = await shaKey(ownerHash, SHA, "photo.png", "image/png");
+    const env = makeEnv({
+      FILES: {
+        head: async () => ({
+          size: 1234,
+          httpMetadata: { contentType: "image/png" },
+          customMetadata: { sha256Verified: "1", sha256: SHA },
+        }),
+      } as unknown as R2Bucket,
+    });
+    const res = await Effect.runPromise(
+      handleFilePresignPut(
+        postJson("/api/files/presign-put", {
+          name: "photo.png",
+          mime: "image/png",
+          size: 1234,
+          sha256: SHA,
+        }),
+        env,
+        OWNER,
+        () => makeStub(OWNER),
+      ),
+    );
+    const body = (await res.json()) as { alreadyExists?: boolean; file?: FileMeta; fileId: string };
+    expect(body.alreadyExists).toBe(true);
+    expect(body.file?.r2Key).toBe(key);
+  });
+
+  it("verifies the stored SHA-256 on /api/files/complete and deletes poisoned objects", async () => {
+    const bytes = new TextEncoder().encode("hello world");
+    const sha = await sha256Hex(bytes);
+    const poisoned = new TextEncoder().encode("not hello!!");
+    const deleted: string[] = [];
+    const env = makeEnv({
+      FILES: {
+        head: async () => ({ size: bytes.byteLength }),
+        get: async () => ({
+          arrayBuffer: async () => (poisoned.buffer as ArrayBuffer).slice(0),
+        }),
+        delete: async (key: string) => {
+          deleted.push(key);
+        },
+      } as unknown as R2Bucket,
+    });
+    const presign = (await Effect.runPromise(
+      handleFilePresignPut(
+        postJson("/api/files/presign-put", {
+          name: "notes.txt",
+          mime: "text/plain",
+          size: bytes.byteLength,
+          sha256: sha,
+        }),
+        env,
+        OWNER,
+      ),
+    ).then((r) => r.json())) as { completeToken: string; fileId: string };
+    const registerCalls: RegisterCall[] = [];
+    const mismatch = await Effect.runPromise(
+      handleFilePresignComplete(
+        postJson("/api/files/complete", { completeToken: presign.completeToken }),
+        env,
+        OWNER,
+        () => makeStub(OWNER, registerCalls),
+      ),
+    );
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toEqual({ ok: false, error: "sha256_mismatch" });
+    expect(deleted).toHaveLength(1);
+    expect(registerCalls).toHaveLength(0);
+
+    const matchEnv = makeEnv({
+      FILES: {
+        head: async () => ({ size: bytes.byteLength }),
+        get: async () => ({
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        }),
+        delete: async () => undefined,
+      } as unknown as R2Bucket,
+    });
+    const presign2 = (await Effect.runPromise(
+      handleFilePresignPut(
+        postJson("/api/files/presign-put", {
+          name: "notes.txt",
+          mime: "text/plain",
+          size: bytes.byteLength,
+          sha256: sha,
+        }),
+        matchEnv,
+        OWNER,
+      ),
+    ).then((r) => r.json())) as { completeToken: string };
+    const ok = await Effect.runPromise(
+      handleFilePresignComplete(
+        postJson("/api/files/complete", { completeToken: presign2.completeToken }),
+        matchEnv,
+        OWNER,
+        () => makeStub(OWNER),
+      ),
+    );
+    expect(ok.status).toBe(201);
+  });
+});
+
 describe("handleFilePresignBatch", () => {
   it("presigns up to 20 files in one response and registers dedup hits", async () => {
     const ownerHash = await hashOwner(OWNER);
     const shaB = "b".repeat(64);
-    const hitKey = `files/${ownerHash}/sha256/${SHA}/a.txt`;
+    const hitKey = await shaKey(ownerHash, SHA, "a.txt", "text/plain");
+    const missKey = await shaKey(ownerHash, shaB, "b.txt", "text/plain");
     const headKeys: string[] = [];
     const registerCalls: RegisterCall[] = [];
     const env = makeEnv({
       FILES: {
         head: async (key: string) => {
           headKeys.push(key);
-          return key === hitKey ? { size: 5 } : null;
+          return key === hitKey
+            ? {
+                size: 5,
+                httpMetadata: { contentType: "text/plain" },
+                checksums: { sha256: checksumFor(SHA) },
+              }
+            : null;
         },
       } as unknown as R2Bucket,
     });
@@ -361,6 +617,15 @@ describe("handleFilePresignBatch", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       ok: boolean;
+      files: Array<{
+        name: string;
+        ok: boolean;
+        fileId: string;
+        alreadyExists?: boolean;
+        file?: FileMeta;
+        putUrl?: string;
+        completeToken: string;
+      }>;
       items: Array<{
         name: string;
         ok: boolean;
@@ -372,20 +637,45 @@ describe("handleFilePresignBatch", () => {
       }>;
     };
     expect(body.ok).toBe(true);
+    expect(body.files).toEqual(body.items);
     expect(body.items).toHaveLength(2);
     expect(body.items[0]?.name).toBe("a.txt");
     expect(body.items[0]?.alreadyExists).toBe(true);
     expect(body.items[0]?.file?.r2Key).toBe(hitKey);
     expect(body.items[1]?.name).toBe("b.txt");
     expect(body.items[1]?.alreadyExists).toBeUndefined();
-    expect(new URL(body.items[1]!.putUrl!).pathname).toBe(
-      `/test-bucket/files/${ownerHash}/sha256/${shaB}/b.txt`,
-    );
-    expect(headKeys.sort()).toEqual(
-      [hitKey, `files/${ownerHash}/sha256/${shaB}/b.txt`].sort(),
-    );
+    expect(new URL(body.items[1]!.putUrl!).pathname).toBe(`/test-bucket/${missKey}`);
+    expect(headKeys.sort()).toEqual([hitKey, missKey].sort());
     expect(registerCalls).toHaveLength(1);
     expect(body.items.every((item) => item.completeToken.startsWith("fcp1_"))).toBe(true);
+  });
+
+  it("applies the top-level sessionId to entries without one while allowing per-file overrides", async () => {
+    const env = makeEnv({
+      FILES: { head: async () => null } as unknown as R2Bucket,
+    });
+    const res = await Effect.runPromise(
+      handleFilePresignBatch(
+        postJson("/api/files/presign-batch", {
+          sessionId: "batch-session",
+          files: [
+            { name: "a.txt", mime: "text/plain", size: 5 },
+            { name: "b.txt", mime: "text/plain", size: 7, sessionId: "own-session" },
+          ],
+        }),
+        env,
+        OWNER,
+      ),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      files: Array<{ name: string; completeToken: string }>;
+      items: Array<{ name: string; completeToken: string }>;
+    };
+    expect(body.files).toHaveLength(2);
+    expect(body.items).toEqual(body.files);
+    expect(tokenPayload(body.items[0]!.completeToken)).toMatchObject({ sessionId: "batch-session" });
+    expect(tokenPayload(body.items[1]!.completeToken)).toMatchObject({ sessionId: "own-session" });
   });
 
   it("rejects more than 20 files and empty batches", async () => {
@@ -609,8 +899,17 @@ describe("multipart upload lifecycle", () => {
 
   it("short-circuits multipart start on an R2 dedup hit without creating an upload", async () => {
     const ownerHash = await hashOwner(OWNER);
-    const key = `files/${ownerHash}/sha256/${SHA}/big.bin`;
-    const { bucket, state } = multipartBucket({ headSize: (requested) => (requested === key ? SIZE : null) });
+    const key = await shaKey(ownerHash, SHA, "big.bin", "application/octet-stream");
+    const { bucket, state } = multipartBucket({
+      headObject: (requested) =>
+        requested === key
+          ? {
+              size: SIZE,
+              httpMetadata: { contentType: "application/octet-stream" },
+              checksums: { sha256: checksumFor(SHA) },
+            }
+          : null,
+    });
     const env = makeEnv({ FILES: bucket });
     const registerCalls: RegisterCall[] = [];
     const res = await Effect.runPromise(
@@ -631,7 +930,86 @@ describe("multipart upload lifecycle", () => {
     expect(body.alreadyExists).toBe(true);
     expect(body.file.r2Key).toBe(key);
     expect(body.completeToken).toMatch(/^fcp1_/);
+    expect(tokenPayload(body.completeToken)).toMatchObject({ sha256: SHA });
     expect(state.createCalls).toHaveLength(0);
+  });
+
+  it("signs sha256 into multipart tokens, verifies completed bytes, and deletes poisoned objects", async () => {
+    const poisoned = new TextEncoder().encode("definitely not sha a");
+    let stateKey = "";
+    const { bucket, state } = multipartBucket({
+      completedSize: SIZE,
+      getBytes: (key) => (stateKey === key ? poisoned : null),
+    });
+    const env = makeEnv({ FILES: bucket });
+    const startedRes = await Effect.runPromise(
+      handleFileMultipartStart(
+        postJson("/api/files/multipart/start", {
+          name: "big.bin",
+          mime: "application/octet-stream",
+          size: SIZE,
+          sha256: SHA,
+        }),
+        env,
+        OWNER,
+      ),
+    );
+    const started = (await startedRes.json()) as { fileId: string; multipartToken: string };
+    expect(tokenPayload(started.multipartToken)).toMatchObject({ sha256: SHA });
+    const ownerHash = await hashOwner(OWNER);
+    stateKey = await shaKey(ownerHash, SHA, "big.bin", "application/octet-stream");
+    expect(state.createCalls[0]?.key).toBe(stateKey);
+    const registerCalls: RegisterCall[] = [];
+    const res = await Effect.runPromise(
+      handleFileMultipartComplete(
+        postJson("/api/files/multipart/complete", {
+          multipartToken: started.multipartToken,
+          parts: [{ partNumber: 1, etag: '"e1"' }],
+        }),
+        env,
+        OWNER,
+        () => makeStub(OWNER, registerCalls),
+      ),
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ ok: false, error: "sha256_mismatch" });
+    expect(state.deleteCalls).toEqual([stateKey]);
+    expect(registerCalls).toHaveLength(0);
+  });
+
+  it("accepts a verified multipart completion when the stored digest matches", async () => {
+    const bytes = new TextEncoder().encode("verified bytes");
+    const sha = await sha256Hex(bytes);
+    const { bucket, state } = multipartBucket({
+      completedSize: bytes.byteLength,
+      storedObject: (_key, size) => ({ size, checksums: { sha256: checksumFor(sha) } }),
+    });
+    const env = makeEnv({ FILES: bucket });
+    const started = (await Effect.runPromise(
+      handleFileMultipartStart(
+        postJson("/api/files/multipart/start", {
+          name: "big.bin",
+          mime: "application/octet-stream",
+          size: bytes.byteLength,
+          sha256: sha,
+        }),
+        env,
+        OWNER,
+      ),
+    ).then((r) => r.json())) as { multipartToken: string };
+    const res = await Effect.runPromise(
+      handleFileMultipartComplete(
+        postJson("/api/files/multipart/complete", {
+          multipartToken: started.multipartToken,
+          parts: [{ partNumber: 1, etag: '"e1"' }],
+        }),
+        env,
+        OWNER,
+        () => makeStub(OWNER),
+      ),
+    );
+    expect(res.status).toBe(201);
+    expect(state.deleteCalls).toHaveLength(0);
   });
 
   it("clamps partSize between 5 MiB and 50 MiB", async () => {
@@ -685,6 +1063,78 @@ describe("preExtracted passthrough on /api/files/complete", () => {
     expect(res.status).toBe(201);
     expect(registerCalls).toHaveLength(1);
     expect(registerCalls[0]?.preExtractedText).toBe("hello from browser");
+  });
+
+  it("accepts the legacy preExtractedText alias on complete and rejects non-string values", async () => {
+    const env = makeEnv({
+      FILES: { head: async () => ({ size: 12 }) } as unknown as R2Bucket,
+    });
+    const presign = (await Effect.runPromise(
+      handleFilePresignPut(
+        postJson("/api/files/presign-put", { name: "notes.txt", mime: "text/plain", size: 12 }),
+        env,
+        OWNER,
+      ),
+    ).then((r) => r.json())) as { completeToken: string };
+    const registerCalls: RegisterCall[] = [];
+    const res = await Effect.runPromise(
+      handleFilePresignComplete(
+        postJson("/api/files/complete", {
+          completeToken: presign.completeToken,
+          preExtractedText: "legacy browser extracted text",
+        }),
+        env,
+        OWNER,
+        () => makeStub(OWNER, registerCalls),
+      ),
+    );
+    expect(res.status).toBe(201);
+    expect(registerCalls[0]?.preExtractedText).toBe("legacy browser extracted text");
+
+    const invalid = await Effect.runPromise(
+      handleFilePresignComplete(
+        postJson("/api/files/complete", {
+          completeToken: presign.completeToken,
+          preExtractedText: 42,
+        }),
+        env,
+        OWNER,
+        () => makeStub(OWNER),
+      ),
+    );
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ ok: false, error: "invalid_body" });
+  });
+
+  it("accepts preExtractedText on /api/files/multipart/complete", async () => {
+    const { bucket } = multipartBucket({ completedSize: 12 });
+    const env = makeEnv({ FILES: bucket });
+    const started = (await Effect.runPromise(
+      handleFileMultipartStart(
+        postJson("/api/files/multipart/start", {
+          name: "big.bin",
+          mime: "application/octet-stream",
+          size: 12,
+        }),
+        env,
+        OWNER,
+      ),
+    ).then((r) => r.json())) as { multipartToken: string };
+    const registerCalls: RegisterCall[] = [];
+    const res = await Effect.runPromise(
+      handleFileMultipartComplete(
+        postJson("/api/files/multipart/complete", {
+          multipartToken: started.multipartToken,
+          parts: [{ partNumber: 1, etag: '"e"' }],
+          preExtractedText: "legacy multipart text",
+        }),
+        env,
+        OWNER,
+        () => makeStub(OWNER, registerCalls),
+      ),
+    );
+    expect(res.status).toBe(201);
+    expect(registerCalls[0]?.preExtractedText).toBe("legacy multipart text");
   });
 
   it("rejects oversized preExtracted text before registering metadata", async () => {
