@@ -78,6 +78,7 @@ import {
 import { useRoutinesQuery } from "~/state/queries"
 import { useKikoAuth } from "~/backend/auth-react"
 import { useWorkspaceStore } from "~/state/workspace-store"
+import { AdditiveSlot } from "~/packages/SlotOutlet"
 import { ChannelIconColorDialog } from "./ChannelIconColorDialog"
 import { hold } from "./resize"
 import { SidebarPeek, hidePeek, peekEnter, peekLeave } from "./SidebarPeek"
@@ -2041,6 +2042,7 @@ export function LeftSidebar({
                   </span>
                   <span className="min-w-0 flex-1 truncate">Explore</span>
                 </a>
+                <AdditiveSlot name="sidebar.nav" props={{ activeThreadId, onNavigateThread }} />
               </div>
 
               {/* Empty state when filter matches nothing */}

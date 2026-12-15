@@ -24,6 +24,8 @@ import { loadCommandPalette, loadSettings, prefetchWhenIdle } from "~/lib/route-
 import { cn } from "~/lib/utils"
 import { createChannel, openThread, useActiveThreadId } from "~/state/app-store"
 import { useWorkspaceStore } from "~/state/workspace-store"
+import { PackageKernelMount } from "~/packages/PackageKernelMount"
+import { AdditiveSlot, ExclusiveSlot } from "~/packages/SlotOutlet"
 import { LeftSidebar } from "./LeftSidebar"
 import { holdFrame } from "./resize"
 import { hidePeek, peeking, peekToggle } from "./SidebarPeek"
@@ -360,12 +362,17 @@ export function AppShell({
         )}
 
         <ErrorBoundary variant="panel" label="sidebar">
-          <LeftSidebar
-            onNavigateThread={onNavigateThread}
-            className={cn(
-              sidebarOpen && "max-md:fixed max-md:inset-y-0 max-md:start-0 max-md:z-40",
-            )}
-          />
+          <ExclusiveSlot
+            name="chrome.sidebar"
+            props={{ activeThreadId, sidebarOpen, onNavigateThread, toggleSidebar }}
+          >
+            <LeftSidebar
+              onNavigateThread={onNavigateThread}
+              className={cn(
+                sidebarOpen && "max-md:fixed max-md:inset-y-0 max-md:start-0 max-md:z-40",
+              )}
+            />
+          </ExclusiveSlot>
         </ErrorBoundary>
 
         {!sidebarOpen && sidebarPeeking && (
@@ -469,6 +476,8 @@ export function AppShell({
             </Suspense>
           </ErrorBoundary>
         )}
+        <PackageKernelMount />
+        <AdditiveSlot name="chrome.overlay" props={{ activeThreadId }} />
       </div>
     </SidebarPeekContext.Provider>
   )

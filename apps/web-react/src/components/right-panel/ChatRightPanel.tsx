@@ -9,6 +9,7 @@ import {
 } from "~/hooks/usePreviewPanelInlineSize"
 import { writeTextToClipboard } from "~/lib/clipboard"
 import { useWorkspaceStore } from "~/state/workspace-store"
+import { AdditiveSlot } from "~/packages/SlotOutlet"
 
 import { RightPanelSheet } from "./RightPanelSheet"
 import { RightPanelSurfaceContent } from "./RightPanelSurfaceContent"
@@ -254,7 +255,10 @@ export function ChatRightPanel({
   }
 
   const content = (
-    <RightPanelSurfaceContent tab={activeTab} currentChannelId={currentChannelId} />
+    <>
+      <RightPanelSurfaceContent tab={activeTab} currentChannelId={currentChannelId} />
+      <AdditiveSlot name="rightPanel.tab" props={{ channelId: currentChannelId }} />
+    </>
   )
 
   if (!isSheet) {
