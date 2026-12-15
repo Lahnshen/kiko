@@ -233,11 +233,30 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
 ) {
   const url = new URL(request.url);
 
-  // Public artifact publication resolver & minimal zero-cookie viewer shell
+  // Public artifact publication resolver, submit/read endpoints, error reporting, & minimal zero-cookie viewer shell
   const isReadMethod = request.method === "GET" || request.method === "HEAD";
-  if (url.pathname.startsWith("/api/pub/") && isReadMethod) {
-    const handle = url.pathname.slice("/api/pub/".length);
-    return yield* Publications.resolve(request, env.AUTH_DB, handle);
+  if (url.pathname.startsWith("/api/pub/")) {
+    const rest = url.pathname.slice("/api/pub/".length);
+    const slashIdx = rest.indexOf("/");
+    const handle = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+    const subpath = slashIdx === -1 ? "" : rest.slice(slashIdx);
+    if (!subpath && isReadMethod) {
+      return yield* Publications.resolve(request, env.AUTH_DB, handle);
+    }
+    if (subpath === "/_error" && request.method === "POST") {
+      return yield* Publications.forwardSubpath(request, env.AUTH_DB, handle, "/_error");
+    }
+    if (subpath.startsWith("/db/") && (isReadMethod || request.method === "POST")) {
+      return yield* Publications.forwardSubpath(request, env.AUTH_DB, handle, subpath, url.search);
+    }
+  }
+  const publicErrorMatch = request.method === "POST" ? url.pathname.match(/^\/p\/([^/]+)\/_error$/) : null;
+  if (publicErrorMatch) {
+    return yield* Publications.forwardSubpath(request, env.AUTH_DB, publicErrorMatch[1]!, "/_error");
+  }
+  const publicDbMatch = (isReadMethod || request.method === "POST") ? url.pathname.match(/^\/p\/([^/]+)(\/db\/.+)$/) : null;
+  if (publicDbMatch) {
+    return yield* Publications.forwardSubpath(request, env.AUTH_DB, publicDbMatch[1]!, publicDbMatch[2]!, url.search);
   }
   if (url.pathname.startsWith("/pub/") && isReadMethod) {
     const handle = url.pathname.slice("/pub/".length).split("/")[0] ?? "";

@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -164,6 +166,10 @@ import { QueueStrip } from "./QueueStrip"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { NO_ITEMS } from "~/lib/no-items"
+
+const LazyScriptApprovalDock = lazy(() =>
+  import("~/chat/cards/ScriptApprovalDock").then((m) => ({ default: m.ScriptApprovalDock })),
+)
 
 type Kit = typeof import("./editor-kit")
 
@@ -2479,6 +2485,10 @@ export function Composer({
 
       <ConnectionNotice />
       <QueueStrip sessionId={sessionId} />
+
+      <Suspense fallback={null}>
+        <LazyScriptApprovalDock sessionId={sessionId} disabled={!online} />
+      </Suspense>
 
       {questionController.panelProps ? (
         <ComposerPendingUserInputPanel {...questionController.panelProps} />

@@ -7,6 +7,7 @@ import { createCoreTools } from "./core.js";
 import { createFileTools } from "./files.js";
 import { OwnerAnswer, type HistoryExcerpt, type OwnerAsk, type KikoToolsDeps } from "./helpers.js";
 import { createPromptSections, createRuntimeHooks } from "./prompts.js";
+import { createScriptTools } from "./scripts.js";
 import { createUiTools } from "./ui.js";
 
 export { OwnerAnswer, type HistoryExcerpt, type OwnerAsk, type KikoToolsDeps };
@@ -22,6 +23,13 @@ export function createKikoExtension(deps: KikoToolsDeps): Extension {
     ],
     sections: createPromptSections(deps),
     hooks: [...createRuntimeHooks(deps), transientRetries],
+  });
+}
+
+export function createScriptsExtension(deps: KikoToolsDeps): Extension {
+  return defineExtension({
+    name: "kiko.scripts",
+    tools: createScriptTools(deps),
   });
 }
 

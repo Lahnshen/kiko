@@ -16,6 +16,7 @@ import {
   findClosestMatches,
   scanArtifactJs,
   scanRegexLiteralEnd,
+  validateArtifactManifestTriggers,
 } from "./artifact-esm-scan.js";
 
 const IMPORT_SUGGESTIONS: Readonly<Record<string, string>> = {
@@ -395,6 +396,7 @@ export function validateArtifactDraft(manifest: ArtifactManifest, rawFiles: Arti
   const serverEntry = normalizeArtifactPath(manifest.serverEntry ?? "server.js");
   const serverSource = serverEntry ? normalizedFiles.get(serverEntry) : undefined;
   const serverExports = serverSource ? extractServerExportedActions(serverSource) : { names: [], hasDefaultHandler: false };
+  validateArtifactManifestTriggers(manifest.triggers, issues);
 
   const perms = manifest.permissions ?? { stateScopes: ["personal"], datasets: [], actions: [] };
   const allowedDatasets = new Set([

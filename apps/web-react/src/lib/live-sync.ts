@@ -21,6 +21,18 @@ export type ReconnectListener = () => void
 const readString = (record: Record<string, unknown>, key: string): string | null =>
   typeof record[key] === "string" ? record[key] : null
 
+const upsertRecord = (domain: SyncDomain, ev: AppEvent): DomainChangeEvent => {
+  const rec = Predicate.isObject(ev.payload) ? ev.payload : null
+  return {
+    domain,
+    action: "upsert",
+    id: rec ? readString(rec, "id") : null,
+    channelId: rec ? readString(rec, "channelId") : null,
+    sourceEvent: ev.event,
+    payload: ev.payload,
+  }
+}
+
 export function normalizeAppEvent(ev: AppEvent): DomainChangeEvent | null {
   switch (ev.event) {
     case "domain.changed":
@@ -46,28 +58,12 @@ export function normalizeAppEvent(ev: AppEvent): DomainChangeEvent | null {
         sourceEvent: ev.event,
         payload: ev.payload,
       }
-    case "task.updated": {
-      const rec = Predicate.isObject(ev.payload) ? ev.payload : null
-      return {
-        domain: "tasks",
-        action: "upsert",
-        id: rec ? readString(rec, "id") : null,
-        channelId: rec ? readString(rec, "channelId") : null,
-        sourceEvent: ev.event,
-        payload: ev.payload,
-      }
-    }
-    case "deliverable.published": {
-      const rec = Predicate.isObject(ev.payload) ? ev.payload : null
-      return {
-        domain: "deliverables",
-        action: "upsert",
-        id: rec ? readString(rec, "id") : null,
-        channelId: rec ? readString(rec, "channelId") : null,
-        sourceEvent: ev.event,
-        payload: ev.payload,
-      }
-    }
+    case "task.updated":
+      return upsertRecord("tasks", ev)
+    case "script.updated":
+      return upsertRecord("scripts", ev)
+    case "deliverable.published":
+      return upsertRecord("deliverables", ev)
     case "thread.meta":
       return {
         domain: "threads",
@@ -83,17 +79,8 @@ export function normalizeAppEvent(ev: AppEvent): DomainChangeEvent | null {
         sourceEvent: ev.event,
         payload: ev.payload,
       }
-    case "surface.updated": {
-      const rec = Predicate.isObject(ev.payload) ? ev.payload : null
-      return {
-        domain: "surfaces",
-        action: "upsert",
-        id: rec ? readString(rec, "id") : null,
-        channelId: rec ? readString(rec, "channelId") : null,
-        sourceEvent: ev.event,
-        payload: ev.payload,
-      }
-    }
+    case "surface.updated":
+      return upsertRecord("surfaces", ev)
     case "artifact.event": {
       const rec = Predicate.isObject(ev.payload) ? ev.payload : null
       return {

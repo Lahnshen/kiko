@@ -1,4 +1,5 @@
 import { RpcProtocol, StreamTags } from "@kiko/protocol";
+import { artifactHandlers } from "./artifacts.js";
 import { pipelineHandlers, pushHandlers, routineHandlers } from "./automation.js";
 import { chatHandlers } from "./chat.js";
 import { fileHandlers, workspaceHandlers } from "./files.js";
@@ -7,6 +8,7 @@ import { mcpHandlers } from "./mcp.js";
 import { providerHandlers } from "./providers.js";
 import { memoryHandlers, notesHandlers, vaultHandlers } from "./memory.js";
 import { modelHandlers } from "./models.js";
+import { scriptHandlers } from "./scripts.js";
 import { sessionHandlers } from "./session.js";
 import { settingsHandlers } from "./settings.js";
 import { skillHandlers } from "./skills.js";
@@ -20,6 +22,7 @@ export const UnaryProtocol = RpcProtocol.omit(...StreamTags);
 
 /** Every unary method's handler; the compiler rejects a missing or mistyped one. */
 export const HandlersLayer = UnaryProtocol.toLayer({
+  ...artifactHandlers,
   ...chatHandlers,
   ...sessionHandlers,
   ...taskHandlers,
@@ -39,6 +42,8 @@ export const HandlersLayer = UnaryProtocol.toLayer({
   ...pushHandlers,
   ...pipelineHandlers,
   ...routineHandlers,
+  ...scriptHandlers,
   ...workspaceHandlers,
   ...fileHandlers,
+  ...artifactHandlers,
 });

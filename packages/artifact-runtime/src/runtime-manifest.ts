@@ -162,9 +162,9 @@ export const RUNTIME_EXPORT_MANIFEST: Readonly<Record<string, RuntimeModuleExpor
   "@tock/artifacts": {
     hasDefault: false,
     named: [
-      "actions", "askAgent", "context", "createArtifactBridgeClient", "data", "db",
-      "defaultBridge", "exportFile", "files", "host", "navigate", "onDomainChange",
-      "onTheme", "onVisibility", "state", "useAction", "useArtifactState",
+      "MAX_ERRORS_PER_PAGE_LOAD", "actions", "askAgent", "context", "createArtifactBridgeClient", "data", "db",
+      "defaultBridge", "exportFile", "files", "host", "installGlobalErrorCapture", "navigate", "onDomainChange",
+      "onReload", "onTheme", "onVisibility", "state", "useAction", "useArtifactState",
       "useCollection", "useDataset", "useDomainEvent",
     ],
   },

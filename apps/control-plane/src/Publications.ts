@@ -111,28 +111,37 @@ class PublicationUpstreamUnreachable extends Schema.TaggedError<
 const unavailable = (): Response =>
   Response.json({ ok: false, error: "unavailable" }, { status: 404, headers: PUBLIC_HEADERS });
 
+function extractSecret(request: Request): string {
+  // Prefer dedicated header over Authorization Bearer to match apps/server/src/http/artifacts.ts.
+  const headerSecret = (request.headers.get("x-artifact-secret") ?? "").trim();
+  const auth = request.headers.get("authorization") ?? "";
+  const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  return headerSecret || bearer;
+}
+
+const lookupEntry = Effect.fn("Publications.lookupEntry")(function* (db: D1Database, handle: string) {
+  if (!SAFE_HANDLE.test(handle)) return null;
+  yield* ensureTable(db);
+  const rawRow = yield* Effect.promise(() =>
+    db.prepare(`SELECT * FROM artifact_publications_registry WHERE handle = ?1`).bind(handle).first(),
+  );
+  if (!rawRow) return null;
+  const parsed = decodeRegistryRow(rawRow);
+  if (parsed._tag === "None") return null;
+  const entry = parsed.value;
+  if (!FORWARDABLE_ORIGIN.test(entry.backend_origin)) return null;
+  return entry;
+});
+
 export const resolve = Effect.fn("Publications.resolve")(function* (
   request: Request,
   db: D1Database,
   handle: string,
 ) {
-  if (!SAFE_HANDLE.test(handle)) return unavailable();
-  // Prefer dedicated header over Authorization Bearer to match apps/server/src/http/artifacts.ts.
-  const headerSecret = (request.headers.get("x-artifact-secret") ?? "").trim();
-  const auth = request.headers.get("authorization") ?? "";
-  const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
-  const secret = headerSecret || bearer;
+  const secret = extractSecret(request);
   if (!secret) return unavailable();
-
-  yield* ensureTable(db);
-  const rawRow = yield* Effect.promise(() =>
-    db.prepare(`SELECT * FROM artifact_publications_registry WHERE handle = ?1`).bind(handle).first(),
-  );
-  if (!rawRow) return unavailable();
-  const parsed = decodeRegistryRow(rawRow);
-  if (parsed._tag === "None") return unavailable();
-  const entry = parsed.value;
-  if (!FORWARDABLE_ORIGIN.test(entry.backend_origin)) return unavailable();
+  const entry = yield* lookupEntry(db, handle);
+  if (!entry) return unavailable();
 
   const upstreamUrl = `${entry.backend_origin}/a/pub/${encodeURIComponent(entry.owner_key)}/${encodeURIComponent(entry.publication_id)}`;
   const fetched = yield* Effect.tryPromise({
@@ -155,6 +164,66 @@ export const resolve = Effect.fn("Publications.resolve")(function* (
     status: 200,
     headers: { "content-type": "application/json; charset=utf-8", ...PUBLIC_HEADERS },
   });
+});
+
+/**
+ * Proxies public publication sub-routes (`/_error`, `/db/:collection`, `/db/:collection/:receiptId`)
+ * to the owner's backend without forwarding cookies or owner gateway credentials, while preserving
+ * visitor IP (for per-IP sliding-window rate limiting) and `429` + `Retry-After` responses.
+ */
+export const forwardSubpath = Effect.fn("Publications.forwardSubpath")(function* (
+  request: Request,
+  db: D1Database,
+  handle: string,
+  subpath: string,
+  search = "",
+) {
+  const secret = extractSecret(request);
+  if (!secret) return unavailable();
+  if (!subpath.startsWith("/") || subpath.includes("..")) return unavailable();
+  const entry = yield* lookupEntry(db, handle);
+  if (!entry) return unavailable();
+
+  const upstreamUrl = `${entry.backend_origin}/a/pub/${encodeURIComponent(entry.owner_key)}/${encodeURIComponent(entry.publication_id)}${subpath}${search}`;
+  const headers: Record<string, string> = { "x-artifact-secret": secret };
+  const contentType = request.headers.get("content-type");
+  if (contentType) headers["content-type"] = contentType;
+  const viewerReceipt = request.headers.get("x-artifact-receipt")?.trim();
+  if (viewerReceipt) headers["x-artifact-receipt"] = viewerReceipt;
+  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+  const xff = request.headers.get("x-forwarded-for")?.trim();
+  if (cfIp) headers["cf-connecting-ip"] = cfIp;
+  if (xff) headers["x-forwarded-for"] = xff;
+
+  const bodyText =
+    request.method !== "GET" && request.method !== "HEAD"
+      ? yield* Effect.promise(() => request.text())
+      : undefined;
+
+  const fetched = yield* Effect.tryPromise({
+    try: () =>
+      // Never forward cookies, never attach owner gateway access keys, never follow redirects.
+      // @effect-diagnostics-next-line globalFetchInEffect:off
+      fetch(upstreamUrl, {
+        method: request.method,
+        headers,
+        ...(bodyText !== undefined ? { body: bodyText } : {}),
+        redirect: "manual",
+      }),
+    catch: (cause) => new PublicationUpstreamUnreachable({ cause }),
+  }).pipe(Effect.result);
+
+  if (fetched._tag === "Failure") return unavailable();
+  const upstream = fetched.success;
+  if (upstream.status >= 300 && upstream.status < 400) return unavailable();
+  const respHeaders: Record<string, string> = {
+    "content-type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
+    ...PUBLIC_HEADERS,
+  };
+  const retryAfter = upstream.headers.get("retry-after");
+  if (retryAfter) respHeaders["retry-after"] = retryAfter;
+  const respBody = request.method === "HEAD" ? null : yield* Effect.promise(() => upstream.text());
+  return new Response(respBody, { status: upstream.status, headers: respHeaders });
 });
 
 function escapeHtmlAttr(value: string): string {
@@ -267,7 +336,11 @@ export function renderViewerShell(handle: string, origin: string, method = "GET"
         const contextPayload = {
           artifactId: pub.artifactId,
           revisionId: pub.revisionId,
+          revisionNumber: typeof pub.revisionNumber === "number" ? pub.revisionNumber : 1,
           mode: "publication",
+          publicationMode: pub.mode === "submit" ? "submit" : "view",
+          submitCollections: Array.isArray(pub.submitCollections) ? pub.submitCollections : [],
+          readCollections: Array.isArray(pub.readCollections) ? pub.readCollections : [],
           theme: "lighter",
           accent: "dusk",
           surface: "standalone",
@@ -276,6 +349,10 @@ export function renderViewerShell(handle: string, origin: string, method = "GET"
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
           permissions: normPerms,
         };
+        const pubApiBase = "/api/pub/" + encodeURIComponent(handle);
+        const receiptKeyFor = (col) => "tock:pub-rcpt:" + handle + ":" + col;
+        const readReceipt = (col) => { try { return (sessionStorage.getItem(receiptKeyFor(col)) || "").trim(); } catch { return ""; } };
+        const saveReceipt = (col, rcpt) => { if (rcpt) { try { sessionStorage.setItem(receiptKeyFor(col), rcpt); } catch {} } };
         const channel = new MessageChannel();
         let readyTimer = setTimeout(() => {
           showStatus("Artifact runtime did not respond.", true);
@@ -294,6 +371,20 @@ export function renderViewerShell(handle: string, origin: string, method = "GET"
             clearTimeout(readyTimer);
             status.style.display = "none";
             frame.style.visibility = "visible";
+            fetch(pubApiBase + "/_error", {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-artifact-secret": secret },
+              credentials: "omit",
+              referrerPolicy: "no-referrer",
+              body: JSON.stringify({
+                message: msg.message,
+                stack: msg.stack,
+                phase: msg.phase,
+                source: msg.source || "public_runtime",
+                revisionId: msg.revisionId || pub.revisionId,
+                revisionNumber: typeof msg.revisionNumber === "number" ? msg.revisionNumber : contextPayload.revisionNumber,
+              }),
+            }).catch(() => {});
           } else if (msg.kind === "rpc_request" && msg.request) {
             const req = msg.request;
             switch (req.method) {
@@ -323,6 +414,78 @@ export function renderViewerShell(handle: string, origin: string, method = "GET"
                   replyRpc({ id: req.id, ok: false, code: "permission_denied", message: "Dataset not permitted." });
                 } else {
                   replyRpc({ id: req.id, ok: true, result: { subscribed: req.method === "data.subscribe" } });
+                }
+                break;
+              }
+              case "db.put": {
+                const col = String(req.params?.collection || "");
+                if (contextPayload.publicationMode !== "submit" || !contextPayload.submitCollections.includes(col)) {
+                  replyRpc({ id: req.id, ok: false, code: "permission_denied", message: "Collection submission not permitted." });
+                } else {
+                  fetch(pubApiBase + "/db/" + encodeURIComponent(col), {
+                    method: "POST",
+                    headers: { "content-type": "application/json", "x-artifact-secret": secret },
+                    credentials: "omit",
+                    referrerPolicy: "no-referrer",
+                    body: JSON.stringify({ id: req.params?.id, data: req.params?.data, sortKey: req.params?.sortKey }),
+                  })
+                    .then(async (r) => {
+                      const json = await r.json().catch(() => ({ ok: false, error: "invalid_response" }));
+                      if (r.ok && json?.ok) {
+                        if (json.receiptId) saveReceipt(col, json.receiptId);
+                        replyRpc({ id: req.id, ok: true, result: json });
+                      } else {
+                        replyRpc({ id: req.id, ok: false, code: json?.error || ("http_" + r.status), message: json?.error || "Submit failed." });
+                      }
+                    })
+                    .catch(() => replyRpc({ id: req.id, ok: false, code: "network_error", message: "Submission failed." }));
+                }
+                break;
+              }
+              case "db.query": {
+                const col = String(req.params?.collection || "");
+                if (!contextPayload.readCollections.includes(col)) {
+                  replyRpc({ id: req.id, ok: false, code: "permission_denied", message: "Collection read not permitted." });
+                } else {
+                  const qs = new URLSearchParams();
+                  if (typeof req.params?.limit === "number") qs.set("limit", String(req.params.limit));
+                  if (typeof req.params?.offset === "number") qs.set("offset", String(req.params.offset));
+                  if (req.params?.order === "asc" || req.params?.order === "desc") qs.set("order", req.params.order);
+                  if (typeof req.params?.prefix === "string") qs.set("prefix", req.params.prefix);
+                  const headers = { "x-artifact-secret": secret };
+                  const ownRcpt = readReceipt(col);
+                  if (ownRcpt) headers["x-artifact-receipt"] = ownRcpt;
+                  const suffix = qs.toString() ? "?" + qs.toString() : "";
+                  fetch(pubApiBase + "/db/" + encodeURIComponent(col) + suffix, {
+                    headers,
+                    credentials: "omit",
+                    referrerPolicy: "no-referrer",
+                  })
+                    .then(async (r) => {
+                      const json = await r.json().catch(() => ({ ok: false, error: "invalid_response" }));
+                      replyRpc(r.ok ? { id: req.id, ok: true, result: json } : { id: req.id, ok: false, code: json?.error || "query_failed", message: json?.error || "Query failed." });
+                    })
+                    .catch(() => replyRpc({ id: req.id, ok: false, code: "network_error", message: "Query failed." }));
+                }
+                break;
+              }
+              case "db.get": {
+                const col = String(req.params?.collection || "");
+                const idOrReceipt = String(req.params?.id || "");
+                const allowedCol = contextPayload.submitCollections.includes(col) || contextPayload.readCollections.includes(col);
+                if (!allowedCol || !idOrReceipt.startsWith("rcpt_")) {
+                  replyRpc({ id: req.id, ok: false, code: "permission_denied", message: "Receipt lookup not permitted." });
+                } else {
+                  fetch(pubApiBase + "/db/" + encodeURIComponent(col) + "/" + encodeURIComponent(idOrReceipt), {
+                    headers: { "x-artifact-secret": secret },
+                    credentials: "omit",
+                    referrerPolicy: "no-referrer",
+                  })
+                    .then(async (r) => {
+                      const json = await r.json().catch(() => ({ ok: false, error: "invalid_response" }));
+                      replyRpc(r.ok ? { id: req.id, ok: true, result: json } : { id: req.id, ok: false, code: json?.error || "not_found", message: json?.error || "Record not found." });
+                    })
+                    .catch(() => replyRpc({ id: req.id, ok: false, code: "network_error", message: "Lookup failed." }));
                 }
                 break;
               }

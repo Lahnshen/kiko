@@ -12,6 +12,11 @@ import { DomainEvents } from "../platform/DomainEvents.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Artifacts } from "../storage/Artifacts.js";
 import { applyTriggerToArtifactBindings } from "./artifact-living.js";
+import {
+  decodeManagedWebhookFilter,
+  extractActionSignals,
+  isManagedArtifactWebhookId,
+} from "./artifact-trigger-tags.js";
 import { deleteReturningChanged, PRUNE_EVERY, pruneByCutoff } from "../lib/sql.js";
 import { DoSessions } from "../platform/DoSessions.js";
 import { DoStorage } from "../platform/DoStorage.js";
@@ -357,15 +362,60 @@ const make = Effect.gen(function* () {
   });
 
   const process = Effect.fnUntraced(function* (delivery: WebhookDeliveryPayload) {
-    // Feed any bound living artifact datasets with pure DJS transforms (zero model calls).
-    yield* applyTriggerToArtifactBindings(
+    const decodedFilter = decodeManagedWebhookFilter(delivery.filterPlugin);
+    const isManagedArtifactHook =
+      isManagedArtifactWebhookId(delivery.hookId) ||
+      decodedFilter.kind === "artifact-only" ||
+      decodedFilter.kind === "artifact-filter";
+
+    if (decodedFilter.kind === "artifact-filter") {
+      const verdict = yield* djs.runWebhookFilter(decodedFilter.script, {
+        headers: delivery.headers,
+        payload: delivery.payload,
+      });
+      if (!verdict.ok) {
+        yield* recordError({
+          hookId: delivery.hookId,
+          deliveryId: delivery.deliveryId,
+          filterScript: decodedFilter.script,
+          error: verdict.error,
+        });
+        return;
+      }
+      if (!verdict.pass) return;
+    }
+
+    // Feed any bound living artifact datasets or `@action:` handlers with zero LLM tokens.
+    const outcomes = yield* applyTriggerToArtifactBindings(
       { live: artifactLive, djs, events: domainEvents, artifacts, vault },
       "webhook",
       delivery.hookId,
       delivery.payload,
       { sourceEventId: delivery.deliveryId },
     );
-    if (delivery.filterPlugin === "artifact-only") {
+
+    if (isManagedArtifactHook) {
+      const signals = extractActionSignals(outcomes.map((o) => o.result));
+      const targetSession = (delivery.channelId ? yield* threads.session(delivery.channelId) : undefined) ?? ROOT_SESSION;
+      for (const note of signals.notifications) {
+        yield* sessions.notifyOwner(note.title, note.body, note.urgency, targetSession);
+      }
+      if (signals.wakeMessages.length > 0) {
+        yield* sessions.wake({
+          sessionId: targetSession,
+          text: `[webhook:${delivery.hookId}] ${signals.wakeMessages.join("\n")}`,
+          background: true,
+          useBackgroundModel: true,
+          entry: {
+            kind: "kiko.webhook",
+            data: {
+              hookId: delivery.hookId,
+              deliveryId: delivery.deliveryId,
+              ...(delivery.channelId ? { channelId: delivery.channelId } : {}),
+            },
+          },
+        });
+      }
       return;
     }
 

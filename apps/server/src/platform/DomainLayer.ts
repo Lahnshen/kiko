@@ -28,6 +28,8 @@ import * as Guards from "../runtime/Guards.js";
 import * as Subagents from "../runtime/Subagents.js";
 import * as Models from "../runtime/Models.js";
 import * as Djs from "../runtime/Djs.js";
+import * as ScriptJournal from "../runtime/script-journal.js";
+import * as Scripts from "../runtime/Scripts.js";
 import * as Artifacts from "../storage/Artifacts.js";
 import * as ArtifactLiveStore from "../storage/ArtifactLiveStore.js";
 import * as Deliverables from "../storage/Deliverables.js";
@@ -57,6 +59,7 @@ const Base = Layer.mergeAll(
   Workspace.layer,
   Extract.layer,
   Backup.layer,
+  ScriptJournal.layer,
 );
 
 /** Services built on the base tier. */
@@ -79,7 +82,7 @@ const Composite = Layer.mergeAll(Email.layer, Conversations.layer, Memory.layer,
 /** Services built on the composite tier. */
 const Top = Layer.mergeAll(Catalog.layer, Djs.layer);
 
-const Hooks = Webhooks.layer;
+const Hooks = Layer.mergeAll(Webhooks.layer, Scripts.layer);
 
 const Automation = Routines.layer;
 

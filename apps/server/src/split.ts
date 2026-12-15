@@ -44,6 +44,10 @@ export class TockDO extends DurableObject<Env> implements Pick<Owner, PublicRpc>
   searchFiles(...args: Parameters<Owner["searchFiles"]>) { return this.#owner.searchFiles(...args); }
   renderHtmlVisual(...args: Parameters<Owner["renderHtmlVisual"]>) { return this.#owner.renderHtmlVisual(...args); }
   artifactCommand(...args: Parameters<Owner["artifactCommand"]>) { return this.#owner.artifactCommand(...args); }
+  exportArtifactZip(...args: Parameters<Owner["exportArtifactZip"]>) { return this.#owner.exportArtifactZip(...args); }
+  importArtifactZip(...args: Parameters<Owner["importArtifactZip"]>) { return this.#owner.importArtifactZip(...args); }
+  listArtifactToolsForMcp(...args: Parameters<Owner["listArtifactToolsForMcp"]>) { return this.#owner.listArtifactToolsForMcp(...args); }
+  callArtifactToolForMcp(...args: Parameters<Owner["callArtifactToolForMcp"]>) { return this.#owner.callArtifactToolForMcp(...args); }
   renderSharedHtmlVisual(...args: Parameters<Owner["renderSharedHtmlVisual"]>) { return this.#owner.renderSharedHtmlVisual(...args); }
   exportBackup(...args: Parameters<Owner["exportBackup"]>) { return this.#owner.exportBackup(...args); }
   importBackup(...args: Parameters<Owner["importBackup"]>) { return this.#owner.importBackup(...args); }

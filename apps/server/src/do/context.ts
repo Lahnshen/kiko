@@ -22,6 +22,7 @@ import type { Reports } from "../memory/Reports.js";
 import type { Skills } from "../memory/Skills.js";
 import type { Memory } from "../memory/Memory.js";
 import type { Djs } from "../runtime/Djs.js";
+import type { Scripts } from "../runtime/Scripts.js";
 import { allowedSpec, parseModelSpec } from "../runtime/model-spec.js";
 import type { Subagents } from "../runtime/Subagents.js";
 import { SubagentStartFailed, type KikoToolsDeps } from "../runtime/tools/helpers.js";
@@ -75,6 +76,7 @@ export interface KikoContext {
   readonly followups: Followups["Service"];
   readonly notes: Notes["Service"];
   readonly djs: Djs["Service"];
+  readonly scripts: Scripts["Service"];
   readonly models: MutableModels;
   readonly credentials: CredentialStore;
   readonly threads: Threads["Service"];
@@ -323,6 +325,7 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     visuals: ctx.visuals,
     tasks: ctx.tasks,
     djs: ctx.djs,
+    scripts: ctx.scripts,
     getLastUserQuery: (cid) => Effect.map(ctx.runState.readRunContext(cid), (run) => run.lastUserQuery),
     getVisualContext: (cid) => Effect.map(ctx.runState.readRunContext(cid), (run) => run.lastVisualContext),
     isBackgroundSession: (cid) => ctx.backgroundSessions.has(cid),

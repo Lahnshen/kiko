@@ -480,6 +480,32 @@ const V1_STATEMENTS: readonly string[] = [
     updated_at INTEGER NOT NULL
   )`,
   WORKSPACE_REVISIONS_STATEMENTS[0]!,
+  `CREATE TABLE IF NOT EXISTS tock_script_runs (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT,
+    purpose TEXT NOT NULL,
+    code TEXT NOT NULL,
+    input_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL,
+    trusted_tools_json TEXT NOT NULL DEFAULT '[]',
+    pending_interrupt_json TEXT,
+    result_json TEXT,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS tock_script_journal (
+    run_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    op_kind TEXT NOT NULL,
+    op_key TEXT NOT NULL,
+    safe_to_repeat INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    value_json TEXT,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (run_id, seq)
+  )`,
 ];
 
 const INDEX_STATEMENTS: readonly string[] = [
@@ -517,6 +543,9 @@ const INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_deliverables_channel ON tock_deliverables(channel_id)`,
   `CREATE INDEX IF NOT EXISTS idx_surfaces_channel_status_updated ON tock_surfaces(channel_id, status, updated_at)`,
   WORKSPACE_REVISIONS_STATEMENTS[1]!,
+  `CREATE INDEX IF NOT EXISTS idx_script_runs_channel_status ON tock_script_runs(channel_id, status, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_script_runs_updated ON tock_script_runs(updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_script_journal_run ON tock_script_journal(run_id, seq ASC)`,
 ];
 
 class SchemaVersionUnsupported extends Schema.TaggedError<SchemaVersionUnsupported>()(

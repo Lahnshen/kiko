@@ -16,6 +16,7 @@ type RawRecordRow = {
   readonly id: string;
   readonly data_json: string;
   readonly sort_key: string | null;
+  readonly receipt_id?: string | null;
   readonly version: number;
   readonly created_at: number;
   readonly updated_at: number;
@@ -88,6 +89,18 @@ function randomRecordId(): string {
   const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
   return `rec_${bytesToHex(bytes)}`;
+}
+
+export function randomReceiptId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return `rcpt_${bytesToHex(bytes)}`;
+}
+
+/** Strips any private receipt ID fields from a record before returning it in public list responses. */
+function stripReceiptFromRecord(record: ArtifactRecordItem): ArtifactRecordItem {
+  const { receiptId: _ignored, ...rest } = record;
+  return rest;
 }
 
 function readPath(value: unknown, path: string): unknown {
@@ -364,4 +377,124 @@ export function listArtifactCollections(sql: SqlStorage, artifactId: string): re
       count: Number(r.cnt),
       updatedAt: Number(r.updated_at),
     }));
+}
+
+export type PublicSubmitRecordResult =
+  | { readonly ok: true; readonly record: ArtifactRecordItem; readonly receiptId: string; readonly eventSeq: number }
+  | { readonly ok: false; readonly error: "invalid_collection" | "invalid_id" | "record_too_large" | "create_only" };
+
+/** Create-only insert for public `submit` links: mints an unguessable `rcpt_...` receipt ID and refuses overwrites. */
+export function publicCreateArtifactRecord(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  input: {
+    readonly id?: string;
+    readonly data: unknown;
+    readonly sortKey?: string;
+  },
+  now = Date.now(),
+): PublicSubmitRecordResult {
+  ensureArtifactTablesOnce(sql);
+  if (!isValidCollection(collection)) return { ok: false, error: "invalid_collection" };
+  const requestedId = input.id?.trim();
+  if (requestedId) {
+    if (!isValidId(requestedId)) return { ok: false, error: "invalid_id" };
+    const existing = getArtifactRecord(sql, artifactId, collection, requestedId);
+    if (existing) return { ok: false, error: "create_only" };
+  }
+  const id = requestedId || randomRecordId();
+  const receiptId = randomReceiptId();
+  const serialized = JSON.stringify(input.data === undefined ? null : input.data);
+  if (utf8.encode(serialized).byteLength > ARTIFACT_LIMITS.maxRecordValueBytes) {
+    return { ok: false, error: "record_too_large" };
+  }
+  const sortKey = input.sortKey !== undefined ? input.sortKey : null;
+  sql.exec(
+    `INSERT INTO tock_artifact_records (artifact_id, collection, id, data_json, sort_key, receipt_id, version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    artifactId,
+    collection,
+    id,
+    serialized,
+    sortKey,
+    receiptId,
+    now,
+    now,
+  );
+  const baseRecord: ArtifactRecordItem = {
+    id,
+    collection,
+    data: parseJson(serialized),
+    sortKey,
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const eventSeq = appendArtifactDbEvent(sql, artifactId, { kind: "db", collection, op: "put", id, record: baseRecord }, now);
+  return { ok: true, receiptId, record: { ...baseRecord, receiptId }, eventSeq };
+}
+
+/** Public list for allowed `readCollections`: strips other visitors' receipt IDs. */
+export function publicListArtifactRecords(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  opts?: ArtifactDbQueryOptions,
+  viewerReceiptId?: string | null,
+): ArtifactDbQueryResult {
+  ensureArtifactTablesOnce(sql);
+  if (!isValidCollection(collection)) return { items: [], total: 0, hasMore: false };
+  const direction = opts?.order === "asc" ? "ASC" : "DESC";
+  const rows = sql
+    .exec<RawRecordRow>(
+      `SELECT artifact_id, collection, id, data_json, sort_key, receipt_id, version, created_at, updated_at
+       FROM tock_artifact_records
+       WHERE artifact_id = ? AND collection = ?
+       ORDER BY COALESCE(sort_key, '') ${direction}, updated_at ${direction}, id ${direction}`,
+      artifactId,
+      collection,
+    )
+    .toArray();
+  const prefix = opts?.prefix?.trim() ?? "";
+  const filter = opts?.filter;
+  const hasFilter = filter !== undefined && Object.keys(filter).length > 0;
+  const ownReceipt = viewerReceiptId?.trim() || "";
+  const matched: ArtifactRecordItem[] = [];
+  for (const row of rows) {
+    const base = stripReceiptFromRecord(mapRow(row));
+    if (prefix) {
+      const key = base.sortKey ?? base.id;
+      if (!key.startsWith(prefix) && !base.id.startsWith(prefix)) continue;
+    }
+    if (hasFilter && !matchesFilter(base.data, filter)) continue;
+    const rowReceipt = row.receipt_id ? String(row.receipt_id) : "";
+    matched.push(ownReceipt && rowReceipt === ownReceipt ? { ...base, receiptId: rowReceipt } : base);
+  }
+  const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
+  const limit = Math.max(1, Math.min(ARTIFACT_LIMITS.maxRecordsPerQuery, Math.floor(opts?.limit ?? 100)));
+  const items = matched.slice(offset, offset + limit);
+  return { items, total: matched.length, hasMore: offset + items.length < matched.length };
+}
+
+/** Looks up a visitor's own submission by its unguessable `rcpt_...` receipt ID. */
+export function publicGetArtifactRecordByReceipt(
+  sql: SqlStorage,
+  artifactId: string,
+  collection: string,
+  receiptId: string,
+): ArtifactRecordItem | null {
+  ensureArtifactTablesOnce(sql);
+  if (!isValidCollection(collection) || !receiptId.startsWith("rcpt_") || receiptId.length > 128) return null;
+  const row = sql
+    .exec<RawRecordRow>(
+      `SELECT artifact_id, collection, id, data_json, sort_key, receipt_id, version, created_at, updated_at
+       FROM tock_artifact_records
+       WHERE artifact_id = ? AND collection = ? AND receipt_id = ?`,
+      artifactId,
+      collection,
+      receiptId,
+    )
+    .toArray()[0];
+  return row ? { ...mapRow(row), receiptId: String(row.receipt_id) } : null;
 }
