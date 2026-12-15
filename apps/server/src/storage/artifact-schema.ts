@@ -145,7 +145,7 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (artifact_id, collection, id)
-  ) WITHOUT ROWID`,
+  )`,
   `CREATE TABLE IF NOT EXISTS tock_artifact_errors (
     id TEXT PRIMARY KEY,
     artifact_id TEXT NOT NULL,

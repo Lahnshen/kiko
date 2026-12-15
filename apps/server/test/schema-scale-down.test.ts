@@ -57,7 +57,6 @@ const WITHOUT_ROWID_TABLES = [
   "tock_meta",
   "tock_script_journal",
   "tock_artifact_state",
-  "tock_artifact_records",
   "tock_artifact_cache",
   "tock_artifact_data_blobs",
   "tock_artifact_migrations",

@@ -355,8 +355,9 @@ function measureSplitBundle(repoDir: string): { totalMiB: number; staticWasmCoun
   }
   const distDir = join(repoDir, "apps/server/.split-dist");
   const idx = readFileSync(join(distDir, "index.js"), "utf8");
+  const matchedDo = /import\(["'](\.\/[^"']+\.js)["']\)[^}]*new\s+\w+\.TockDO/.exec(idx);
   const dyn = [...idx.matchAll(/import\(["'](\.\/[^"']+\.js)["']\)/g)].map((m) => m[1]!.slice(2));
-  const doChunk = dyn[0]!;
+  const doChunk = matchedDo ? matchedDo[1]!.slice(2) : dyn[0]!;
   const visited = new Set<string>();
   const stack = [doChunk];
   const wasmStatic = new Set<string>();
