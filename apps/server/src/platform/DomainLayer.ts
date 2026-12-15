@@ -16,7 +16,7 @@ import * as ChatLog from "../runtime/ChatLog.js";
 import * as Threads from "../channels/Threads.js";
 import * as Email from "../channels/Email.js";
 import * as Conversations from "../channels/Conversations.js";
-import { resolveActorMode } from "../env.js";
+import { isFreeTierStrict, resolveActorMode } from "../env.js";
 import * as Backup from "../files/Backup.js";
 import * as Download from "../files/Download.js";
 import * as Extract from "../files/Extract.js";
@@ -63,6 +63,15 @@ export interface DomainLayerOptions {
   readonly virtualActorDispatcher?: VirtualActorDispatcher;
 }
 
+/** Packs chat journals into one ring row per session when strict free-tier mode is explicitly configured. */
+const chatLogLayer = Layer.unwrap(
+  Effect.gen(function* () {
+    const env = yield* DoEnv;
+    const configured = typeof env.CF_FREE_TIER_MODE === "string" && env.CF_FREE_TIER_MODE.trim() !== "";
+    return configured && isFreeTierStrict(env) ? ChatLog.layerWith({ ring: true }) : ChatLog.layer;
+  }),
+);
+
 /** Services that need only the platform. */
 const Base = Layer.mergeAll(
   Artifacts.layer,
@@ -77,7 +86,7 @@ const Base = Layer.mergeAll(
   Vault.layer,
   Guards.layer,
   Threads.layer,
-  ChatLog.layer,
+  chatLogLayer,
   Steps.layer,
   Notes.layer,
   Reports.layer,

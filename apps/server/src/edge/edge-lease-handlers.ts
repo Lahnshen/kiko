@@ -26,6 +26,19 @@ import type { WorkerEnv } from "../worker-env.js";
 
 const MAX_EDGE_IO_BODY_BYTES = 512 * 1024;
 const WATCH_MANIFEST_PREFIX = "watch:manifest:";
+const ARCHIVE_COMPACTION_WINDOW_MINUTES = 5;
+const ARCHIVE_COMPACTION_MAX_AGE_DAYS = 14;
+const ARCHIVE_COMPACTION_LIMIT = 200;
+
+interface ArchiveCompactionRequest {
+  readonly owner: string;
+  readonly maxAgeDays: number;
+  readonly limit: number;
+}
+
+interface ArchiveCompactionStub {
+  readonly compactColdArchive?: (request: ArchiveCompactionRequest) => Promise<unknown>;
+}
 
 const EdgeIoHttpBody = Schema.Struct({
   kind: Schema.Literal("http"),
@@ -373,10 +386,11 @@ export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(fu
   });
 });
 
-/** Runs stateless ETag 304 living-source polling for `watch:manifest:*` manifests in `env.EDGE_KV`. */
-export async function runScheduledLivingPoll(
-  controller: ScheduledController,
+/** Polls `watch:manifest:*` manifests via stateless ETag 304 checks, collecting unique owners for compaction. */
+async function pollLivingManifests(
   env: WorkerEnv,
+  now: number,
+  owners: Set<string>,
 ): Promise<void> {
   if (!env.EDGE_KV) return;
 
@@ -401,10 +415,6 @@ export async function runScheduledLivingPoll(
     },
   };
 
-  const now =
-    Number.isFinite(controller.scheduledTime) && controller.scheduledTime > 0
-      ? controller.scheduledTime
-      : Date.now();
   const budget = createSubrequestBudget(MAX_EDGE_IO_SUBREQUESTS);
 
   let cursor: string | undefined;
@@ -424,6 +434,7 @@ export async function runScheduledLivingPoll(
       const manifest = decoded.value;
       const owner = manifest.owner.trim();
       if (!owner) continue;
+      owners.add(owner);
 
       for (const watch of manifest.watches) {
         if (budget.snapshot().remaining <= 0) return;
@@ -479,4 +490,50 @@ export async function runScheduledLivingPoll(
     if (listed.list_complete) break;
     cursor = listed.cursor;
   }
+}
+
+/** Hourly scheduled D1 cold-archive compaction; best-effort and never allowed to break living polls. */
+async function compactColdArchiveOwners(
+  scheduledTime: number,
+  env: WorkerEnv,
+  manifestOwners: ReadonlySet<string>,
+): Promise<void> {
+  if (!env.TOCK_ARCHIVE_DB) return;
+  const tick = Number.isFinite(scheduledTime) && scheduledTime > 0 ? scheduledTime : Date.now();
+  if (new Date(tick).getUTCMinutes() >= ARCHIVE_COMPACTION_WINDOW_MINUTES) return;
+
+  const owners = new Set(manifestOwners);
+  if (owners.size === 0) {
+    const emailOwner = env.EMAIL_OWNER?.trim();
+    if (emailOwner) owners.add(emailOwner);
+  }
+
+  for (const owner of owners) {
+    try {
+      const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(owner));
+      const compact = (stub as unknown as ArchiveCompactionStub).compactColdArchive;
+      if (typeof compact !== "function") continue;
+      await compact.call(stub, {
+        owner,
+        maxAgeDays: ARCHIVE_COMPACTION_MAX_AGE_DAYS,
+        limit: ARCHIVE_COMPACTION_LIMIT,
+      });
+    } catch {
+      // Compaction is best-effort; swallow failures so scheduled living-source polls keep running.
+    }
+  }
+}
+
+/** Runs stateless ETag 304 living-source polling and hourly ArchiveD1 compaction for the scheduled tick. */
+export async function runScheduledLivingPoll(
+  controller: ScheduledController,
+  env: WorkerEnv,
+): Promise<void> {
+  const now =
+    Number.isFinite(controller.scheduledTime) && controller.scheduledTime > 0
+      ? controller.scheduledTime
+      : Date.now();
+  const owners = new Set<string>();
+  await pollLivingManifests(env, now, owners);
+  await compactColdArchiveOwners(now, env, owners);
 }
