@@ -23,10 +23,12 @@ export {
   type InlineVisualParseResult,
   type OpenUIValidationResult,
   type RepairOpenUIOptions,
+  type ValidateOpenUIOptions,
   type VisualDocument,
   type VisualElement,
   type VisualProblem,
   type VisualSpec,
   type VisualSpecPatch,
   type VisualStatePatch,
+  type VisualVerificationSummary,
 } from "./validate"

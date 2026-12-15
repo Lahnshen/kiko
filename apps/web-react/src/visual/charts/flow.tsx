@@ -20,23 +20,32 @@ import { seriesColors } from "./colors"
 
 export function FunnelChart({ stages, title, subtitle, unit }: ChartProps<"FunnelChart">) {
   const reduced = useReducedMotion()
+  const safeStages = stages.map((s) => ({
+    ...s,
+    value: Number.isFinite(s.value) ? Math.max(0, s.value) : 0,
+  }))
+  const hasPositiveBase = (safeStages[0]?.value ?? 0) > 0
   return (
     <ChartFrame
       title={title}
       subtitle={subtitle}
-      summary={stages.map((s) => `${s.label} ${formatChartValue(s.value, unit)}`).join(". ")}
+      summary={safeStages.map((s) => `${s.label} ${formatChartValue(s.value, unit)}`).join(". ")}
     >
-      <div className="overflow-x-auto">
-        <BklitFunnel
-          data={stages}
-          formatValue={(v) => formatChartValue(v, unit)}
-          color="var(--chart-3)"
-          style={{ minWidth: stages.length * 96, height: 205, aspectRatio: "auto" }}
-          enterTransition={{ duration: reduced ? 0 : 0.48 }}
-          staggerDelay={reduced ? 0 : 0.04}
-        />
-      </div>
-      {stages
+      {hasPositiveBase ? (
+        <div className="overflow-x-auto">
+          <BklitFunnel
+            data={safeStages}
+            formatValue={(v) => formatChartValue(v, unit)}
+            color="var(--chart-3)"
+            style={{ minWidth: safeStages.length * 96, height: 205, aspectRatio: "auto" }}
+            enterTransition={{ duration: reduced ? 0 : 0.48 }}
+            staggerDelay={reduced ? 0 : 0.04}
+          />
+        </div>
+      ) : (
+        <ChartEmpty />
+      )}
+      {safeStages
         .filter((s) => s.note)
         .map((s, i) => (
           <div key={i} className="text-footnote text-secondary">
@@ -100,16 +109,40 @@ export function HeatmapChart({ rows, cols, values, title, subtitle, unit }: Char
 export function SankeyChart({ nodes, links, title, subtitle, height = 222, unit }: ChartProps<"SankeyChart">) {
   const reduced = useReducedMotion()
   const indices = new Map(nodes.map((node, i) => [node.id, i]))
+  // Drop unknown endpoints, self-loops, and cycle-forming edges so d3-sankey never throws.
+  const reachable = new Map<number, Set<number>>()
+  const canReach = (from: number, target: number): boolean => {
+    const visited = new Set<number>()
+    const stack = [from]
+    while (stack.length > 0) {
+      const cur = stack.pop()!
+      if (cur === target) return true
+      if (visited.has(cur)) continue
+      visited.add(cur)
+      for (const next of reachable.get(cur) ?? []) stack.push(next)
+    }
+    return false
+  }
+  const safeLinks: { source: number; target: number; value: number }[] = []
+  for (const { source, target, value } of links) {
+    const a = indices.get(source)
+    const b = indices.get(target)
+    if (a == null || b == null || a === b || !(value > 0) || !Number.isFinite(value)) continue
+    if (canReach(b, a)) continue
+    let set = reachable.get(a)
+    if (!set) {
+      set = new Set<number>()
+      reachable.set(a, set)
+    }
+    set.add(b)
+    safeLinks.push({ source: a, target: b, value })
+  }
   const data = {
     nodes: nodes.map((node) => ({
       name: node.label,
       category: links.some((l) => l.target === node.id) ? ("landing" as const) : ("source" as const),
     })),
-    links: links.flatMap(({ source, target, value }) => {
-      const a = indices.get(source)
-      const b = indices.get(target)
-      return a == null || b == null || a === b ? [] : [{ source: a, target: b, value }]
-    }),
+    links: safeLinks,
   }
   if (!data.links.length) return <ChartEmpty />
   const colors = seriesColors(nodes)

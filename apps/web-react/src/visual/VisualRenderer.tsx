@@ -231,17 +231,41 @@ export function VisualRenderer({
   }, [expanded])
 
   // Check whether the renderer actually produced DOM content once settled.
+  // Re-evaluates on DOM mutations so React.lazy chart chunks resolving after the
+  // first frame immediately clear the fallback instead of showing both.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- checks rendered DOM only when settled with fatal errors to decide fallback visibility
   useEffect(() => {
     if (isStreaming || fatalErrors.length === 0) {
       setRenderedEmpty(false)
       return
     }
-    const raf = requestAnimationFrame(() => {
+    const evaluateEmpty = () => {
       const el = rootRef.current
-      setRenderedEmpty(!el || el.childElementCount === 0 || (el.textContent?.trim() === "" && !el.querySelector("svg,img,input,canvas")))
-    })
-    return () => cancelAnimationFrame(raf)
+      if (!el) {
+        setRenderedEmpty(true)
+        return
+      }
+      const isLoadingSkeleton = Boolean(el.querySelector('[aria-busy="true"]'))
+      if (isLoadingSkeleton) {
+        setRenderedEmpty(false)
+        return
+      }
+      const hasContent =
+        el.childElementCount > 0 &&
+        (el.textContent?.trim() !== "" || Boolean(el.querySelector("svg,img,input,canvas")))
+      setRenderedEmpty(!hasContent)
+    }
+    const raf = requestAnimationFrame(evaluateEmpty)
+    const el = rootRef.current
+    const observer =
+      el && typeof MutationObserver !== "undefined"
+        ? new MutationObserver(evaluateEmpty)
+        : null
+    observer?.observe(el!, { childList: true, subtree: true, characterData: true })
+    return () => {
+      cancelAnimationFrame(raf)
+      observer?.disconnect()
+    }
   }, [isStreaming, fatalErrors, repairedCode])
 
   const handleStateUpdate = useCallback(
@@ -409,6 +433,16 @@ export function VisualRenderer({
               <summary className="cursor-pointer select-none text-caption text-muted hover:text-secondary">
                 Inspect source
               </summary>
+              {fatalErrors.length > 0 ? (
+                <ul className="mt-2 space-y-1 rounded-[var(--viz-radius-control,8px)] border border-hairline bg-sunken p-2.5 font-mono text-2xs text-secondary">
+                  {fatalErrors.slice(0, 5).map((err, idx) => (
+                    <li key={idx}>
+                      {err.statementId ? `[${err.statementId}] ` : ""}
+                      {err.message}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
               <pre className="mt-2 max-h-48 overflow-auto rounded-[var(--viz-radius-control,8px)] border border-hairline bg-sunken p-2.5 font-mono text-2xs text-secondary tk-scroll">
                 {code}
               </pre>

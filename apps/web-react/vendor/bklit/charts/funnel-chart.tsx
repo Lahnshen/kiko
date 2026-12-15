@@ -814,9 +814,9 @@ export function FunnelChart({
   if (!first) {
     return null;
   }
-  const max = first.value;
+  const max = Number.isFinite(first.value) && first.value > 0 ? first.value : 0;
   const n = data.length;
-  const norms = data.map((d) => d.value / max);
+  const norms = data.map((d) => (max > 0 && Number.isFinite(d.value) ? Math.max(0, d.value) / max : 0));
   const horiz = orientation === "horizontal";
   const { w: W, h: H } = sz;
 
@@ -995,7 +995,7 @@ export function FunnelChart({
             {/* Label overlays — one per segment, positioned over each segment cell.
               These are the hover triggers for each segment. */}
             {data.map((stage, i) => {
-              const pct = (stage.value / max) * 100;
+              const pct = max > 0 && Number.isFinite(stage.value) ? (Math.max(0, stage.value) / max) * 100 : 0;
               const posStyle: CSSProperties = horiz
                 ? {
                     left: (segW + gap) * i,
