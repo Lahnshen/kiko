@@ -18,7 +18,8 @@ interface FakeState {
   refreshError: string | null
   exchanges: Record<string, number>
   refreshes: string[]
-  uploads: Array<{ worker: string; fresh: boolean; bindings: string[]; modules: string[] }>
+  uploads: Array<{ worker: string; fresh: boolean; bindings: string[]; modules: string[]; migrations?: unknown }>
+  existingBindings: Array<{ name: string; type: string; class_name?: string }> | null
   workersDev: Record<string, boolean>
   buckets: string[]
   deletes: number
@@ -45,6 +46,7 @@ const initial = (): FakeState => ({
   exchanges: {},
   refreshes: [],
   uploads: [],
+  existingBindings: null,
   workersDev: {},
   buckets: [],
   deletes: 0,
@@ -154,6 +156,14 @@ export async function fakeOutbound(request: Request): Promise<Response> {
       }
       if (rest === "/script-settings" && state.down.includes("settings")) return outage()
       if (rest === "/script-settings") return state.workerExists ? cf({}) : cfError(10007, "workers.api.error.script_not_found", 404)
+      if (rest === "/settings") {
+        if (!state.workerExists) return cfError(10007, "workers.api.error.script_not_found", 404)
+        const bindings = state.existingBindings ?? [
+          { type: "durable_object_namespace", name: "TOCK_DO", class_name: "TockDO" },
+          { type: "durable_object_namespace", name: "TOCK_ACTOR_DO", class_name: "TockActorDO" },
+        ]
+        return cf({ bindings })
+      }
       if (rest === "/subdomain") {
         if (state.down.includes("workers-dev")) return outage()
         if (request.method === "POST") state.workersDev[worker!] = true
@@ -163,12 +173,23 @@ export async function fakeOutbound(request: Request): Promise<Response> {
         if (state.uploadError) return cfError(10064, state.uploadError)
         const form = await request.formData()
         const metadata = JSON.parse(await (form.get("metadata") as Blob).text()) as {
-          migrations?: unknown
-          bindings: Array<{ name: string }>
+          migrations?: { old_tag?: string; new_tag?: string; new_sqlite_classes?: string[] }
+          bindings: Array<{ name: string; type: string; class_name?: string }>
         }
         const modules = [...form.entries()].filter(([name]) => name !== "metadata").map(([name, part]) => `${name} ${(part as Blob).size} B`)
-        state.uploads.push({ worker: worker!, fresh: metadata.migrations !== undefined, bindings: metadata.bindings.map((b) => b.name), modules })
+        const isFreshCreate = metadata.migrations !== undefined && metadata.migrations.old_tag === undefined
+        state.uploads.push({
+          worker: worker!,
+          fresh: isFreshCreate,
+          bindings: metadata.bindings.map((b) => b.name),
+          modules,
+          ...(metadata.migrations ? { migrations: metadata.migrations } : {}),
+        })
         state.workerExists = true
+        const current = state.existingBindings ?? []
+        const byName = new Map(current.map((b) => [b.name, b]))
+        for (const b of metadata.bindings) byName.set(b.name, b)
+        state.existingBindings = [...byName.values()]
         return cf({ id: worker })
       }
     }

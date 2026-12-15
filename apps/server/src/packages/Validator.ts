@@ -38,7 +38,13 @@ const DRY_RUN_MAX_FUEL = 200_000;
 const DRY_RUN_MEMORY_LIMIT = 8 << 20;
 
 const ALLOWED_SERVER_BARE_IMPORTS = new Set(["@tock/kernel"]);
-const ALLOWED_UI_EXTRA_IMPORTS = new Set(["@tock/sdk", "@tock/package-sdk"]);
+const ALLOWED_UI_EXTRA_IMPORTS = new Set([
+  "react",
+  "react/jsx-runtime",
+  "@tock/sdk",
+  "@tock/package-sdk",
+  "@tock/package-sdk/client",
+]);
 
 const utf8Encoder = new TextEncoder();
 const decodeManifestJson = Schema.decodeUnknownEffect(Schema.fromJsonString(PackageManifest));

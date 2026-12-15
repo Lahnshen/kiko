@@ -79,6 +79,8 @@ async function bundleEntry(entrypoint: string, external: string[]): Promise<stri
     external,
     minify: false,
     sourcemap: "none",
+    define: { "process.env.NODE_ENV": '"production"' },
+    jsx: { development: false, runtime: "automatic" },
   })
   if (!result.success) {
     const logs = result.logs.map((log) => log.message).join("\n")
@@ -172,7 +174,13 @@ async function validatePackedArchive(tgzBytes: Uint8Array): Promise<PackageManif
     if (!uiCode) {
       throw new Error(`${manifest.name}: missing declared ui entry "${uiPath}"`)
     }
-    const { exports } = scanner.scan(uiCode)
+    const { imports: uiImports, exports } = scanner.scan(uiCode)
+    const allowedUi = new Set(UI_EXTERNALS)
+    for (const imp of uiImports) {
+      if (!allowedUi.has(imp.path)) {
+        throw new Error(`${manifest.name}: disallowed ui import "${imp.path}" in "${uiPath}"`)
+      }
+    }
     const exportNames = new Set(exports)
     for (const slot of manifest.tock.slots?.additive ?? []) {
       if (slot.export && !exportNames.has(slot.export)) {

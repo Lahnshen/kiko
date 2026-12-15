@@ -11,7 +11,10 @@
       { "name": "TOCK_ACTOR_DO", "class_name": "TockActorDO" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TockDO", "TockActorDO"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["TockDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["TockActorDO"] }
+  ],
   "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }],
   "assets": {
     "directory": "../web/dist",

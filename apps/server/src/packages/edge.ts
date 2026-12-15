@@ -19,8 +19,8 @@ const PACKAGE_ASSET_CACHE_CONTROL = "private, max-age=31536000, immutable";
 const SANDBOXED_ASSET_CSP = "default-src 'none'; sandbox";
 const UNSANDBOXED_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".css"]);
 
-const PKG_ASSET_PATH_RE = /^\/api\/packages\/pkg\/([^/]+)\/([^/]+)\/(.+)$/;
-const PKG_WEBHOOK_PATH_RE = /^\/api\/webhooks\/pkg\/([^/]+)\/([^/]+)$/;
+const PKG_ASSET_PATH_RE = /^\/api\/packages\/pkg\/((?:@[^/]+\/)?[^/]+)\/([^/]+)\/(.+)$/;
+const PKG_WEBHOOK_PATH_RE = /^\/api\/webhooks\/pkg\/((?:@[^/]+\/)?[^/]+)\/([^/]+)$/;
 
 const EXTERNAL_WEBHOOK_SIGNATURE_HEADERS = [
   "x-hub-signature-256",

@@ -168,10 +168,15 @@ const serveAssets = Effect.fn("Worker.assets")(function* (request: Request, url:
   }
 
   if (assets && (request.method === "GET" || request.method === "HEAD")) {
+    const isSharePagePath =
+      url.pathname.startsWith("/p/") &&
+      !url.pathname.startsWith("/p/@") &&
+      !url.pathname.startsWith("/p/%40") &&
+      !url.pathname.slice("/p/".length).includes("/");
     const isWorkerPath =
       url.pathname.startsWith("/api/") ||
       url.pathname === "/ws" ||
-      url.pathname.startsWith("/p/") ||
+      isSharePagePath ||
       url.pathname.startsWith("/a/pub/") ||
       url.pathname === "/mcp" ||
       url.pathname.startsWith("/mcp/") ||

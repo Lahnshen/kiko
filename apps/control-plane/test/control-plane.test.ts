@@ -682,3 +682,36 @@ describe("the /api gateway", () => {
     }
   });
 });
+
+describe("Durable Object v1 -> v2 TockActorDO upgrade migration", () => {
+  it("migrates existing v1 TockDO-only workers to v2 with TockActorDO once and stays idempotent on subsequent upgrades", async () => {
+    await fake({
+      workerExists: true,
+      existingBindings: [{ type: "durable_object_namespace", name: "TOCK_DO", class_name: "TockDO" }],
+    });
+
+    const first = await control("user_v1_upgrade", "/api/control/cloudflare/deploy", {
+      method: "POST",
+      body: JSON.stringify({ cfApiToken: API_TOKEN, cfAccessToken: API_TOKEN, accountId: "acct1aaaaaaaa", workerName: "yuki", preferR2: false }),
+    });
+    expect(first.status).toBe(200);
+
+    const second = await control("user_v1_upgrade", "/api/control/cloudflare/deploy", {
+      method: "POST",
+      body: JSON.stringify({ cfAccessToken: API_TOKEN, accountId: "acct1aaaaaaaa", workerName: "yuki", preferR2: false }),
+    });
+    expect(second.status).toBe(200);
+
+    const state = (await fake()) as {
+      uploads: Array<{ worker: string; fresh: boolean; bindings: string[]; migrations?: unknown }>;
+    };
+    expect(state.uploads.length).toBe(2);
+    expect(state.uploads[0]).toMatchObject({
+      worker: "yuki",
+      fresh: false,
+      migrations: { old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["TockActorDO"] },
+    });
+    expect(state.uploads[0]!.bindings).toContain("TOCK_ACTOR_DO");
+    expect(state.uploads[1]!.migrations).toBeUndefined();
+  });
+});

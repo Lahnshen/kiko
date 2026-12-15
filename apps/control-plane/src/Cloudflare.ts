@@ -125,7 +125,7 @@ const copyBytes = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
   return copy;
 };
 
-function uploadForm(input: WorkerUpload): FormData {
+function uploadForm(input: WorkerUpload, migrateActorV2: boolean): FormData {
   const bindings: Array<Record<string, unknown>> = [
     { type: "durable_object_namespace", name: "TOCK_DO", class_name: "TockDO" },
     { type: "plain_text", name: "ALLOWED_ORIGINS", text: input.allowedOrigins },
@@ -138,8 +138,13 @@ function uploadForm(input: WorkerUpload): FormData {
       { type: "secret_text", name: "KIKO_ACCESS_KEY", text: input.accessKey },
       { type: "secret_text", name: "VAULT_MASTER_KEY", text: input.vaultMasterKey },
     );
-  } else if (input.seedAccessKey) {
-    bindings.push({ type: "secret_text", name: "KIKO_ACCESS_KEY", text: input.accessKey });
+  } else {
+    if (migrateActorV2) {
+      bindings.push({ type: "durable_object_namespace", name: "TOCK_ACTOR_DO", class_name: "TockActorDO" });
+    }
+    if (input.seedAccessKey) {
+      bindings.push({ type: "secret_text", name: "KIKO_ACCESS_KEY", text: input.accessKey });
+    }
   }
   if (input.ownerEmail) bindings.push({ type: "plain_text", name: "EMAIL_OWNER", text: input.ownerEmail });
   if (input.r2) bindings.push({ type: "r2_bucket", name: "FILES", bucket_name: "kiko-files" });
@@ -151,8 +156,13 @@ function uploadForm(input: WorkerUpload): FormData {
     observability: { enabled: true },
     // An upgrade keeps the user's secrets (vault key, access key, provider keys) and any binding added in the dashboard.
     ...(input.fresh
-      ? { migrations: { new_tag: "v1", new_sqlite_classes: ["TockDO", "TockActorDO"] } }
-      : { keep_bindings: ["secret_text", "send_email", "r2_bucket", "plain_text", "durable_object_namespace"] }),
+      ? { migrations: { new_tag: "v2", new_sqlite_classes: ["TockDO", "TockActorDO"] } }
+      : {
+          keep_bindings: ["secret_text", "send_email", "r2_bucket", "plain_text", "durable_object_namespace"],
+          ...(migrateActorV2
+            ? { migrations: { old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["TockActorDO"] } }
+            : {}),
+        }),
   };
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
@@ -347,10 +357,33 @@ export const layer = Layer.effect(
       return Option.isSome(created) && (created.value.ok || created.value.status === 409);
     });
 
+    const needsActorV2Migration = Effect.fn("Cloudflare.needsActorV2Migration")(function* (
+      token: string,
+      accountId: string,
+      workerName: string,
+    ) {
+      const settings = yield* Effect.option(
+        cf(token, `/accounts/${accountId}/workers/scripts/${encodeURIComponent(workerName)}/settings`),
+      );
+      if (Option.isNone(settings) || !settings.value.ok) return false;
+      const bindings = resultField(settings.value.result, "bindings");
+      if (!Array.isArray(bindings)) return false;
+      const hasTockDo = bindings.some(
+        (b) => resultField(b, "type") === "durable_object_namespace" && resultField(b, "class_name") === "TockDO",
+      );
+      const hasActorDo = bindings.some(
+        (b) => resultField(b, "type") === "durable_object_namespace" && resultField(b, "class_name") === "TockActorDO",
+      );
+      return hasTockDo && !hasActorDo;
+    });
+
     const uploadWorker = Effect.fn("Cloudflare.uploadWorker")(function* (token: string, input: WorkerUpload) {
+      const migrateActorV2 = input.fresh
+        ? false
+        : yield* needsActorV2Migration(token, input.accountId, input.workerName);
       const answer = yield* cf(token, `/accounts/${input.accountId}/workers/scripts/${encodeURIComponent(input.workerName)}`, {
         method: "PUT",
-        form: uploadForm(input),
+        form: uploadForm(input, migrateActorV2),
         timeout: UPLOAD_TIMEOUT,
       });
       if (!answer.ok) return yield* classifyCloudflareError(answer.error);
