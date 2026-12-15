@@ -7,6 +7,7 @@ import {
   type ArtifactHandshakeEnvelope,
   type ArtifactRevisionDetail,
   type ArtifactStateEntry,
+  type ArtifactStatePatchResult,
   type ArtifactStateScope,
   type ArtifactStreamEvent,
   type ArtifactSurfaceMode,
@@ -66,6 +67,209 @@ function sanitizeFilename(raw: string): string {
 
 const READY_TIMEOUT_MS = 12_000
 
+export const STATE_PATCH_DEBOUNCE_MS = 350
+
+export interface ArtifactStateSnapshot {
+  readonly version: number
+  readonly value: unknown
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** Coalesces rapid object patches in-order while allowing scalar/non-object values to replace. */
+export function mergeStatePatchValues(previous: unknown, next: unknown): unknown {
+  if (isPlainRecord(previous) && isPlainRecord(next)) {
+    return { ...previous, ...next }
+  }
+  return next
+}
+
+interface PendingStatePatchBatch {
+  value: unknown
+  expectedVersion: number | undefined
+  readonly waiters: Array<{
+    readonly resolve: (result: ArtifactStatePatchResult) => void
+    readonly reject: (error: unknown) => void
+  }>
+}
+
+interface StatePatchQueueEntry {
+  readonly artifactId: string
+  readonly scope: ArtifactStateScope
+  pending: PendingStatePatchBatch | null
+  timer: ReturnType<typeof setTimeout> | undefined
+  inFlight: Promise<void> | null
+}
+
+export type StatePatchFn = (
+  artifactId: string,
+  scope: ArtifactStateScope,
+  value: unknown,
+  expectedVersion?: number,
+) => Promise<ArtifactStatePatchResult>
+
+/**
+ * Trailing-debounces `state.patch` RPCs per (artifactId, scope) so rapid sandbox edits become
+ * one HTTP PATCH + one DO wake, while merging queued object patches in-order and resolving
+ * every queued waiter when the coalesced request settles.
+ */
+export class ArtifactStatePatchCoalescer {
+  private readonly debounceMs: number
+  private readonly patch: StatePatchFn
+  private readonly queues = new Map<string, StatePatchQueueEntry>()
+
+  constructor(options: { readonly debounceMs?: number; readonly patch?: StatePatchFn } = {}) {
+    this.debounceMs = options.debounceMs ?? STATE_PATCH_DEBOUNCE_MS
+    this.patch =
+      options.patch ??
+      ((artifactId, scope, value, expectedVersion) => artifactApi.patchState(artifactId, scope, value, expectedVersion))
+  }
+
+  enqueue(
+    artifactId: string,
+    scope: ArtifactStateScope,
+    value: unknown,
+    expectedVersion?: number,
+  ): Promise<ArtifactStatePatchResult> {
+    const key = `${artifactId}\u0000${scope}`
+    let entry = this.queues.get(key)
+    if (!entry) {
+      entry = {
+        artifactId,
+        scope,
+        pending: null,
+        timer: undefined,
+        inFlight: null,
+      }
+      this.queues.set(key, entry)
+    }
+    let pending = entry.pending
+    if (!pending) {
+      pending = { value, expectedVersion, waiters: [] }
+      entry.pending = pending
+    } else {
+      pending.value = mergeStatePatchValues(pending.value, value)
+      if (pending.expectedVersion === undefined) pending.expectedVersion = expectedVersion
+    }
+    const batch = pending
+    const promise = new Promise<ArtifactStatePatchResult>((resolve, reject) => {
+      batch.waiters.push({ resolve, reject })
+    })
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined
+      void this.flushEntry(entry)
+    }, this.debounceMs)
+    return promise
+  }
+
+  flush(artifactId: string, scope: ArtifactStateScope): Promise<void> {
+    const entry = this.queues.get(`${artifactId}\u0000${scope}`)
+    return entry ? this.flushEntry(entry) : Promise.resolve()
+  }
+
+  flushAll(): Promise<void> {
+    return Promise.all([...this.queues.values()].map((entry) => this.flushEntry(entry))).then(() => undefined)
+  }
+
+  private async flushEntry(entry: StatePatchQueueEntry): Promise<void> {
+    if (entry.timer !== undefined) {
+      clearTimeout(entry.timer)
+      entry.timer = undefined
+    }
+    const batch = entry.pending
+    if (!batch) {
+      if (entry.inFlight) await entry.inFlight
+      return
+    }
+    entry.pending = null
+    const previous = entry.inFlight
+    const task = (async () => {
+      if (previous) await previous
+      let result: ArtifactStatePatchResult
+      try {
+        result = await this.patch(entry.artifactId, entry.scope, batch.value, batch.expectedVersion)
+      } catch (error) {
+        for (const waiter of batch.waiters) waiter.reject(error)
+        return
+      }
+      if (
+        result.ok &&
+        batch.expectedVersion !== undefined &&
+        entry.pending !== null &&
+        entry.pending.expectedVersion === batch.expectedVersion
+      ) {
+        entry.pending.expectedVersion = result.version
+      }
+      for (const waiter of batch.waiters) waiter.resolve(result)
+    })()
+    entry.inFlight = task
+    try {
+      await task
+    } finally {
+      if (entry.inFlight === task) entry.inFlight = null
+    }
+  }
+}
+
+/**
+ * In-memory state snapshot cache seeded from the initial artifact detail and kept warm by live
+ * state pushes and patch responses, so warm `state.get` bridge calls never re-fetch over HTTP.
+ */
+export class ArtifactStateCache {
+  private readonly entries = new Map<string, ArtifactStateSnapshot>()
+  private readonly inFlight = new Map<string, Promise<ArtifactStateSnapshot>>()
+  private readonly fetchState: (artifactId: string, scope: ArtifactStateScope) => Promise<ArtifactStateEntry>
+
+  constructor(
+    fetchState: (artifactId: string, scope: ArtifactStateScope) => Promise<ArtifactStateEntry> = artifactApi.getState,
+  ) {
+    this.fetchState = fetchState
+  }
+
+  get(artifactId: string, scope: ArtifactStateScope): ArtifactStateSnapshot | undefined {
+    return this.entries.get(`${artifactId}\u0000${scope}`)
+  }
+
+  upsert(artifactId: string, scope: ArtifactStateScope, snapshot: ArtifactStateSnapshot): void {
+    const key = `${artifactId}\u0000${scope}`
+    const existing = this.entries.get(key)
+    if (!existing || snapshot.version >= existing.version) {
+      this.entries.set(key, { version: snapshot.version, value: snapshot.value })
+    }
+  }
+
+  recordPatchResult(artifactId: string, scope: ArtifactStateScope, result: ArtifactStatePatchResult): void {
+    if (result.ok) {
+      this.upsert(artifactId, scope, { version: result.version, value: result.value })
+    } else if ("conflict" in result && result.conflict === true) {
+      this.upsert(artifactId, scope, { version: result.currentVersion, value: result.currentValue })
+    }
+  }
+
+  async load(artifactId: string, scope: ArtifactStateScope): Promise<ArtifactStateSnapshot> {
+    const key = `${artifactId}\u0000${scope}`
+    const cached = this.entries.get(key)
+    if (cached) return cached
+    const existing = this.inFlight.get(key)
+    if (existing) return existing
+    const promise = (async () => {
+      const entry = await this.fetchState(artifactId, scope)
+      const snapshot: ArtifactStateSnapshot = { version: entry.version, value: entry.value }
+      this.upsert(artifactId, scope, snapshot)
+      return snapshot
+    })()
+    this.inFlight.set(key, promise)
+    try {
+      return await promise
+    } finally {
+      if (this.inFlight.get(key) === promise) this.inFlight.delete(key)
+    }
+  }
+}
+
 export function ArtifactFrame({
   artifactId,
   revision,
@@ -85,6 +289,12 @@ export function ArtifactFrame({
   const portRef = useRef<MessagePort | null>(null)
   const lastPushedSeqRef = useRef<Map<string, number>>(new Map())
   const readyTimerRef = useRef<number | undefined>(undefined)
+  const stateCacheRef = useRef<ArtifactStateCache | null>(null)
+  if (!stateCacheRef.current) stateCacheRef.current = new ArtifactStateCache()
+  const stateCache = stateCacheRef.current
+  const statePatchCoalescerRef = useRef<ArtifactStatePatchCoalescer | null>(null)
+  if (!statePatchCoalescerRef.current) statePatchCoalescerRef.current = new ArtifactStatePatchCoalescer()
+  const statePatchCoalescer = statePatchCoalescerRef.current
 
   const [height, setHeight] = useState<number>(minHeight)
   const [stopped, setStopped] = useState(false)
@@ -135,6 +345,15 @@ export function ArtifactFrame({
     }
     return map
   }, [permittedDatasets])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- seeds the in-memory artifact state cache from the initial detail snapshot so warm state.get stays cached
+  useEffect(() => {
+    if (mode !== "private" || !initialState) return
+    for (const [scope, entry] of Object.entries(initialState)) {
+      if (!entry) continue
+      stateCache.upsert(artifactId, scope as ArtifactStateScope, { version: entry.version, value: entry.value })
+    }
+  }, [artifactId, initialState, mode, stateCache])
 
   const handleRpc = useCallback(
     async (req: BridgeRpcRequest): Promise<BridgeRpcResponse> => {
@@ -195,14 +414,24 @@ export function ArtifactFrame({
             if (mode !== "private" || !perms.stateScopes.includes(req.params.scope)) {
               return { id: req.id, ok: false, code: "permission_denied", message: `State scope "${req.params.scope}" not permitted.` }
             }
-            const entry = await artifactApi.getState(artifactId, req.params.scope)
+            const cached = stateCache.get(artifactId, req.params.scope)
+            if (cached) {
+              return { id: req.id, ok: true, result: { version: cached.version, value: cached.value } }
+            }
+            const entry = await stateCache.load(artifactId, req.params.scope)
             return { id: req.id, ok: true, result: { version: entry.version, value: entry.value } }
           }
           case "state.patch": {
             if (mode !== "private" || !perms.stateScopes.includes(req.params.scope)) {
               return { id: req.id, ok: false, code: "permission_denied", message: `State scope "${req.params.scope}" not permitted.` }
             }
-            const patched = await artifactApi.patchState(artifactId, req.params.scope, req.params.value, req.params.expectedVersion)
+            const patched = await statePatchCoalescer.enqueue(
+              artifactId,
+              req.params.scope,
+              req.params.value,
+              req.params.expectedVersion,
+            )
+            stateCache.recordPatchResult(artifactId, req.params.scope, patched)
             return { id: req.id, ok: true, result: patched }
           }
           case "actions.invoke": {
@@ -337,7 +566,7 @@ export function ArtifactFrame({
         }
       }
     },
-    [artifactId, datasetMap, mode, onAskAgent, onNavigateView, publication, revision, surface],
+    [artifactId, datasetMap, mode, onAskAgent, onNavigateView, publication, revision, stateCache, statePatchCoalescer, surface],
   )
 
   // Keep latest RPC handler & minHeight in refs so MessagePort never closes over stale datasets/callbacks.
@@ -445,7 +674,10 @@ export function ArtifactFrame({
     if (mode === "private" && initialState) {
       for (const scope of perms.stateScopes) {
         const entry = initialState[scope]
-        if (entry) hydratedState[scope] = { version: entry.version, value: entry.value }
+        if (entry) {
+          hydratedState[scope] = { version: entry.version, value: entry.value }
+          stateCache.upsert(artifactId, scope, { version: entry.version, value: entry.value })
+        }
       }
     }
     const initMsg: HostToSandboxMessage = {
@@ -487,7 +719,7 @@ export function ArtifactFrame({
         value: pendingState.value,
       })
     }
-  }, [artifactId, closeActivePort, datasetMap, frameMeta, initialState, isStandalone, mode, permittedDatasets, publication, revision, stopped, surface])
+  }, [artifactId, closeActivePort, datasetMap, frameMeta, initialState, isStandalone, mode, permittedDatasets, publication, revision, stateCache, stopped, surface])
 
   // Push only monotonically newer permitted dataset snapshots to the live sandbox without reloading.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- pushes live dataset snapshots to the sandbox MessageChannel port without reloading the iframe
@@ -516,8 +748,13 @@ export function ArtifactFrame({
   // Push remote/agent state updates to the live sandbox so `state.subscribe()` stays live.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- forwards live state updates over the sandbox MessageChannel port
   useEffect(() => {
+    if (!liveStatePush || mode !== "private") return
+    stateCache.upsert(artifactId, liveStatePush.scope, {
+      version: liveStatePush.version,
+      value: liveStatePush.value,
+    })
     const port = portRef.current
-    if (!port || stopped || !liveStatePush || mode !== "private") return
+    if (!port || stopped) return
     if (!revision.manifest.permissions.stateScopes.includes(liveStatePush.scope)) return
     const msg: HostToSandboxMessage = {
       protocol: ARTIFACT_BRIDGE_PROTOCOL,
@@ -527,7 +764,7 @@ export function ArtifactFrame({
       value: liveStatePush.value,
     }
     port.postMessage(msg)
-  }, [liveStatePush, mode, revision.manifest.permissions.stateScopes, stopped])
+  }, [artifactId, liveStatePush, mode, revision.manifest.permissions.stateScopes, stateCache, stopped])
 
   // Forward live db_event (for this artifact) and generic domain_event (for all Tock domains) without React batching drops.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- streams WebSocket domain and artifact db events directly to the sandbox MessageChannel port
@@ -602,12 +839,24 @@ export function ArtifactFrame({
     }
   }, [surface])
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- closes the sandbox MessageChannel port and notifies the iframe on unmount or reload
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- flushes debounced state.patch writes before the page is hidden or unloaded
+  useEffect(() => {
+    const flushOnPageHide = () => {
+      void statePatchCoalescer.flushAll()
+    }
+    window.addEventListener("pagehide", flushOnPageHide)
+    return () => {
+      window.removeEventListener("pagehide", flushOnPageHide)
+    }
+  }, [statePatchCoalescer])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- closes the sandbox MessageChannel port, notifies the iframe, and flushes pending state patches on unmount or reload
   useEffect(() => {
     return () => {
       closeActivePort()
+      void statePatchCoalescer.flushAll()
     }
-  }, [closeActivePort, revision.id, surface, reloadNonce])
+  }, [closeActivePort, revision.id, statePatchCoalescer, surface, reloadNonce])
 
   const handleStop = () => {
     closeActivePort()
