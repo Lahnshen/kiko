@@ -26,6 +26,18 @@ export interface TockPackageStateHandle<T = unknown> {
   readonly patch: (next: T | ((prev: T) => T)) => Promise<void>
 }
 
+export interface TockShortcutSpec {
+  readonly id: string
+  readonly keys: string
+  readonly description: string
+  readonly onTrigger: () => void
+}
+
+export interface TockIconOverride {
+  readonly viewBox?: string
+  readonly svgInnerHtml: string
+}
+
 export interface TockClientSdk {
   readonly packageId: PackageId
   readonly version: string
@@ -43,6 +55,8 @@ export interface TockClientSdk {
     opts?: { readonly channelId?: string | null },
   ) => Promise<R>
   readonly onServerEvent: <E = unknown>(eventName: string, handler: (payload: E) => void) => () => void
+  readonly registerShortcut?: (shortcut: TockShortcutSpec) => () => void
+  readonly setIconOverrides?: (overrides: Readonly<Record<string, TockIconOverride>>) => void
 }
 
 export interface TockSlotProps<TProps extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> {
@@ -100,6 +114,16 @@ export const TOCK_SDK_DTS = `declare module "@tock/sdk" {
     readonly loading: boolean;
     readonly patch: (next: T | ((prev: T) => T)) => Promise<void>;
   }
+  export interface TockShortcutSpec {
+    readonly id: string;
+    readonly keys: string;
+    readonly description: string;
+    readonly onTrigger: () => void;
+  }
+  export interface TockIconOverride {
+    readonly viewBox?: string;
+    readonly svgInnerHtml: string;
+  }
   export interface TockClientSdk {
     readonly packageId: string;
     readonly version: string;
@@ -113,6 +137,8 @@ export const TOCK_SDK_DTS = `declare module "@tock/sdk" {
     usePackageSettings<T extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>>(): T;
     callServer<R = unknown>(action: string, args?: Readonly<Record<string, unknown>>, opts?: { readonly channelId?: string | null }): Promise<R>;
     onServerEvent<E = unknown>(eventName: string, handler: (payload: E) => void): () => void;
+    registerShortcut?(shortcut: TockShortcutSpec): () => void;
+    setIconOverrides?(overrides: Readonly<Record<string, TockIconOverride>>): void;
   }
   export function useTockSdk(): TockClientSdk;
 }

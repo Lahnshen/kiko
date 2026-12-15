@@ -85,6 +85,8 @@ export const ExclusiveSlotName = Schema.Literals([
   "chat.transcript",
   "chat.message",
   "chat.composer",
+  "chat.header",
+  "chat.emptyState",
   "chrome.sidebar",
   "theme.tokens",
   "icons.pack",
@@ -97,10 +99,15 @@ export const AdditiveSlotName = Schema.Literals([
   "sidebar.nav",
   "rightPanel.tab",
   "message.blockRenderer",
+  "message.action",
   "tool.callView",
   "composer.action",
+  "composer.command",
+  "composer.mention",
   "settings.section",
   "commandPalette.action",
+  "file.viewer",
+  "header.action",
 ])
 export type AdditiveSlotName = typeof AdditiveSlotName.Type
 

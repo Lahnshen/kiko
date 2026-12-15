@@ -11,40 +11,14 @@ import {
 } from "@earendil-works/pi-durable";
 import { map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { PackageId, PackageScope } from "@kiko/protocol/packages";
+import { BUILTIN_TOOL_TO_PACKAGE } from "@kiko/protocol/packages/builtins";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import type { PackageManager } from "./Manager.js";
 import type { PackageRegistry } from "./Registry.js";
 
-/** Maps real Tock built-in tool names to their owning toggleable In-Box package ID. */
-export const BUILTIN_TOOL_TO_INBOX_PACKAGE: Readonly<Record<string, PackageId>> = {
-  memory_search: "@tock/memory",
-  memory_manage: "@tock/memory",
-  routine_upsert: "@tock/routines",
-  schedule_followup: "@tock/routines",
-  pipeline: "@tock/routines",
-  webhook: "@tock/routines",
-  artifact: "@tock/artifacts",
-  file_read: "@tock/files",
-  file_write: "@tock/files",
-  download_url: "@tock/files",
-  skill_read: "@tock/files",
-  mcp_discover: "@tock/mcp",
-  mcp_call: "@tock/mcp",
-  connect_mcp: "@tock/mcp",
-  send_email: "@tock/email",
-  web_fetch: "@tock/webfetch",
-  http_request: "@tock/webfetch",
-  spawn_subagent: "@tock/subagents",
-  cancel_subagent: "@tock/subagents",
-  show_visual: "@tock/visuals",
-  update_visual: "@tock/visuals",
-  show_surface: "@tock/visuals",
-  update_surface: "@tock/visuals",
-  html_render: "@tock/visuals",
-  propose_plan: "@tock/visuals",
-  draft_message: "@tock/visuals",
-};
+/** Single-source map from built-in tool names to their owning toggleable In-Box package ID. */
+export const BUILTIN_TOOL_TO_INBOX_PACKAGE: Readonly<Record<string, PackageId>> = BUILTIN_TOOL_TO_PACKAGE;
 
 export function inBoxPackageForTool(toolName: string): PackageId | undefined {
   return BUILTIN_TOOL_TO_INBOX_PACKAGE[toolName];

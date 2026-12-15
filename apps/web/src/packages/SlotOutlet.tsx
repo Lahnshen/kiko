@@ -5,6 +5,7 @@ import { PackageErrorBoundary } from "./PackageErrorBoundary"
 import {
   useAdditiveSlotEntries,
   useExclusiveSlotEntry,
+  useIsExclusiveSlotDefaultDisabled,
   usePackageSlotSnapshot,
 } from "./slot-store"
 
@@ -62,14 +63,16 @@ const EMPTY_PROPS: Readonly<Record<string, unknown>> = {}
 
 export function ExclusiveSlot({ name, props = EMPTY_PROPS, children = null }: ExclusiveSlotProps): ReactNode {
   const entry = useExclusiveSlotEntry(name)
-  if (!entry) return children
+  const defaultDisabled = useIsExclusiveSlotDefaultDisabled(name)
+  if (!entry) return defaultDisabled ? null : children
   const entryKey = `${entry.packageId}@${entry.version}:${entry.exportName}`
+  const fallback = defaultDisabled ? null : children
   return (
     <PackageErrorBoundary
       packageId={entry.packageId}
       slot={name}
       resetKey={entryKey}
-      fallback={children}
+      fallback={fallback}
     >
       <SlotEntryView key={entryKey} entry={entry} props={props} defaultContent={children} />
     </PackageErrorBoundary>

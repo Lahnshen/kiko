@@ -13,7 +13,8 @@
     "./visual/patch": "./src/visual/patch.ts",
     "./flowchart": "./src/flowchart/index.ts",
     "./artifacts": "./src/artifacts/index.ts",
-    "./packages": "./src/packages/index.ts"
+    "./packages": "./src/packages/index.ts",
+    "./packages/builtins": "./src/packages/builtins.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"

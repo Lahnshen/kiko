@@ -106,7 +106,7 @@ const makeRecord = (
 describe("InBox catalog", () => {
   it("defines valid PackageManifest entries for all built-in backend and UI placeholder packages", () => {
     const decode = Schema.decodeUnknownOption(PackageManifest);
-    expect(IN_BOX_PACKAGES.length).toBe(13);
+    expect(IN_BOX_PACKAGES.length).toBe(21);
     for (const manifest of IN_BOX_PACKAGES) {
       expect(Option.isSome(decode(manifest))).toBe(true);
       expect(IN_BOX_BY_ID.get(manifest.name)).toBe(manifest);

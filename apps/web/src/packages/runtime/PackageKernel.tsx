@@ -123,6 +123,7 @@ export function PackageKernel({ activeThreadId, navigate }: PackageKernelProps):
           exclusive: loaded.exclusive,
           additive: loaded.additive,
           pages: loaded.pages,
+          disabledIds: new Set(profile.disabledIds),
           activeVersions,
         })
 

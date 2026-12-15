@@ -1,8 +1,13 @@
 import type { AdditiveSlotName, ExclusiveSlotName, PackageId } from "@kiko/protocol/packages"
-import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
+import { DEFAULT_EXCLUSIVE_SLOTS } from "@kiko/protocol/packages/builtins"
+import type { TockIconOverride, TockShortcutSpec, TockSlotEntryDescriptor } from "@tock/package-sdk/client"
 import { useSyncExternalStore } from "react"
 
 export type PackageBootState = "idle" | "booting" | "ready" | "safe_mode" | "error"
+
+export interface RegisteredPackageShortcut extends TockShortcutSpec {
+  readonly packageId: PackageId
+}
 
 export interface PackagePageRegistration {
   readonly packageId: PackageId
@@ -16,12 +21,18 @@ export interface PackageSlotSnapshot {
   readonly exclusive: ReadonlyMap<ExclusiveSlotName, TockSlotEntryDescriptor>
   readonly additive: ReadonlyMap<AdditiveSlotName, readonly TockSlotEntryDescriptor[]>
   readonly pages: ReadonlyMap<PackageId, TockSlotEntryDescriptor>
+  readonly disabledIds: ReadonlySet<PackageId>
+  readonly iconOverrides: ReadonlyMap<string, TockIconOverride>
+  readonly shortcuts: readonly RegisteredPackageShortcut[]
   readonly crashed: ReadonlyMap<PackageId, string>
 }
 
 const EMPTY_EXCLUSIVE = new Map<ExclusiveSlotName, TockSlotEntryDescriptor>()
 const EMPTY_ADDITIVE = new Map<AdditiveSlotName, readonly TockSlotEntryDescriptor[]>()
 const EMPTY_PAGES = new Map<PackageId, TockSlotEntryDescriptor>()
+const EMPTY_DISABLED = new Set<PackageId>()
+const EMPTY_ICONS = new Map<string, TockIconOverride>()
+const EMPTY_SHORTCUTS: readonly RegisteredPackageShortcut[] = []
 const EMPTY_CRASHED = new Map<PackageId, string>()
 const EMPTY_LIST: readonly TockSlotEntryDescriptor[] = []
 
@@ -32,6 +43,9 @@ let snapshot: PackageSlotSnapshot = {
   exclusive: EMPTY_EXCLUSIVE,
   additive: EMPTY_ADDITIVE,
   pages: EMPTY_PAGES,
+  disabledIds: EMPTY_DISABLED,
+  iconOverrides: EMPTY_ICONS,
+  shortcuts: EMPTY_SHORTCUTS,
   crashed: EMPTY_CRASHED,
 }
 
@@ -74,9 +88,11 @@ export function setPackageSlots(next: {
   readonly exclusive: ReadonlyMap<ExclusiveSlotName, TockSlotEntryDescriptor>
   readonly additive: ReadonlyMap<AdditiveSlotName, readonly TockSlotEntryDescriptor[]>
   readonly pages?: ReadonlyMap<PackageId, TockSlotEntryDescriptor>
+  readonly disabledIds?: ReadonlySet<PackageId>
   readonly activeVersions?: ReadonlyMap<PackageId, string>
 }): void {
   const nextPages = next.pages ?? EMPTY_PAGES
+  const nextSafeMode = next.safeMode ?? snapshot.safeMode
   let nextCrashed: ReadonlyMap<PackageId, string> = snapshot.crashed
 
   if (snapshot.crashed.size > 0) {
@@ -110,14 +126,44 @@ export function setPackageSlots(next: {
 
   snapshot = {
     epoch: next.epoch ?? snapshot.epoch + 1,
-    safeMode: next.safeMode ?? snapshot.safeMode,
+    safeMode: nextSafeMode,
     bootState: next.bootState ?? "ready",
     exclusive: next.exclusive,
     additive: next.additive,
     pages: nextPages,
+    disabledIds: nextSafeMode ? EMPTY_DISABLED : (next.disabledIds ?? snapshot.disabledIds),
+    iconOverrides: nextSafeMode ? EMPTY_ICONS : snapshot.iconOverrides,
+    shortcuts: nextSafeMode ? EMPTY_SHORTCUTS : snapshot.shortcuts,
     crashed: nextCrashed,
   }
   emit()
+}
+
+export function setPackageIconOverrides(overrides: Readonly<Record<string, TockIconOverride>>): void {
+  const nextIcons = new Map<string, TockIconOverride>()
+  for (const [name, value] of Object.entries(overrides)) {
+    if (name && typeof value?.svgInnerHtml === "string") nextIcons.set(name, value)
+  }
+  snapshot = {
+    ...snapshot,
+    iconOverrides: nextIcons,
+  }
+  emit()
+}
+
+export function registerPackageShortcut(packageId: PackageId, shortcut: TockShortcutSpec): () => void {
+  const filtered = snapshot.shortcuts.filter((s) => !(s.packageId === packageId && s.id === shortcut.id))
+  snapshot = {
+    ...snapshot,
+    shortcuts: [...filtered, { ...shortcut, packageId }],
+  }
+  emit()
+  return () => {
+    const remaining = snapshot.shortcuts.filter((s) => !(s.packageId === packageId && s.id === shortcut.id))
+    if (remaining.length === snapshot.shortcuts.length) return
+    snapshot = { ...snapshot, shortcuts: remaining }
+    emit()
+  }
 }
 
 export function setPackageBootState(bootState: PackageBootState, safeMode?: boolean): void {
@@ -163,6 +209,9 @@ export function resetPackageSlots(): void {
     exclusive: EMPTY_EXCLUSIVE,
     additive: EMPTY_ADDITIVE,
     pages: EMPTY_PAGES,
+    disabledIds: EMPTY_DISABLED,
+    iconOverrides: EMPTY_ICONS,
+    shortcuts: EMPTY_SHORTCUTS,
     crashed: EMPTY_CRASHED,
   }
   emit()
@@ -204,5 +253,44 @@ export function usePackagePageEntry(packageId: PackageId): TockSlotEntryDescript
       return snapshot.pages.get(packageId)
     },
     () => undefined,
+  )
+}
+
+export function useIsBuiltinDisabled(packageId: PackageId): boolean {
+  return useSyncExternalStore(
+    subscribePackageSlots,
+    () => !snapshot.safeMode && snapshot.disabledIds.has(packageId),
+    () => false,
+  )
+}
+
+export function useIsExclusiveSlotDefaultDisabled(slot: ExclusiveSlotName): boolean {
+  return useSyncExternalStore(
+    subscribePackageSlots,
+    () => {
+      if (snapshot.safeMode) return false
+      const owner = DEFAULT_EXCLUSIVE_SLOTS[slot]
+      return owner ? snapshot.disabledIds.has(owner) : false
+    },
+    () => false,
+  )
+}
+
+export function useIconOverride(name: string | undefined): TockIconOverride | undefined {
+  return useSyncExternalStore(
+    subscribePackageSlots,
+    () => {
+      if (!name || snapshot.safeMode || snapshot.iconOverrides.size === 0) return undefined
+      return snapshot.iconOverrides.get(name)
+    },
+    () => undefined,
+  )
+}
+
+export function usePackageShortcuts(): readonly RegisteredPackageShortcut[] {
+  return useSyncExternalStore(
+    subscribePackageSlots,
+    () => (snapshot.safeMode ? EMPTY_SHORTCUTS : snapshot.shortcuts),
+    () => EMPTY_SHORTCUTS,
   )
 }
