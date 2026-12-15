@@ -16,6 +16,7 @@ import { constantTimeEqual, createHmacTokenCodec } from "../lib/crypto.js";
 import { escapeHtml } from "../lib/text.js";
 
 const MAX_STORED_VISUALS = 100;
+const MAX_CACHED_VISUALS = 8;
 const ROUGH_JS_PATH = "/vendor/rough.js?v=4.6.6";
 
 export interface ShareTokenPayload {
@@ -291,28 +292,66 @@ export class Visuals extends Context.Service<
 const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
   const random = yield* SecureRandom.SecureRandom;
-  let cache: Map<string, HtmlVisualRecord> | null = null;
+  // Bounded LRU over full visual documents; rows are loaded one at a time on demand so the
+  // service never pins the whole visuals table (up to 100 full HTML documents) in DO memory.
+  const cache = new Map<string, HtmlVisualRecord>();
 
-  function ensureCache(): Map<string, HtmlVisualRecord> {
-    if (cache) return cache;
-    const rows = sql
+  function cacheGet(id: string): HtmlVisualRecord | undefined {
+    const cached = cache.get(id);
+    if (!cached) return undefined;
+    cache.delete(id);
+    cache.set(id, cached);
+    return cached;
+  }
+
+  function cacheSet(record: HtmlVisualRecord): void {
+    cache.delete(record.id);
+    cache.set(record.id, record);
+    while (cache.size > MAX_CACHED_VISUALS) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+
+  function readVisual(id: string): HtmlVisualRecord | undefined {
+    const row = sql
       .exec(
         `SELECT id, channel_id, title, html, height, version, updated_at, share_token
-         FROM tock_html_visuals ORDER BY updated_at DESC`,
+         FROM tock_html_visuals WHERE id = ?`,
+        id,
+      )
+      .toArray()[0];
+    return row ? mapRow(row) : undefined;
+  }
+
+  function pruneExcessVisuals(): void {
+    const countRow = sql
+      .exec<{ total: number }>(`SELECT COUNT(*) AS total FROM tock_html_visuals`)
+      .toArray()[0];
+    if (Number(countRow?.total ?? 0) <= MAX_STORED_VISUALS) return;
+    const removed = sql
+      .exec<{ id: string }>(
+        `DELETE FROM tock_html_visuals
+         WHERE id NOT IN (
+           SELECT id FROM tock_html_visuals
+           ORDER BY updated_at DESC, id DESC
+           LIMIT ?
+         )
+         RETURNING id`,
+        MAX_STORED_VISUALS,
       )
       .toArray();
-    const map = new Map<string, HtmlVisualRecord>();
-    for (const r of rows) {
-      const rec = mapRow(r);
-      map.set(rec.id, rec);
-    }
-    cache = map;
-    return map;
+    for (const row of removed) cache.delete(String(row.id));
   }
 
   const get = Effect.fn("Visuals.get")((id: string) =>
     Effect.sync((): HtmlVisualRecord | undefined => {
-      return ensureCache().get(id);
+      const cached = cacheGet(id);
+      if (cached) return cached;
+      const found = readVisual(id);
+      if (found) cacheSet(found);
+      return found;
     }),
   );
 
@@ -361,7 +400,7 @@ const make = Effect.gen(function* () {
       id,
     );
     const updated: HtmlVisualRecord = { ...existing, shareToken: nonce, updatedAt: now };
-    ensureCache().set(id, updated);
+    cacheSet(updated);
     return updated;
   });
 
@@ -451,16 +490,8 @@ const make = Effect.gen(function* () {
       updatedAt: now,
       shareToken: existing?.shareToken ?? null,
     };
-    const cache = ensureCache();
-    cache.set(id, record);
-
-    if (cache.size > MAX_STORED_VISUALS) {
-      const sorted = [...cache.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-      for (const stale of sorted.slice(MAX_STORED_VISUALS)) {
-        cache.delete(stale.id);
-        sql.exec(`DELETE FROM tock_html_visuals WHERE id = ?`, stale.id);
-      }
-    }
+    cacheSet(record);
+    pruneExcessVisuals();
     return { ok: true, visual: record };
   });
 
