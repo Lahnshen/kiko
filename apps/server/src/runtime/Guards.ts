@@ -7,12 +7,23 @@ import * as Schema from "effect/Schema";
 interface GuardBudget {
   readonly maxConsecutiveIdentical: number;
   readonly maxSubrequestsPerSlice: number;
+  /** Optional SQLite row-write budget for one alarm/request slice; unset or <= 0 means no advisory limit (still counted). */
+  readonly maxSqlWritesPerSlice?: number;
 }
 
 const DEFAULT_GUARD_BUDGET: GuardBudget = {
   maxConsecutiveIdentical: 3,
   maxSubrequestsPerSlice: 35,
+  maxSqlWritesPerSlice: 100,
 };
+
+/** Budget snapshot of one alarm/request slice. Counters are advisory telemetry; `resetSlice` clears them. */
+export interface SliceStats {
+  readonly subrequests: number;
+  readonly sqlWrites: number;
+  readonly subrequestLimit: number;
+  readonly sqlWriteLimit: number | null;
+}
 
 export const UPDATE_AFTER_MS = 60_000;
 const MAX_TOOL_RESULT_CHARS = 12_000;
@@ -87,6 +98,10 @@ export class Guards extends Context.Service<
     readonly recordSubrequest: (
       n?: number,
     ) => Effect.Effect<{ allowed: boolean; used: number; limit: number }>;
+    readonly recordSqlWrites: (
+      n?: number,
+    ) => Effect.Effect<{ allowed: boolean; used: number; limit: number | null }>;
+    readonly sliceStats: () => Effect.Effect<SliceStats>;
     readonly startTurn: (sessionId: string, now?: number) => Effect.Effect<void>;
     readonly noteSpoke: (sessionId: string, now?: number) => Effect.Effect<void>;
     readonly checkTurnNudge: (
@@ -106,6 +121,11 @@ export const layerWith = (budget: GuardBudget) =>
     const lastCallBySession = new Map<string, { sig: string; count: number }>();
     const turnBudgets = new Map<string, TurnBudget>();
     let sliceSubrequests = 0;
+    let sliceSqlWrites = 0;
+    const sqlWriteLimit =
+      budget.maxSqlWritesPerSlice !== undefined && budget.maxSqlWritesPerSlice > 0
+        ? budget.maxSqlWritesPerSlice
+        : null;
     const at = (now: number | undefined) =>
       now === undefined ? Clock.currentTimeMillis : Effect.succeed(now);
 
@@ -113,6 +133,7 @@ export const layerWith = (budget: GuardBudget) =>
       resetSlice: Effect.fn("Guards.resetSlice")(() =>
         Effect.sync(() => {
           sliceSubrequests = 0;
+          sliceSqlWrites = 0;
         }),
       ),
       recordSubrequest: Effect.fn("Guards.recordSubrequest")((n: number = 1) =>
@@ -124,6 +145,27 @@ export const layerWith = (budget: GuardBudget) =>
             limit: budget.maxSubrequestsPerSlice,
           };
         }),
+      ),
+      recordSqlWrites: Effect.fn("Guards.recordSqlWrites")((n: number = 1) =>
+        Effect.sync(() => {
+          sliceSqlWrites += n;
+          return {
+            allowed: sqlWriteLimit === null || sliceSqlWrites <= sqlWriteLimit,
+            used: sliceSqlWrites,
+            limit: sqlWriteLimit,
+          };
+        }),
+      ),
+      sliceStats: Effect.fn("Guards.sliceStats")(() =>
+        Effect.sync(
+          () =>
+            ({
+              subrequests: sliceSubrequests,
+              sqlWrites: sliceSqlWrites,
+              subrequestLimit: budget.maxSubrequestsPerSlice,
+              sqlWriteLimit,
+            }) satisfies SliceStats,
+        ),
       ),
       startTurn: Effect.fn("Guards.startTurn")(function* (sessionId: string, now?: number) {
         const time = yield* at(now);
