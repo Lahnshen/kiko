@@ -65,6 +65,7 @@ export interface ArtifactLiveStoreService {
     enabled: boolean,
     pausedReason?: string | null,
   ) => Effect.Effect<ArtifactBindingRecord | undefined>;
+  readonly deleteBinding: (bindingId: string) => Effect.Effect<boolean>;
   readonly recordBindingResult: (
     bindingId: string,
     outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },

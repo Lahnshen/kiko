@@ -45,4 +45,5 @@ export const HandlersLayer = UnaryProtocol.toLayer({
   ...scriptHandlers,
   ...workspaceHandlers,
   ...fileHandlers,
+  ...artifactHandlers,
 });

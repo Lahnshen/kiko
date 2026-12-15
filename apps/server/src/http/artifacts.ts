@@ -13,11 +13,20 @@ import type {
 } from "@kiko/protocol/artifacts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import type { ArtifactDoCommand } from "../do/artifact-ops.js";
+import {
+  isInvalidArtifactBundleError,
+  MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES,
+} from "../files/artifact-bundle.js";
+import { base64ToBytes } from "../lib/crypto.js";
+import { attachmentDisposition, readCappedOr413 } from "../lib/http.js";
+import { attempt } from "./boundary.js";
 
 export { handlePublicArtifactRequest } from "./artifacts-public.js";
 
 const decodeSegment = Option.liftThrowable(decodeURIComponent);
+const decodeBase64 = Option.liftThrowable(base64ToBytes);
 
 type TockStub = DurableObjectStub<import("../do/index.js").TockDO>;
 
@@ -49,6 +58,76 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
 
   if (url.pathname === "/api/artifacts/catalog" && request.method === "GET") {
     return Response.json(ARTIFACT_RUNTIME_CATALOG, { headers: { "cache-control": "private, max-age=300" } });
+  }
+
+  if (url.pathname === "/api/artifacts/tools" && request.method === "GET") {
+    const query = url.searchParams.get("q") ?? undefined;
+    const artifactIdParam = url.searchParams.get("artifactId") ?? undefined;
+    const slug = url.searchParams.get("slug") ?? undefined;
+    const readOnlyOnly = url.searchParams.get("readOnlyOnly") === "true" || url.searchParams.get("readOnlyOnly") === "1";
+    const data = yield* run({ op: "listTools", query, artifactId: artifactIdParam, slug, readOnlyOnly });
+    return Response.json(data, { headers: { "cache-control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/artifacts/import" && request.method === "POST") {
+    const ct = (request.headers.get("content-type") ?? "").toLowerCase();
+    let zipBytes: Uint8Array;
+    let title = url.searchParams.get("title") ?? undefined;
+    let description = url.searchParams.get("description") ?? undefined;
+    let activateTriggers =
+      url.searchParams.get("activateTriggers") === "true" || url.searchParams.get("activateTriggers") === "1";
+    let forkFromId = url.searchParams.get("forkFrom") ?? undefined;
+
+    if (ct.includes("application/json")) {
+      const body = yield* Effect.promise(() => readJsonBody(request));
+      if (!body || typeof body.contentBase64 !== "string" || !body.contentBase64.trim()) {
+        return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+      }
+      if (body.contentBase64.length > Math.ceil((MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES * 4) / 3) + 64) {
+        return Response.json({ ok: false, error: "payload_too_large" }, { status: 413 });
+      }
+      const decoded = decodeBase64(body.contentBase64);
+      if (Option.isNone(decoded)) {
+        return Response.json({ ok: false, error: "invalid_base64" }, { status: 400 });
+      }
+      zipBytes = decoded.value;
+      if (typeof body.title === "string") title = body.title;
+      if (typeof body.description === "string") description = body.description;
+      if (typeof body.activateTriggers === "boolean") activateTriggers = body.activateTriggers;
+      if (typeof body.forkFrom === "string") forkFromId = body.forkFrom;
+    } else {
+      const capped = yield* readCappedOr413(request, MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES);
+      if (!capped.ok) return capped.response;
+      zipBytes = capped.bytes;
+    }
+
+    if (zipBytes.byteLength === 0) {
+      return Response.json({ ok: false, error: "empty_bundle" }, { status: 400 });
+    }
+
+    const imported = yield* Effect.result(
+      attempt(() =>
+        stub.importArtifactZip(zipBytes, {
+          title,
+          description,
+          activateTriggers,
+          forkFromId,
+          author: "owner",
+        }),
+      ),
+    );
+    if (Result.isSuccess(imported)) {
+      const payload = imported.success as Record<string, unknown>;
+      return Response.json(
+        { ok: true, ...payload },
+        { status: 201, headers: { "cache-control": "no-store" } },
+      );
+    }
+    const refused = imported.failure.cause;
+    if (isInvalidArtifactBundleError(refused)) {
+      return Response.json({ ok: false, error: refused.message }, { status: 400 });
+    }
+    return yield* Effect.die(refused);
   }
 
   if (url.pathname === "/api/artifacts" && request.method === "GET") {
@@ -534,6 +613,28 @@ export const handleAuthenticatedArtifactRequest = Effect.fn("Http.artifacts.api"
     const rawAfter = Number(url.searchParams.get("afterSeq") ?? 0);
     const afterSeq = Number.isFinite(rawAfter) ? Math.max(0, Math.floor(rawAfter)) : 0;
     return Response.json(yield* run({ op: "listEventsAfter", artifactId, afterSeq }));
+  }
+
+  // Portable .tockapp.zip export (zero secrets / private user data)
+  if (parts.length === 2 && parts[1] === "export.tockapp.zip" && request.method === "GET") {
+    const revisionId = url.searchParams.get("revisionId") ?? undefined;
+    const includeSchemaMigrations =
+      url.searchParams.get("includeSchemaMigrations") === "true" ||
+      url.searchParams.get("includeSchemaMigrations") === "1";
+    const exported = yield* Effect.promise(() =>
+      stub.exportArtifactZip(artifactId, { revisionId, includeSchemaMigrations }),
+    );
+    if (!exported) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+    return new Response(exported.bytes, {
+      status: 200,
+      headers: {
+        "content-type": "application/zip",
+        "content-length": String(exported.bytes.byteLength),
+        "content-disposition": attachmentDisposition(exported.filename),
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
   }
 
   // Portable source export (zero credentials / publications)

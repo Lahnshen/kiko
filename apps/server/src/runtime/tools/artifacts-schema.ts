@@ -26,6 +26,41 @@ const AllowedMcpSchema = obj({
   tools: opt(arr(str())),
 });
 
+const ActionSpecSchema = obj({
+  name: str({ minLength: 1 }),
+  description: opt(str()),
+  inputSchema: opt(map(unknown())),
+  readOnly: opt(bool()),
+  requiresApproval: opt(bool()),
+});
+
+const CronTriggerSchema = obj({
+  key: str({ minLength: 1 }),
+  schedule: str({ minLength: 1 }),
+  timezone: opt(str()),
+  action: str({ minLength: 1 }),
+  input: opt(map(unknown())),
+  enabled: opt(bool()),
+});
+
+const WebhookTriggerSchema = obj({
+  key: str({ minLength: 1 }),
+  action: str({ minLength: 1 }),
+  description: opt(str()),
+  filterScript: opt(str()),
+  enabled: opt(bool()),
+});
+
+const TriggersSchema = obj({
+  crons: opt(arr(CronTriggerSchema)),
+  webhooks: opt(arr(WebhookTriggerSchema)),
+});
+
+const RequirementsSchema = obj({
+  mcpServers: opt(arr(str())),
+  secrets: opt(arr(str())),
+});
+
 export const ArtifactToolParams = obj({
   action: strEnum([
     "discover", "create", "read", "patch", "restore", "list", "list_revisions",
@@ -34,9 +69,11 @@ export const ArtifactToolParams = obj({
     "rotate_publication", "revoke_publication", "invoke_action", "logs", "errors", "fork", "promote",
     "db_list_collections", "db_query", "db_get", "db_put", "db_patch", "db_delete",
     "mcp_grants_list", "mcp_grant_approve", "mcp_grant_revoke",
+    "list_tools", "call_tool", "reconcile_triggers", "export_bundle", "import_bundle",
   ]),
   artifactId: opt(str({ minLength: 1 })),
   id: opt(str()),
+  slug: opt(str()),
   title: opt(str({ minLength: 1 })),
   description: opt(str()),
   entry: opt(str()),
@@ -45,6 +82,9 @@ export const ArtifactToolParams = obj({
   datasets: opt(arr(str())),
   actions: opt(arr(str())),
   allowedMcp: opt(arr(AllowedMcpSchema)),
+  actionSpecs: opt(arr(ActionSpecSchema)),
+  triggers: opt(TriggersSchema),
+  requirements: opt(RequirementsSchema),
   stateScopes: opt(arr(union([lit("personal"), lit("shared"), lit("draft")]))),
   revisionId: opt(str()),
   targetRevisionId: opt(str()),
@@ -90,8 +130,15 @@ export const ArtifactToolParams = obj({
   mcpTools: opt(arr(str())),
   mcpTool: opt(str()),
   actionName: opt(str()),
+  toolName: opt(str()),
+  readOnlyOnly: opt(bool()),
   requestId: opt(str()),
   actionArgs: opt(map(unknown())),
+  contentBase64: opt(str()),
+  activateTriggers: opt(bool()),
+  includeSchemaMigrations: opt(bool()),
+  forkFrom: opt(str()),
+  pauseAll: opt(bool()),
   workspacePaths: opt(arr(str())),
   collection: opt(str()),
   recordId: opt(str()),

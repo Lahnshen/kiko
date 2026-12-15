@@ -26,6 +26,7 @@ import { Tasks } from "../storage/Tasks.js";
 import { Vault } from "../storage/Vault.js";
 import type { RoutineRecord } from "../types.js";
 import { applyTriggerToArtifactBindings } from "./artifact-living.js";
+import { extractActionSignals, parseManagedCronPrompt } from "./artifact-trigger-tags.js";
 import { assembleMorningBriefSnapshot, type MorningBriefSnapshot } from "./morning-brief.js";
 import { Push } from "./Push.js";
 import {
@@ -210,8 +211,9 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
       return { ran: false, skippedUnchanged: false, wokeModel: false } satisfies RoutineExecution;
     }
     const cfg = yield* settings.get();
+    const managedCron = parseManagedCronPrompt(routine.prompt);
     if (routine.enabled) {
-      yield* store.reschedule(routine.id, cfg.timezone).pipe(
+      yield* store.reschedule(routine.id, managedCron?.timezone || cfg.timezone).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning(`executeRoutine reschedule(${routine.id}) failed: ${failureMessage(cause)}`),
         ),
@@ -262,6 +264,55 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
             { skippedUnchanged: false, wokeModel: false },
           );
         }
+      }
+
+      if (managedCron) {
+        const ts = yield* Clock.currentTimeMillis;
+        const outcomes = yield* applyTriggerToArtifactBindings(
+          { live: artifactLive, djs, events, artifacts, vault },
+          "routine",
+          routine.id,
+          managedCron.input,
+          { sourceEventId: runId, sourceTimestamp: ts, causeId: runId },
+        );
+        const signals = extractActionSignals(outcomes.map((o) => o.result));
+        for (const note of signals.notifications) {
+          yield* sessions.notifyOwner(note.title, note.body, note.urgency, targetSession);
+        }
+        const failedCount = outcomes.filter((o) => !o.ok).length;
+        const appliedCount = outcomes.filter((o) => o.applied).length;
+        if (outcomes.length > 0 && failedCount === outcomes.length) {
+          const firstErr = outcomes.find((o) => o.error)?.error ?? "artifact_trigger_failed";
+          return yield* finish(
+            { status: "failed", changed: false, wokeModel: false, error: firstErr },
+            { skippedUnchanged: false, wokeModel: false },
+          );
+        }
+        if (signals.wakeMessages.length > 0) {
+          const receipt = yield* sessions.wake({
+            sessionId: targetSession,
+            threadId: routine.channelId,
+            text: `[artifact-trigger:${managedCron.artifactId}:${managedCron.key}] ${signals.wakeMessages.join("\n")}`,
+            runContextQuery: managedCron.action,
+            background: true,
+            useBackgroundModel: true,
+            entry: { kind: "kiko.routine", data: { routineId: routine.id, name: routine.name, runId } },
+          });
+          yield* store.markRun(routine.id, null);
+          yield* store.attachOperation(runId, receipt.sessionId ?? targetSession, String(receipt.operationId));
+          yield* announceSchedule;
+          return { ran: true, skippedUnchanged: false, wokeModel: true, runId } satisfies RoutineExecution;
+        }
+        yield* store.markRun(routine.id, null);
+        return yield* finish(
+          {
+            status: "done",
+            changed: appliedCount > 0,
+            wokeModel: false,
+            summary: `artifact_trigger:${managedCron.action}:${appliedCount}/${outcomes.length}`,
+          },
+          { skippedUnchanged: false, wokeModel: false },
+        );
       }
 
       const { checkPayload, hashInput, isWatch } = yield* collectWatchPayload(routine);

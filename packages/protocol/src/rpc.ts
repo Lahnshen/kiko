@@ -451,6 +451,10 @@ export const RpcProtocol = RpcGroup.make(
   unary("artifact.mcpGrants.list", Schema.Unknown),
   unary("artifact.mcpGrants.approve", Schema.Unknown),
   unary("artifact.mcpGrants.revoke", Schema.Unknown),
+  unary("artifact.tools", Schema.Unknown),
+  unary("artifact.callTool", Schema.Unknown),
+  unary("artifact.exportBundle", Schema.Unknown),
+  unary("artifact.importBundle", Schema.Unknown),
 )
 
 export type RpcProtocol = typeof RpcProtocol

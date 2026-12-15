@@ -141,6 +141,8 @@ export interface ArtifactDatasetSlotSpec {
 export interface ArtifactActionSpec {
   readonly name: string
   readonly description?: string
+  readonly inputSchema?: Readonly<Record<string, unknown>>
+  readonly readOnly?: boolean
   readonly requiresApproval?: boolean
 }
 
@@ -173,10 +175,37 @@ export interface ArtifactErrorRecord {
 }
 
 export type ArtifactPublicationMode = "view" | "submit"
+export interface ArtifactCronTriggerSpec {
+  readonly key: string
+  readonly schedule: string
+  readonly timezone?: string
+  readonly action: string
+  readonly input?: Readonly<Record<string, unknown>>
+  readonly enabled?: boolean
+}
+
+export interface ArtifactWebhookTriggerSpec {
+  readonly key: string
+  readonly action: string
+  readonly description?: string
+  readonly filterScript?: string
+  readonly enabled?: boolean
+}
+
+export interface ArtifactTriggersSpec {
+  readonly crons?: readonly ArtifactCronTriggerSpec[]
+  readonly webhooks?: readonly ArtifactWebhookTriggerSpec[]
+}
+
+export interface ArtifactRequirementsSpec {
+  readonly mcpServers?: readonly string[]
+  readonly secrets?: readonly string[]
+}
 
 export interface ArtifactManifest {
   readonly entry: string
   readonly serverEntry?: string
+  readonly slug?: string
   readonly runtimeVersion: string
   readonly title: string
   readonly description?: string
@@ -184,7 +213,41 @@ export interface ArtifactManifest {
   readonly datasets?: readonly ArtifactDatasetSlotSpec[]
   readonly actions?: readonly ArtifactActionSpec[]
   readonly allowedMcp?: readonly ArtifactAllowedMcpSpec[]
+  readonly triggers?: ArtifactTriggersSpec
+  readonly requirements?: ArtifactRequirementsSpec
   readonly permissions: ArtifactPermissions
+}
+
+export interface ArtifactMissingRequirements {
+  readonly mcpServers: readonly string[]
+  readonly secrets: readonly string[]
+}
+
+export interface ArtifactBundleSchemaMigration {
+  readonly version: number
+  readonly sqlHash: string
+  readonly appliedAt: number
+}
+
+export interface ArtifactBundleManifest {
+  readonly format: "tockapp.v1"
+  readonly version: 1
+  readonly exportedAt: string
+  readonly title: string
+  readonly description: string
+  readonly entry: string
+  readonly layout: ArtifactLayoutHint
+  readonly runtimeVersion: string
+  readonly manifest: ArtifactManifest
+  readonly triggers: ArtifactTriggersSpec
+  readonly requirements: {
+    readonly mcpServers: readonly string[]
+    readonly secrets: readonly string[]
+  }
+  readonly schemaMigrations?: {
+    readonly statements: readonly string[]
+    readonly history: readonly ArtifactBundleSchemaMigration[]
+  }
 }
 
 export interface ArtifactRecordItem {
@@ -260,7 +323,7 @@ export type ArtifactValidationResult =
     }
 
 export interface ArtifactProvenance {
-  readonly kind: "prompt" | "visual_promotion" | "html_promotion" | "workspace" | "fork"
+  readonly kind: "prompt" | "visual_promotion" | "html_promotion" | "workspace" | "fork" | "bundle_import"
   readonly sourceId?: string
   readonly sourceThreadId?: string
   readonly note?: string

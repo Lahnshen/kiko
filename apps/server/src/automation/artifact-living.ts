@@ -29,6 +29,7 @@ export interface TriggerBindingOutcome {
   readonly datasetSlot: string
   readonly ok: boolean
   readonly applied: boolean
+  readonly result?: unknown
   readonly error?: string
 }
 
@@ -80,6 +81,10 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
       }
       const now = yield* Clock.currentTimeMillis;
       const requestId = `trig_${triggerKind}_${meta.sourceEventId ?? now}_${binding.id}`;
+      const spreadInput =
+        projectedInput !== null && typeof projectedInput === "object" && !Array.isArray(projectedInput)
+          ? (projectedInput as Record<string, unknown>)
+          : undefined;
       const exec = yield* executeArtifactServerAction({
         djs,
         vault,
@@ -88,6 +93,7 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
         serverSource,
         actionName,
         args: {
+          ...spreadInput,
           input: projectedInput,
           trigger: {
             kind: triggerKind,
@@ -125,7 +131,7 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
         datasetSlot: binding.datasetSlot,
         ok: exec.ok,
         applied: exec.ok,
-        ...(exec.ok ? {} : { error: exec.error }),
+        ...(exec.ok ? { result: exec.result } : { error: exec.error }),
       });
       continue;
     }

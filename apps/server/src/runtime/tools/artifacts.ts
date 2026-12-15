@@ -13,7 +13,13 @@ import {
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { bytesToHex } from "../../lib/crypto.js";
+import { reconcileArtifactTriggers } from "../../automation/artifact-triggers.js";
 import { executeArtifactServerAction } from "../artifact-actions.js";
+import {
+  createCallArtifactToolTool,
+  createListArtifactToolsTool,
+  handleArtifactToolsAndBundleAction,
+} from "./artifacts-bundle.js";
 import { handleArtifactDbOrLogsAction, handleMcpGrantApproveAction } from "./artifacts-db.js";
 import { ArtifactToolParams, emitRevisionEvent, formatArtifactUrl, inlineWsSnapshot } from "./artifacts-schema.js";
 import { errText, okJson, runEffect, type KikoToolsDeps } from "./helpers.js";
@@ -64,7 +70,8 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               const channelId = (yield* deps.getChannelForSession(String(api.conversationId)))?.threadId ?? null;
               const stateScopes: readonly ArtifactStateScope[] = args.stateScopes ?? ["personal"];
               const datasets = args.datasets ?? [];
-              const actions = args.actions ?? [];
+              const actionSpecs = args.actionSpecs ?? (args.actions ?? []).map((name) => ({ name }));
+              const actions = [...new Set([...(args.actions ?? []), ...actionSpecs.map((a) => a.name)])];
               const result = yield* deps.artifacts.create({
                 id: targetId,
                 title: args.title,
@@ -74,12 +81,15 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 layout: args.layout ?? "auto",
                 manifest: {
                   entry: args.entry ?? "app.js",
+                  ...(args.slug ? { slug: args.slug } : {}),
                   runtimeVersion: ARTIFACT_RUNTIME_VERSION,
                   title: args.title,
                   description: args.description,
                   layout: args.layout ?? "auto",
                   datasets: datasets.map((slot) => ({ slot })),
-                  actions: actions.map((name) => ({ name })),
+                  actions: actionSpecs,
+                  ...(args.triggers ? { triggers: args.triggers } : {}),
+                  ...(args.requirements ? { requirements: args.requirements } : {}),
                   ...(args.allowedMcp ? { allowedMcp: args.allowedMcp } : {}),
                   permissions: { stateScopes, datasets, actions, export: true, navigate: true },
                 },
@@ -96,6 +106,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 });
               }
               yield* emitRevisionEvent(deps, result);
+              const triggers = yield* reconcileArtifactTriggers(result.artifact.id);
               return okJson({
                 ok: true,
                 artifactId: result.artifact.id,
@@ -105,6 +116,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 url: formatArtifactUrl(deps, `/a/${result.artifact.id}`),
                 fileCount: result.revision.fileCount,
                 totalBytes: result.revision.totalBytes,
+                triggers,
               });
             }
 
@@ -163,7 +175,10 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               const current = yield* deps.artifacts.getRevision(targetId);
               if (!current) return errText(`Artifact not found: ${targetId}`);
               const nextDatasets = args.datasets ?? current.manifest.permissions.datasets;
-              const nextActions = args.actions ?? current.manifest.permissions.actions;
+              const nextActionSpecs = args.actionSpecs ?? (args.actions ? args.actions.map((name) => ({ name })) : undefined);
+              const nextActions = nextActionSpecs
+                ? [...new Set([...(args.actions ?? []), ...nextActionSpecs.map((a) => a.name)])]
+                : current.manifest.permissions.actions;
               const nextScopes = args.stateScopes ?? current.manifest.permissions.stateScopes;
               const result = yield* deps.artifacts.patch({
                 artifactId: targetId,
@@ -171,11 +186,14 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 ops: args.ops as readonly ArtifactPatchOp[],
                 manifestPatch: {
                   ...(args.title ? { title: args.title } : {}),
+                  ...(args.slug ? { slug: args.slug } : {}),
                   ...(args.description !== undefined ? { description: args.description } : {}),
                   ...(args.entry ? { entry: args.entry } : {}),
                   ...(args.layout ? { layout: args.layout } : {}),
                   ...(args.datasets ? { datasets: args.datasets.map((slot) => ({ slot })) } : {}),
-                  ...(args.actions ? { actions: args.actions.map((name) => ({ name })) } : {}),
+                  ...(nextActionSpecs ? { actions: nextActionSpecs } : {}),
+                  ...(args.triggers !== undefined ? { triggers: args.triggers } : {}),
+                  ...(args.requirements !== undefined ? { requirements: args.requirements } : {}),
                   ...(args.allowedMcp ? { allowedMcp: args.allowedMcp } : {}),
                   permissions: {
                     ...current.manifest.permissions,
@@ -202,6 +220,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 revisionNumber: result.revision.revisionNumber,
                 reason: result.revision.reason ?? "patch",
               });
+              const triggers = yield* reconcileArtifactTriggers(result.artifact.id);
               return okJson({
                 ok: true,
                 artifactId: result.artifact.id,
@@ -210,6 +229,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 revisionNumber: result.revision.revisionNumber,
                 fileCount: result.revision.fileCount,
                 totalBytes: result.revision.totalBytes,
+                triggers,
               });
             }
 
@@ -229,11 +249,13 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 revisionNumber: result.revision.revisionNumber,
                 reason: result.revision.reason ?? "restore",
               });
+              const triggers = yield* reconcileArtifactTriggers(result.artifact.id);
               return okJson({
                 ok: true,
                 artifactId: result.artifact.id,
                 revisionId: result.revision.id,
                 revisionNumber: result.revision.revisionNumber,
+                triggers,
               });
             }
 
@@ -261,7 +283,8 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               }
               const updated = yield* deps.artifacts.setLifecycle(targetId, args.lifecycle as ArtifactLifecycle);
               if (!updated) return errText(`Artifact not found: ${targetId}`);
-              return okJson({ ok: true, artifact: updated });
+              const triggers = yield* reconcileArtifactTriggers(targetId);
+              return okJson({ ok: true, artifact: updated, triggers });
             }
 
             case "pin": {
@@ -543,6 +566,16 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
               return handled ?? errText(`Unsupported action: ${args.action}`);
             }
 
+            case "list_tools":
+            case "call_tool":
+            case "reconcile_triggers":
+            case "export_bundle":
+            case "import_bundle": {
+              const channelId = (yield* deps.getChannelForSession(String(api.conversationId)))?.threadId ?? null;
+              const handled = yield* handleArtifactToolsAndBundleAction(deps, args, channelId);
+              return handled ?? errText(`Unsupported action: ${args.action}`);
+            }
+
             case "fork": {
               if (!targetId) return errText('action "fork" requires artifactId.');
               const source = yield* deps.artifacts.get(targetId);
@@ -570,6 +603,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 return okJson({ ok: false, error: created.error, message: created.message, issues: created.issues });
               }
               yield* emitRevisionEvent(deps, created);
+              const triggers = yield* reconcileArtifactTriggers(created.artifact.id, { pauseAll: true });
               return okJson({
                 ok: true,
                 artifactId: created.artifact.id,
@@ -577,6 +611,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 revisionNumber: created.revision.revisionNumber,
                 url: formatArtifactUrl(deps, `/a/${created.artifact.id}`),
                 forkedFrom: { artifactId: source.id, revisionId: rev.id },
+                triggers,
               });
             }
 
@@ -628,6 +663,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 return okJson({ ok: false, error: created.error, message: created.message, issues: created.issues });
               }
               yield* emitRevisionEvent(deps, created);
+              const triggers = yield* reconcileArtifactTriggers(created.artifact.id);
               return okJson({
                 ok: true,
                 artifactId: created.artifact.id,
@@ -635,6 +671,7 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
                 revisionNumber: created.revision.revisionNumber,
                 url: formatArtifactUrl(deps, `/a/${created.artifact.id}`),
                 promotedFrom: paths,
+                triggers,
               });
             }
 
@@ -650,6 +687,10 @@ export function createArtifactTool(deps: KikoToolsDeps): ToolRegistration {
 export function createArtifactsExtension(deps: KikoToolsDeps): Extension {
   return defineExtension({
     name: "kiko.artifacts",
-    tools: [createArtifactTool(deps)],
+    tools: [
+      createArtifactTool(deps),
+      createListArtifactToolsTool(deps),
+      createCallArtifactToolTool(deps),
+    ],
   });
 }
