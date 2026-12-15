@@ -68,6 +68,56 @@ function pruneRuns(sql: SqlStorage, where: string | undefined, params: readonly 
   );
 }
 
+export interface PlannedRunPrune {
+  readonly rows: readonly RoutineRunRecord[];
+  readonly deleteRows: () => void;
+}
+
+/**
+ * Two-phase prune plan: reads the rows that would be evicted past `keep` and returns a delete closure that only
+ * removes exactly those rows. Used when hot-to-cold D1 spillover is available; the unbound path keeps `pruneRuns`.
+ */
+export function planRunPrune(
+  sql: SqlStorage,
+  where: string | undefined,
+  params: readonly SqlStorageValue[],
+  keep: number,
+): PlannedRunPrune {
+  const whereClause = where ? `WHERE ${where}` : "";
+  const cutoff = sql
+    .exec<{ started_at: number; rid: number }>(
+      `SELECT started_at, rowid AS rid FROM tock_routine_runs ${whereClause}
+       ORDER BY started_at DESC, rowid DESC LIMIT 1 OFFSET ?`,
+      ...params,
+      keep - 1,
+    )
+    .toArray()[0];
+  if (cutoff === undefined) return { rows: [], deleteRows: () => {} };
+  const keepClause = where ? `(${where}) AND ` : "";
+  const predicate = `${keepClause}(started_at < ? OR (started_at = ? AND rowid < ?))`;
+  const rows = sql
+    .exec(
+      `SELECT ${RUN_COLUMNS} FROM tock_routine_runs WHERE ${predicate}
+       ORDER BY started_at ASC, rowid ASC`,
+      ...params,
+      cutoff.started_at,
+      cutoff.started_at,
+      cutoff.rid,
+    )
+    .toArray()
+    .map(mapRunRow);
+  const deleteRows = () => {
+    sql.exec(
+      `DELETE FROM tock_routine_runs WHERE ${predicate}`,
+      ...params,
+      cutoff.started_at,
+      cutoff.started_at,
+      cutoff.rid,
+    );
+  };
+  return { rows, deleteRows };
+}
+
 /**
  * Run count, last status and error, and whether a run is active (started after `activeAt` minus the overlap
  * timeout), per routine. Each routine is read through its `(routine_id, started_at DESC)` index, bounded to the

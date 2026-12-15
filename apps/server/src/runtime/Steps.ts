@@ -1,7 +1,10 @@
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
+import * as Option from "effect/Option";
 import { DoStorage } from "../platform/DoStorage.js";
+import { DoSessions } from "../platform/DoSessions.js";
+import { ArchiveD1, hashOwner } from "../storage/ArchiveD1.js";
 import { StepRecord, type StepsById } from "@kiko/protocol";
 import * as Clock from "effect/Clock";
 import * as Schema from "effect/Schema";
@@ -35,6 +38,23 @@ const TURN_ORDER = `COALESCE(CAST(json_extract(CASE WHEN json_valid(steps_json) 
 
 const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
+  // Resolved lazily from the operation context: ArchiveD1 is an optional sibling layer, so it is not visible while
+  // this layer is being constructed. Cached once resolved; unbound archives stay on the synchronous prune path.
+  let spillArchive:
+    | {
+        readonly archive: ArchiveD1["Service"];
+        readonly sessions: DoSessions["Service"];
+      }
+    | null
+    | undefined;
+  const resolveSpillArchive = Effect.gen(function* () {
+    if (spillArchive !== undefined) return spillArchive;
+    const archiveOpt = yield* Effect.serviceOption(ArchiveD1);
+    const sessionsOpt = yield* Effect.serviceOption(DoSessions);
+    if (Option.isNone(archiveOpt) || Option.isNone(sessionsOpt)) return (spillArchive = null);
+    if (!(yield* archiveOpt.value.isAvailable())) return (spillArchive = null);
+    return (spillArchive = { archive: archiveOpt.value, sessions: sessionsOpt.value });
+  });
   const open = new Map<
     string,
     Map<
@@ -51,6 +71,27 @@ const make = Effect.gen(function* () {
   const closedBySession = new Map<string, Set<string>>();
 
   const pendingTurn = new Map<string, StepRecord[]>();
+
+  /** Best-effort spill of evicted turns to D1; any archive failure still lets the hot prune proceed. */
+  const archiveTurnSteps = Effect.fn("Steps.archiveTurnSteps")(
+    function* (
+      spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
+      rows: readonly { session: string; turn_id: string; steps_json: string }[],
+    ) {
+      const owner = yield* spill.sessions.owner.pipe(Effect.catchCause(() => Effect.succeed("")));
+      if (!owner) return;
+      const ownerHash = yield* Effect.promise(() => hashOwner(owner));
+      yield* spill.archive.archiveTurnSteps(
+        ownerHash,
+        rows.map((row) => ({
+          sessionId: row.session,
+          turnId: row.turn_id,
+          stepsJson: row.steps_json,
+        })),
+      );
+    },
+    (effect) => Effect.ignoreCause(effect),
+  );
 
   // Runs per streamed delta, so it shares the caller's span instead of opening one.
   const observe = Effect.fnUntraced(function* (session: string, live: Live) {
@@ -126,6 +167,26 @@ const make = Effect.gen(function* () {
           turnId,
           yield* encodeJson(pending),
         );
+        const spill = yield* resolveSpillArchive;
+        if (spill) {
+          const evicted = sql
+            .exec<{ session: string; turn_id: string; steps_json: string }>(
+              `SELECT session, turn_id, steps_json FROM tock_turn_steps
+               WHERE session = ?
+                 AND turn_id NOT IN (
+                   SELECT turn_id FROM tock_turn_steps
+                   WHERE session = ?
+                   ORDER BY ${TURN_ORDER} DESC, turn_id DESC
+                   LIMIT ?
+                 )
+               ORDER BY ${TURN_ORDER} ASC, turn_id ASC`,
+              session,
+              session,
+              MAX_STORED_TURNS,
+            )
+            .toArray();
+          if (evicted.length > 0) yield* archiveTurnSteps(spill, evicted);
+        }
         sql.exec(
           `DELETE FROM tock_turn_steps
            WHERE session = ?

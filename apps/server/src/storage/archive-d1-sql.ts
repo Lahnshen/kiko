@@ -54,6 +54,37 @@ export interface ArchiveRoutineRunInput {
   readonly archivedAt?: number;
 }
 
+export interface ArchiveTurnStepInput {
+  readonly sessionId?: string;
+  readonly session?: string;
+  readonly turnId: string;
+  readonly stepsJson: string;
+  readonly archivedAt?: number;
+}
+
+export interface ArchivedTurnStep {
+  readonly sessionId: string;
+  readonly session: string;
+  readonly turnId: string;
+  readonly stepsJson: string;
+  readonly archivedAt: number;
+}
+
+export interface ArchivedRoutineRun {
+  readonly id: string;
+  readonly routineId: string;
+  readonly status: string;
+  readonly startedAt: number;
+  readonly endedAt: number | null;
+  readonly changed: boolean;
+  readonly wokeModel: boolean;
+  readonly error: string | null;
+  readonly summary: string | null;
+  readonly sessionId: string | null;
+  readonly operationId: string | null;
+  readonly archivedAt: number;
+}
+
 export interface ArchivePublicSubmissionInput {
   readonly id?: string;
   readonly publicationId?: string;
@@ -318,6 +349,35 @@ export function mapMemoryRow(row: Record<string, unknown>): ArchivedMemoryItem {
     channelId: nullableString(row.channel_id),
     supersededBy: nullableString(row.superseded_by),
     createdAt: numberValue(row.created_at),
+    archivedAt: numberValue(row.archived_at),
+  };
+}
+
+export function mapRoutineRunRow(row: Record<string, unknown>): ArchivedRoutineRun {
+  return {
+    id: stringValue(row.id),
+    routineId: stringValue(row.routine_id),
+    status: stringValue(row.status, "done"),
+    startedAt: numberValue(row.started_at),
+    endedAt:
+      row.ended_at === null || row.ended_at === undefined ? null : numberValue(row.ended_at),
+    changed: Number(row.changed ?? 0) === 1,
+    wokeModel: Number(row.woke_model ?? 0) === 1,
+    error: nullableString(row.error),
+    summary: nullableString(row.summary),
+    sessionId: nullableString(row.session_id),
+    operationId: nullableString(row.operation_id),
+    archivedAt: numberValue(row.archived_at),
+  };
+}
+
+export function mapTurnStepRow(row: Record<string, unknown>): ArchivedTurnStep {
+  const sessionId = stringValue(row.session_id);
+  return {
+    sessionId,
+    session: sessionId,
+    turnId: stringValue(row.turn_id),
+    stepsJson: stringValue(row.steps_json, "[]"),
     archivedAt: numberValue(row.archived_at),
   };
 }
