@@ -432,6 +432,7 @@ const make = Effect.gen(function* () {
       now,
       id,
     );
+    invalidateBuiltins(id);
     yield* changed("upsert", id, existing.channelId);
   });
 
@@ -441,20 +442,35 @@ const make = Effect.gen(function* () {
   const getActiveRun = Effect.fn("Routines.getActiveRun")(function* (routineId: string, runId?: string) {
     return Ledger.getActiveRun(sql, routineId, runId, yield* Clock.currentTimeMillis);
   });
-  /** Best-effort spill to D1 before deleting the hot rows; archive failures never affect the hot ledger. */
-  const archiveRuns = Effect.fn("Routines.archiveRuns")(
-    function* (
-      spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
-      rows: readonly RoutineRunRecord[],
-    ) {
-      const owner = yield* spill.sessions.owner.pipe(Effect.catchCause(() => Effect.succeed("")));
-      if (!owner) return;
-      const ownerHash = yield* Effect.promise(() => hashOwner(owner));
-      yield* spill.archive.archiveRoutineRuns(ownerHash, rows);
-    },
-    (effect) => Effect.ignoreCause(effect),
-  );
-
+  const SPILL_BATCH_SIZE = 75;
+  let spillHadSuccess = false;
+  /** One archive attempt; resolves false instead of failing so the caller decides which rows are safe to delete. */
+  const tryArchiveRuns = Effect.fnUntraced(function* (
+    spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
+    rows: readonly RoutineRunRecord[],
+  ) {
+    const owner = yield* spill.sessions.owner.pipe(Effect.catchCause(() => Effect.succeed("")));
+    if (!owner) return false;
+    const ownerHash = yield* Effect.promise(() => hashOwner(owner));
+    yield* spill.archive.archiveRoutineRuns(ownerHash, rows);
+    return true;
+  });
+  const archiveRunBatch = Effect.fnUntraced(function* (
+    spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
+    rows: readonly RoutineRunRecord[],
+  ) {
+    const attempt = (batch: readonly RoutineRunRecord[]) =>
+      tryArchiveRuns(spill, batch).pipe(Effect.catchCause(() => Effect.succeed(false)));
+    if (yield* attempt(rows)) return true;
+    return yield* attempt(rows);
+  });
+  const deleteRunIds = (ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    sql.exec(
+      `DELETE FROM tock_routine_runs WHERE id IN (${ids.map(() => "?").join(", ")})`,
+      ...ids,
+    );
+  };
   const applyRunPrune = Effect.fn("Routines.applyRunPrune")(function* (
     spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
     where: string | undefined,
@@ -463,8 +479,17 @@ const make = Effect.gen(function* () {
   ) {
     const plan = Ledger.planRunPrune(sql, where, params, keep);
     if (plan.rows.length === 0) return;
-    yield* archiveRuns(spill, plan.rows);
-    plan.deleteRows();
+    let archivedBatches = 0;
+    for (let offset = 0; offset < plan.rows.length; offset += SPILL_BATCH_SIZE) {
+      const chunk = plan.rows.slice(offset, offset + SPILL_BATCH_SIZE);
+      if (!(yield* archiveRunBatch(spill, chunk))) continue;
+      archivedBatches += 1;
+      spillHadSuccess = true;
+      deleteRunIds(chunk.map((row) => row.id));
+    }
+    // Complete archive outage (no prior success) still caps the hot ledger; partial success keeps failed rows
+    // hot until a retry instead of dropping unarchived history.
+    if (archivedBatches === 0 && !spillHadSuccess) plan.deleteRows();
   });
 
   const startRun = Effect.fn("Routines.startRun")(function* (routineId: string) {

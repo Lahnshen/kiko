@@ -167,6 +167,7 @@ export class Workspace extends Context.Service<
       now?: number,
     ) => Effect.Effect<WorkspaceMoveResult, WorkspaceInvalid | WorkspaceNotFound | WorkspaceConflict>;
     readonly list: (prefix?: string, opts?: ListOptions) => Effect.Effect<WorkspaceFileEntry[], WorkspaceInvalid>;
+    readonly invalidateCache: () => Effect.Effect<void>;
     readonly tree: (prefix?: string, depth?: number, opts?: WorkspaceTreeOptions) => Effect.Effect<string, WorkspaceInvalid>;
     readonly search: (query: string, limit?: number) => Effect.Effect<WorkspaceSearchEntry[]>;
     readonly glob: (pattern: string) => Effect.Effect<WorkspaceFileEntry[]>;
@@ -216,6 +217,9 @@ const make = Effect.gen(function* () {
 
   const { cacheDelete, cacheGet, cacheSet, cacheInvalidateRange, cacheInvalidateSubtree } =
     makeWorkspaceReadCache();
+  const invalidateCache = Effect.fn("Workspace.invalidateCache")(() =>
+    Effect.sync(() => cacheInvalidateRange("", "\uffff")),
+  );
   const loadEntry = (norm: string): WorkspaceReadEntry | null => {
     const cached = cacheGet(norm);
     if (cached.hit) return cached.value;
@@ -641,7 +645,7 @@ const make = Effect.gen(function* () {
   );
 
   return Workspace.of({
-    read, readEntry, write, edit, mkdir, listFolders, deleteDetailed, delete: remove, move, list,
+    read, readEntry, write, edit, mkdir, listFolders, deleteDetailed, delete: remove, move, list, invalidateCache,
     tree, search, glob, find, grep, history, rollback, writeScratch, pruneScratch, readScript,
   });
 });

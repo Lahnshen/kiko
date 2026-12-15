@@ -72,26 +72,43 @@ const make = Effect.gen(function* () {
 
   const pendingTurn = new Map<string, StepRecord[]>();
 
-  /** Best-effort spill of evicted turns to D1; any archive failure still lets the hot prune proceed. */
-  const archiveTurnSteps = Effect.fn("Steps.archiveTurnSteps")(
-    function* (
-      spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
-      rows: readonly { session: string; turn_id: string; steps_json: string }[],
-    ) {
-      const owner = yield* spill.sessions.owner.pipe(Effect.catchCause(() => Effect.succeed("")));
-      if (!owner) return;
-      const ownerHash = yield* Effect.promise(() => hashOwner(owner));
-      yield* spill.archive.archiveTurnSteps(
-        ownerHash,
-        rows.map((row) => ({
-          sessionId: row.session,
-          turnId: row.turn_id,
-          stepsJson: row.steps_json,
-        })),
+  const SPILL_BATCH_SIZE = 75;
+  let spillHadSuccess = false;
+  const tryArchiveTurnSteps = Effect.fnUntraced(function* (
+    spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
+    rows: readonly { session: string; turn_id: string; steps_json: string }[],
+  ) {
+    const owner = yield* spill.sessions.owner.pipe(Effect.catchCause(() => Effect.succeed("")));
+    if (!owner) return false;
+    const ownerHash = yield* Effect.promise(() => hashOwner(owner));
+    yield* spill.archive.archiveTurnSteps(
+      ownerHash,
+      rows.map((row) => ({
+        sessionId: row.session,
+        turnId: row.turn_id,
+        stepsJson: row.steps_json,
+      })),
+    );
+    return true;
+  });
+  const archiveTurnStepsBatch = Effect.fnUntraced(function* (
+    spill: { readonly archive: ArchiveD1["Service"]; readonly sessions: DoSessions["Service"] },
+    rows: readonly { session: string; turn_id: string; steps_json: string }[],
+  ) {
+    const attempt = (batch: readonly { session: string; turn_id: string; steps_json: string }[]) =>
+      tryArchiveTurnSteps(spill, batch).pipe(Effect.catchCause(() => Effect.succeed(false)));
+    if (yield* attempt(rows)) return true;
+    return yield* attempt(rows);
+  });
+  const deleteTurnRows = (rows: readonly { session: string; turn_id: string }[]) => {
+    for (const row of rows) {
+      sql.exec(
+        "DELETE FROM tock_turn_steps WHERE session = ? AND turn_id = ?",
+        row.session,
+        row.turn_id,
       );
-    },
-    (effect) => Effect.ignoreCause(effect),
-  );
+    }
+  };
 
   // Runs per streamed delta, so it shares the caller's span instead of opening one.
   const observe = Effect.fnUntraced(function* (session: string, live: Live) {
@@ -168,6 +185,7 @@ const make = Effect.gen(function* () {
           yield* encodeJson(pending),
         );
         const spill = yield* resolveSpillArchive;
+        let archivedPrune = false;
         if (spill) {
           const evicted = sql
             .exec<{ session: string; turn_id: string; steps_json: string }>(
@@ -185,21 +203,36 @@ const make = Effect.gen(function* () {
               MAX_STORED_TURNS,
             )
             .toArray();
-          if (evicted.length > 0) yield* archiveTurnSteps(spill, evicted);
+          if (evicted.length === 0) {
+            archivedPrune = true;
+          } else {
+            let archivedBatches = 0;
+            for (let offset = 0; offset < evicted.length; offset += SPILL_BATCH_SIZE) {
+              const chunk = evicted.slice(offset, offset + SPILL_BATCH_SIZE);
+              if (!(yield* archiveTurnStepsBatch(spill, chunk))) continue;
+              archivedBatches += 1;
+              spillHadSuccess = true;
+              deleteTurnRows(chunk);
+            }
+            // Partial success keeps failed rows hot; a complete archive outage (no prior success) prunes to cap.
+            if (archivedBatches > 0 || spillHadSuccess) archivedPrune = true;
+          }
         }
-        sql.exec(
-          `DELETE FROM tock_turn_steps
-           WHERE session = ?
-             AND turn_id NOT IN (
-               SELECT turn_id FROM tock_turn_steps
-               WHERE session = ?
-               ORDER BY ${TURN_ORDER} DESC, turn_id DESC
-               LIMIT ?
-             )`,
-          session,
-          session,
-          MAX_STORED_TURNS,
-        );
+        if (!archivedPrune) {
+          sql.exec(
+            `DELETE FROM tock_turn_steps
+             WHERE session = ?
+               AND turn_id NOT IN (
+                 SELECT turn_id FROM tock_turn_steps
+                 WHERE session = ?
+                 ORDER BY ${TURN_ORDER} DESC, turn_id DESC
+                 LIMIT ?
+               )`,
+            session,
+            session,
+            MAX_STORED_TURNS,
+          );
+        }
       }
       closed.clear();
       pendingTurn.delete(session);

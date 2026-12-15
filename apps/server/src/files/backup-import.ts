@@ -607,6 +607,12 @@ export function applyBackupRestore(
     }
   }
 
+  try {
+    sql.exec("DELETE FROM tock_packed_blobs WHERE ns = 'mem_vec'");
+  } catch {
+    // Older schemas create the packed blob table lazily.
+  }
+
   return {
     coreMemory: coreMemoryCount,
     memoryItems: payload.memoryItems.length,

@@ -186,6 +186,10 @@ const make = Effect.gen(function* () {
     docs.clear();
     yield* Cache.invalidateAll(queryVectors);
     bumpRecallEpoch();
+    yield* Effect.try({
+      try: () => sql.exec("DELETE FROM tock_packed_blobs WHERE ns = 'mem_vec'"),
+      catch: () => undefined,
+    }).pipe(Effect.ignore);
   });
 
   const getCore = Effect.fn("Memory.getCore")(() => Effect.sync(docs.readCore));

@@ -64,6 +64,16 @@
   //     "name": "tock-agent-workflow",
   //     "class_name": "TockAgentWorkflow"
   //   }
+  // ],
+  //
+  // R2 checkpoint bucket (free plan: 10 GB storage, 1M Class A + 10M Class B ops/month):
+  // Required when enabling AGENT_WORKFLOW: pack the gzipped burst checkpoints into FILES
+  // (or add a dedicated WORKFLOW_CHECKPOINTS binding) so step state survives hibernation.
+  // "r2_buckets": [
+  //   {
+  //     "binding": "FILES",
+  //     "bucket_name": "<your-r2-bucket-name>"
+  //   }
   // ]
   // ---------------------------------------------------------------------------
 }
