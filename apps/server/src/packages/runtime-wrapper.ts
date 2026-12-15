@@ -218,11 +218,31 @@ if (__host__) {
   if (typeof __host__.llmComplete === "function") {
     __k__.llm = Object.freeze({
       complete: (input) => __host__.llmComplete(input),
+      stream: (input) =>
+        typeof __host__.llmStream === "function"
+          ? __host__.llmStream(input)
+          : __host__.llmComplete({ ...(input || {}), streamToChannel: true }),
     });
   }
   if (typeof __host__.streamEmitText === "function") {
     __k__.stream = Object.freeze({
       emitText: (delta) => __host__.streamEmitText(delta),
+      emitTextDelta: (delta) =>
+        typeof __host__.streamEmitTextDelta === "function"
+          ? __host__.streamEmitTextDelta(delta)
+          : __host__.streamEmitText(delta),
+      emitToolCall: (call) =>
+        typeof __host__.streamEmitToolCall === "function"
+          ? __host__.streamEmitToolCall(call)
+          : __host__.streamEmitEvent("tool_call", call || {}),
+      emitToolResult: (result) =>
+        typeof __host__.streamEmitToolResult === "function"
+          ? __host__.streamEmitToolResult(result)
+          : __host__.streamEmitEvent("tool_result", result || {}),
+      emitDone: (meta) =>
+        typeof __host__.streamEmitDone === "function"
+          ? __host__.streamEmitDone(meta)
+          : __host__.streamEmitEvent("done", meta || {}),
       emitEvent: (type, payload) => __host__.streamEmitEvent(type, payload),
     });
   }

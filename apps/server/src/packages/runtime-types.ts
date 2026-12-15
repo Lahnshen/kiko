@@ -6,7 +6,12 @@ import type {
   PackageScope,
   PackageToolDecl,
 } from "@kiko/protocol/packages";
-import type { TockKernelLlmMessage, TockKernelLlmResult } from "@tock/package-sdk";
+import type {
+  TockKernelLlmMessage,
+  TockKernelLlmResult,
+  TockKernelStreamToolCall,
+  TockKernelStreamToolResult,
+} from "@tock/package-sdk";
 import type * as Effect from "effect/Effect";
 import type { PackageCircuitOpen, PackageSandboxError } from "./errors.js";
 
@@ -32,6 +37,20 @@ export type PackageStatePatchResult =
       readonly currentVersion: number;
       readonly currentValue: unknown;
     };
+
+export interface PackageLlmRequest {
+  readonly packageId: PackageId;
+  readonly channelId: string | null;
+  readonly messages: readonly TockKernelLlmMessage[];
+  readonly model?: string;
+  readonly system?: string;
+  readonly tools?: readonly {
+    readonly name: string;
+    readonly description: string;
+    readonly parameters: Record<string, unknown>;
+  }[];
+  readonly streamToChannel?: boolean;
+}
 
 /**
  * Decoupled host capability bridge passed into `PackageRuntime` invocations.
@@ -120,22 +139,19 @@ export interface PackageHostCapabilities {
     ) => Effect.Effect<{ readonly destroyed: boolean }>;
   };
   readonly llm?: {
-    readonly complete: (input: {
-      readonly packageId: PackageId;
-      readonly channelId: string | null;
-      readonly messages: readonly TockKernelLlmMessage[];
-      readonly model?: string;
-      readonly system?: string;
-      readonly tools?: readonly {
-        readonly name: string;
-        readonly description: string;
-        readonly parameters: Record<string, unknown>;
-      }[];
-      readonly streamToChannel?: boolean;
-    }) => Effect.Effect<TockKernelLlmResult>;
+    readonly complete: (
+      input: PackageLlmRequest,
+    ) => Effect.Effect<TockKernelLlmResult, PackageSandboxError>;
+    readonly stream?: (
+      input: PackageLlmRequest,
+    ) => Effect.Effect<TockKernelLlmResult, PackageSandboxError>;
   };
   readonly stream?: {
     readonly emitText: (delta: string) => Effect.Effect<void>;
+    readonly emitTextDelta?: (delta: string) => Effect.Effect<void>;
+    readonly emitToolCall?: (call: TockKernelStreamToolCall) => Effect.Effect<void>;
+    readonly emitToolResult?: (result: TockKernelStreamToolResult) => Effect.Effect<void>;
+    readonly emitDone?: (meta?: Record<string, unknown>) => Effect.Effect<void>;
     readonly emitEvent: (type: string, payload: Record<string, unknown>) => Effect.Effect<void>;
   };
   readonly recordSubrequest?: () => Effect.Effect<{ readonly allowed: boolean; readonly limit: number }>;

@@ -8,6 +8,7 @@ import * as Predicate from "effect/Predicate";
 import { publicUrl } from "../lib/http.js";
 import type { SandboxOptions } from "../runtime/djs-wasm.js";
 import { PackagePermissionDenied, PackageSandboxError } from "./errors.js";
+import type { PackageLlmRequest } from "./runtime-types.js";
 import {
   execPackageSql,
   migratePackageSql,
@@ -367,29 +368,46 @@ export function createRuntimeHostBridge(
       };
     }
 
+    const parseLlmRequest = (inv: ActiveInvocation, rawInput: unknown): PackageLlmRequest => {
+      const req = asPlainObject(rawInput);
+      const messages = parseLlmMessages(req.messages);
+      const model = Predicate.isString(req.model) ? req.model : undefined;
+      const system = Predicate.isString(req.system) ? req.system : undefined;
+      const tools = parseLlmTools(req.tools);
+      const streamToChannel = Predicate.isBoolean(req.streamToChannel)
+        ? req.streamToChannel
+        : undefined;
+      return {
+        packageId: inv.pkg.id,
+        channelId: inv.channelId,
+        messages,
+        ...(model !== undefined ? { model } : {}),
+        ...(system !== undefined ? { system } : {}),
+        ...(tools !== undefined ? { tools } : {}),
+        ...(streamToChannel !== undefined ? { streamToChannel } : {}),
+      };
+    };
+
     if (caps.llm) {
       fns["__tock_host__.llmComplete"] = async (rawInput?: unknown) => {
         const inv = getActive();
         if (!inv.host.llm) throw new Error("llm_capability_unavailable");
-        const req = asPlainObject(rawInput);
-        const messages = parseLlmMessages(req.messages);
-        const model = Predicate.isString(req.model) ? req.model : undefined;
-        const system = Predicate.isString(req.system) ? req.system : undefined;
-        const tools = parseLlmTools(req.tools);
-        const streamToChannel = Predicate.isBoolean(req.streamToChannel)
-          ? req.streamToChannel
-          : undefined;
-        return runHost(
-          inv.host.llm.complete({
-            packageId: inv.pkg.id,
-            channelId: inv.channelId,
-            messages,
-            ...(model !== undefined ? { model } : {}),
-            ...(system !== undefined ? { system } : {}),
-            ...(tools !== undefined ? { tools } : {}),
-            ...(streamToChannel !== undefined ? { streamToChannel } : {}),
-          }),
-        );
+        return runHost(inv.host.llm.complete(parseLlmRequest(inv, rawInput)));
+      };
+      fns["__tock_host__.llmStream"] = async (rawInput?: unknown) => {
+        const inv = getActive();
+        if (!inv.host.llm) throw new Error("llm_capability_unavailable");
+        const parsed = parseLlmRequest(inv, rawInput);
+        const shouldStream = parsed.streamToChannel ?? true;
+        if (inv.host.llm.stream) {
+          return runHost(inv.host.llm.stream({ ...parsed, streamToChannel: shouldStream }));
+        }
+        const res = await runHost(inv.host.llm.complete({ ...parsed, streamToChannel: false }));
+        if (shouldStream && res.text && inv.allowStream && inv.host.stream) {
+          const emit = inv.host.stream.emitTextDelta ?? inv.host.stream.emitText;
+          await runHost(emit(res.text));
+        }
+        return res;
       };
     }
 
@@ -398,6 +416,53 @@ export function createRuntimeHostBridge(
         const inv = getActive();
         if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
         await runHost(inv.host.stream.emitText(String(delta ?? "")));
+      };
+      fns["__tock_host__.streamEmitTextDelta"] = async (delta?: unknown) => {
+        const inv = getActive();
+        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
+        const emit = inv.host.stream.emitTextDelta ?? inv.host.stream.emitText;
+        await runHost(emit(String(delta ?? "")));
+      };
+      fns["__tock_host__.streamEmitToolCall"] = async (rawCall?: unknown) => {
+        const inv = getActive();
+        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
+        const rec = asPlainObject(rawCall);
+        const call = {
+          ...(Predicate.isString(rec.id) ? { id: rec.id } : {}),
+          name: String(rec.name ?? ""),
+          ...(rec.arguments !== undefined ? { arguments: asPlainObject(rec.arguments) } : {}),
+        };
+        if (inv.host.stream.emitToolCall) {
+          await runHost(inv.host.stream.emitToolCall(call));
+        } else {
+          await runHost(inv.host.stream.emitEvent("tool_call", call));
+        }
+      };
+      fns["__tock_host__.streamEmitToolResult"] = async (rawResult?: unknown) => {
+        const inv = getActive();
+        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
+        const rec = asPlainObject(rawResult);
+        const result = {
+          ...(Predicate.isString(rec.id) ? { id: rec.id } : {}),
+          name: String(rec.name ?? ""),
+          ...(rec.result !== undefined ? { result: rec.result } : {}),
+          ...(Predicate.isBoolean(rec.isError) ? { isError: rec.isError } : {}),
+        };
+        if (inv.host.stream.emitToolResult) {
+          await runHost(inv.host.stream.emitToolResult(result));
+        } else {
+          await runHost(inv.host.stream.emitEvent("tool_result", result));
+        }
+      };
+      fns["__tock_host__.streamEmitDone"] = async (rawMeta?: unknown) => {
+        const inv = getActive();
+        if (!inv.allowStream || !inv.host.stream) throw new Error("stream_capability_unavailable");
+        const meta = rawMeta !== undefined ? asPlainObject(rawMeta) : undefined;
+        if (inv.host.stream.emitDone) {
+          await runHost(inv.host.stream.emitDone(meta));
+        } else {
+          await runHost(inv.host.stream.emitEvent("done", meta ?? {}));
+        }
       };
       fns["__tock_host__.streamEmitEvent"] = async (type?: unknown, payload?: unknown) => {
         const inv = getActive();
