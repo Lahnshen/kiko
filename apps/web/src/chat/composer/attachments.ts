@@ -240,6 +240,7 @@ export interface AttachmentSnapshot {
   readonly fileId: string | null
   readonly file: File | null
   readonly dedupKey?: string
+  readonly needsPrepare?: boolean
 }
 
 export interface AttachmentsStore {
@@ -299,6 +300,8 @@ export function createAttachments(options?: {
   /** t3code's draft drops a picture it already holds, by bytes and name (composerAttachmentFiles.ts: composerImageDedupKey). */
   const held = new Map<string, string>()
   const sources = new Map<string, File>()
+  /** Keys whose last preparation failed; retry must re-run preparation before uploading. */
+  const needsPrepare = new Set<string>()
   const patch = (key: string, change: Partial<Attachment>) => {
     let changed = false
     const next = entries.map((entry) => {
@@ -352,14 +355,17 @@ export function createAttachments(options?: {
     abort(key)
     sources.delete(key)
     held.delete(key)
+    needsPrepare.delete(key)
     setItems(entries.filter((entry) => entry.key !== key))
   }
 
   const prepareAndUpload = (key: string, file: File, opts?: { readonly isReplacement?: boolean }) => {
+    needsPrepare.delete(key)
     void prepare(file).then(
       async (prepared) => {
         if (sources.get(key) !== file) return
         if (!prepared.ok) {
+          needsPrepare.add(key)
           patch(key, { status: "failed", error: "Couldn’t convert this photo. Try a JPEG or PNG." })
           return
         }
@@ -389,6 +395,7 @@ export function createAttachments(options?: {
           held.set(key, dedup)
         }
         if (sources.get(key) !== file) return
+        needsPrepare.delete(key)
         sources.set(key, ready)
         if (ready !== file) {
           const previousPreview = entries.find((entry) => entry.key === key)?.preview ?? null
@@ -408,6 +415,7 @@ export function createAttachments(options?: {
       },
       () => {
         if (sources.get(key) === file) {
+          needsPrepare.add(key)
           patch(key, { status: "failed", error: "Couldn’t convert this photo. Try a JPEG or PNG." })
         }
       },
@@ -424,6 +432,7 @@ export function createAttachments(options?: {
     if (!existing) return
     abort(key)
     held.delete(key)
+    needsPrepare.delete(key)
     const name = file.name || existing.name || "pasted"
     const mime = normalizeAttachmentMime(name, file.type)
     const nextPreview = createPreviewUrl(name, file)
@@ -462,6 +471,7 @@ export function createAttachments(options?: {
       fileId: entry.fileId,
       file: entry.file ?? sources.get(key) ?? null,
       ...(dedupKey !== undefined ? { dedupKey } : {}),
+      ...(needsPrepare.has(key) ? { needsPrepare: true } : {}),
     }
   }
 
@@ -471,6 +481,7 @@ export function createAttachments(options?: {
     const preview = saved.file ? createPreviewUrl(saved.name, saved.file) : null
     if (saved.file) sources.set(saved.key, saved.file)
     if (saved.dedupKey !== undefined) held.set(saved.key, saved.dedupKey)
+    if (saved.needsPrepare) needsPrepare.add(saved.key)
     if (saved.fileId !== null) {
       setItems([
         ...entries,
@@ -581,7 +592,20 @@ export function createAttachments(options?: {
     uploads.clear()
     sources.clear()
     held.clear()
+    needsPrepare.clear()
     setItems([])
+  }
+
+  const retry = (key: string) => {
+    if (needsPrepare.has(key)) {
+      const file = sources.get(key)
+      needsPrepare.delete(key)
+      if (!file) return
+      patch(key, { status: "preparing", progress: 0, error: null })
+      prepareAndUpload(key, file)
+      return
+    }
+    start(key)
   }
 
   return {
@@ -599,7 +623,7 @@ export function createAttachments(options?: {
     snapshot,
     restore,
     clear,
-    retry: start,
+    retry,
     files: () => entries.flatMap((item) => (item.fileId ? [{ name: item.name, id: item.fileId }] : [])),
   }
 }

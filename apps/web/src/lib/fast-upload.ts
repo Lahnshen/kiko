@@ -20,7 +20,21 @@ export const MULTIPART_CONCURRENCY = 4
 
 const MULTIPART_PART_MAX_RETRIES = 2
 const MULTIPART_PART_RETRY_BASE_MS = 100
+const ABORT_MULTIPART_TIMEOUT_MS = 3_000
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const SHA256_HEX = /^[0-9a-fA-F]{64}$/
+
+/** A multipart part PUT succeeded without exposing an ETag header (e.g. R2 CORS did not expose it). */
+// @effect-diagnostics extendsNativeError:off
+export class MissingMultipartEtagError extends Error {
+  readonly partNumber: number
+
+  constructor(partNumber: number) {
+    super(`Multipart part ${partNumber} response is missing an ETag header`)
+    this.name = "MissingMultipartEtagError"
+    this.partNumber = partNumber
+  }
+}
 
 export interface MultipartUploadOptions {
   readonly baseUrl: string
@@ -47,10 +61,11 @@ export interface BatchPresignFileDescriptor {
   readonly type?: string
   readonly size: number
   readonly sha256?: string
+  readonly sessionId?: string
 }
 
 export type BatchPresignFileInput =
-  | (Blob & { readonly name: string; readonly sha256?: string })
+  | (Blob & { readonly name: string; readonly sha256?: string; readonly sessionId?: string })
   | BatchPresignFileDescriptor
 
 export interface PresignBatchOptions {
@@ -91,7 +106,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function isBlobLike(value: BatchPresignFileInput): value is Blob & { readonly name: string; readonly sha256?: string } {
+function isBlobLike(
+  value: BatchPresignFileInput,
+): value is Blob & { readonly name: string; readonly sha256?: string; readonly sessionId?: string } {
   const candidate = value as Partial<Blob>
   return typeof candidate.arrayBuffer === "function" && typeof candidate.slice === "function"
 }
@@ -395,21 +412,34 @@ export async function computeFileSha256Hex(file: Blob): Promise<string | undefin
   }
 }
 
-async function abortMultipartUpload(
+function abortMultipartUpload(
   fetchFn: typeof fetch,
   baseUrl: string,
   authHeaders: Record<string, string>,
   multipartToken: string,
-): Promise<void> {
-  try {
-    await fetchFn(`${baseUrl}/api/files/multipart/abort`, {
-      method: "POST",
-      headers: serverHeaders(authHeaders, { "content-type": "application/json" }),
-      body: JSON.stringify({ multipartToken }),
-    })
-  } catch {
-    // Best-effort cleanup; never mask the original upload failure.
+): void {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ABORT_MULTIPART_TIMEOUT_MS)
+  ;(timer as unknown as { readonly unref?: () => void }).unref?.()
+  const request = async (): Promise<void> => {
+    try {
+      await fetchFn(`${baseUrl}/api/files/multipart/abort`, {
+        method: "POST",
+        headers: serverHeaders(authHeaders, { "content-type": "application/json" }),
+        body: JSON.stringify({ multipartToken }),
+        signal: controller.signal,
+      })
+    } catch {
+      // Best-effort cleanup; never mask or block the original upload failure.
+    } finally {
+      clearTimeout(timer)
+    }
   }
+  void request()
+}
+
+function validSha256(value: unknown): string | undefined {
+  return typeof value === "string" && SHA256_HEX.test(value) ? value : undefined
 }
 
 export async function uploadFileMultipart(
@@ -420,6 +450,7 @@ export async function uploadFileMultipart(
   const baseUrl = options.baseUrl.replace(/\/+$/, "")
   const fetchFn: typeof fetch = fetchImpl ?? globalThis.fetch
   const mime = file.type || "application/octet-stream"
+  const extracted = preExtracted ?? preExtractedText
   const requestedPartSize =
     options.partSize !== undefined && Number.isFinite(options.partSize) && options.partSize > 0
       ? Math.floor(options.partSize)
@@ -440,12 +471,14 @@ export async function uploadFileMultipart(
   signal?.addEventListener("abort", forwardAbort, { once: true })
   const uploadSignal = controller.signal
   let activeMultipartToken: string | undefined
+  let sha256: string | undefined
+  let missingEtagError: MissingMultipartEtagError | undefined
 
   try {
     throwIfAborted("presign", uploadSignal)
     report(0)
 
-    const sha256 = options.sha256 ?? (await computeFileSha256Hex(file))
+    sha256 = options.sha256 ?? (await computeFileSha256Hex(file))
 
     const startBody: Record<string, unknown> = {
       name: file.name,
@@ -473,8 +506,7 @@ export async function uploadFileMultipart(
         baseUrl,
         authHeaders,
         ...(sessionId === undefined ? {} : { sessionId }),
-        ...(preExtractedText === undefined ? {} : { preExtractedText }),
-        ...(preExtracted === undefined ? {} : { preExtracted }),
+        ...(extracted === undefined ? {} : { preExtracted: extracted }),
         ...(sha256 === undefined ? {} : { sha256 }),
         ...(onProgress === undefined ? {} : { onProgress }),
         ...(signal === undefined ? {} : { signal }),
@@ -556,6 +588,11 @@ export async function uploadFileMultipart(
         )
       }
       const etag = (response.headers?.get("etag") ?? "").trim()
+      if (etag.length === 0) {
+        const error = new MissingMultipartEtagError(part.partNumber)
+        missingEtagError ??= error
+        throw error
+      }
       return { partNumber: part.partNumber, etag }
     }
 
@@ -594,6 +631,7 @@ export async function uploadFileMultipart(
       Math.min(options.concurrency ?? MULTIPART_CONCURRENCY, parts.length),
     )
     await Promise.all(Array.from({ length: concurrency }, () => worker()))
+    if (missingEtagError !== undefined) throw missingEtagError
     if (fatalError !== undefined) throw fatalError
 
     const completedParts = results
@@ -606,8 +644,7 @@ export async function uploadFileMultipart(
     const completeBody: Record<string, unknown> = {
       multipartToken,
       parts: completedParts,
-      ...(preExtracted === undefined ? {} : { preExtracted }),
-      ...(preExtractedText === undefined ? {} : { preExtractedText }),
+      ...(extracted === undefined ? {} : { preExtracted: extracted }),
     }
     const completeResponse = await performFetch(
       fetchFn,
@@ -637,7 +674,22 @@ export async function uploadFileMultipart(
   } catch (error) {
     // Abort remote multipart sessions on cancellation or fatal failure; the cleanup is best-effort.
     if (activeMultipartToken !== undefined) {
-      await abortMultipartUpload(fetchFn, baseUrl, authHeaders, activeMultipartToken)
+      abortMultipartUpload(fetchFn, baseUrl, authHeaders, activeMultipartToken)
+      activeMultipartToken = undefined
+    }
+    if (error instanceof MissingMultipartEtagError) {
+      if (signal?.aborted) throw abortError("put", signal)
+      return uploadFileDirectOrFallback({
+        file,
+        baseUrl,
+        authHeaders,
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(extracted === undefined ? {} : { preExtracted: extracted }),
+        ...(sha256 === undefined ? {} : { sha256 }),
+        ...(onProgress === undefined ? {} : { onProgress }),
+        ...(signal === undefined ? {} : { signal }),
+        fetchImpl: fetchFn,
+      })
     }
     throw error
   } finally {
@@ -707,13 +759,13 @@ export async function uploadFileFast(
     return uploadFileMultipart(file, options)
   }
   const sha256 = options.sha256 ?? (await computeFileSha256Hex(file))
+  const extracted = options.preExtracted ?? options.preExtractedText
   return uploadFileDirectOrFallback({
     file,
     baseUrl: options.baseUrl,
     ...(options.authHeaders === undefined ? {} : { authHeaders: options.authHeaders }),
     ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
-    ...(options.preExtracted === undefined ? {} : { preExtracted: options.preExtracted }),
-    ...(options.preExtractedText === undefined ? {} : { preExtractedText: options.preExtractedText }),
+    ...(extracted === undefined ? {} : { preExtracted: extracted }),
     ...(sha256 === undefined ? {} : { sha256 }),
     ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -732,19 +784,25 @@ export async function presignBatchFiles(
 
   throwIfAborted("presign", signal)
   const descriptors = files.map((file) => {
+    const sha256 = validSha256(file.sha256)
+    const itemSessionId = file.sessionId ?? sessionId
+    const common = {
+      ...(sha256 === undefined ? {} : { sha256 }),
+      ...(itemSessionId === undefined ? {} : { sessionId: itemSessionId }),
+    }
     if (isBlobLike(file)) {
       return {
         name: file.name,
         mime: file.type || "application/octet-stream",
         size: file.size,
-        ...(file.sha256 === undefined ? {} : { sha256: file.sha256 }),
+        ...common,
       }
     }
     return {
       name: file.name,
       mime: file.mime ?? file.type ?? "application/octet-stream",
       size: file.size,
-      ...(file.sha256 === undefined ? {} : { sha256: file.sha256 }),
+      ...common,
     }
   })
   const body: Record<string, unknown> = {
@@ -775,8 +833,7 @@ export async function presignBatchFiles(
   const raw = await readJson(response, signal, "presign")
   let entries: unknown
   if (Array.isArray(raw)) entries = raw
-  else if (isRecord(raw) && Array.isArray(raw.files)) entries = raw.files
-  else if (isRecord(raw) && Array.isArray(raw.results)) entries = raw.results
+  else if (isRecord(raw)) entries = raw.files ?? raw.items ?? raw.results
   if (!Array.isArray(entries)) {
     throw invalidResponse("presign", "Batch presign response is missing files")
   }

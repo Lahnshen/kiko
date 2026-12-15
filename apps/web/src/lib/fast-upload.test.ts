@@ -11,7 +11,9 @@ import {
   preconnectUploadOrigin,
   presignBatchFiles,
   uploadFileFast,
+  uploadFileMultipart,
 } from "./fast-upload"
+import { createAttachments } from "../chat/composer/attachments"
 import { PresignedUploadError } from "./presigned-upload"
 
 interface RecordedCall {
@@ -224,6 +226,30 @@ describe("fast upload size-tiered routing", () => {
       "POST https://backend.example.test/api/files/complete",
     ])
     expect(jsonBody(calls[1]!)).toEqual({ completeToken: "dedup-token", preExtracted: "cached" })
+  })
+
+  it("forwards legacy preExtractedText as canonical preExtracted on presigned complete", async () => {
+    const bytes = new Uint8Array(512 * 1024).fill(6)
+    const file = makeFile("legacy.bin", "application/octet-stream", bytes)
+    const meta = makeMeta(file)
+    const { calls, fetchImpl } = recorder((_call, index) => {
+      if (index === 0) return presignResponse()
+      if (index === 1) return new Response(null, { status: 200 })
+      if (index === 2) return json(meta, 201)
+      throw new Error("unexpected request")
+    })
+
+    const result = await uploadFileFast(file, {
+      baseUrl: "https://backend.example.test",
+      preExtractedText: "legacy extracted text",
+      fetchImpl,
+    })
+
+    expect(result).toEqual(meta)
+    expect(jsonBody(calls[2]!)).toEqual({
+      completeToken: "complete-token",
+      preExtracted: "legacy extracted text",
+    })
   })
 })
 
@@ -484,6 +510,123 @@ describe("multipart upload", () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe("https://backend.example.test/api/files/multipart/start")
   })
+
+  it("forwards legacy preExtractedText as canonical preExtracted on multipart complete", async () => {
+    const file = makeFile("small.bin", "application/octet-stream", "abc")
+    const meta = makeMeta(file)
+    const { calls, fetchImpl } = recorder((call) => {
+      if (call.url.endsWith("/api/files/multipart/start")) {
+        return json({
+          ok: true,
+          multipartToken: "multipart-token-text",
+          parts: [{ partNumber: 1, url: "https://r2.example.test/text/1", requiredHeaders: {} }],
+        })
+      }
+      if (call.url.startsWith("https://r2.example.test/text/")) {
+        return new Response(null, { status: 200, headers: { etag: '"etag-text"' } })
+      }
+      if (call.url.endsWith("/api/files/multipart/complete")) return json(meta, 201)
+      throw new Error(`unexpected request ${call.url}`)
+    })
+
+    const result = await uploadFileMultipart(file, {
+      baseUrl: "https://backend.example.test",
+      preExtractedText: "legacy multipart text",
+      fetchImpl,
+    })
+
+    expect(result).toEqual(meta)
+    expect(jsonBody(calls.at(-1)!)).toEqual({
+      multipartToken: "multipart-token-text",
+      parts: [{ partNumber: 1, etag: '"etag-text"' }],
+      preExtracted: "legacy multipart text",
+    })
+  })
+
+  it("aborts and falls back to a single presigned PUT when a part response has no ETag", async () => {
+    const size = 11 * 1024 * 1024
+    const file = makeFile("no-etag.bin", "application/octet-stream", new Uint8Array(size))
+    const meta = makeMeta(file)
+    const putUrl = "https://r2.example.test/no-etag-fallback?X-Amz-Signature=abc"
+    const requiredHeaders = { "content-type": "application/octet-stream", "content-length": String(size) }
+    const { calls, fetchImpl } = recorder((call) => {
+      if (call.url.endsWith("/api/files/multipart/start")) {
+        return json({
+          ok: true,
+          multipartToken: "multipart-no-etag",
+          parts: [
+            { partNumber: 1, url: "https://r2.example.test/no-etag/1", requiredHeaders: {} },
+            { partNumber: 2, url: "https://r2.example.test/no-etag/2", requiredHeaders: {} },
+          ],
+        })
+      }
+      if (call.url.startsWith("https://r2.example.test/no-etag/")) {
+        return new Response(null, { status: 200 })
+      }
+      if (call.url.endsWith("/api/files/multipart/abort")) return json({ ok: true })
+      if (call.url.endsWith("/api/files/presign-put")) {
+        return presignResponse({ putUrl, requiredHeaders })
+      }
+      if (call.url === putUrl) return new Response(null, { status: 200 })
+      if (call.url.endsWith("/api/files/complete")) return json(meta, 201)
+      throw new Error(`unexpected request ${call.url}`)
+    })
+
+    const result = await uploadFileFast(file, {
+      baseUrl: "https://backend.example.test",
+      sha256: "c".repeat(64),
+      fetchImpl,
+    })
+
+    expect(result).toEqual(meta)
+    expect(calls.some((call) => call.url.endsWith("/api/files/multipart/abort"))).toBe(true)
+    expect(calls.some((call) => call.url.endsWith("/api/files/multipart/complete"))).toBe(false)
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toContain(
+      "POST https://backend.example.test/api/files/presign-put",
+    )
+    expect(calls.find((call) => call.url === putUrl)?.body).toBe(file)
+  })
+
+  it("does not hang the upload promise when the multipart abort endpoint stalls", async () => {
+    const size = 11 * 1024 * 1024
+    const file = makeFile("stall-abort.bin", "application/octet-stream", new Uint8Array(size))
+    const controller = new AbortController()
+    const started = deferred()
+    const { calls, fetchImpl } = recorder((call) => {
+      if (call.url.endsWith("/api/files/multipart/start")) {
+        return json({
+          ok: true,
+          multipartToken: "multipart-stalled-abort",
+          parts: [{ partNumber: 1, url: "https://r2.example.test/stall/1", requiredHeaders: {} }],
+        })
+      }
+      if (call.url.startsWith("https://r2.example.test/stall/")) {
+        started.resolve()
+        return new Promise<Response>(() => {})
+      }
+      if (call.url.endsWith("/api/files/multipart/abort")) return new Promise<Response>(() => {})
+      throw new Error(`unexpected request ${call.url}`)
+    })
+
+    const promise = uploadFileFast(file, {
+      baseUrl: "https://backend.example.test",
+      sha256: "b".repeat(64),
+      signal: controller.signal,
+      fetchImpl,
+    })
+    await started.promise
+    controller.abort()
+    const outcome = await Promise.race([
+      promise.then(
+        () => "resolved",
+        (error: unknown) => error,
+      ),
+      new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), 500)),
+    ])
+    expect(outcome).not.toBe("timeout")
+    expect(outcome).toMatchObject({ code: "aborted", name: "AbortError" })
+    expect(calls.some((call) => call.url.endsWith("/api/files/multipart/abort"))).toBe(true)
+  })
 })
 
 describe("preconnectUploadOrigin", () => {
@@ -506,12 +649,15 @@ describe("preconnectUploadOrigin", () => {
 })
 
 describe("presignBatchFiles", () => {
-  it("presigns multiple dropped files in a single HTTP request", async () => {
+  const VALID_SHA = "e".repeat(64)
+
+  it("presigns multiple dropped files in a single HTTP request with per-file sessionIds", async () => {
     const first = makeFile("a.txt", "text/plain", "abc")
+    const invalidBlob = Object.assign(makeFile("invalid.txt", "text/plain", "xyz"), { sha256: "not-a-digest" })
     const { calls, fetchImpl } = recorder(() =>
       json({
         ok: true,
-        files: [
+        items: [
           {
             fileId: "file_a",
             name: "a.txt",
@@ -526,12 +672,24 @@ describe("presignBatchFiles", () => {
             requiredHeaders: { "content-type": "application/octet-stream" },
             completeToken: "token-b",
           },
+          {
+            fileId: "file_c",
+            name: "invalid.txt",
+            putUrl: "https://r2.example.test/c",
+            requiredHeaders: { "content-type": "text/plain" },
+            completeToken: "token-c",
+          },
         ],
       }),
     )
 
     const result = await presignBatchFiles(
-      [first, { name: "raw.bin", size: 123, sha256: "deadbeef" }],
+      [
+        first,
+        { name: "raw.bin", size: 123, sha256: VALID_SHA },
+        invalidBlob,
+        { name: "bad-hash.bin", size: 7, sha256: "g".repeat(64) },
+      ],
       {
         baseUrl: "https://backend.example.test/",
         authHeaders: { Authorization: "Bearer secret-token" },
@@ -549,14 +707,71 @@ describe("presignBatchFiles", () => {
     })
     expect(jsonBody(calls[0]!)).toEqual({
       files: [
-        { name: "a.txt", mime: "text/plain", size: 3 },
-        { name: "raw.bin", mime: "application/octet-stream", size: 123, sha256: "deadbeef" },
+        { name: "a.txt", mime: "text/plain", size: 3, sessionId: "session-1" },
+        { name: "raw.bin", mime: "application/octet-stream", size: 123, sha256: VALID_SHA, sessionId: "session-1" },
+        { name: "invalid.txt", mime: "text/plain", size: 3, sessionId: "session-1" },
+        { name: "bad-hash.bin", mime: "application/octet-stream", size: 7, sessionId: "session-1" },
       ],
       sessionId: "session-1",
     })
-    expect(result).toHaveLength(2)
+    expect(result).toHaveLength(3)
     expect(result[0]).toMatchObject({ fileId: "file_a", completeToken: "token-a" })
     expect(result[1]).toMatchObject({ fileId: "file_b", putUrl: "https://r2.example.test/b" })
+  })
+
+  it("accepts files, items, and results response shapes", async () => {
+    for (const key of ["files", "items", "results"] as const) {
+      const { fetchImpl } = recorder(() =>
+        json({ ok: true, [key]: [{ fileId: "file_1", completeToken: "token-1" }] }),
+      )
+      const result = await presignBatchFiles([{ name: "a.txt", size: 1 }], {
+        baseUrl: "https://backend.example.test",
+        fetchImpl,
+      })
+      expect(result).toEqual([{ fileId: "file_1", completeToken: "token-1" }])
+    }
+  })
+})
+
+describe("attachment retry after preparation failure", () => {
+  it("re-runs preparation instead of uploading the unprepared original file", async () => {
+    const original = makeFile("photo.png", "image/png", "raw bytes")
+    const prepared = makeFile("photo.jpg", "image/jpeg", "converted bytes")
+    let prepareCalls = 0
+    const uploaded: File[] = []
+    const store = createAttachments({
+      prepareFile: async () => {
+        prepareCalls += 1
+        if (prepareCalls === 1) throw new Error("prepare failed")
+        return { ok: true as const, file: prepared }
+      },
+      uploader: (file) => {
+        uploaded.push(file)
+        return {
+          xhr: { abort: () => {} },
+          done: Promise.resolve({
+            id: "file_prepared",
+            name: file.name,
+            mime: file.type || "application/octet-stream",
+            size: file.size,
+            sessionId: null,
+            createdAt: 1_760_000_000_000,
+          }),
+        }
+      },
+    })
+
+    store.add([original])
+    await vi.waitFor(() => expect(store.items()[0]?.status).toBe("failed"))
+    const key = store.items()[0]!.key
+    expect(uploaded).toHaveLength(0)
+
+    store.retry(key)
+    await vi.waitFor(() => expect(store.items()[0]?.status).toBe("ready"))
+    expect(prepareCalls).toBe(2)
+    expect(uploaded).toEqual([prepared])
+    expect(uploaded[0]).not.toBe(original)
+    expect(store.items()[0]?.fileId).toBe("file_prepared")
   })
 })
 

@@ -342,6 +342,7 @@ export async function uploadFileDirectOrFallback(input: UploadFileDirectOrFallba
   const baseUrl = input.baseUrl.replace(/\/+$/, "")
   const fetchFn: typeof fetch = input.fetchImpl ?? globalThis.fetch
   const mime = file.type || "application/octet-stream"
+  const extracted = preExtracted ?? preExtractedText
 
   let lastProgress = -1
   const report = (pct: number) => {
@@ -439,8 +440,11 @@ export async function uploadFileDirectOrFallback(input: UploadFileDirectOrFallba
 
   const completeBody: Record<string, unknown> = {
     completeToken: presign.completeToken,
-    ...(preExtractedText === undefined ? {} : { preExtractedText }),
-    ...(preExtracted === undefined ? {} : { preExtracted }),
+    ...(extracted === undefined
+      ? {}
+      : preExtracted !== undefined || preExtractedText === undefined
+        ? { preExtracted: extracted }
+        : { preExtractedText: extracted }),
   }
   const completeResponse = await performFetch(
     fetchFn,
