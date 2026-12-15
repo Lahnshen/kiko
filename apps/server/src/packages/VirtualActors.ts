@@ -6,6 +6,7 @@ import type {
   InitActorInput,
   InitActorResult,
 } from "../do/TockActorDO.js";
+import { AdaptiveAlarmPolicy, ALARM_COALESCE_WINDOW_MS } from "../do/actor-sql.js";
 import type { ActorDispatcher, ActorStub } from "./Actors.js";
 import { PackageActorError } from "./errors.js";
 import {
@@ -60,6 +61,33 @@ export interface VirtualActorDispatcher extends ActorDispatcher {
   ) => Promise<VirtualActorAlarmRunResult>;
 }
 
+
+const alarmNameOfPayload = (payload: unknown): string | null => {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  const raw = record.name ?? record.alarmName;
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+};
+
+const canonicalAlarmPayload = (payload: unknown): string => {
+  try {
+    return JSON.stringify(payload ?? null) ?? "null";
+  } catch {
+    return String(payload);
+  }
+};
+
+const alarmsShouldCoalesce = (
+  existing: { readonly dueAt: number; readonly payload: unknown },
+  candidate: { readonly dueAt: number; readonly payload: unknown },
+): boolean => {
+  if (Math.abs(existing.dueAt - candidate.dueAt) > ALARM_COALESCE_WINDOW_MS) return false;
+  const existingName = alarmNameOfPayload(existing.payload);
+  const candidateName = alarmNameOfPayload(candidate.payload);
+  if (existingName !== null && candidateName !== null) return existingName === candidateName;
+  return canonicalAlarmPayload(existing.payload) === canonicalAlarmPayload(candidate.payload);
+};
+
 function createActorLock(): <T>(actorKey: string, fn: () => Promise<T>) => Promise<T> {
   const tails = new Map<string, Promise<void>>();
   return async <T>(actorKey: string, fn: () => Promise<T>): Promise<T> => {
@@ -93,6 +121,55 @@ export function createVirtualActorDispatcher(
       ? Math.max(0, configuredMinDelay)
       : MIN_VIRTUAL_ALARM_DELAY_SECONDS;
   const withActorLock = createActorLock();
+  const alarmPolicy = new AdaptiveAlarmPolicy();
+
+  const applyPendingAlarmPolicy = (
+    actorKey: string,
+    state: MutableVirtualActorState,
+    pending: readonly PendingAlarmSchedule[],
+  ): PendingAlarmSchedule[] => {
+    if (pending.length === 0) return [];
+    const now = Date.now();
+    const pendingById = new Map(pending.map((alarm) => [alarm.alarmId, alarm]));
+    const kept: MutableVirtualActorState["alarms"] = [];
+    const dropped = new Set<string>();
+    for (const alarm of state.alarms) {
+      const duplicateIndex = kept.findIndex((existing) => alarmsShouldCoalesce(existing, alarm));
+      if (duplicateIndex < 0) {
+        kept.push(alarm);
+        continue;
+      }
+      const existing = kept[duplicateIndex]!;
+      const existingPending = pendingById.has(existing.id);
+      const currentPending = pendingById.has(alarm.id);
+      const samePayload = canonicalAlarmPayload(existing.payload) === canonicalAlarmPayload(alarm.payload);
+      if (samePayload || (existingPending && !currentPending)) {
+        dropped.add(alarm.id);
+      } else if (currentPending && !existingPending) {
+        kept[duplicateIndex] = alarm;
+        dropped.add(existing.id);
+      } else {
+        kept[duplicateIndex] = alarm;
+        dropped.add(existing.id);
+      }
+    }
+    state.alarms = kept;
+    const floor = alarmPolicy.currentFloor(actorKey, now);
+    const scheduled: PendingAlarmSchedule[] = [];
+    for (const alarm of pending) {
+      if (dropped.has(alarm.alarmId)) continue;
+      const delaySeconds = Math.max(alarm.delaySeconds, floor);
+      if (delaySeconds !== alarm.delaySeconds) {
+        const index = state.alarms.findIndex((entry) => entry.id === alarm.alarmId);
+        if (index >= 0) {
+          const entry = state.alarms[index]!;
+          state.alarms[index] = { ...entry, dueAt: now + Math.round(delaySeconds * 1_000) };
+        }
+      }
+      scheduled.push(delaySeconds === alarm.delaySeconds ? alarm : { ...alarm, delaySeconds });
+    }
+    return scheduled;
+  };
 
   const flushPendingAlarms = async (
     actorKey: string,
@@ -203,9 +280,10 @@ export function createVirtualActorDispatcher(
           });
         }
         state.meta = { ...state.meta, updatedAt: Date.now() };
+        const scheduledAlarms = applyPendingAlarmPolicy(actorKey, state, pendingAlarms);
         try {
           writeVirtualActorRow(sql, actorKey, state, 1);
-          await flushPendingAlarms(actorKey, pendingAlarms);
+          await flushPendingAlarms(actorKey, scheduledAlarms);
         } catch (cause) {
           // Never leave a half-initialized virtual actor behind.
           try {
@@ -276,8 +354,9 @@ export function createVirtualActorDispatcher(
           if (dirty) {
             state.meta = { ...state.meta, updatedAt: Date.now() };
             try {
+              const scheduledAlarms = applyPendingAlarmPolicy(actorKey, state, pendingAlarms);
               writeVirtualActorRow(sql, actorKey, state, loaded.version + 1);
-              await flushPendingAlarms(actorKey, pendingAlarms);
+              await flushPendingAlarms(actorKey, scheduledAlarms);
             } catch {
               // Best-effort persistence; the original action error wins.
             }
@@ -290,6 +369,7 @@ export function createVirtualActorDispatcher(
         }
         if (dirty) {
           state.meta = { ...state.meta, updatedAt: Date.now() };
+          const scheduledAlarms = applyPendingAlarmPolicy(actorKey, state, pendingAlarms);
           try {
             writeVirtualActorRow(sql, actorKey, state, loaded.version + 1);
           } catch (cause) {
@@ -300,7 +380,7 @@ export function createVirtualActorDispatcher(
             });
           }
           try {
-            await flushPendingAlarms(actorKey, pendingAlarms);
+            await flushPendingAlarms(actorKey, scheduledAlarms);
           } catch (cause) {
             throw new PackageActorError({
               packageId: state.meta.packageId,
@@ -391,6 +471,7 @@ export function createVirtualActorDispatcher(
         return { alarmId, ok: true, fired: false, remaining: state.alarms.length };
       }
       const [alarm] = state.alarms.splice(alarmIndex, 1);
+      alarmPolicy.record(actorKey);
       const pendingAlarms: PendingAlarmSchedule[] = [];
       let dirty = true;
       let outcome: SandboxActionOutcome | null = null;
@@ -413,6 +494,7 @@ export function createVirtualActorDispatcher(
       } catch (cause) {
         actionError = cause;
       }
+      const scheduledAlarms = applyPendingAlarmPolicy(actorKey, state, pendingAlarms);
       if (dirty) {
         state.meta = { ...state.meta, updatedAt: Date.now() };
         try {
@@ -428,7 +510,7 @@ export function createVirtualActorDispatcher(
         }
       }
       try {
-        await flushPendingAlarms(actorKey, pendingAlarms);
+        await flushPendingAlarms(actorKey, scheduledAlarms);
       } catch (cause) {
         return {
           alarmId,
