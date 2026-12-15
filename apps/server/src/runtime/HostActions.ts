@@ -5,6 +5,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type { HttpMethod } from "effect/http/HttpMethod";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { toStoredFileSummary, type StoredFileSummary } from "../files/file-model.js";
 import { Files } from "../files/Files.js";
 import { inferMimeFromName } from "../files/mime.js";
@@ -61,6 +62,9 @@ export interface VaultFetchResult {
   readonly body: string;
 }
 
+export const MAX_FETCH_BODY_BYTES = 2 * 1024 * 1024;
+const utf8Decoder = new TextDecoder();
+
 /** One outbound request with `{{secret:…}}` placeholders resolved for its origin; the response comes back redacted. */
 export const vaultFetch = Effect.fn("HostActions.vaultFetch")(function* (input: VaultFetchInput) {
   const vault = yield* Vault;
@@ -100,7 +104,30 @@ export const vaultFetch = Effect.fn("HostActions.vaultFetch")(function* (input: 
   const res = yield* Effect.provideService(http.execute(request), FetchHttpClient.RequestInit, {
     redirect: "manual",
   });
-  const safeText = yield* vault.redact(yield* res.text);
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  yield* res.stream.pipe(
+    Stream.takeUntil((chunk) => {
+      const remaining = MAX_FETCH_BODY_BYTES - totalBytes;
+      if (remaining <= 0) return true;
+      if (chunk.byteLength >= remaining) {
+        chunks.push(chunk.subarray(0, remaining));
+        totalBytes = MAX_FETCH_BODY_BYTES;
+        return true;
+      }
+      chunks.push(chunk);
+      totalBytes += chunk.byteLength;
+      return false;
+    }),
+    Stream.runDrain,
+  );
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const safeText = yield* vault.redact(utf8Decoder.decode(merged));
   const rawLocation = res.headers["location"];
   const location = rawLocation ? yield* vault.redact(rawLocation) : undefined;
   return {

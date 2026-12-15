@@ -48,6 +48,15 @@ export type OAuthExchangeResult =
 const OAUTH_ROUTE_KEY_DOMAIN = "kiko-oauth-route-v1";
 /** Pre-rename domain: envelopes signed before the rename stay verifiable until they expire. */
 const LEGACY_OAUTH_ROUTE_KEY_DOMAIN = "tock-oauth-route-v1";
+const OAUTH_CLIENT_LIMIT = 100;
+const OAUTH_TOKEN_CACHE_TTL_MS = 60_000;
+const OAUTH_TOKEN_CACHE_MAX = 32;
+const OAUTH_CODE_CLEANUP_INTERVAL_MS = 60_000;
+
+interface CachedOAuthToken {
+  readonly record: OAuthTokenRecord;
+  readonly cachedUntil: number;
+}
 
 function validateEnvelopePair(parsed: unknown): readonly [string, string] | null {
   if (
@@ -161,6 +170,28 @@ export class McpOAuth extends Context.Service<
 
 const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
+  const tokenCache = new Map<string, CachedOAuthToken>();
+  let lastCodeCleanupAt: number | null = null;
+
+  const cacheToken = (record: OAuthTokenRecord, now: number) => {
+    tokenCache.delete(record.tokenHash);
+    tokenCache.set(record.tokenHash, {
+      record,
+      cachedUntil: Math.min(record.expiresAt, now + OAUTH_TOKEN_CACHE_TTL_MS),
+    });
+    while (tokenCache.size > OAUTH_TOKEN_CACHE_MAX) {
+      const oldest = tokenCache.keys().next().value;
+      if (oldest === undefined) break;
+      tokenCache.delete(oldest);
+    }
+  };
+
+  const invalidateCachedTokens = (owner: string, prefix: string) => {
+    for (const [hash, entry] of tokenCache) {
+      if (entry.record.owner === owner && hash.startsWith(prefix)) tokenCache.delete(hash);
+    }
+  };
+
   const registerClient = Effect.fn("McpOAuth.registerClient")(function* (input: {
     clientName: string;
     redirectUris: string[];
@@ -187,6 +218,9 @@ const make = Effect.gen(function* () {
       clientName,
       yield* encodeJson(input.redirectUris),
       now,
+    );
+    sql.exec(
+      `DELETE FROM oauth_clients WHERE client_id NOT IN (SELECT client_id FROM oauth_clients ORDER BY created_at DESC, rowid DESC LIMIT ${OAUTH_CLIENT_LIMIT})`,
     );
     return { clientId, clientName, redirectUris: input.redirectUris, createdAt: now };
   });
@@ -224,8 +258,12 @@ const make = Effect.gen(function* () {
   }): Effect.fn.Return<string> {
     const code = randomToken(24);
     const codeHash = yield* Effect.promise(() => sha256Base64Url(code));
-    const expiresAt = (yield* Clock.currentTimeMillis) + 5 * 60_000;
-    sql.exec(`DELETE FROM oauth_codes WHERE expires_at <= ?`, yield* Clock.currentTimeMillis);
+    const now = yield* Clock.currentTimeMillis;
+    const expiresAt = now + 5 * 60_000;
+    if (lastCodeCleanupAt === null || now - lastCodeCleanupAt >= OAUTH_CODE_CLEANUP_INTERVAL_MS) {
+      sql.exec(`DELETE FROM oauth_codes WHERE expires_at <= ?`, now);
+      lastCodeCleanupAt = now;
+    }
     sql.exec(
       `INSERT INTO oauth_codes (code_hash, client_id, owner, redirect_uri, code_challenge, scope, label, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -297,6 +335,14 @@ const make = Effect.gen(function* () {
     accessToken: string,
   ): Effect.fn.Return<OAuthTokenRecord | null> {
     const tokenHash = yield* Effect.promise(() => sha256Base64Url(accessToken));
+    const now = yield* Clock.currentTimeMillis;
+    const cached = tokenCache.get(tokenHash);
+    if (cached && now < cached.cachedUntil) {
+      tokenCache.delete(tokenHash);
+      tokenCache.set(tokenHash, cached);
+      return cached.record;
+    }
+    if (cached) tokenCache.delete(tokenHash);
     const row = sql
       .exec<{
         token_hash: string;
@@ -309,11 +355,11 @@ const make = Effect.gen(function* () {
       }>(`SELECT token_hash, client_id, owner, scope, label, created_at, expires_at FROM oauth_tokens WHERE token_hash = ?`, tokenHash)
       .toArray()[0];
     if (!row) return null;
-    if (Number(row.expires_at) <= (yield* Clock.currentTimeMillis)) {
+    if (Number(row.expires_at) <= now) {
       sql.exec(`DELETE FROM oauth_tokens WHERE token_hash = ?`, tokenHash);
       return null;
     }
-    return {
+    const record: OAuthTokenRecord = {
       tokenHash: String(row.token_hash),
       clientId: String(row.client_id),
       owner: String(row.owner),
@@ -322,6 +368,8 @@ const make = Effect.gen(function* () {
       createdAt: Number(row.created_at),
       expiresAt: Number(row.expires_at),
     };
+    cacheToken(record, now);
+    return record;
   });
 
   const listGrants = Effect.fn("McpOAuth.listGrants")(function* (
@@ -358,12 +406,20 @@ const make = Effect.gen(function* () {
     Effect.sync((): boolean => {
       const trimmed = grantId.trim();
       if (trimmed.length !== 16) return false;
-      return deleteReturningChanged(
+      const changed = deleteReturningChanged(
         sql,
-        `DELETE FROM oauth_tokens WHERE owner = ? AND substr(token_hash, 1, 16) = ?`,
+        `DELETE FROM oauth_tokens
+         WHERE owner = ?
+           AND token_hash >= ?
+           AND token_hash < ?
+           AND substr(token_hash, 1, 16) = ?`,
         owner,
         trimmed,
+        `${trimmed}\uffff`,
+        trimmed,
       );
+      invalidateCachedTokens(owner, trimmed);
+      return changed;
     }),
   );
 
