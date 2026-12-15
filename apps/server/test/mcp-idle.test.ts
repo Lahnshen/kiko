@@ -42,12 +42,12 @@ describe("McpIdle", () => {
       ),
     );
 
-  it("closes the open connections a minute after the last run, and never an authenticating one", async () => {
+  it("closes the open connections after the short grace period, and never an authenticating one", async () => {
     const mcp = client();
     await run(doState(), mcp.layer, (idle) =>
       Effect.gen(function* () {
         yield* idle.schedule;
-        yield* TestClock.adjust("59 seconds");
+        yield* TestClock.adjust("1 second");
         expect(mcp.closed).toEqual([]);
         yield* TestClock.adjust("2 seconds");
         expect(mcp.closed).toEqual(["ready"]);
@@ -67,7 +67,7 @@ describe("McpIdle", () => {
           expect(mcp.closed).toEqual([]);
           state[busy].delete("s");
           yield* idle.schedule;
-          yield* TestClock.adjust("30 seconds");
+          yield* TestClock.adjust("1 second");
           state[busy].add("s");
           yield* TestClock.adjust("1 minute");
           expect(mcp.closed).toEqual([]);
@@ -83,7 +83,7 @@ describe("McpIdle", () => {
     await run(doState(), mcp.layer, (idle) =>
       Effect.gen(function* () {
         yield* idle.schedule;
-        yield* TestClock.adjust("30 seconds");
+        yield* TestClock.adjust("1 second");
         yield* idle.cancel;
         yield* TestClock.adjust("2 minutes");
         expect(mcp.closed).toEqual([]);

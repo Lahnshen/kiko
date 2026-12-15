@@ -80,7 +80,6 @@ export default Alchemy.Stack(
           "/mcp/*",
           "/oauth/*",
           "/.well-known/*",
-          "/assets/*",
         ],
       },
       env: {

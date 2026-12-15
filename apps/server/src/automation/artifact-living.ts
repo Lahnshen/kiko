@@ -16,6 +16,20 @@ const decodeJsonUnknown = Schema.decodeUnknownOption(Schema.fromJsonString(Schem
 
 const TRANSFORM_MAX_FUEL = 500_000;
 const TRANSFORM_MEMORY_LIMIT = 8 << 20;
+const BINDING_RUN_WRITE_INTERVAL_MS = 15 * 60_000;
+
+const bindingRunRecordFresh = (
+  binding: {
+    readonly failureCount: number
+    readonly lastError: string | null
+    readonly lastRunAt: number | null
+  },
+  now: number,
+) =>
+  binding.failureCount === 0 &&
+  binding.lastError === null &&
+  binding.lastRunAt !== null &&
+  now - binding.lastRunAt < BINDING_RUN_WRITE_INTERVAL_MS;
 
 export interface TriggerMeta {
   readonly sourceEventId?: string | null
@@ -191,7 +205,10 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
 
       if (run.valueJson === undefined) {
         // Transform returned undefined -> explicit no-op (keep existing snapshot).
-        yield* live.recordBindingResult(binding.id, { ok: true });
+        const nowForBinding = yield* Clock.currentTimeMillis;
+        if (!bindingRunRecordFresh(binding, nowForBinding)) {
+          yield* live.recordBindingResult(binding.id, { ok: true });
+        }
         outcomes.push({
           bindingId: binding.id,
           artifactId: binding.artifactId,
@@ -243,7 +260,10 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
       continue;
     }
 
-    yield* live.recordBindingResult(binding.id, { ok: true });
+    const nowForBinding = yield* Clock.currentTimeMillis;
+    if (saved.applied || !bindingRunRecordFresh(binding, nowForBinding)) {
+      yield* live.recordBindingResult(binding.id, { ok: true });
+    }
 
     if (saved.applied && saved.eventSeq !== undefined) {
       const encoded = yield* encodeJson(saved.dataset.snapshot ?? null);

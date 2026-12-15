@@ -51,6 +51,25 @@ const make = Effect.gen(function* () {
 
   const ensure = () => ensureArtifactTablesOnce(sql);
 
+  // Living-artifact no-op polls must not bill SQLite writes. Track the fresh check/run
+  // timestamps in memory for warm reads, and only persist periodically.
+  const BINDING_RUN_WRITE_INTERVAL_MS = 15 * 60_000;
+  const datasetCheckOverrides = new Map<string, { readonly lastCheckedAt: number; readonly lastSuccessAt: number }>();
+  const bindingRunOverrides = new Map<string, { readonly lastRunAt: number; readonly lastSuccessAt: number }>();
+
+  const withDatasetOverride = (record: ArtifactDatasetRecord): ArtifactDatasetRecord => {
+    const override = datasetCheckOverrides.get(record.id);
+    return override
+      ? { ...record, lastCheckedAt: override.lastCheckedAt, lastSuccessAt: override.lastSuccessAt }
+      : record;
+  };
+  const withBindingOverride = (record: ArtifactBindingRecord): ArtifactBindingRecord => {
+    const override = bindingRunOverrides.get(record.id);
+    return override
+      ? { ...record, lastRunAt: override.lastRunAt, lastSuccessAt: override.lastSuccessAt }
+      : record;
+  };
+
   const nextId = (prefix: string) =>
     random.randomBytes(10).pipe(Effect.map((bytes) => `${prefix}_${bytesToHex(bytes)}`));
 
@@ -95,7 +114,7 @@ const make = Effect.gen(function* () {
       const row = sql
         .exec(`SELECT * FROM tock_artifact_datasets WHERE artifact_id = ? AND slot = ?`, artifactId, slot)
         .toArray()[0];
-      return row ? mapDatasetRow(row) : undefined;
+      return row ? withDatasetOverride(mapDatasetRow(row)) : undefined;
     }),
   );
 
@@ -105,7 +124,7 @@ const make = Effect.gen(function* () {
       return sql
         .exec(`SELECT * FROM tock_artifact_datasets WHERE artifact_id = ? ORDER BY slot ASC`, artifactId)
         .toArray()
-        .map(mapDatasetRow);
+        .map((row) => withDatasetOverride(mapDatasetRow(row)));
     }),
   );
 
@@ -133,7 +152,7 @@ const make = Effect.gen(function* () {
 
     if (existingRow) {
       if (input.sourceEventId && existingRow.last_source_event_id === input.sourceEventId) {
-        return { ok: true as const, applied: false, dataset: mapDatasetRow(existingRow) };
+        return { ok: true as const, applied: false, dataset: withDatasetOverride(mapDatasetRow(existingRow)) };
       }
       if (
         input.sourceTimestamp !== undefined &&
@@ -142,9 +161,36 @@ const make = Effect.gen(function* () {
         existingRow.last_source_ts !== undefined &&
         input.sourceTimestamp < Number(existingRow.last_source_ts)
       ) {
-        return { ok: true as const, applied: false, dataset: mapDatasetRow(existingRow) };
+        return { ok: true as const, applied: false, dataset: withDatasetOverride(mapDatasetRow(existingRow)) };
       }
       if (String(existingRow.snapshot_json) === encoded) {
+        const existingCursor = existingRow.cursor ? String(existingRow.cursor) : null;
+        const nextCursor = input.cursor ?? existingCursor;
+        const existingSourceEventId = existingRow.last_source_event_id
+          ? String(existingRow.last_source_event_id)
+          : null;
+        const nextSourceEventId = input.sourceEventId ?? existingSourceEventId;
+        const existingSourceTs = existingRow.last_source_ts ?? null;
+        const nextSourceTs = input.sourceTimestamp ?? existingSourceTs;
+        const existingError =
+          existingRow.last_error === null || existingRow.last_error === undefined
+            ? null
+            : String(existingRow.last_error);
+        const metaUnchanged =
+          nextCursor === existingCursor &&
+          nextSourceEventId === existingSourceEventId &&
+          nextSourceTs === existingSourceTs;
+
+        if (existingError === null && metaUnchanged) {
+          // Identical poll: refresh timestamps in memory only, zero SQLite writes.
+          datasetCheckOverrides.set(String(existingRow.id), { lastCheckedAt: now, lastSuccessAt: now });
+          return {
+            ok: true as const,
+            applied: false,
+            dataset: withDatasetOverride(mapDatasetRow(existingRow)),
+          };
+        }
+
         sql.exec(
           `UPDATE tock_artifact_datasets
            SET cursor = COALESCE(?, cursor), last_source_event_id = COALESCE(?, last_source_event_id),
@@ -157,12 +203,13 @@ const make = Effect.gen(function* () {
           now,
           String(existingRow.id),
         );
+        datasetCheckOverrides.delete(String(existingRow.id));
         return {
           ok: true as const,
           applied: false,
           dataset: {
             ...mapDatasetRow(existingRow),
-            cursor: input.cursor ?? (existingRow.cursor ? String(existingRow.cursor) : null),
+            cursor: nextCursor,
             lastCheckedAt: now,
             lastSuccessAt: now,
             lastError: null,
@@ -170,6 +217,7 @@ const make = Effect.gen(function* () {
         };
       }
 
+      datasetCheckOverrides.delete(String(existingRow.id));
       const nextSeq = Number(existingRow.sequence ?? 0) + 1;
       sql.exec(
         `UPDATE tock_artifact_datasets
@@ -250,6 +298,7 @@ const make = Effect.gen(function* () {
       .exec(`SELECT id FROM tock_artifact_datasets WHERE artifact_id = ? AND slot = ?`, artifactId, slot)
       .toArray()[0];
     if (existing) {
+      datasetCheckOverrides.delete(String(existing.id));
       sql.exec(
         `UPDATE tock_artifact_datasets SET last_checked_at = ?, last_error = ? WHERE id = ?`,
         now,
@@ -322,7 +371,9 @@ const make = Effect.gen(function* () {
       now,
       now,
     );
-    return mapBindingRow(sql.exec(`SELECT * FROM tock_artifact_bindings WHERE id = ?`, resolvedId).toArray()[0]!);
+    return withBindingOverride(
+      mapBindingRow(sql.exec(`SELECT * FROM tock_artifact_bindings WHERE id = ?`, resolvedId).toArray()[0]!),
+    );
   });
 
   const listBindings = Effect.fn("ArtifactLiveStore.listBindings")((artifactId: string) =>
@@ -331,7 +382,7 @@ const make = Effect.gen(function* () {
       return sql
         .exec(`SELECT * FROM tock_artifact_bindings WHERE artifact_id = ? ORDER BY created_at ASC`, artifactId)
         .toArray()
-        .map(mapBindingRow);
+        .map((row) => withBindingOverride(mapBindingRow(row)));
     }),
   );
 
@@ -346,7 +397,7 @@ const make = Effect.gen(function* () {
             triggerRef,
           )
           .toArray()
-          .map(mapBindingRow);
+          .map((row) => withBindingOverride(mapBindingRow(row)));
       }),
   );
 
@@ -354,7 +405,7 @@ const make = Effect.gen(function* () {
     Effect.sync((): ArtifactBindingRecord | undefined => {
       ensure();
       const row = sql.exec(`SELECT * FROM tock_artifact_bindings WHERE id = ?`, bindingId).toArray()[0];
-      return row ? mapBindingRow(row) : undefined;
+      return row ? withBindingOverride(mapBindingRow(row)) : undefined;
     }),
   );
 
@@ -374,12 +425,13 @@ const make = Effect.gen(function* () {
       bindingId,
     );
     const row = sql.exec(`SELECT * FROM tock_artifact_bindings WHERE id = ?`, bindingId).toArray()[0];
-    return row ? mapBindingRow(row) : undefined;
+    return row ? withBindingOverride(mapBindingRow(row)) : undefined;
   });
 
   const deleteBinding = Effect.fn("ArtifactLiveStore.deleteBinding")((bindingId: string) =>
     Effect.sync(() => {
       ensure();
+      bindingRunOverrides.delete(bindingId);
       return deleteReturningChanged(sql, `DELETE FROM tock_artifact_bindings WHERE id = ?`, bindingId);
     }),
   );
@@ -391,6 +443,25 @@ const make = Effect.gen(function* () {
     ensure();
     const now = yield* Clock.currentTimeMillis;
     if (outcome.ok) {
+      const existing = sql
+        .exec<{ failure_count: number | null; last_error: string | null; last_run_at: number | null }>(
+          `SELECT failure_count, last_error, last_run_at FROM tock_artifact_bindings WHERE id = ?`,
+          bindingId,
+        )
+        .toArray()[0];
+      if (!existing) return;
+      const failureCount = Number(existing.failure_count ?? 0);
+      const lastRunAt = existing.last_run_at !== null && existing.last_run_at !== undefined ? Number(existing.last_run_at) : null;
+      const alreadyHealthy = failureCount === 0 && (existing.last_error === null || existing.last_error === undefined);
+      if (
+        alreadyHealthy &&
+        lastRunAt !== null &&
+        now - lastRunAt < BINDING_RUN_WRITE_INTERVAL_MS
+      ) {
+        // Healthy run within the persistence window: update reads in memory, zero SQLite writes.
+        bindingRunOverrides.set(bindingId, { lastRunAt: now, lastSuccessAt: now });
+        return;
+      }
       sql.exec(
         `UPDATE tock_artifact_bindings SET last_run_at = ?, last_success_at = ?, last_error = NULL, failure_count = 0, updated_at = ? WHERE id = ?`,
         now,
@@ -398,7 +469,9 @@ const make = Effect.gen(function* () {
         now,
         bindingId,
       );
+      bindingRunOverrides.delete(bindingId);
     } else {
+      bindingRunOverrides.delete(bindingId);
       const row = sql.exec<{ failure_count: number }>(`SELECT failure_count FROM tock_artifact_bindings WHERE id = ?`, bindingId).toArray()[0];
       const nextFails = Number(row?.failure_count ?? 0) + 1;
       const shouldPause = nextFails >= 5;

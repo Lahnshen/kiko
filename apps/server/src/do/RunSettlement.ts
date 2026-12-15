@@ -80,7 +80,7 @@ export const layer = Layer.effect(
         const lastEntryId = (entries.at(-1) as { readonly id?: unknown } | undefined)?.id;
         const marker = `${lastEntryId !== undefined && lastEntryId !== null ? String(lastEntryId) : ""}|${failure?.reason ?? ""}|${typeof reply?.timestamp === "number" ? reply.timestamp : ""}`;
         const alreadySettled = settledTurnMarker(sql, sessionId) === marker;
-        persistSettledTurnMarker(sql, sessionId, marker);
+        if (!alreadySettled) persistSettledTurnMarker(sql, sessionId, marker);
         yield* hub.stopIdleWatch(sessionId);
         if (!state.runningSessions.has(sessionId) && !state.queuedSessions.has(sessionId)) yield* mcpIdle.schedule;
         if (
