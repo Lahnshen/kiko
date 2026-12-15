@@ -18,7 +18,7 @@ import type { ArtifactDoCommand } from "../do/artifact-ops.js";
 import {
   isInvalidArtifactBundleError,
   MAX_ARTIFACT_BUNDLE_ARCHIVE_BYTES,
-} from "../files/artifact-bundle.js";
+} from "../files/artifact-bundle-limits.js";
 import { base64ToBytes } from "../lib/crypto.js";
 import { attachmentDisposition, readCappedOr413 } from "../lib/http.js";
 import { attempt } from "./boundary.js";

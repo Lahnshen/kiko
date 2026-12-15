@@ -9,10 +9,10 @@ import { Requests, StreamTags, type RequestTag, type UnaryTag } from "./requests
  * `RpcProtocol` is automatically available to the agent on deploy with zero extra tool wiring.
  */
 
-const STREAM_TAG_SET: ReadonlySet<string> = new Set<string>(StreamTags)
+const STREAM_TAG_SET: ReadonlySet<string> = /*#__PURE__*/ new Set<string>(StreamTags)
 
 /** RPCs the agent must never call directly (streaming subscriptions and active-turn self-control). */
-export const AGENT_BLOCKED_RPCS: ReadonlySet<string> = new Set<string>([
+export const AGENT_BLOCKED_RPCS: ReadonlySet<string> = /*#__PURE__*/ new Set<string>([
   ...StreamTags,
   "chat.send",
   "chat.steer",
@@ -31,14 +31,14 @@ const READ_ONLY_SEGMENT_RE =
   /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test|resolve|stateGet|actors|checkUpdates|diagnostics|exportBundle)$/
 
 /** RPCs whose names end in `.read` but actually mutate unread state on the server. */
-const MUTATING_READ_NAMED_RPCS: ReadonlySet<string> = new Set([
+const MUTATING_READ_NAMED_RPCS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "notes.read",
   "thread.read",
 ])
 
 export type AgentRpcAccess = "blocked" | "read" | "write" | "destructive"
 
-const payloadDecoderCache = new Map<
+const payloadDecoderCache = /*#__PURE__*/ new Map<
   UnaryTag,
   (input: unknown) => Effect.Effect<Record<string, unknown>, Schema.SchemaError>
 >()
@@ -128,9 +128,8 @@ export function rpcDomainOf(method: string): string {
 }
 
 /** All unary RPC tags exposed to the agent, automatically derived from `Requests`. */
-export const AGENT_EXPOSED_RPCS: readonly UnaryTag[] = (Object.keys(Requests) as RequestTag[]).filter(
-  (tag): tag is UnaryTag => !isAgentBlockedRpc(tag),
-)
+export const AGENT_EXPOSED_RPCS: readonly UnaryTag[] = /*#__PURE__*/ (() =>
+  (Object.keys(Requests) as RequestTag[]).filter((tag): tag is UnaryTag => !isAgentBlockedRpc(tag)))()
 
 const nonEmptyString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
