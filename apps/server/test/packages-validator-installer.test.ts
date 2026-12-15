@@ -465,7 +465,7 @@ export async function buildPromptContext() { return ""; }
       }),
     );
 
-    const goodFiles = {
+    const relativeServerFiles = {
       ...makePomodoroFiles({
         serverJs: `import "@tock/kernel";
 import { formatMins } from "./helper.js";
@@ -477,6 +477,29 @@ export async function buildPromptContext() { return ""; }
       "dist/helper.js": `export const formatMins = (m) => m + "m";`,
     };
 
+    const relativeServerReport = await Effect.runPromise(
+      Effect.gen(function* () {
+        const validator = yield* PackageValidator;
+        return yield* validator.validate({ files: relativeServerFiles });
+      }).pipe(Effect.provide(PackageValidatorModule.layer)),
+    );
+    expect(relativeServerReport.ok).toBe(false);
+    expect(relativeServerReport.issues).toContainEqual(
+      expect.objectContaining({
+        stage: "static",
+        code: "disallowed_server_relative_import",
+        path: "dist/server.js",
+      }),
+    );
+
+    const goodFiles = makePomodoroFiles({
+      serverJs: `import "@tock/kernel";
+export async function startPomodoro(args) { return (args?.minutes ?? 25) + "m"; }
+export async function onAfterTurn() { return {}; }
+export async function buildPromptContext() { return ""; }
+`,
+    });
+
     const goodReport = await Effect.runPromise(
       Effect.gen(function* () {
         const validator = yield* PackageValidator;
@@ -485,7 +508,6 @@ export async function buildPromptContext() { return ""; }
     );
     expect(goodReport.ok).toBe(true);
     expect(goodReport.imports).toContain("@tock/kernel");
-    expect(goodReport.imports).toContain("./helper.js");
   });
 
   it("catches JS syntax errors and top-level infinite loops in Stage 3 djs dry-run", async () => {

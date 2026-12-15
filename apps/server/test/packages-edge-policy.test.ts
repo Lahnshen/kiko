@@ -160,9 +160,9 @@ describe("W8 Agent Autonomy Policy (all 18 package.* RPCs)", () => {
       expect(classifyAgentRpc(tag), `${tag} should be write`).toBe("write");
     }
 
-    // package.update stays write unless approveEscalation === true
-    expect(classifyAgentRpc("package.update")).toBe("write");
-    expect(classifyAgentRpc("package.update", { id: "@test/edge-pkg", approveEscalation: false })).toBe("write");
+    // package.update is unconditionally destructive to prevent silent supply-chain replacement
+    expect(classifyAgentRpc("package.update")).toBe("destructive");
+    expect(classifyAgentRpc("package.update", { id: "@test/edge-pkg", approveEscalation: false })).toBe("destructive");
     expect(classifyAgentRpc("package.update", { id: "@test/edge-pkg", approveEscalation: true })).toBe("destructive");
 
     // Installing, uploading, and uninstalling external packages require owner approval
