@@ -95,7 +95,8 @@ const make = Effect.gen(function* () {
         before &&
         before.body === note.body &&
         before.title === note.title &&
-        before.tone === tone
+        before.tone === tone &&
+        before.chat === note.chat
       )
         continue;
       sql.exec(
@@ -132,9 +133,17 @@ const make = Effect.gen(function* () {
   const read = Effect.fn("Notes.read")(
     (scope: { readonly chat?: string; readonly all?: boolean }) =>
       Effect.sync((): void => {
-        if (scope.all) sql.exec("UPDATE tock_notes SET read = 1 WHERE read = 0");
-        else if (scope.chat)
+        if (scope.all) {
+          const pending = sql.exec("SELECT 1 FROM tock_notes WHERE read = 0 LIMIT 1").toArray();
+          if (pending.length === 0) return;
+          sql.exec("UPDATE tock_notes SET read = 1 WHERE read = 0");
+        } else if (scope.chat) {
+          const pending = sql
+            .exec("SELECT 1 FROM tock_notes WHERE read = 0 AND chat = ? LIMIT 1", scope.chat)
+            .toArray();
+          if (pending.length === 0) return;
           sql.exec("UPDATE tock_notes SET read = 1 WHERE read = 0 AND chat = ?", scope.chat);
+        }
       }),
   );
 
