@@ -52,6 +52,13 @@ export class Models extends Context.Service<
 const vaultCredentialStore = (vault: Vault["Service"], context: Context.Context<never>): CredentialStore => {
   const keyFor = (providerId: string): string => `${CREDENTIAL_PREFIX}${providerId}`;
   const chains = new Map<string, Promise<void>>();
+  /** Credential metadata decoded from the vault, untouched until a write invalidates it. */
+  let cachedList: CredentialInfo[] | null = null;
+  let listVersion = 0;
+  const invalidateList = () => {
+    cachedList = null;
+    listVersion += 1;
+  };
 
   const enqueue = <T>(providerId: string, task: () => Promise<T>): Promise<T> => {
     const previous = chains.get(providerId) ?? Promise.resolve();
@@ -81,6 +88,8 @@ const vaultCredentialStore = (vault: Vault["Service"], context: Context.Context<
     list: () =>
       run(
         Effect.gen(function* () {
+          if (cachedList) return cachedList.map((cred) => ({ ...cred }));
+          const version = listVersion;
           const out: CredentialInfo[] = [];
           for (const meta of yield* vault.listMeta()) {
             if (!meta.name.startsWith(CREDENTIAL_PREFIX)) continue;
@@ -93,7 +102,8 @@ const vaultCredentialStore = (vault: Vault["Service"], context: Context.Context<
               });
             }
           }
-          return out;
+          if (version === listVersion) cachedList = out;
+          return out.map((cred) => ({ ...cred }));
         }),
       ),
     modify: (providerId, fn) =>
@@ -106,12 +116,20 @@ const vaultCredentialStore = (vault: Vault["Service"], context: Context.Context<
             if (next === undefined) return current;
             const desc = next.type === "oauth" ? `${providerId} OAuth` : `${providerId} API key`;
             yield* vault.set(keyFor(providerId), encodeVaultCredential(next), desc, "llm");
+            invalidateList();
             return next;
           }),
         ),
       ),
     delete: (providerId) =>
-      enqueue(providerId, () => run(Effect.asVoid(vault.delete(keyFor(providerId))))),
+      enqueue(providerId, () =>
+        run(
+          Effect.gen(function* () {
+            yield* vault.delete(keyFor(providerId));
+            invalidateList();
+          }),
+        ),
+      ),
   };
 };
 
