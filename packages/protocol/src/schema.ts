@@ -392,6 +392,7 @@ const SYNC_DOMAINS = [
   "memory",
   "settings",
   "plugins",
+  "packages",
   "catalog",
   "models",
   "vault",
