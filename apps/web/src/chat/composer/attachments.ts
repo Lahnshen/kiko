@@ -10,6 +10,7 @@ import { videoMimeType } from "@kiko/client/shared/video"
 import { isHeicImageFile, prepareImageForAttachment } from "@kiko/client/timeline/lib/imageCompression"
 import type { FileMeta } from "@kiko/protocol"
 import { limits } from "~/lib/limits"
+import { PresignedUploadError, uploadFileDirectOrFallback } from "../../lib/presigned-upload"
 import { previewKind } from "./preview-kind"
 
 /** t3code's byte-based threshold for folding large clipboard text pastes into an attached `.txt` file. */
@@ -123,38 +124,55 @@ export type AttachmentUploader = (
   onProgress: (fraction: number) => void,
 ) => { xhr: { abort: () => void }; done: Promise<FileMeta> }
 
-function defaultUpload(
+function mapUploadError(error: unknown, signal: AbortSignal): Error {
+  if (signal.aborted) return new Error("Upload cancelled")
+  if (error instanceof PresignedUploadError) {
+    if (error.status === 413) return new Error("Too large")
+    if (error.code === "aborted") return new Error("Upload cancelled")
+  }
+  if (error instanceof Error && error.name === "AbortError") return new Error("Upload cancelled")
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return new Error("You’re offline. Reconnect, then attach the file again.")
+  }
+  return new Error("Upload failed. Check your connection, then attach the file again.")
+}
+
+export function defaultUpload(
   file: File,
   onProgress: (fraction: number) => void,
-): { xhr: XMLHttpRequest; done: Promise<FileMeta> } {
-  const xhr = new XMLHttpRequest()
-  const done = new Promise<FileMeta>((resolve, reject) => {
-    xhr.open("POST", "/api/files")
-    xhr.timeout = UPLOAD_TIMEOUT_MS
-    xhr.setRequestHeader("content-type", file.type || "application/octet-stream")
-    xhr.setRequestHeader("x-file-name", encodeURIComponent(file.name))
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        onProgress(event.loaded / event.total)
-      }
+): { xhr: { abort: () => void }; done: Promise<FileMeta> } {
+  const controller = new AbortController()
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const done = (async () => {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, UPLOAD_TIMEOUT_MS)
+    try {
+      return await uploadFileDirectOrFallback({
+        file,
+        baseUrl: "",
+        signal: controller.signal,
+        onProgress: (pct) => onProgress(Math.max(0, Math.min(1, pct / 100))),
+      })
+    } catch (error) {
+      if (timedOut) throw new Error("Upload timed out. Check your connection, then try again.")
+      throw mapUploadError(error, controller.signal)
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
     }
-    xhr.onload = () => {
-      if (xhr.status === 201) return resolve(JSON.parse(xhr.responseText) as FileMeta)
-      reject(new Error(xhr.status === 413 ? "Too large" : "Upload failed. Check your connection, then attach the file again."))
-    }
-    xhr.onerror = () =>
-      reject(
-        new Error(
-          typeof navigator === "undefined" || navigator.onLine
-            ? "Upload failed"
-            : "You’re offline. Reconnect, then attach the file again.",
-        ),
-      )
-    xhr.ontimeout = () => reject(new Error("Upload timed out. Check your connection, then try again."))
-    xhr.onabort = () => reject(new Error("Upload cancelled"))
-    xhr.send(file)
-  })
-  return { xhr, done }
+  })()
+
+  return {
+    xhr: {
+      abort: () => {
+        controller.abort()
+      },
+    },
+    done,
+  }
 }
 
 /**
