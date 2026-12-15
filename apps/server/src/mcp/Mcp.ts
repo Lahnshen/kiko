@@ -23,9 +23,7 @@ import {
   validateMcpUrl,
   type McpToolDef,
   type McpToolPolicy,
-  type McpToolSummary,
 } from "./policy.js";
-import { makeToolIndex } from "./tool-index.js";
 import { isComposioEndpoint } from "./composio-parse.js";
 import { COMPOSIO_CONNECTED_TOOLKITS_META_KEY, makeComposioToolkits } from "./mcp-composio.js";
 import { type McpConnectFailure, type McpFailure, McpServerError } from "./mcp-errors.js";
@@ -40,62 +38,19 @@ import {
 } from "./mcp-row.js";
 import { makeConnectionHousekeeping } from "./mcp-connections.js";
 import { redactMcpResult } from "./mcp-result.js";
+import {
+  makeIndexMcpTools,
+  makeToolCatalogIndex,
+  type McpToolingContract,
+} from "./mcp-tool-fingerprint.js";
 
 const failureMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 const decodeStoredHeaders = decodeJsonOr(Schema.Record(Schema.String, Schema.String), {});
-const decodeToolSchema = decodeJsonOr(Schema.Record(Schema.String, Schema.Unknown), {});
-
-/** JSON with object keys sorted recursively, so semantically identical tool schemas fingerprint the same. */
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value) ?? "null";
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(",")}]`;
-  }
-  const record = value as Record<string, unknown>;
-  return `{${Object.keys(record)
-    .filter((key) => record[key] !== undefined)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
-    .join(",")}}`;
-}
-
-/** Deterministic, order-independent fingerprint of the normalized tool catalog. */
-function toolCatalogFingerprint(
-  tools: ReadonlyArray<Pick<McpToolDef, "name" | "description" | "inputSchema" | "readOnly">>,
-): string {
-  const entries = tools
-    .map((tool) =>
-      JSON.stringify({
-        name: tool.name,
-        description: tool.description,
-        schema: canonicalJson(tool.inputSchema),
-        readOnly: tool.readOnly,
-      }),
-    )
-    .sort();
-  return hashString(`[${entries.join(",")}]`);
-}
-
-/** cyrb53-style 64-bit string hash (two 32-bit lanes), deterministic across isolates. */
-function hashString(text: string): string {
-  let h1 = 0xdeadbeef ^ text.length;
-  let h2 = 0x41c6ce57 ^ text.length;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `${(h2 >>> 0).toString(16).padStart(8, "0")}${(h1 >>> 0).toString(16).padStart(8, "0")}`;
-}
 
 export class Mcp extends Context.Service<
   Mcp,
-  {
+  McpToolingContract & {
     readonly listServers: () => Effect.Effect<McpServerRecord[]>;
     readonly listServerViews: () => Effect.Effect<McpServerView[]>;
     readonly dropOrphanServers: () => Effect.Effect<void, McpFailure>;
@@ -133,72 +88,6 @@ export class Mcp extends Context.Service<
       enabled: boolean,
     ) => Effect.Effect<McpServerRecord, McpFailure>;
     readonly checkServer: (idOrName: string) => Effect.Effect<McpServerRecord, McpFailure>;
-    readonly indexTools: (
-      serverName: string,
-      rawTools: readonly McpToolDef[],
-    ) => Effect.Effect<McpToolDef[], McpFailure>;
-    readonly countIndexedTools: (serverName?: string) => Effect.Effect<number>;
-    readonly listIndexedTools: (serverName: string) => Effect.Effect<McpToolDef[]>;
-    readonly searchTools: (
-      query: string,
-      opts?: { serverName?: string; limit?: number },
-    ) => Effect.Effect<{ matches: McpToolSummary[]; tools: McpToolDef[] }>;
-    readonly indexMcpTools: (
-      serverName: string,
-      tools: ReadonlyArray<{
-        name: string;
-        description: string;
-        inputSchemaJson: string;
-        readOnly: boolean;
-      }>,
-    ) => Effect.Effect<{ indexed: string[] }, McpFailure>;
-    readonly searchMcpTools: (
-      query: string,
-      opts?: { serverName?: string; limit?: number },
-    ) => Effect.Effect<{
-      matches: McpToolSummary[];
-      tools: Array<{
-        serverName: string;
-        name: string;
-        description: string;
-        inputSchemaJson: string;
-        readOnly: boolean;
-      }>;
-    }>;
-    readonly discoverTools: (
-      serverName: string,
-      force?: boolean,
-    ) => Effect.Effect<McpToolDef[], McpFailure>;
-    readonly isToolReadOnly: (
-      serverName: string,
-      toolName: string,
-    ) => Effect.Effect<boolean, McpFailure>;
-    readonly callTool: (
-      serverName: string,
-      toolName: string,
-      args?: Record<string, unknown>,
-      opts?: { silent?: boolean },
-    ) => Effect.Effect<unknown, Exclude<McpFailure, SecretRefused>>;
-    readonly listConnectedComposioToolkits: () => Effect.Effect<string[]>;
-    readonly manageComposioToolkit: (
-      slug: string,
-      action?: "status" | "connect" | "reconnect" | "disconnect",
-    ) => Effect.Effect<
-      {
-        hubConnected: boolean;
-        connected: boolean;
-        status: string;
-        redirectUrl?: string;
-        accountId?: string;
-        accounts?: Array<{ id: string; label?: string; status?: string }>;
-        manageUrl?: string;
-        message?: string;
-      },
-      McpFailure
-    >;
-    readonly syncComposioConnectedToolkits: (
-      candidateSlugs: readonly string[],
-    ) => Effect.Effect<string[], McpFailure>;
   }
 >()("@kiko/server/mcp/Mcp") {}
 
@@ -208,72 +97,7 @@ const make = Effect.gen(function* () {
   const guards = yield* Guards;
   const events = yield* DomainEvents;
   const client = yield* DoMcpClient;
-  const rawIndex = makeToolIndex(sql);
-  const lastIndexedHashByServer = new Map<string, string>();
-
-  function storedToolCatalogHash(serverName: string): string {
-    const rows = sql
-      .exec<{
-        tool_name: string;
-        description: string;
-        input_schema_json: string;
-        read_only: number;
-      }>(
-        `SELECT tool_name, description, input_schema_json, read_only
-         FROM tock_mcp_tools
-         WHERE server_name = ?`,
-        serverName,
-      )
-      .toArray();
-    return toolCatalogFingerprint(
-      rows.map((row) => ({
-        name: String(row.tool_name),
-        description: String(row.description ?? ""),
-        inputSchema: decodeToolSchema(row.input_schema_json),
-        readOnly: Number(row.read_only) === 1,
-      })),
-    );
-  }
-
-  /**
-   * Tool index wrapper: skips the DELETE + 2×INSERTs per tool when the normalized catalog is
-   * unchanged. `lastIndexedHashByServer` makes same-instance reindexing free; a cold instance
-   * compares against the stored rows once before deciding to rewrite.
-   */
-  const index = {
-    ...rawIndex,
-    clear(serverName: string): void {
-      rawIndex.clear(serverName);
-      lastIndexedHashByServer.delete(serverName);
-    },
-    pruneDisallowed(serverName: string, policy: McpToolPolicy): number | null {
-      const kept = rawIndex.pruneDisallowed(serverName, policy);
-      lastIndexedHashByServer.delete(serverName);
-      return kept;
-    },
-    replace(
-      serverName: string,
-      policy: McpToolPolicy,
-      rawTools: readonly McpToolDef[],
-      now: number,
-    ): McpToolDef[] {
-      const filtered = rawTools
-        .filter((t) => isToolAllowed(t.name, policy))
-        .map((t) => ({ ...t, serverName }));
-      const hash = toolCatalogFingerprint(filtered);
-      const known = lastIndexedHashByServer.get(serverName);
-      if (
-        known === hash ||
-        (known === undefined && storedToolCatalogHash(serverName) === hash)
-      ) {
-        lastIndexedHashByServer.set(serverName, hash);
-        return filtered;
-      }
-      const written = rawIndex.replace(serverName, policy, rawTools, now);
-      lastIndexedHashByServer.set(serverName, hash);
-      return written;
-    },
-  };
+  const { index, catalogUnchanged, rememberCatalogHash } = makeToolCatalogIndex(sql);
 
   const toolCache = new Map<string, McpToolDef[]>();
 
@@ -745,39 +569,12 @@ const make = Effect.gen(function* () {
     isIndexedToolReadOnly,
   } = makeToolDiscovery({ client, index, toolCache, getServer, ensureConnected, recordCheck });
 
-  const indexMcpTools = Effect.fn("Mcp.indexMcpTools")(function* (
-    serverName: string,
-    tools: ReadonlyArray<{
-      name: string;
-      description: string;
-      inputSchemaJson: string;
-      readOnly: boolean;
-    }>,
-  ) {
-    const server = getServer(serverName);
-    if (server) {
-      const defs: McpToolDef[] = tools.map((t) => ({
-        serverName,
-        name: t.name,
-        description: t.description,
-        inputSchema: decodeToolSchema(t.inputSchemaJson || "{}"),
-        readOnly: t.readOnly,
-      }));
-      const filtered = defs
-        .filter((t) => isToolAllowed(t.name, server))
-        .map((t) => ({ ...t, serverName }));
-      const hash = toolCatalogFingerprint(filtered);
-      const known = lastIndexedHashByServer.get(serverName);
-      if (
-        known === hash ||
-        (known === undefined && storedToolCatalogHash(serverName) === hash)
-      ) {
-        lastIndexedHashByServer.set(serverName, hash);
-        toolCache.set(serverName, filtered);
-        return { indexed: filtered.map((t) => t.name) };
-      }
-    }
-    return yield* rawIndexMcpTools(serverName, tools);
+  const indexMcpTools = makeIndexMcpTools({
+    getServer,
+    toolCache,
+    rawIndexMcpTools,
+    catalogUnchanged,
+    rememberCatalogHash,
   });
 
   const {

@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Glob from "effect/Glob";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { deleteReturningChanged, pruneByCutoff } from "../lib/sql.js";
+import { deleteReturningChanged } from "../lib/sql.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import {
@@ -13,7 +13,6 @@ import {
   compileWorkspaceGlob,
   findWhitespaceTolerantSpans,
   grepRows,
-  reversePatch,
   type WorkspaceGrepMatch,
 } from "./workspace-text.js";
 import {
@@ -31,13 +30,18 @@ import {
   type WorkspaceSearchEntry,
   type WorkspaceTreeOptions,
 } from "./workspace-tree.js";
+import {
+  makeWorkspaceReadCache,
+  MAX_REVISIONS_PER_FILE,
+  pruneScratchRows,
+  recordWorkspaceRevision,
+  type WorkspaceReadEntry,
+} from "./workspace-revisions.js";
+
+export type { WorkspaceReadEntry } from "./workspace-revisions.js";
 
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
 const MAX_WORKSPACE_FILES = 500;
-const MAX_REVISIONS_PER_FILE = 10;
-const MAX_REVISION_DIFF_CHARS = 128 * 1024;
-const MAX_READ_CACHE_PATHS = 32;
-const MAX_READ_CACHE_BYTES = 512 * 1024;
 const DEFAULT_GREP_MAX_MATCHES = 100;
 const DEFAULT_SCRATCH_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -53,10 +57,6 @@ export interface WorkspaceRevision {
 export interface WorkspaceWriteOptions {
   readonly recordRevision?: boolean;
   readonly now?: number;
-}
-
-export interface WorkspaceReadEntry extends WorkspaceFileEntry {
-  readonly content: string;
 }
 
 /** A path, pattern or edit the workspace cannot accept. */
@@ -214,46 +214,8 @@ const make = Effect.gen(function* () {
   const exists = (table: "tock_workspace_files" | "tock_workspace_folders", path: string) =>
     sql.exec(`SELECT path FROM ${table} WHERE path = ?`, path).toArray().length > 0;
 
-  const readCache = new Map<string, WorkspaceReadEntry | null>();
-  let readCacheBytes = 0;
-  const entryBytes = (entry: WorkspaceReadEntry) =>
-    Math.max(entry.size, utf8Encoder.encode(entry.content).byteLength);
-  const cacheDelete = (key: string) => {
-    const existing = readCache.get(key);
-    if (existing === undefined) return;
-    readCacheBytes -= existing === null ? 0 : entryBytes(existing);
-    readCache.delete(key);
-  };
-  const cacheGet = (key: string): { readonly hit: boolean; readonly value: WorkspaceReadEntry | null } => {
-    if (!readCache.has(key)) return { hit: false, value: null };
-    const value = readCache.get(key) ?? null;
-    readCache.delete(key);
-    readCache.set(key, value);
-    return { hit: true, value };
-  };
-  const cacheSet = (key: string, value: WorkspaceReadEntry | null) => {
-    cacheDelete(key);
-    if (value !== null && entryBytes(value) > MAX_READ_CACHE_BYTES) return;
-    readCache.set(key, value);
-    if (value !== null) readCacheBytes += entryBytes(value);
-    while (readCache.size > MAX_READ_CACHE_PATHS || readCacheBytes > MAX_READ_CACHE_BYTES) {
-      const oldest = readCache.keys().next();
-      if (oldest.done) break;
-      cacheDelete(oldest.value);
-    }
-  };
-  const cacheInvalidateRange = (start: string, end: string) => {
-    for (const key of readCache.keys()) {
-      if (key >= start && key < end) cacheDelete(key);
-    }
-  };
-  const cacheInvalidateSubtree = (path: string) => {
-    const start = `${path}/`;
-    const end = `${path}0`;
-    for (const key of readCache.keys()) {
-      if (key === path || (key >= start && key < end)) cacheDelete(key);
-    }
-  };
+  const { cacheDelete, cacheGet, cacheSet, cacheInvalidateRange, cacheInvalidateSubtree } =
+    makeWorkspaceReadCache();
   const loadEntry = (norm: string): WorkspaceReadEntry | null => {
     const cached = cacheGet(norm);
     if (cached.hit) return cached.value;
@@ -280,15 +242,8 @@ const make = Effect.gen(function* () {
   const changed = (action: "upsert" | "delete" | "refresh", id: string, channelId: string | null) =>
     events.changed("workspace", { action, id, channelId });
 
-  const pruneScratchRows = (olderThanMs: number, at: number): number => {
-    const written = sql.exec(
-      `DELETE FROM tock_workspace_files
-       WHERE path >= '/workspace/.scratch/' AND path < '/workspace/.scratch0' AND updated_at < ?`,
-      at - Math.max(0, olderThanMs),
-    ).rowsWritten;
-    if (written > 0) cacheInvalidateRange(SCRATCH_PREFIX, "/workspace/.scratch0");
-    return written;
-  };
+  const pruneScratchRowsAt = (olderThanMs: number, at: number): number =>
+    pruneScratchRows(sql, cacheInvalidateRange, olderThanMs, at);
 
   const writeKnown = Effect.fnUntraced(function* (
     norm: string,
@@ -307,7 +262,7 @@ const make = Effect.gen(function* () {
     if (previous === null) {
       const files = count(`SELECT COUNT(*) AS n FROM tock_workspace_files`);
       if (files >= MAX_WORKSPACE_FILES) {
-        const pruned = pruneScratchRows(DEFAULT_SCRATCH_TTL_MS, at);
+        const pruned = pruneScratchRowsAt(DEFAULT_SCRATCH_TTL_MS, at);
         const remaining = pruned > 0 ? count(`SELECT COUNT(*) AS n FROM tock_workspace_files`) : files;
         if (remaining >= MAX_WORKSPACE_FILES) {
           return yield* new WorkspaceLimit({ reason: "file_count", limit: MAX_WORKSPACE_FILES });
@@ -315,26 +270,8 @@ const make = Effect.gen(function* () {
       }
     }
     const recordRevision = opts?.recordRevision ?? !norm.startsWith(SCRATCH_PREFIX);
-    if (
-      previous !== null &&
-      recordRevision &&
-      previous.content !== content &&
-      previous.content.length <= MAX_REVISION_DIFF_CHARS &&
-      content.length <= MAX_REVISION_DIFF_CHARS
-    ) {
-      sql.exec(
-        `INSERT INTO tock_workspace_revisions (path, patch, created_at) VALUES (?, ?, ?)`,
-        norm,
-        reversePatch(content, previous.content),
-        at,
-      );
-      pruneByCutoff(sql, {
-        table: "tock_workspace_revisions",
-        orderColumn: "id",
-        keep: MAX_REVISIONS_PER_FILE,
-        where: "path = ?",
-        params: [norm],
-      });
+    if (previous !== null) {
+      recordWorkspaceRevision(sql, norm, content, previous.content, recordRevision, at);
     }
     sql.exec(
       `INSERT INTO tock_workspace_files (path, content, size, updated_at)
@@ -686,13 +623,13 @@ const make = Effect.gen(function* () {
     const entry = yield* write(path, content, { recordRevision: false, now: at });
     scratchWrites += 1;
     if (scratchWrites % Math.max(1, Math.floor(opts?.pruneEvery ?? 32)) === 0) {
-      pruneScratchRows(opts?.ttlMs ?? DEFAULT_SCRATCH_TTL_MS, at);
+      pruneScratchRowsAt(opts?.ttlMs ?? DEFAULT_SCRATCH_TTL_MS, at);
     }
     return entry;
   });
 
   const pruneScratch = Effect.fn("Workspace.pruneScratch")(function* (olderThanMs = DEFAULT_SCRATCH_TTL_MS, given?: number) {
-    return pruneScratchRows(olderThanMs, yield* now(given));
+    return pruneScratchRowsAt(olderThanMs, yield* now(given));
   });
 
   const readScript = Effect.fn("Workspace.readScript")((nameOrPath: string) =>

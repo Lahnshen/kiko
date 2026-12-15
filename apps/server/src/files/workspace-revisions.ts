@@ -1,0 +1,115 @@
+import { pruneByCutoff } from "../lib/sql.js";
+import { reversePatch } from "./workspace-text.js";
+import { SCRATCH_PREFIX, type WorkspaceFileEntry } from "./workspace-tree.js";
+
+export const MAX_REVISIONS_PER_FILE = 10;
+const MAX_REVISION_DIFF_CHARS = 128 * 1024;
+const MAX_READ_CACHE_PATHS = 32;
+const MAX_READ_CACHE_BYTES = 512 * 1024;
+
+const utf8Encoder = new TextEncoder();
+
+export interface WorkspaceReadEntry extends WorkspaceFileEntry {
+  readonly content: string;
+}
+
+export interface WorkspaceReadCache {
+  readonly cacheDelete: (key: string) => void;
+  readonly cacheGet: (key: string) => {
+    readonly hit: boolean;
+    readonly value: WorkspaceReadEntry | null;
+  };
+  readonly cacheSet: (key: string, value: WorkspaceReadEntry | null) => void;
+  readonly cacheInvalidateRange: (start: string, end: string) => void;
+  readonly cacheInvalidateSubtree: (path: string) => void;
+}
+
+export function makeWorkspaceReadCache(): WorkspaceReadCache {
+  const readCache = new Map<string, WorkspaceReadEntry | null>();
+  let readCacheBytes = 0;
+  const entryBytes = (entry: WorkspaceReadEntry) =>
+    Math.max(entry.size, utf8Encoder.encode(entry.content).byteLength);
+  const cacheDelete = (key: string) => {
+    const existing = readCache.get(key);
+    if (existing === undefined) return;
+    readCacheBytes -= existing === null ? 0 : entryBytes(existing);
+    readCache.delete(key);
+  };
+  const cacheGet = (key: string): { readonly hit: boolean; readonly value: WorkspaceReadEntry | null } => {
+    if (!readCache.has(key)) return { hit: false, value: null };
+    const value = readCache.get(key) ?? null;
+    readCache.delete(key);
+    readCache.set(key, value);
+    return { hit: true, value };
+  };
+  const cacheSet = (key: string, value: WorkspaceReadEntry | null) => {
+    cacheDelete(key);
+    if (value !== null && entryBytes(value) > MAX_READ_CACHE_BYTES) return;
+    readCache.set(key, value);
+    if (value !== null) readCacheBytes += entryBytes(value);
+    while (readCache.size > MAX_READ_CACHE_PATHS || readCacheBytes > MAX_READ_CACHE_BYTES) {
+      const oldest = readCache.keys().next();
+      if (oldest.done) break;
+      cacheDelete(oldest.value);
+    }
+  };
+  const cacheInvalidateRange = (start: string, end: string) => {
+    for (const key of readCache.keys()) {
+      if (key >= start && key < end) cacheDelete(key);
+    }
+  };
+  const cacheInvalidateSubtree = (path: string) => {
+    const start = `${path}/`;
+    const end = `${path}0`;
+    for (const key of readCache.keys()) {
+      if (key === path || (key >= start && key < end)) cacheDelete(key);
+    }
+  };
+  return { cacheDelete, cacheGet, cacheSet, cacheInvalidateRange, cacheInvalidateSubtree };
+}
+
+export function recordWorkspaceRevision(
+  sql: SqlStorage,
+  path: string,
+  content: string,
+  previousContent: string,
+  recordRevision: boolean,
+  at: number,
+): void {
+  if (
+    !recordRevision ||
+    previousContent === content ||
+    previousContent.length > MAX_REVISION_DIFF_CHARS ||
+    content.length > MAX_REVISION_DIFF_CHARS
+  ) {
+    return;
+  }
+  sql.exec(
+    `INSERT INTO tock_workspace_revisions (path, patch, created_at) VALUES (?, ?, ?)`,
+    path,
+    reversePatch(content, previousContent),
+    at,
+  );
+  pruneByCutoff(sql, {
+    table: "tock_workspace_revisions",
+    orderColumn: "id",
+    keep: MAX_REVISIONS_PER_FILE,
+    where: "path = ?",
+    params: [path],
+  });
+}
+
+export function pruneScratchRows(
+  sql: SqlStorage,
+  invalidateRange: (start: string, end: string) => void,
+  olderThanMs: number,
+  at: number,
+): number {
+  const written = sql.exec(
+    `DELETE FROM tock_workspace_files
+     WHERE path >= '/workspace/.scratch/' AND path < '/workspace/.scratch0' AND updated_at < ?`,
+    at - Math.max(0, olderThanMs),
+  ).rowsWritten;
+  if (written > 0) invalidateRange(SCRATCH_PREFIX, "/workspace/.scratch0");
+  return written;
+}
