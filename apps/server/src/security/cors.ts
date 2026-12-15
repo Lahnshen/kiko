@@ -6,7 +6,8 @@ const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
 const ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const ALLOW_HEADERS = `authorization, content-type, x-kiko-owner, x-kiko-hook-token, x-artifact-secret, ${KIKO_PROTOCOL_HEADER}`;
-const EXPOSE_HEADERS = "server-timing, retry-after";
+const EXPOSE_HEADERS =
+  "server-timing, retry-after, x-kiko-lease-id, x-kiko-turn-id, x-kiko-edge-stream";
 
 interface ParsedAllowedOrigins {
   readonly set: ReadonlySet<string>;

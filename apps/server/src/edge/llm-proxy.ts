@@ -7,98 +7,63 @@ export const DEFAULT_MAX_SSE_LINE_BYTES = 512 * 1024;
 const utf8Encoder = new TextEncoder();
 
 export interface SseAccumulatorOptions {
-  readonly maxToolArgsBytes?: number;
-  readonly maxTotalToolArgsBytes?: number;
-  readonly maxToolCalls?: number;
-  readonly maxTextBytes?: number;
-  readonly maxLineBytes?: number;
+  readonly maxToolArgsBytes?: number; readonly maxTotalToolArgsBytes?: number;
+  readonly maxToolCalls?: number; readonly maxTextBytes?: number; readonly maxLineBytes?: number;
 }
 
 export interface AccumulatedToolCall {
-  readonly index: number;
-  readonly id: string;
-  readonly name: string;
-  readonly arguments: string;
-  readonly argumentsBytes: number;
-  readonly truncated: boolean;
+  readonly index: number; readonly id: string; readonly name: string;
+  readonly arguments: string; readonly argumentsBytes: number; readonly truncated: boolean;
 }
 
 export interface LlmTokenUsage {
-  readonly inputTokens?: number;
-  readonly outputTokens?: number;
-  readonly totalTokens?: number;
+  readonly inputTokens?: number; readonly outputTokens?: number; readonly totalTokens?: number;
 }
 
 export interface LlmStreamSummary {
-  readonly text: string;
-  readonly textTruncated: boolean;
-  readonly reasoning: string;
-  readonly toolCalls: readonly AccumulatedToolCall[];
-  readonly toolArgsTruncated: boolean;
-  readonly finishReason: string | null;
-  readonly usage: LlmTokenUsage | null;
-  readonly chunkCount: number;
-  readonly bytesForwarded: number;
-  readonly dataEvents: number;
+  readonly text: string; readonly textTruncated: boolean; readonly reasoning: string;
+  readonly toolCalls: readonly AccumulatedToolCall[]; readonly toolArgsTruncated: boolean;
+  readonly finishReason: string | null; readonly usage: LlmTokenUsage | null;
+  readonly chunkCount: number; readonly bytesForwarded: number; readonly dataEvents: number;
   readonly aborted: boolean;
 }
 
 export interface SsePassThroughHandle {
   readonly transform: TransformStream<Uint8Array, Uint8Array>;
-  readonly done: Promise<LlmStreamSummary>;
-  readonly markAborted: () => void;
+  readonly done: Promise<LlmStreamSummary>; readonly markAborted: () => void;
 }
 
 export interface ResolveLlmUpstreamUrlInput {
-  readonly upstreamUrl: string;
-  readonly aiGatewayUrl?: string;
-  readonly aiGatewayBaseUrl?: string;
+  readonly upstreamUrl: string; readonly aiGatewayUrl?: string; readonly aiGatewayBaseUrl?: string;
 }
 
 export interface ProxyLlmSseOptions {
-  readonly upstreamUrl: string;
-  readonly aiGatewayUrl?: string;
-  readonly aiGatewayBaseUrl?: string;
-  readonly method?: string;
-  readonly headers?: HeadersInit;
-  readonly body?: BodyInit | null;
-  readonly signal?: AbortSignal;
-  readonly accumulator?: SseAccumulatorOptions;
+  readonly upstreamUrl: string; readonly aiGatewayUrl?: string; readonly aiGatewayBaseUrl?: string;
+  readonly method?: string; readonly headers?: HeadersInit; readonly body?: BodyInit | null;
+  readonly signal?: AbortSignal; readonly accumulator?: SseAccumulatorOptions;
   readonly fetcher?: typeof fetch;
 }
 
 export type ProxyLlmSseResult =
   | {
-      readonly ok: true;
-      readonly status: number;
-      readonly headers: Headers;
-      readonly body: ReadableStream<Uint8Array>;
-      readonly response: Response;
-      readonly upstreamUrl: string;
-      readonly summary: Promise<LlmStreamSummary>;
+      readonly ok: true; readonly status: number; readonly headers: Headers;
+      readonly body: ReadableStream<Uint8Array>; readonly response: Response;
+      readonly upstreamUrl: string; readonly summary: Promise<LlmStreamSummary>;
     }
   | {
       readonly ok: false;
-      readonly reason: "invalid_url" | "aborted" | "upstream_error" | "network_error";
-      readonly status?: number;
-      readonly message: string;
-      readonly upstreamUrl?: string;
+      readonly reason: "invalid_url" | "aborted" | "upstream_error" | "network_error" | "redirect_blocked";
+      readonly status?: number; readonly message: string; readonly upstreamUrl?: string;
     };
 
 interface MutableToolCall {
-  index: number;
-  id: string;
-  name: string;
-  chunks: string[];
-  argumentsBytes: number;
-  truncated: boolean;
+  index: number; id: string; name: string; chunks: string[]; argumentsBytes: number; truncated: boolean;
 }
 
 function parseHttpUrl(raw: string): URL | null {
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    return parsed;
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed : null;
   } catch {
     return null;
   }
@@ -269,9 +234,18 @@ export function createSsePassThroughTransform(options?: SseAccumulatorOptions): 
 
   const mergeUsage = (raw: unknown): void => {
     if (!isRecord(raw)) return;
-    const inputTokens = asNumber(raw.prompt_tokens) ?? asNumber(raw.input_tokens) ?? usage?.inputTokens;
-    const outputTokens = asNumber(raw.completion_tokens) ?? asNumber(raw.output_tokens) ?? usage?.outputTokens;
-    const totalTokens = asNumber(raw.total_tokens) ?? usage?.totalTokens;
+    const inputTokens =
+      asNumber(raw.prompt_tokens) ??
+      asNumber(raw.input_tokens) ??
+      asNumber(raw.promptTokenCount) ??
+      usage?.inputTokens;
+    const outputTokens =
+      asNumber(raw.completion_tokens) ??
+      asNumber(raw.output_tokens) ??
+      asNumber(raw.candidatesTokenCount) ??
+      usage?.outputTokens;
+    const totalTokens =
+      asNumber(raw.total_tokens) ?? asNumber(raw.totalTokenCount) ?? usage?.totalTokens;
     if (inputTokens !== undefined || outputTokens !== undefined || totalTokens !== undefined) {
       usage = {
         ...(inputTokens !== undefined ? { inputTokens } : {}),
@@ -279,6 +253,27 @@ export function createSsePassThroughTransform(options?: SseAccumulatorOptions): 
         ...(totalTokens !== undefined ? { totalTokens } : {}),
       };
     }
+  };
+
+  const handleGeminiEvent = (parsed: Record<string, unknown>): boolean => {
+    const candidates = parsed.candidates;
+    if (!Array.isArray(candidates)) return false;
+    if (parsed.usageMetadata !== undefined) mergeUsage(parsed.usageMetadata);
+    for (const candidate of candidates) {
+      if (!isRecord(candidate)) continue;
+      const reason = asString(candidate.finishReason);
+      if (reason) finishReason = reason;
+      const content = candidate.content;
+      if (!isRecord(content) || !Array.isArray(content.parts)) continue;
+      for (const part of content.parts) {
+        if (!isRecord(part)) continue;
+        const text = asString(part.text);
+        if (!text) continue;
+        if (part.thought === true) appendReasoning(text);
+        else appendText(text);
+      }
+    }
+    return true;
   };
 
   const handleOpenAiChatEvent = (parsed: Record<string, unknown>): boolean => {
@@ -381,6 +376,12 @@ export function createSsePassThroughTransform(options?: SseAccumulatorOptions): 
         if (delta) appendText(delta);
         break;
       }
+      case "response.reasoning_summary_text.delta":
+      case "response.reasoning_text.delta": {
+        const delta = asString(parsed.delta);
+        if (delta) appendReasoning(delta);
+        break;
+      }
       case "response.output_item.added": {
         const item = parsed.item;
         if (isRecord(item) && item.type === "function_call") {
@@ -423,22 +424,42 @@ export function createSsePassThroughTransform(options?: SseAccumulatorOptions): 
     }
   };
 
-  const processLine = (rawLine: string): void => {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (!line.startsWith("data:")) return;
-    const payload = line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5);
-    if (!payload || payload === "[DONE]") return;
+  const pendingData: string[] = [];
 
-    dataEvents += 1;
+  const dispatchPayload = (payload: string): boolean => {
+    if (!payload || payload === "[DONE]") return false;
     let parsed: unknown;
     try {
       parsed = JSON.parse(payload);
     } catch {
+      return false;
+    }
+    if (!isRecord(parsed)) return false;
+    dataEvents += 1;
+    if (!handleOpenAiChatEvent(parsed)) {
+      if (!handleGeminiEvent(parsed)) handleTypedEvent(parsed);
+    }
+    return true;
+  };
+
+  const dispatchEvent = (): void => {
+    if (pendingData.length === 0) return;
+    const lines = pendingData.splice(0);
+    if (!dispatchPayload(lines.join("\n")) && lines.length > 1) {
+      for (const line of lines) dispatchPayload(line);
+    }
+  };
+
+  const processLine = (rawLine: string): void => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (line === "") {
+      dispatchEvent();
       return;
     }
-    if (!isRecord(parsed)) return;
-    if (!handleOpenAiChatEvent(parsed)) {
-      handleTypedEvent(parsed);
+    if (line.startsWith("data:")) {
+      pendingData.push(line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5));
+    } else if (line === "data") {
+      pendingData.push("");
     }
   };
 
@@ -509,6 +530,7 @@ export function createSsePassThroughTransform(options?: SseAccumulatorOptions): 
       processLine(lineBuffer);
       lineBuffer = "";
     }
+    dispatchEvent();
     resolveDone(buildSummary());
   };
 
@@ -538,28 +560,14 @@ export async function proxyLlmSseStream(options: ProxyLlmSseOptions): Promise<Pr
     ...(options.aiGatewayUrl !== undefined ? { aiGatewayUrl: options.aiGatewayUrl } : {}),
     ...(options.aiGatewayBaseUrl !== undefined ? { aiGatewayBaseUrl: options.aiGatewayBaseUrl } : {}),
   });
-  if (!upstreamUrl) {
-    return {
-      ok: false,
-      reason: "invalid_url",
-      message: "Invalid upstream or AI Gateway URL",
-    };
-  }
-
+  if (!upstreamUrl) return { ok: false, reason: "invalid_url", message: "Invalid upstream or AI Gateway URL" };
   if (options.signal?.aborted) {
-    return {
-      ok: false,
-      reason: "aborted",
-      message: "Upstream LLM request aborted before dispatch",
-      upstreamUrl,
-    };
+    return { ok: false, reason: "aborted", message: "Upstream LLM request aborted before dispatch", upstreamUrl };
   }
 
   const fetcher = options.fetcher ?? globalThis.fetch;
   const headers = new Headers(options.headers);
-  if (!headers.has("accept")) {
-    headers.set("accept", "text/event-stream");
-  }
+  if (!headers.has("accept")) headers.set("accept", "text/event-stream");
 
   let upstream: Response;
   try {
@@ -567,21 +575,28 @@ export async function proxyLlmSseStream(options: ProxyLlmSseOptions): Promise<Pr
       method: options.method ?? "POST",
       headers,
       body: options.body ?? null,
+      redirect: "manual",
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (err) {
     if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
-      return {
-        ok: false,
-        reason: "aborted",
-        message: "Upstream LLM request aborted",
-        upstreamUrl,
-      };
+      return { ok: false, reason: "aborted", message: "Upstream LLM request aborted", upstreamUrl };
     }
     return {
       ok: false,
       reason: "network_error",
       message: err instanceof Error ? err.message : String(err),
+      upstreamUrl,
+    };
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel().catch(() => undefined);
+    return {
+      ok: false,
+      reason: "redirect_blocked",
+      status: upstream.status,
+      message: "Upstream LLM redirect refused to protect credentials",
       upstreamUrl,
     };
   }
@@ -605,55 +620,30 @@ export async function proxyLlmSseStream(options: ProxyLlmSseOptions): Promise<Pr
 
   const handle = createSsePassThroughTransform(options.accumulator);
   const responseHeaders = new Headers(upstream.headers);
-  if (!responseHeaders.has("content-type")) {
-    responseHeaders.set("content-type", "text/event-stream; charset=utf-8");
-  }
+  if (!responseHeaders.has("content-type")) responseHeaders.set("content-type", "text/event-stream; charset=utf-8");
   responseHeaders.set("cache-control", "no-store");
 
   if (!upstream.body) {
     handle.transform.writable.close().catch(() => undefined);
-    const response = new Response(handle.transform.readable, {
-      status: upstream.status,
-      headers: responseHeaders,
-    });
+    const response = new Response(handle.transform.readable, { status: upstream.status, headers: responseHeaders });
     return {
-      ok: true,
-      status: upstream.status,
-      headers: responseHeaders,
-      body: handle.transform.readable,
-      response,
-      upstreamUrl,
-      summary: handle.done,
+      ok: true, status: upstream.status, headers: responseHeaders, body: handle.transform.readable,
+      response, upstreamUrl, summary: handle.done,
     };
   }
 
-  const onAbort = (): void => {
-    handle.markAborted();
-  };
+  const onAbort = (): void => { handle.markAborted(); };
   options.signal?.addEventListener("abort", onAbort, { once: true });
 
   const pipePromise = upstream.body
     .pipeTo(handle.transform.writable, options.signal ? { signal: options.signal } : undefined)
-    .catch(() => {
-      handle.markAborted();
-    })
-    .finally(() => {
-      options.signal?.removeEventListener("abort", onAbort);
-    });
+    .catch(() => { handle.markAborted(); })
+    .finally(() => { options.signal?.removeEventListener("abort", onAbort); });
 
   const summary = Promise.all([handle.done, pipePromise]).then(([resolved]) => resolved);
-  const response = new Response(handle.transform.readable, {
-    status: upstream.status,
-    headers: responseHeaders,
-  });
-
+  const response = new Response(handle.transform.readable, { status: upstream.status, headers: responseHeaders });
   return {
-    ok: true,
-    status: upstream.status,
-    headers: responseHeaders,
-    body: handle.transform.readable,
-    response,
-    upstreamUrl,
-    summary,
+    ok: true, status: upstream.status, headers: responseHeaders, body: handle.transform.readable,
+    response, upstreamUrl, summary,
   };
 }
