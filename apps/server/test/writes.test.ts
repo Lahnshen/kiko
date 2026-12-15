@@ -46,11 +46,12 @@ async function setupFaux(stub: DurableObjectStub<TockDO>, owner: string): Promis
   expect(owner).toBeTruthy();
 }
 
-const WS_TURN_PI_ROWS = 6;
+const WS_TURN_PI_ROWS = 4;
 const WS_TURN_APP_ROWS = 2;
 const WS_TURN_SCHEDULER_ROWS = 0;
 const WS_ROW_BUDGET = WS_TURN_PI_ROWS + WS_TURN_APP_ROWS + WS_TURN_SCHEDULER_ROWS;
 const COLD_STREAM_OPEN_SLACK = 4;
+const HTTP_TURN_BUDGET = 4;
 
 describe("Free Plan write budget", () => {
   it("measures billed rows per warm HTTP turn and while idle", async () => {
@@ -77,7 +78,7 @@ describe("Free Plan write budget", () => {
       await new Promise((r) => setTimeout(r, 1500));
       return { warm, idle: meter.rows() };
     });
-    for (const n of results.warm) expect(n).toBeLessThanOrEqual(6);
+    for (const n of results.warm) expect(n).toBeLessThanOrEqual(HTTP_TURN_BUDGET);
     expect(results.idle).toBe(0);
   });
 

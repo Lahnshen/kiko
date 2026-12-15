@@ -37,7 +37,9 @@ const SCHEMA = [
     active          INTEGER NOT NULL,
     state           BLOB NOT NULL
   ) WITHOUT ROWID, STRICT`,
-  `CREATE INDEX idx_pi_conv_state_active ON pi_conv_state(conversation_id) WHERE active = 1`,
+  `CREATE TABLE pi_conv_active (
+    conversation_id INTEGER PRIMARY KEY
+  ) WITHOUT ROWID, STRICT`,
   RECORD_OWNERS_TABLE,
   RECORD_OWNERS_INDEX,
   `CREATE VIRTUAL TABLE tock_transcript_fts USING fts5(
@@ -89,4 +91,20 @@ export function ensureConversationRecordOwnersSchema(sql: SqlStorage): void {
   }
   sql.exec(RECORD_OWNERS_TABLE);
   sql.exec(RECORD_OWNERS_INDEX);
+}
+
+/**
+ * Adds the active-conversation lookup table to a store created before it existed. It is a hint set
+ * written only when a conversation first becomes active, so scanning it on cold boot avoids both
+ * a per-turn index update and a full `pi_conv_state` scan.
+ */
+export function ensureConversationActiveSchema(sql: SqlStorage): void {
+  try {
+    sql.exec("SELECT conversation_id FROM pi_conv_active LIMIT 0").toArray();
+    return;
+  } catch (error) {
+    if (!(error instanceof Error && error.message.includes("no such table"))) throw error;
+  }
+  sql.exec("CREATE TABLE pi_conv_active (conversation_id INTEGER PRIMARY KEY) WITHOUT ROWID, STRICT");
+  sql.exec("INSERT OR IGNORE INTO pi_conv_active (conversation_id) SELECT conversation_id FROM pi_conv_state WHERE active = 1");
 }

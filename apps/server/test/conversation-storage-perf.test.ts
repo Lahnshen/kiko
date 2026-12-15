@@ -5,6 +5,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import {
   type ConversationId,
   type DocumentId,
+  type EntryId,
   type SubmissionId,
   type TaskId,
 } from "@earendil-works/pi-durable";
@@ -236,5 +237,154 @@ describe("ConversationSqliteStorage record owner index", () => {
       ),
     ).toHaveLength(2);
     expect(first.indexedReads).toBeLessThanOrEqual(8);
+  });
+});
+
+
+async function commitConversationTurn(
+  storage: ConversationSqliteStorage,
+  conversationId: ConversationId,
+  text: string,
+  index: number,
+): Promise<void> {
+  const userEntryId = await storage.mintId<EntryId>();
+  const assistantEntryId = await storage.mintId<EntryId>();
+  const submissionId = await storage.mintId<SubmissionId>();
+  await commitWrites(
+    storage,
+    [
+      {
+        type: "entry",
+        value: {
+          id: userEntryId,
+          conversationId,
+          kind: "pi.user",
+          model: [{ role: "user", content: text, timestamp: 1000 + index }],
+        },
+      },
+      {
+        type: "entry",
+        value: {
+          id: assistantEntryId,
+          conversationId,
+          kind: "pi.assistant",
+          model: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: `reply ${index}` }],
+              api: "openai-responses",
+              provider: "faux",
+              model: "faux",
+              usage: {
+                input: 1,
+                output: 1,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 2,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: "stop",
+              timestamp: 2000 + index,
+            },
+          ],
+        },
+      },
+      {
+        type: "submission",
+        value: {
+          id: submissionId,
+          conversationId,
+          requestId: `req-${index}`,
+          type: "input",
+          status: "done",
+          entry: userEntryId,
+          answer: assistantEntryId,
+        },
+      },
+    ],
+    BACKGROUND_CONTEXT,
+  );
+}
+
+async function createConversation(storage: ConversationSqliteStorage): Promise<ConversationId> {
+  const conversationId = await storage.mintId<ConversationId>();
+  await commitWrites(
+    storage,
+    [{ type: "conversation", value: { id: conversationId } }],
+    BACKGROUND_CONTEXT,
+  );
+  return conversationId;
+}
+
+function transcriptFtsCount(sql: SqlStorage): number {
+  return sql
+    .exec<{ count: number }>("SELECT COUNT(*) AS count FROM tock_transcript_fts")
+    .toArray()[0]!.count;
+}
+
+describe("ConversationSqliteStorage transcript batching", () => {
+  it("omits idx_pi_conv_state_active from fresh schemas", async () => {
+    const stub = freshDoStub("schema-no-active-index");
+    await runInDurableObject(stub, async (_instance, state) => {
+      const storage = ConversationSqliteStorage.open(state.storage);
+      const indexes = state.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_pi_conv_state_active'",
+        )
+        .toArray();
+      expect(indexes).toEqual([]);
+      await storage.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("defers FTS indexing on a single turn and flushes pending turns before search", async () => {
+    const stub = freshDoStub("transcript-batch-single");
+    await runInDurableObject(stub, async (_instance, state) => {
+      const storage = ConversationSqliteStorage.open(state.storage);
+      const conversationId = await createConversation(storage);
+      await commitConversationTurn(storage, conversationId, "look for pelican marker", 0);
+
+      expect(transcriptFtsCount(state.storage.sql)).toBe(0);
+      const hits = storage.searchTranscript("pelican marker", String(conversationId));
+      expect(hits).toHaveLength(1);
+      expect(hits[0]?.text).toContain("user: look for pelican marker");
+      expect(transcriptFtsCount(state.storage.sql)).toBe(1);
+      await storage.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("auto-flushes buffered turns when a conversation reaches eight turns", async () => {
+    const stub = freshDoStub("transcript-batch-eight");
+    await runInDurableObject(stub, async (_instance, state) => {
+      const storage = ConversationSqliteStorage.open(state.storage);
+      const conversationId = await createConversation(storage);
+      for (let i = 0; i < 7; i++) {
+        await commitConversationTurn(storage, conversationId, `batched turn ${i}`, i);
+      }
+      expect(transcriptFtsCount(state.storage.sql)).toBe(0);
+      await commitConversationTurn(storage, conversationId, "batched turn seven", 7);
+      expect(transcriptFtsCount(state.storage.sql)).toBe(8);
+      const hits = storage.searchTranscript("batched turn seven");
+      expect(hits.some((hit) => hit.text.includes("batched turn seven"))).toBe(true);
+      await storage.close(BACKGROUND_CONTEXT);
+    });
+  });
+
+  it("persists buffered turns inside pi_conv_state until a later storage instance searches", async () => {
+    const stub = freshDoStub("transcript-batch-durable");
+    await runInDurableObject(stub, async (_instance, state) => {
+      const storage = ConversationSqliteStorage.open(state.storage);
+      const conversationId = await createConversation(storage);
+      await commitConversationTurn(storage, conversationId, "durable albatross phrase", 0);
+      expect(transcriptFtsCount(state.storage.sql)).toBe(0);
+
+      // A fresh instance after eviction/restart only has the persisted pi_conv_state blob to scan.
+      const resumed = ConversationSqliteStorage.open(state.storage);
+      const hits = resumed.searchTranscript("durable albatross");
+      expect(hits).toHaveLength(1);
+      expect(hits[0]?.conversationId).toBe(conversationId);
+      expect(transcriptFtsCount(state.storage.sql)).toBe(1);
+      await resumed.close(BACKGROUND_CONTEXT);
+    });
   });
 });
