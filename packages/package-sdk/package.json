@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./kernel": "./src/kernel.ts"
+    "./kernel": "./src/kernel.ts",
+    "./client": "./src/client.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"
