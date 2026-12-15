@@ -16,9 +16,9 @@ export interface LinkPreview {
 }
 
 const TIMEOUT_MS = 3000;
-const HTML_CAP = 256 * 1024;
+const HTML_CAP = 64 * 1024;
 const ICON_CAP = 256 * 1024;
-const MAX_ICON_CANDIDATES = 6;
+const MAX_ICON_CANDIDATES = 3;
 const MAX_REDIRECTS = 3;
 const TTL_S = 60 * 60 * 24;
 const FAIL_TTL_S = 60;

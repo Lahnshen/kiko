@@ -79,6 +79,37 @@ describe("link resolver", () => {
     expect(icon?.type).toBe("image/svg+xml");
   });
 
+  it("stops reading HTML after 64 KiB and checks at most 3 icon candidates on cache miss", async () => {
+    const base = new URL("https://example.com/");
+    const beyondCap = `<html><head><!--${"x".repeat(70 * 1024)}--><title>Beyond cap</title></head><body></body></html>`;
+    expect((await parseHead(beyondCap, base)).title).toBeNull();
+
+    const fetched: string[] = [];
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const fourIcons: Fetcher = async (input) => {
+      fetched.push(input);
+      if (input === "https://four.example/") {
+        return html(
+          '<link rel="icon" href="/a.svg" type="image/svg+xml">' +
+            '<link rel="apple-touch-icon" href="/b.png">' +
+            '<link rel="icon" href="/c.png" type="image/png" sizes="96x96">' +
+            '<link rel="icon" href="/d.png" type="image/png" sizes="32x32">',
+        );
+      }
+      if (input === "https://four.example/a.svg") {
+        return new Response("<!doctype html><html><body>SPA</body></html>", {
+          headers: { "content-type": "image/svg+xml" },
+        });
+      }
+      if (input === "https://four.example/d.png") {
+        return new Response(png, { headers: { "content-type": "image/png" } });
+      }
+      return new Response(null, { status: 404 });
+    };
+    expect(await Effect.runPromise(resolveIcon("four.example", fourIcons))).toBeNull();
+    expect(fetched).not.toContain("https://four.example/d.png");
+  });
+
   it("falls through broken SPA svg icon links to valid apple-touch-icon/png candidates", async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const spaSite: Fetcher = async (input) => {
