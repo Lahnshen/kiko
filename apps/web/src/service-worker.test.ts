@@ -7,7 +7,7 @@ const onboardingMocks = vi.hoisted(() => ({
   clearSlotBundleCache: vi.fn(),
 }))
 
-vi.mock("./packages/runtime/SandboxedSlotFrame", () => ({
+vi.mock("./packages/runtime/slot-bundle-cache", () => ({
   clearSlotBundleCache: onboardingMocks.clearSlotBundleCache,
 }))
 vi.mock("~/backend/actions", () => ({
