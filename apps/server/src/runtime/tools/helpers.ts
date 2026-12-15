@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Layer from "effect/Layer";
 import type { ArtifactStreamEvent } from "@kiko/protocol/artifacts";
+import type { PackageId, PackageScope } from "@kiko/protocol/packages";
 import type { Artifacts } from "../../storage/Artifacts.js";
 import type { ArtifactLiveStore } from "../../storage/ArtifactLiveStore.js";
 import type { SurfaceRecord, Surfaces } from "../../storage/Surfaces.js";
@@ -194,6 +195,7 @@ export interface KikoToolsDeps {
     parentConversationId: string,
     background: boolean,
   ) => Effect.Effect<{ readonly model: string | null; readonly thinkingLevel: string | null }>;
+  isInBoxEnabled?: (id: PackageId, scope: PackageScope) => Effect.Effect<boolean>;
 }
 
 export function strEnum<const T extends readonly string[]>(values: T) {

@@ -7,6 +7,7 @@ import { createCloudflarePhotonImages } from "@earendil-works/pi-durable/images/
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import type { CredentialStore, MutableModels } from "@earendil-works/pi-ai";
 import type { UnaryTag } from "@kiko/protocol";
+import type { PackageId } from "@kiko/protocol/packages";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -18,7 +19,7 @@ import * as Routines from "../automation/Routines.js";
 import type { FollowupWhenInput } from "../automation/schedule.js";
 import type { WebhookDeliveryPayload } from "../platform/DoTasks.js";
 import * as Webhooks from "../automation/Webhooks.js";
-import { Email } from "../channels/Email.js";
+import { Email, type InboundEmailResult } from "../channels/Email.js";
 import { allowedOrigin, defaultAppOrigin } from "../security/cors.js";
 import { Threads } from "../channels/Threads.js";
 import type { Env } from "../env.js";
@@ -153,14 +154,20 @@ export class TockDO extends DurableObject<Env> {
 
   readonly mcpClient = new McpClientCapability();
 
+  private whenInBox<E>(id: PackageId, effect: Effect.Effect<unknown, E, DoServices>): Promise<void> {
+    return this.domain.runPromise(
+      Effect.flatMap(this.packageRegistry.isEnabled(id, "global"), (on) => (on ? Effect.asVoid(effect) : Effect.void)),
+    );
+  }
+
   readonly scheduler = new Scheduler({
     callbacks: {
-      runRoutine: async (p: { routineId: string }) => { await this.domain.runPromise(Routines.Routines.use((routines) => routines.execute(p.routineId, false))); },
-      retryRoutine: async (p: { routineId: string }) => { await this.domain.runPromise(Routines.Routines.use((routines) => routines.execute(p.routineId, true))); },
-      runPipeline: async (p: { pipelineId: string; input?: string }) => { await this.domain.runPromise(Effect.andThen(resetSlice, Pipelines.Pipelines.use((pipelines) => pipelines.run(p.pipelineId, p.input ?? "")))); },
+      runRoutine: async (p: { routineId: string }) => { await this.whenInBox("@tock/routines", Routines.Routines.use((routines) => routines.execute(p.routineId, false))); },
+      retryRoutine: async (p: { routineId: string }) => { await this.whenInBox("@tock/routines", Routines.Routines.use((routines) => routines.execute(p.routineId, true))); },
+      runPipeline: async (p: { pipelineId: string; input?: string }) => { await this.whenInBox("@tock/routines", Effect.andThen(resetSlice, Pipelines.Pipelines.use((pipelines) => pipelines.run(p.pipelineId, p.input ?? "")))); },
       sweepStuck: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, RunState.use((runs) => runs.sweepStuck))); },
       sweepAnswered: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, RunState.use((runs) => runs.sweepStuck))); },
-      runFollowup: async (p: { sessionId: string; note: string }) => { await this.domain.runPromise(SessionOps.use((ops) => ops.followup(p.sessionId, p.note))); },
+      runFollowup: async (p: { sessionId: string; note: string }) => { await this.whenInBox("@tock/routines", SessionOps.use((ops) => ops.followup(p.sessionId, p.note))); },
       runPackageAlarm: async (p: { packageId: string; alarmName: string; payload?: Record<string, unknown> }) => {
         await this.domain.runPromise(
           Effect.andThen(
@@ -176,7 +183,7 @@ export class TockDO extends DurableObject<Env> {
           ).pipe(Effect.catch(() => Effect.void)),
         );
       },
-      processWebhook: async (payload: WebhookDeliveryPayload) => { await this.domain.runPromise(Effect.andThen(resetSlice, Webhooks.Webhooks.use((webhooks) => webhooks.processQueued(payload)))); },
+      processWebhook: async (payload: WebhookDeliveryPayload) => { await this.whenInBox("@tock/routines", Effect.andThen(resetSlice, Webhooks.Webhooks.use((webhooks) => webhooks.processQueued(payload)))); },
     },
   });
 
@@ -184,7 +191,11 @@ export class TockDO extends DurableObject<Env> {
     storage: async () => this.domain.runPromise(this.conversations.storage()),
     harness: async ({ storage, context, onWake }) => {
       const registry = createRegistry();
-      const deps = kikoToolsDeps(this.kikoCtx);
+      const deps = {
+        ...kikoToolsDeps(this.kikoCtx),
+        isInBoxEnabled: (id: PackageId, scope: Parameters<PackageRegistry["Service"]["isEnabled"]>[1]) =>
+          this.packageRegistry.isEnabled(id, scope),
+      };
       registry.install(createKikoExtension(deps));
       registry.install(createBackendAccessExtension(deps));
       registry.install(createArtifactsExtension(deps));
@@ -590,7 +601,13 @@ export class TockDO extends DurableObject<Env> {
   async listSkills(): Promise<SkillRecord[]> { return this.started(this.skills.list()); }
   async indexMcpTools(serverName: string, tools: ReadonlyArray<{ name: string; description: string; inputSchemaJson: string; readOnly: boolean }>) { return this.started(this.mcp.indexMcpTools(serverName, tools)); }
   async searchMcpTools(query: string, opts?: { serverName?: string; limit?: number }) { return this.started(this.mcp.searchMcpTools(query, opts)); }
-  async triggerRoutineNow(routineId: string) { return this.started(this.routines.execute(routineId, false)); }
+  async triggerRoutineNow(routineId: string) {
+    return this.started(
+      Effect.flatMap(this.packageRegistry.isEnabled("@tock/routines", "global"), (on) =>
+        on ? this.routines.execute(routineId, false) : Effect.succeed({ ran: false, skippedUnchanged: false, wokeModel: false }),
+      ),
+    );
+  }
   async upsertWebhook(input: Webhooks.WebhookUpsertInput) { return this.started(this.webhooks.upsertHook(input)); }
   async listWebhooks() { return this.started(this.webhooks.listHooks()); }
   async deleteWebhook(id: string) { return this.started(this.webhooks.deleteHook(id)); }
@@ -598,7 +615,13 @@ export class TockDO extends DurableObject<Env> {
   async enqueueWebhook(input: { hookId: string; deliveryId: string; token: string; headers: Record<string, string>; rawBody: string; payload: unknown; verifiedAtEdge: boolean; filterPlugin?: string; channelId?: string }) {
     return this.started(this.webhooks.enqueue({ ...input, rawBody: new TextEncoder().encode(input.rawBody) }));
   }
-  async handleEmail(from: string, to: string, subject: string, rawBody: string, messageId?: string | null) { return this.started(this.emails.handleInbound(from, to, subject, rawBody, messageId)); }
+  async handleEmail(from: string, to: string, subject: string, rawBody: string, messageId?: string | null): Promise<InboundEmailResult> {
+    return this.started(
+      Effect.flatMap(this.packageRegistry.isEnabled("@tock/email", "global"), (on) =>
+        on ? this.emails.handleInbound(from, to, subject, rawBody, messageId) : Effect.succeed<InboundEmailResult>({ accepted: false, emailId: "" }),
+      ),
+    );
+  }
   async resumePipeline(runId: string, approved = true, note?: string): Promise<Pipelines.PipelineRunRecord> { return this.started(this.pipelines.resume(runId, approved, note)); }
   async scheduleFollowup(when: FollowupWhenInput, note: string, sessionId = ROOT_SESSION) { return this.started(this.followups.schedule(when, note, sessionId)); }
   async listFollowups(sessionId?: string) { return this.started(this.followups.list(sessionId)); }

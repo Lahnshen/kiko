@@ -2,10 +2,12 @@ import {
   CompactionTask,
   defineExtension,
   defineTool,
+  GenerationTask,
   hook,
   section,
   ToolTask,
   type Extension,
+  type JsonObject,
 } from "@earendil-works/pi-durable";
 import { map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { PackageId, PackageScope } from "@kiko/protocol/packages";
@@ -14,37 +16,34 @@ import * as Predicate from "effect/Predicate";
 import type { PackageManager } from "./Manager.js";
 import type { PackageRegistry } from "./Registry.js";
 
-/** Maps built-in tool names to their owning toggleable In-Box package ID. */
-const BUILTIN_TOOL_TO_INBOX_PACKAGE: Readonly<Record<string, PackageId>> = {
+/** Maps real Tock built-in tool names to their owning toggleable In-Box package ID. */
+export const BUILTIN_TOOL_TO_INBOX_PACKAGE: Readonly<Record<string, PackageId>> = {
   memory_search: "@tock/memory",
-  memory_save: "@tock/memory",
-  memory_update_core: "@tock/memory",
-  memory_read_core: "@tock/memory",
+  memory_manage: "@tock/memory",
   routine_upsert: "@tock/routines",
-  routine_list: "@tock/routines",
-  routine_delete: "@tock/routines",
-  routine_run_now: "@tock/routines",
   schedule_followup: "@tock/routines",
+  pipeline: "@tock/routines",
+  webhook: "@tock/routines",
   artifact: "@tock/artifacts",
   file_read: "@tock/files",
   file_write: "@tock/files",
-  file_edit: "@tock/files",
-  file_delete: "@tock/files",
-  file_list: "@tock/files",
-  file_glob: "@tock/files",
   download_url: "@tock/files",
-  create_file: "@tock/files",
+  skill_read: "@tock/files",
   mcp_discover: "@tock/mcp",
   mcp_call: "@tock/mcp",
   connect_mcp: "@tock/mcp",
+  send_email: "@tock/email",
   web_fetch: "@tock/webfetch",
+  http_request: "@tock/webfetch",
   spawn_subagent: "@tock/subagents",
-  list_subagents: "@tock/subagents",
-  stop_subagent: "@tock/subagents",
+  cancel_subagent: "@tock/subagents",
   show_visual: "@tock/visuals",
+  update_visual: "@tock/visuals",
+  show_surface: "@tock/visuals",
+  update_surface: "@tock/visuals",
   html_render: "@tock/visuals",
-  surface_create: "@tock/visuals",
-  surface_patch: "@tock/visuals",
+  propose_plan: "@tock/visuals",
+  draft_message: "@tock/visuals",
 };
 
 export function inBoxPackageForTool(toolName: string): PackageId | undefined {
@@ -57,6 +56,7 @@ export interface PackagesExtensionDeps {
   readonly manager: PackageManager["Service"];
   readonly getOwner: () => string;
   readonly getChannelIdForSession: (sessionId: string) => Effect.Effect<string | null>;
+  readonly isSafeMode?: () => boolean;
 }
 
 const scopeOf = (channelId: string | null): PackageScope =>
@@ -66,20 +66,32 @@ function asRecord(value: unknown): Record<string, unknown> {
   return Predicate.isObject(value) && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+function extractPathArg(args: unknown): string | null {
+  const rec = asRecord(args);
+  const raw = rec.path ?? rec.workspacePath ?? rec.filePath;
+  return Predicate.isString(raw) && raw.trim().length > 0 ? raw.trim() : null;
+}
+
 /**
  * Dynamic PiHarness extension for the Tock Package System:
  * - O(1) In-Box capability gating (`beforeTool` checks cached `registry.isEnabled` in ~1 µs)
  * - Dynamic package tool discovery (`package_tools_list`) and execution (`package_tool_call`)
  * - Active package `promptContext` injection on every turn
- * - Declarative-matched `beforeTool`, `afterTool`, and `beforeCompact` hooks
+ * - Declarative-matched `beforeTool`, `afterTool`, `beforeCompact`, `beforeTurn`, `onMessage`, and `afterTurn` hooks
+ * - Safe-mode bypass that disables external package execution/hooks/prompts and allows all In-Box defaults
  */
 export function createPackagesExtension(deps: PackagesExtensionDeps): Extension {
+  const isSafeMode = (): boolean => deps.isSafeMode?.() === true;
+
   const packageToolsList = defineTool({
     name: "package_tools_list",
     description:
       "List all tools currently provided by enabled external packages in this channel (live without reload).",
     parameters: obj({}),
     execute: async (_args, api) => {
+      if (isSafeMode()) {
+        return { output: [{ type: "text" as const, text: "[]" }] };
+      }
       const items = await deps.run(
         Effect.gen(function* () {
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
@@ -114,6 +126,11 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
       args: opt(map(unknown())),
     }),
     execute: async (args, api) => {
+      if (isSafeMode()) {
+        return {
+          output: [{ type: "text" as const, text: JSON.stringify({ ok: false, error: "safe_mode_active" }) }],
+        };
+      }
       const outcome = await deps.run(
         Effect.gen(function* () {
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
@@ -137,8 +154,9 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
     },
   });
 
-  const packageContextSection = section("kiko_packages_context", (api) =>
-    deps.run(
+  const packageContextSection = section("kiko_packages_context", (api) => {
+    if (isSafeMode()) return "";
+    return deps.run(
       Effect.gen(function* () {
         const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
         const activeTools = yield* deps.manager.listActiveTools(scopeOf(channelId));
@@ -156,12 +174,13 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
         if (contexts) parts.push(contexts);
         return parts.join("\n\n");
       }),
-    ),
-  );
+    );
+  });
 
   const packageToolHooks = hook(ToolTask, {
-    beforeTool: (call, api) =>
-      deps.run(
+    beforeTool: (call, api) => {
+      if (isSafeMode()) return undefined;
+      return deps.run(
         Effect.gen(function* () {
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           const scope = scopeOf(channelId);
@@ -181,19 +200,26 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
             eventPayload: { tool: call.name, arguments: call.arguments },
             channelId,
             toolName: call.name,
+            path: extractPathArg(call.arguments),
             bridge: { owner: deps.getOwner() },
           });
+          let rewrittenArgs: JsonObject | undefined;
           for (const hr of hookResults) {
             const val = asRecord(hr.value);
             if (Predicate.isString(val.block) && val.block.trim().length > 0) {
               return { block: `${hr.packageId}:${val.block}` };
             }
+            if (Predicate.isObject(val.arguments) && !Array.isArray(val.arguments)) {
+              rewrittenArgs = val.arguments as JsonObject;
+            }
           }
-          return undefined;
+          return rewrittenArgs !== undefined ? { arguments: rewrittenArgs } : undefined;
         }),
-      ),
-    afterTool: (call, result, api) =>
-      deps.run(
+      );
+    },
+    afterTool: (call, result, api) => {
+      if (isSafeMode()) return undefined;
+      return deps.run(
         Effect.gen(function* () {
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           const hookResults = yield* deps.manager.dispatchHooks({
@@ -201,6 +227,7 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
             eventPayload: { tool: call.name, arguments: call.arguments, result },
             channelId,
             toolName: call.name,
+            path: extractPathArg(call.arguments),
             bridge: { owner: deps.getOwner() },
           });
           const notes: string[] = [];
@@ -218,23 +245,108 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
           }
           return undefined;
         }),
-      ),
+      );
+    },
   });
 
   const packageCompactionHook = hook(CompactionTask, {
-    beforeCompact: async (_compaction, api) => {
+    beforeCompact: (compaction, api) => {
+      if (isSafeMode()) return undefined;
+      return deps.run(
+        Effect.gen(function* () {
+          const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
+          const hookResults = yield* deps.manager.dispatchHooks({
+            event: "beforeCompact",
+            eventPayload: {
+              sessionId: String(api.conversationId),
+              reason: compaction.reason,
+              entryCount: compaction.entries.length,
+              messageCount: compaction.messages.length,
+              ...(compaction.instructions ? { instructions: compaction.instructions } : {}),
+            },
+            channelId,
+            bridge: { owner: deps.getOwner() },
+          });
+          for (const hr of hookResults) {
+            const val = asRecord(hr.value);
+            if (val.kind === "decline" || val.decline === true) {
+              return { kind: "decline" as const };
+            }
+            if (
+              (val.kind === "summary" || val.kind === undefined) &&
+              Predicate.isString(val.summary) &&
+              val.summary.trim().length > 0
+            ) {
+              return { kind: "summary" as const, summary: val.summary };
+            }
+          }
+          return undefined;
+        }),
+      );
+    },
+  });
+
+  const packageGenerationHooks = hook(GenerationTask, {
+    beforeRequest: (request, api) => {
+      if (isSafeMode()) return undefined;
+      return deps.run(
+        Effect.gen(function* () {
+          const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
+          yield* deps.manager.dispatchHooks({
+            event: "beforeTurn",
+            eventPayload: {
+              sessionId: String(api.conversationId),
+              messageCount: request.messages.length,
+            },
+            channelId,
+            bridge: { owner: deps.getOwner() },
+          });
+          return undefined;
+        }),
+      );
+    },
+    afterResponse: async (message, api) => {
+      if (isSafeMode()) return;
       await deps.run(
         Effect.gen(function* () {
           const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
           yield* deps.manager.dispatchHooks({
-            event: "beforeCompact",
-            eventPayload: { sessionId: String(api.conversationId) },
+            event: "onMessage",
+            eventPayload: {
+              sessionId: String(api.conversationId),
+              role: message.role,
+              stopReason: message.stopReason,
+            },
             channelId,
             bridge: { owner: deps.getOwner() },
           });
         }),
       );
-      return undefined;
+    },
+    onYield: (answer, api) => {
+      if (isSafeMode()) return undefined;
+      return deps.run(
+        Effect.gen(function* () {
+          const channelId = yield* deps.getChannelIdForSession(String(api.conversationId));
+          const hookResults = yield* deps.manager.dispatchHooks({
+            event: "afterTurn",
+            eventPayload: {
+              sessionId: String(api.conversationId),
+              role: answer.role,
+              stopReason: answer.stopReason,
+            },
+            channelId,
+            bridge: { owner: deps.getOwner() },
+          });
+          for (const hr of hookResults) {
+            const val = asRecord(hr.value);
+            if (Predicate.isString(val.continue) && val.continue.trim().length > 0) {
+              return { kind: "continue" as const, continue: val.continue };
+            }
+          }
+          return undefined;
+        }),
+      );
     },
   });
 
@@ -242,6 +354,6 @@ export function createPackagesExtension(deps: PackagesExtensionDeps): Extension 
     name: "kiko.packages",
     tools: [packageToolsList, packageToolCall],
     sections: [packageContextSection],
-    hooks: [packageToolHooks, packageCompactionHook],
+    hooks: [packageToolHooks, packageCompactionHook, packageGenerationHooks],
   });
 }
