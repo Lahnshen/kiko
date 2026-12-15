@@ -19,6 +19,10 @@ export function registerSandboxedSlotRenderer(renderer: SandboxedSlotRenderer | 
   sandboxedRenderer = renderer
 }
 
+export function hasSandboxedSlotRenderer(): boolean {
+  return sandboxedRenderer !== null
+}
+
 function SlotEntryView({
   entry,
   props,

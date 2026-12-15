@@ -476,7 +476,7 @@ export function AppShell({
             </Suspense>
           </ErrorBoundary>
         )}
-        <PackageKernelMount />
+        <PackageKernelMount activeThreadId={activeThreadId} />
         <AdditiveSlot name="chrome.overlay" props={{ activeThreadId }} />
       </div>
     </SidebarPeekContext.Provider>

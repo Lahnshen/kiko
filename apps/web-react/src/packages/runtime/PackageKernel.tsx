@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema"
 import { useEffect, useRef } from "react"
 import { callBackend } from "~/backend/calls"
 import { liveSyncHub } from "~/lib/live-sync"
+import { hasSandboxedSlotRenderer } from "../SlotOutlet"
 import { setPackageBootState, setPackageSlots } from "../slot-store"
 import { loadProfileSlots } from "./loader"
 import {
@@ -18,6 +19,7 @@ import {
   isSafeModeUrl,
   settlePackageStage2Boot,
 } from "./safe-mode"
+import { installSandboxedSlotRenderer } from "./SandboxedSlotFrame"
 import { clearSdkRegistry, toPackageScope } from "./sdk-host"
 import { syncPackageSkins, unmountAllSkins } from "./skins"
 
@@ -40,6 +42,7 @@ export function PackageKernel({ activeThreadId, navigate }: PackageKernelProps):
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- syncs external package skins and slot descriptors with TockDO profile on mount, thread change, package domain events, and WS reconnect
   useEffect(() => {
+    if (!hasSandboxedSlotRenderer()) installSandboxedSlotRenderer()
     const scope = activeThreadId ? toPackageScope(activeThreadId) : "global"
 
     const enterSafeMode = (): void => {
