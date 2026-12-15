@@ -9,17 +9,20 @@ import {
   type PackageSource,
   type PackageValidationReport,
 } from "@kiko/protocol/packages";
+import * as Bytes from "effect/Bytes";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as HttpClientError from "effect/http/HttpClientError";
-import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SemVer from "effect/SemVer";
 import * as SemVerRange from "effect/SemVerRange";
+import * as Stream from "effect/Stream";
+import { publicUrl } from "../lib/http.js";
 import { PackageFetchError, PackageInvalid, PackageNotFound } from "./errors.js";
 
 export const DEFAULT_NPM_REGISTRY_URL = "https://registry.npmjs.org";
@@ -28,10 +31,40 @@ export const DEFAULT_MARKETPLACE_INDEX_URL = "https://registry.tock.works/index.
 export const METADATA_CACHE_TTL = Duration.minutes(5);
 export const METADATA_CACHE_CAPACITY = 64;
 export const REQUEST_TIMEOUT = Duration.seconds(15);
+export const MAX_METADATA_BYTES = 2 * 1024 * 1024;
+export const MAX_REDIRECTS = 5;
 const GITHUB_SEG_RE = /^[A-Za-z0-9_.-]{1,100}$/;
 const ARCHIVE_ASSET_EXT_RE = /\.(?:tgz|tar\.gz|zip|tar)$/i;
 export const HEX_SHA256_RE = /^[0-9a-f]{64}$/i;
 export const HEX_SHA1_RE = /^[0-9a-f]{40}$/i;
+
+export function parsePublicHttpsUrl(raw: string): URL | null {
+  const parsed = publicUrl(raw.trim());
+  return parsed && parsed.protocol === "https:" ? parsed : null;
+}
+
+export function resolvePublicHttpsRedirect(location: string, base: URL): URL | null {
+  try {
+    return parsePublicHttpsUrl(new URL(location, base).href);
+  } catch {
+    return null;
+  }
+}
+
+export const requirePublicHttpsUrl = Effect.fnUntraced(function* (
+  raw: string,
+  label = "Package URL",
+): Effect.fn.Return<URL, PackageInvalid> {
+  const parsed = parsePublicHttpsUrl(raw);
+  if (!parsed) {
+    return yield* new PackageInvalid({
+      code: "disallowed_url",
+      stage: "manifest",
+      message: `${label} "${raw}" must be a public https:// URL.`,
+    });
+  }
+  return parsed;
+});
 
 export const isSemVerGreater = Order.isGreaterThan(SemVer.Order);
 
@@ -84,9 +117,12 @@ export const MarketplaceIndex = Schema.Struct({
 });
 export type MarketplaceIndex = typeof MarketplaceIndex.Type;
 
-export const decodeNpmMeta = HttpClientResponse.schemaBodyJson(NpmPackageMetadataSchema);
-export const decodeGitHubRelease = HttpClientResponse.schemaBodyJson(GitHubReleaseSchema);
-export const decodeMarketplaceIndex = HttpClientResponse.schemaBodyJson(MarketplaceIndex);
+export const decodeNpmMetaText = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(NpmPackageMetadataSchema),
+);
+export const decodeGitHubReleaseText = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(GitHubReleaseSchema),
+);
 export const decodeMarketplaceIndexText = Schema.decodeUnknownEffect(
   Schema.fromJsonString(MarketplaceIndex),
 );
@@ -227,7 +263,8 @@ export const parsePackageSourceRef = Effect.fnUntraced(function* (
   }
 
   if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
-    return { kind: "url", url: trimmed };
+    const safeUrl = yield* requirePublicHttpsUrl(trimmed, "Package source URL");
+    return { kind: "url", url: safeUrl.href };
   }
 
   return yield* new PackageInvalid({
@@ -354,6 +391,48 @@ export function toFetchError(url: string, err: HttpClientError.HttpClientError):
     message: err.message,
   });
 }
+
+export const readBoundedResponse = Effect.fnUntraced(function* (
+  url: string,
+  res: HttpClientResponse.HttpClientResponse,
+  maxBytes: number,
+  tooLargeCode: string,
+  stage: "manifest" | "archive",
+): Effect.fn.Return<Uint8Array<ArrayBuffer>, PackageFetchError | PackageInvalid> {
+  const contentLengthRaw = res.headers["content-length"];
+  if (contentLengthRaw !== undefined) {
+    const declaredLength = Number(contentLengthRaw);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      return yield* new PackageInvalid({
+        code: tooLargeCode,
+        stage,
+        message: `Remote response "${url}" size ${declaredLength} exceeds limit (${maxBytes} bytes).`,
+      });
+    }
+  }
+
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  yield* res.stream.pipe(
+    Stream.mapError((err) => toFetchError(url, err)),
+    Stream.runForEach((chunk) => {
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        return Effect.fail(
+          new PackageInvalid({
+            code: tooLargeCode,
+            stage,
+            message: `Remote response "${url}" exceeds limit (${maxBytes} bytes).`,
+          }),
+        );
+      }
+      chunks.push(chunk);
+      return Effect.void;
+    }),
+  );
+
+  return Bytes.concat(chunks);
+});
 
 export function parseSriToken(token: string): {
   readonly algorithm: Digest.Algorithm;

@@ -7,7 +7,6 @@ import {
   type PackageSource,
   type PackageUpdateCandidate,
 } from "@kiko/protocol/packages";
-import * as Bytes from "effect/Bytes";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -15,22 +14,22 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
 import * as Exit from "effect/Exit";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
+import type * as Schema from "effect/Schema";
 import * as SemVer from "effect/SemVer";
-import * as Stream from "effect/Stream";
 import { constantTimeEqual } from "../lib/crypto.js";
 import { PackageFetchError, PackageInvalid, PackageNotFound } from "./errors.js";
 import {
-  decodeGitHubRelease,
+  decodeGitHubReleaseText,
   decodeMarketplaceEntryText,
-  decodeMarketplaceIndex,
   decodeMarketplaceIndexText,
-  decodeNpmMeta,
+  decodeNpmMetaText,
   DEFAULT_MARKETPLACE_INDEX_URL,
   DEFAULT_NPM_REGISTRY_URL,
   HEX_SHA1_RE,
@@ -38,12 +37,17 @@ import {
   isSemVerGreater,
   MarketplaceIndex,
   MarketplacePackageEntry,
+  MAX_METADATA_BYTES,
+  MAX_REDIRECTS,
   METADATA_CACHE_CAPACITY,
   METADATA_CACHE_TTL,
   parsePackageSourceRef,
   parseSriToken,
   parseTagToSemVer,
+  readBoundedResponse,
   REQUEST_TIMEOUT,
+  requirePublicHttpsUrl,
+  resolvePublicHttpsRedirect,
   selectGitHubReleaseDownload,
   selectMarketplaceEntry,
   selectNpmVersion,
@@ -99,8 +103,9 @@ const make = Effect.gen(function* () {
   const validator = yield* PackageValidator;
   const digest = yield* Digest.Digest;
 
+  const utf8Decoder = new TextDecoder();
+
   const http = baseHttp.pipe(
-    HttpClient.filterStatusOk,
     HttpClient.retryTransient({
       times: 2,
       schedule: Schedule.exponential("150 millis").pipe(Schedule.jittered),
@@ -108,19 +113,65 @@ const make = Effect.gen(function* () {
   );
 
   const getWithTimeout = Effect.fnUntraced(function* (
-    url: string,
+    rawUrl: string,
     headers?: Readonly<Record<string, string>>,
-  ): Effect.fn.Return<HttpClientResponse.HttpClientResponse, PackageFetchError> {
-    return yield* http
-      .get(url, headers ? { headers } : undefined)
-      .pipe(
-        Effect.timeoutOrElse({
-          duration: REQUEST_TIMEOUT,
-          orElse: () =>
-            Effect.fail(new PackageFetchError({ url, message: `Request timed out: ${url}` })),
-        }),
-        Effect.catchTag("HttpClientError", (err) => Effect.fail(toFetchError(url, err))),
-      );
+  ): Effect.fn.Return<HttpClientResponse.HttpClientResponse, PackageFetchError | PackageInvalid> {
+    let current = yield* requirePublicHttpsUrl(rawUrl, "Outbound URL");
+
+    for (let hop = 0; ; hop += 1) {
+      const targetHref = current.href;
+      const res = yield* http
+        .get(targetHref, headers ? { headers } : undefined)
+        .pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+          Effect.timeoutOrElse({
+            duration: REQUEST_TIMEOUT,
+            orElse: () =>
+              Effect.fail(
+                new PackageFetchError({ url: targetHref, message: `Request timed out: ${targetHref}` }),
+              ),
+          }),
+          Effect.catchTag("HttpClientError", (err) => Effect.fail(toFetchError(targetHref, err))),
+        );
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers["location"];
+        if (location === undefined) {
+          return yield* new PackageFetchError({
+            url: targetHref,
+            status: res.status,
+            message: `Redirect response (${res.status}) missing Location header: ${targetHref}`,
+          });
+        }
+        if (hop >= MAX_REDIRECTS) {
+          return yield* new PackageFetchError({
+            url: targetHref,
+            status: res.status,
+            message: `Too many redirects (>${MAX_REDIRECTS}) fetching "${rawUrl}".`,
+          });
+        }
+        const next = resolvePublicHttpsRedirect(location, current);
+        if (!next) {
+          return yield* new PackageInvalid({
+            code: "disallowed_redirect",
+            stage: "manifest",
+            message: `Disallowed redirect target "${location}" from "${targetHref}".`,
+          });
+        }
+        current = next;
+        continue;
+      }
+
+      if (res.status < 200 || res.status >= 300) {
+        return yield* new PackageFetchError({
+          url: targetHref,
+          status: res.status,
+          message: `HTTP ${res.status} fetching "${targetHref}".`,
+        });
+      }
+
+      return res;
+    }
   });
 
   const downloadBoundedBytes = Effect.fn("PackageInstaller.downloadBytes")(function* (
@@ -132,121 +183,74 @@ const make = Effect.gen(function* () {
   > {
     const res = yield* getWithTimeout(url, headers);
     const contentType = res.headers["content-type"] ?? "";
-    const contentLengthRaw = res.headers["content-length"];
-    if (contentLengthRaw !== undefined) {
-      const declaredLength = Number(contentLengthRaw);
-      if (
-        Number.isFinite(declaredLength) &&
-        declaredLength > PACKAGE_LIMITS.maxArchiveCompressedBytes
-      ) {
-        return yield* new PackageInvalid({
-          code: "archive_compressed_too_large",
-          stage: "archive",
-          message: `Remote archive "${url}" size ${declaredLength} exceeds limit (${PACKAGE_LIMITS.maxArchiveCompressedBytes} bytes).`,
-        });
-      }
-    }
-
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    yield* res.stream.pipe(
-      Stream.mapError((err) => toFetchError(url, err)),
-      Stream.runForEach((chunk) => {
-        totalBytes += chunk.byteLength;
-        if (totalBytes > PACKAGE_LIMITS.maxArchiveCompressedBytes) {
-          return Effect.fail(
-            new PackageInvalid({
-              code: "archive_compressed_too_large",
-              stage: "archive",
-              message: `Remote archive "${url}" exceeds compressed limit (${PACKAGE_LIMITS.maxArchiveCompressedBytes} bytes).`,
-            }),
-          );
-        }
-        chunks.push(chunk);
-        return Effect.void;
-      }),
+    const bytes = yield* readBoundedResponse(
+      url,
+      res,
+      PACKAGE_LIMITS.maxArchiveCompressedBytes,
+      "archive_compressed_too_large",
+      "archive",
     );
-
-    return { bytes: Bytes.concat(chunks), contentType };
+    return { bytes, contentType };
   });
 
-  const npmMetaCache = yield* Cache.makeWith(
-    (url: string) =>
-      getWithTimeout(url, { accept: "application/json" }).pipe(
-        Effect.flatMap((res) =>
-          decodeNpmMeta(res).pipe(
-            Effect.catchTags({
-              HttpClientError: (err) => Effect.fail(toFetchError(url, err)),
-              SchemaError: (err) =>
-                Effect.fail(
+  const makeMetadataCache = <A>(opts: {
+    readonly headers: Readonly<Record<string, string>>;
+    readonly decode: (text: string) => Effect.Effect<A, Schema.SchemaError>;
+    readonly errorCode: string;
+    readonly label: string;
+    readonly capacity: number;
+  }) =>
+    Cache.makeWith(
+      (url: string) =>
+        getWithTimeout(url, opts.headers).pipe(
+          Effect.flatMap((res) =>
+            readBoundedResponse(url, res, MAX_METADATA_BYTES, "metadata_too_large", "manifest"),
+          ),
+          Effect.flatMap((bytes) =>
+            opts.decode(utf8Decoder.decode(bytes)).pipe(
+              Effect.mapError(
+                (err) =>
                   new PackageInvalid({
-                    code: "invalid_npm_metadata",
+                    code: opts.errorCode,
                     stage: "manifest",
-                    message: `Invalid npm registry metadata from "${url}": ${err.message}`,
+                    message: `Invalid ${opts.label} from "${url}": ${err.message}`,
                   }),
-                ),
-            }),
+              ),
+            ),
           ),
         ),
-      ),
-    {
-      capacity: METADATA_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
-    },
-  );
+      {
+        capacity: opts.capacity,
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
+      },
+    );
 
-  const marketplaceIndexCache = yield* Cache.makeWith(
-    (url: string) =>
-      getWithTimeout(url, { accept: "application/json" }).pipe(
-        Effect.flatMap((res) =>
-          decodeMarketplaceIndex(res).pipe(
-            Effect.catchTags({
-              HttpClientError: (err) => Effect.fail(toFetchError(url, err)),
-              SchemaError: (err) =>
-                Effect.fail(
-                  new PackageInvalid({
-                    code: "invalid_marketplace_index",
-                    stage: "manifest",
-                    message: `Invalid marketplace index from "${url}": ${err.message}`,
-                  }),
-                ),
-            }),
-          ),
-        ),
-      ),
-    {
-      capacity: 16,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
-    },
-  );
+  const npmMetaCache = yield* makeMetadataCache({
+    headers: { accept: "application/json" },
+    decode: decodeNpmMetaText,
+    errorCode: "invalid_npm_metadata",
+    label: "npm registry metadata",
+    capacity: METADATA_CACHE_CAPACITY,
+  });
 
-  const githubReleaseCache = yield* Cache.makeWith(
-    (url: string) =>
-      getWithTimeout(url, {
-        accept: "application/vnd.github+json",
-        "user-agent": "tock-package-installer",
-      }).pipe(
-        Effect.flatMap((res) =>
-          decodeGitHubRelease(res).pipe(
-            Effect.catchTags({
-              HttpClientError: (err) => Effect.fail(toFetchError(url, err)),
-              SchemaError: (err) =>
-                Effect.fail(
-                  new PackageInvalid({
-                    code: "invalid_github_release",
-                    stage: "manifest",
-                    message: `Invalid GitHub release payload from "${url}": ${err.message}`,
-                  }),
-                ),
-            }),
-          ),
-        ),
-      ),
-    {
-      capacity: METADATA_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
+  const marketplaceIndexCache = yield* makeMetadataCache({
+    headers: { accept: "application/json" },
+    decode: decodeMarketplaceIndexText,
+    errorCode: "invalid_marketplace_index",
+    label: "marketplace index",
+    capacity: 16,
+  });
+
+  const githubReleaseCache = yield* makeMetadataCache({
+    headers: {
+      accept: "application/vnd.github+json",
+      "user-agent": "tock-package-installer",
     },
-  );
+    decode: decodeGitHubReleaseText,
+    errorCode: "invalid_github_release",
+    label: "GitHub release payload",
+    capacity: METADATA_CACHE_CAPACITY,
+  });
 
   const verifyArchiveIntegrity = Effect.fn("PackageInstaller.verifyIntegrity")(function* (
     bytes: Uint8Array,
@@ -366,8 +370,18 @@ const make = Effect.gen(function* () {
     opts?: PrepareFromRefOptions,
   ): Effect.fn.Return<PreparedPackage, PackageInstallError> {
     const parsed = yield* parsePackageSourceRef(rawSourceRef);
-    const npmBase = (opts?.npmRegistryUrl ?? DEFAULT_NPM_REGISTRY_URL).replace(/\/+$/, "");
-    const marketplaceUrl = opts?.marketplaceIndexUrl ?? DEFAULT_MARKETPLACE_INDEX_URL;
+    const npmBase = (
+      yield* requirePublicHttpsUrl(
+        opts?.npmRegistryUrl ?? DEFAULT_NPM_REGISTRY_URL,
+        "npmRegistryUrl",
+      )
+    ).href.replace(/\/+$/, "");
+    const marketplaceUrl = (
+      yield* requirePublicHttpsUrl(
+        opts?.marketplaceIndexUrl ?? DEFAULT_MARKETPLACE_INDEX_URL,
+        "marketplaceIndexUrl",
+      )
+    ).href;
 
     if (parsed.kind === "npm") {
       const metaUrl = `${npmBase}/${parsed.packageName}`;
@@ -380,7 +394,10 @@ const make = Effect.gen(function* () {
         });
       }
       const versionMeta = selected.value;
-      const { bytes } = yield* downloadBoundedBytes(versionMeta.dist.tarball);
+      const tarballUrl = (
+        yield* requirePublicHttpsUrl(versionMeta.dist.tarball, "npm tarball URL")
+      ).href;
+      const { bytes } = yield* downloadBoundedBytes(tarballUrl);
       const sha256 = yield* verifyArchiveIntegrity(bytes, {
         packageId: parsed.packageName,
         expectedSha256: opts?.expectedSha256,
@@ -421,7 +438,10 @@ const make = Effect.gen(function* () {
         downloadUrl = `https://codeload.github.com/${parsed.owner}/${parsed.repo}/tar.gz/${encodeURIComponent(parsed.ref ?? "HEAD")}`;
       }
 
-      const { bytes } = yield* downloadBoundedBytes(downloadUrl, {
+      const safeDownloadUrl = (
+        yield* requirePublicHttpsUrl(downloadUrl, "GitHub release download URL")
+      ).href;
+      const { bytes } = yield* downloadBoundedBytes(safeDownloadUrl, {
         "user-agent": "tock-package-installer",
       });
       const sha256 = yield* verifyArchiveIntegrity(bytes, {
@@ -445,7 +465,10 @@ const make = Effect.gen(function* () {
         });
       }
       const entry = entryOpt.value;
-      const { bytes } = yield* downloadBoundedBytes(entry.tarball);
+      const tarballUrl = (
+        yield* requirePublicHttpsUrl(entry.tarball, "Marketplace tarball URL")
+      ).href;
+      const { bytes } = yield* downloadBoundedBytes(tarballUrl);
       const sha256 = yield* verifyArchiveIntegrity(bytes, {
         packageId: entry.id,
         expectedSha256: opts?.expectedSha256 ?? entry.sha256,
@@ -458,14 +481,20 @@ const make = Effect.gen(function* () {
       });
     }
 
-    // Direct https:// URL (either Marketplace JSON manifest/index or raw tarball/zip)
     const { bytes, contentType } = yield* downloadBoundedBytes(parsed.url);
     const looksJson =
       contentType.toLowerCase().includes("application/json") ||
       parsed.url.toLowerCase().split("?")[0]!.endsWith(".json");
 
     if (looksJson) {
-      const text = new TextDecoder().decode(bytes);
+      if (bytes.byteLength > MAX_METADATA_BYTES) {
+        return yield* new PackageInvalid({
+          code: "metadata_too_large",
+          stage: "manifest",
+          message: `Registry JSON "${parsed.url}" exceeds limit (${MAX_METADATA_BYTES} bytes).`,
+        });
+      }
+      const text = utf8Decoder.decode(bytes);
       const singleEntry = yield* Effect.option(decodeMarketplaceEntryText(text));
 
       let entry: MarketplacePackageEntry;
@@ -496,7 +525,10 @@ const make = Effect.gen(function* () {
         entry = picked.value;
       }
 
-      const downloaded = yield* downloadBoundedBytes(entry.tarball);
+      const entryTarballUrl = (
+        yield* requirePublicHttpsUrl(entry.tarball, "Registry tarball URL")
+      ).href;
+      const downloaded = yield* downloadBoundedBytes(entryTarballUrl);
       const sha256 = yield* verifyArchiveIntegrity(downloaded.bytes, {
         packageId: entry.id,
         expectedSha256: opts?.expectedSha256 ?? entry.sha256,
@@ -542,8 +574,18 @@ const make = Effect.gen(function* () {
     }
     const currentSemVer = parsedCurrent.success;
     const hostApiVersion = current.hostApiVersion ?? TOCK_PACKAGE_API_VERSION;
-    const npmBase = (current.npmRegistryUrl ?? DEFAULT_NPM_REGISTRY_URL).replace(/\/+$/, "");
-    const marketplaceUrl = current.marketplaceIndexUrl ?? DEFAULT_MARKETPLACE_INDEX_URL;
+    const npmBase = (
+      yield* requirePublicHttpsUrl(
+        current.npmRegistryUrl ?? DEFAULT_NPM_REGISTRY_URL,
+        "npmRegistryUrl",
+      )
+    ).href.replace(/\/+$/, "");
+    const marketplaceUrl = (
+      yield* requirePublicHttpsUrl(
+        current.marketplaceIndexUrl ?? DEFAULT_MARKETPLACE_INDEX_URL,
+        "marketplaceIndexUrl",
+      )
+    ).href;
 
     if (current.source === "npm") {
       const refParsed = current.sourceRef
@@ -601,7 +643,6 @@ const make = Effect.gen(function* () {
       });
     }
 
-    // GitHub source
     if (!current.sourceRef) return Option.none();
     const refParsed = yield* parsePackageSourceRef(current.sourceRef);
     if (refParsed.kind !== "github") return Option.none();

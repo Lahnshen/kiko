@@ -1,10 +1,14 @@
 import type { PackageManifest, PackageValidationIssue } from "@kiko/protocol/packages";
-import type { ImportSpecifier } from "es-module-lexer/minimal/js";
+import type { ImportMetaType, ImportSpecifier } from "es-module-lexer/minimal/js";
+
+export const IMPORT_TYPE_META: ImportMetaType = 3;
 
 const JS_EXTS = ["", ".js", ".mjs", "/index.js", "/index.mjs"] as const;
 const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
+const CSS_ESCAPE_RE = /\\/;
 const CSS_IMPORT_RE = /@import\b/i;
 const CSS_URL_RE = /\burl\s*\(/i;
+const CSS_IMAGE_SET_RE = /(?:^|[^a-z0-9_-])(?:-webkit-)?image-set\s*\(/i;
 const CSS_EXPRESSION_RE = /\bexpression\s*\(/i;
 const CSS_DANGEROUS_RE = /(?:\bjavascript\s*:|-moz-binding\s*:|\bbehavior\s*:)/i;
 
@@ -53,7 +57,7 @@ function blankPreserveLines(text: string): string {
 export function stripEsmForDryRun(source: string, imports: readonly ImportSpecifier[]): string {
   const ranges: Array<{ readonly start: number; readonly end: number }> = [];
   for (const imp of imports) {
-    if (imp.d === -1 && imp.t !== 3) {
+    if (imp.d === -1 && imp.t !== IMPORT_TYPE_META) {
       let end = imp.se;
       while (end < source.length && (source[end] === " " || source[end] === "\t")) {
         end += 1;
@@ -91,6 +95,14 @@ export function stripEsmForDryRun(source: string, imports: readonly ImportSpecif
 
 export function auditCssSkin(path: string, cssSource: string, issues: PackageValidationIssue[]): void {
   const withoutComments = cssSource.replace(CSS_COMMENT_RE, "");
+  if (CSS_ESCAPE_RE.test(withoutComments)) {
+    issues.push({
+      stage: "static",
+      code: "disallowed_css_escape",
+      path,
+      message: `Declarative CSS "${path}" must not contain backslash escape sequences.`,
+    });
+  }
   if (CSS_IMPORT_RE.test(withoutComments)) {
     issues.push({
       stage: "static",
@@ -105,6 +117,14 @@ export function auditCssSkin(path: string, cssSource: string, issues: PackageVal
       code: "disallowed_css_url",
       path,
       message: `Declarative CSS "${path}" must not use url(...).`,
+    });
+  }
+  if (CSS_IMAGE_SET_RE.test(withoutComments)) {
+    issues.push({
+      stage: "static",
+      code: "disallowed_css_image_set",
+      path,
+      message: `Declarative CSS "${path}" must not use image-set(...).`,
     });
   }
   if (CSS_EXPRESSION_RE.test(withoutComments)) {

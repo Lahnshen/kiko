@@ -88,11 +88,11 @@ export function isDestructiveRpc(method: string, payload?: Readonly<Record<strin
     // Changing channel MCP/skill allowlists can relax owner-configured security boundaries, so require approval.
     return patch !== undefined && (patch.allowedMcp !== undefined || patch.allowedSkills !== undefined)
   }
-  if (method === "package.install" || method === "package.upload") {
+  if (method === "package.install" || method === "package.upload" || method === "package.update") {
     return true
   }
-  if (method === "package.update") {
-    return payload?.approveEscalation === true
+  if (method === "package.checkUpdates") {
+    return payload?.marketplaceIndexUrl !== undefined || payload?.npmRegistryUrl !== undefined
   }
   return DESTRUCTIVE_SEGMENT_RE.test(method)
 }
@@ -128,85 +128,95 @@ export const AGENT_EXPOSED_RPCS: readonly UnaryTag[] = (Object.keys(Requests) as
   (tag): tag is UnaryTag => !isAgentBlockedRpc(tag),
 )
 
-/** Compact one-line summary of a destructive backend call for the owner's ApprovalDock card. */
-export function describeDestructiveRpc(
-  method: string,
-  payload?: Readonly<Record<string, unknown>>,
-): { readonly question: string; readonly summary: string } {
-  if (method === "package.install") {
-    const ref = typeof payload?.ref === "string" && payload.ref.trim() ? payload.ref.trim() : undefined
-    const permsNote = payload?.approvePermissions === true ? " (approving permissions)" : ""
+const nonEmptyString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
+
+const DESTRUCTIVE_TARGET_KEYS = [
+  "idOrName",
+  "name",
+  "slug",
+  "providerId",
+  "threadId",
+  "routineId",
+  "pipelineId",
+  "taskId",
+  "fileId",
+  "path",
+  "surfaceId",
+  "deliverableId",
+  "topic",
+  "id",
+] as const
+
+const PACKAGE_DESTRUCTIVE_DESCRIBERS: Readonly<
+  Record<
+    string,
+    (payload?: Readonly<Record<string, unknown>>) => { readonly question: string; readonly summary: string }
+  >
+> = {
+  "package.install": (payload) => {
+    const ref = nonEmptyString(payload?.ref)
+    const note = payload?.approvePermissions === true ? " (approving permissions)" : ""
     return {
       question: ref ? `Install package ${ref}?` : "Allow package.install?",
-      summary: ref
-        ? `Install external package from ${ref}${permsNote}`
-        : `Install external package${permsNote}`,
+      summary: ref ? `Install external package from ${ref}${note}` : `Install external package${note}`,
     }
-  }
-  if (method === "package.upload") {
-    const filename =
-      typeof payload?.filename === "string" && payload.filename.trim() ? payload.filename.trim() : undefined
-    const permsNote = payload?.approvePermissions === true ? " (approving permissions)" : ""
+  },
+  "package.upload": (payload) => {
+    const filename = nonEmptyString(payload?.filename)
+    const note = payload?.approvePermissions === true ? " (approving permissions)" : ""
     return {
       question: filename ? `Upload and install package (${filename})?` : "Allow package.upload?",
       summary: filename
-        ? `Upload and install package archive ${filename}${permsNote}`
-        : `Upload and install package archive${permsNote}`,
+        ? `Upload and install package archive ${filename}${note}`
+        : `Upload and install package archive${note}`,
     }
-  }
-  if (method === "package.update") {
-    const id = typeof payload?.id === "string" && payload.id.trim() ? payload.id.trim() : undefined
+  },
+  "package.update": (payload) => {
+    const id = nonEmptyString(payload?.id)
+    const escalated = payload?.approveEscalation === true
     return {
-      question: id ? `Update package ${id} with escalated permissions?` : "Allow package.update?",
+      question: id
+        ? `Update package ${id}${escalated ? " with escalated permissions" : ""}?`
+        : "Allow package.update?",
       summary: id
-        ? `Update package ${id} and approve escalated permissions`
-        : "Update package and approve escalated permissions",
+        ? `Update package ${id}${escalated ? " and approve escalated permissions" : ""}`
+        : `Update package${escalated ? " and approve escalated permissions" : ""}`,
     }
-  }
-  if (method === "package.uninstall") {
-    const id = typeof payload?.id === "string" && payload.id.trim() ? payload.id.trim() : undefined
+  },
+  "package.uninstall": (payload) => {
+    const id = nonEmptyString(payload?.id)
     return {
       question: id ? `Uninstall package ${id}?` : "Allow package.uninstall?",
       summary: id
         ? `Uninstall package ${id} and remove its tables, actors, and state`
         : "Uninstall package and remove its tables, actors, and state",
     }
-  }
+  },
+  "package.checkUpdates": (payload) => {
+    const registry = nonEmptyString(payload?.npmRegistryUrl) ?? nonEmptyString(payload?.marketplaceIndexUrl)
+    return {
+      question: registry
+        ? `Check package updates against custom registry (${registry})?`
+        : "Allow package.checkUpdates?",
+      summary: registry
+        ? `Check package updates against custom registry ${registry}`
+        : "Check package updates against custom registry",
+    }
+  },
+}
 
-  const target =
-    typeof payload?.idOrName === "string"
-      ? payload.idOrName
-      : typeof payload?.name === "string"
-        ? payload.name
-        : typeof payload?.slug === "string"
-          ? payload.slug
-          : typeof payload?.providerId === "string"
-            ? payload.providerId
-            : typeof payload?.threadId === "string"
-              ? payload.threadId
-              : typeof payload?.routineId === "string"
-                ? payload.routineId
-                : typeof payload?.pipelineId === "string"
-                  ? payload.pipelineId
-                  : typeof payload?.taskId === "string"
-                    ? payload.taskId
-                    : typeof payload?.fileId === "string"
-                      ? payload.fileId
-                      : typeof payload?.path === "string"
-                        ? payload.path
-                        : typeof payload?.surfaceId === "string"
-                          ? payload.surfaceId
-                          : typeof payload?.deliverableId === "string"
-                            ? payload.deliverableId
-                            : typeof payload?.topic === "string"
-                              ? payload.topic
-                              : typeof payload?.id === "string"
-                                ? payload.id
-                                : typeof payload?.ref === "string"
-                                  ? payload.ref
-                                  : typeof payload?.filename === "string"
-                                    ? payload.filename
-                                    : undefined
+/** Compact one-line summary of a destructive backend call for the owner's ApprovalDock card. */
+export function describeDestructiveRpc(
+  method: string,
+  payload?: Readonly<Record<string, unknown>>,
+): { readonly question: string; readonly summary: string } {
+  const pkgDescriber = PACKAGE_DESTRUCTIVE_DESCRIBERS[method]
+  if (pkgDescriber) return pkgDescriber(payload)
+
+  const target = DESTRUCTIVE_TARGET_KEYS.map((key) => payload?.[key]).find(
+    (value): value is string => typeof value === "string",
+  )
 
   const question = target ? `Allow ${method} (${target})?` : `Allow ${method}?`
   const keys = payload ? Object.keys(payload).filter((k) => payload[k] !== undefined) : []

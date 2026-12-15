@@ -16,19 +16,19 @@ import * as Glob from "effect/Glob";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import {
   init as initEsmLexer,
   parse as parseEsm,
   type ExportSpecifier,
   type ImportSpecifier,
 } from "es-module-lexer/minimal/js";
-import { createDjsSandbox, type Sandbox } from "../runtime/djs-wasm.js";
+import { createDjsSandbox } from "../runtime/djs-wasm.js";
 import { encodeJson } from "../platform/Json.js";
 import { PackageInvalid } from "./errors.js";
 import {
   auditCssSkin,
   collectDeclaredBackendExports,
+  IMPORT_TYPE_META,
   normalizeRelativeBundlePath,
   resolveBundleRelativeImport,
   stripEsmForDryRun,
@@ -64,7 +64,7 @@ export interface ValidatedPackageBundle {
  * 4-Stage Atomic Package Validator:
  * - Stage 1: Manifest schema, SemVer `tock.apiVersion`, include specs, limits & entry presence
  * - Stage 2: Static ESM import/export audit via pure-JS `es-module-lexer/minimal/js` & CSS sanitization
- * - Stage 3: Backend `server.js` syntax & top-level dry-run in a warm pooled `djs` sandbox
+ * - Stage 3: Backend `server.js` syntax & top-level dry-run in an isolated `frozenBuiltins` `djs` sandbox
  * - Stage 4: Capability & permission diff against previously granted permissions
  */
 export class PackageValidator extends Context.Service<
@@ -77,30 +77,19 @@ export class PackageValidator extends Context.Service<
   }
 >()("@kiko/server/packages/Validator/PackageValidator") {}
 
-const make = Effect.gen(function* () {
-  const dryRunLock = Semaphore.makeUnsafe(1);
-  let cachedSandbox: Sandbox | null = null;
-
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      cachedSandbox?.dispose();
-      cachedSandbox = null;
-    }),
-  );
-
-  const getOrCreateDryRunSandbox = Effect.fnUntraced(function* () {
-    if (cachedSandbox !== null) return cachedSandbox;
-    const created = yield* Effect.promise(() =>
+const makeValidator = () => {
+  const acquireDryRunSandbox = Effect.acquireRelease(
+    Effect.promise(() =>
       createDjsSandbox({
         memoryLimit: DRY_RUN_MEMORY_LIMIT,
         maxFuel: DRY_RUN_MAX_FUEL,
         jsonBoundary: true,
         typescript: false,
+        frozenBuiltins: true,
       }),
-    );
-    cachedSandbox = created;
-    return created;
-  });
+    ),
+    (sb) => Effect.sync(() => sb.dispose()),
+  );
 
   const runServerDryRun = Effect.fnUntraced(function* (
     packageId: string,
@@ -109,15 +98,12 @@ const make = Effect.gen(function* () {
     serverImports: readonly ImportSpecifier[],
   ): Effect.fn.Return<PackageValidationIssue | null> {
     const normalized = stripEsmForDryRun(serverSource, serverImports);
-    const hasStaticImports = serverImports.some((imp) => imp.d === -1 && imp.t !== 3);
     const encodedPkgId = yield* encodeJson(packageId);
-    const runner = hasStaticImports
-      ? `async function __tock_pkg_dry_run__(kernel) {\n${normalized}\n}\nreturn true;`
-      : `async function __tock_pkg_dry_run__(kernel) {\n${normalized}\n}\nawait __tock_pkg_dry_run__(Object.freeze({ packageId: ${encodedPkgId}, config: Object.freeze({}), channelId: null }));\nreturn true;`;
+    const runner = `async function __tock_pkg_dry_run__(kernel) {\n${normalized}\n}\nawait __tock_pkg_dry_run__(Object.freeze({ packageId: ${encodedPkgId}, config: Object.freeze({}), channelId: null }));\nreturn true;`;
 
-    return yield* dryRunLock.withPermits(1)(
+    return yield* Effect.scoped(
       Effect.gen(function* () {
-        const sb = yield* getOrCreateDryRunSandbox();
+        const sb = yield* acquireDryRunSandbox;
         return yield* Effect.tryPromise({
           try: () => sb.runAsync(runner, {}),
           catch: (cause) =>
@@ -130,10 +116,6 @@ const make = Effect.gen(function* () {
           Effect.as<PackageValidationIssue | null>(null),
           Effect.catchTag("PackageInvalid", (err) => {
             const message = err.message;
-            if (/memory|wasm|disposed|unreachable/i.test(message) && cachedSandbox === sb) {
-              cachedSandbox = null;
-              sb.dispose();
-            }
             const issue: PackageValidationIssue = {
               stage: "sandbox",
               code: /fuel/i.test(message)
@@ -151,6 +133,35 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const lexEsmModule = Effect.fnUntraced(function* (
+    source: string,
+    modulePath: string,
+    issues: PackageValidationIssue[],
+  ): Effect.fn.Return<Option.Option<readonly [readonly ImportSpecifier[], readonly ExportSpecifier[]]>> {
+    return yield* Effect.try({
+      try: () => parseEsm(source, modulePath),
+      catch: (cause) =>
+        new PackageInvalid({
+          code: "esm_parse_error",
+          stage: "static",
+          message: cause instanceof Error ? cause.message : String(cause),
+        }),
+    }).pipe(
+      Effect.asSome,
+      Effect.catchTag("PackageInvalid", (err) => {
+        issues.push({
+          stage: "static",
+          code: "esm_parse_error",
+          path: modulePath,
+          message: `Failed to lex ESM in "${modulePath}": ${err.message}`,
+        });
+        return Effect.succeed(
+          Option.none<readonly [readonly ImportSpecifier[], readonly ExportSpecifier[]]>(),
+        );
+      }),
+    );
+  });
+
   const runValidation = Effect.fn("PackageValidator.runValidation")(function* (
     input: ValidatePackageInput,
   ): Effect.fn.Return<{
@@ -163,7 +174,6 @@ const make = Effect.gen(function* () {
     const files = input.files;
     const hostApiVersion = input.hostApiVersion ?? TOCK_PACKAGE_API_VERSION;
 
-    // Stage 1: Manifest & SemVer Gate
     const manifestRaw = Object.prototype.hasOwnProperty.call(files, "package.json")
       ? files["package.json"]
       : undefined;
@@ -214,6 +224,23 @@ const make = Effect.gen(function* () {
 
     const manifest = decodedManifest.value;
 
+    if (manifest.tock.kind === "in_box") {
+      issues.push({
+        stage: "manifest",
+        code: "disallowed_package_kind",
+        path: "package.json",
+        message: 'External packages must not declare tock.kind "in_box".',
+      });
+    }
+    if (manifest.tock.trust === "native") {
+      issues.push({
+        stage: "manifest",
+        code: "disallowed_package_trust",
+        path: "package.json",
+        message: 'External packages must not declare tock.trust "native".',
+      });
+    }
+
     if (!isApiVersionCompatible(manifest.tock.apiVersion, hostApiVersion)) {
       issues.push({
         stage: "manifest",
@@ -249,7 +276,6 @@ const make = Effect.gen(function* () {
       }
     }
 
-    // Verify file count and size caps
     const fileEntries = Object.entries(files);
     if (fileEntries.length > PACKAGE_LIMITS.maxArchiveEntries) {
       issues.push({
@@ -325,7 +351,6 @@ const make = Effect.gen(function* () {
       });
     }
 
-    // Stage 2: Static ESM & CSS Audit (pure-JS es-module-lexer/minimal/js)
     let serverParsedImports: readonly ImportSpecifier[] = [];
     let serverLexOk = false;
 
@@ -334,30 +359,7 @@ const make = Effect.gen(function* () {
     }
 
     if (serverPath !== null) {
-      const serverSource = files[serverPath]!;
-      const lexed = yield* Effect.try({
-        try: () => parseEsm(serverSource, serverPath),
-        catch: (cause) =>
-          new PackageInvalid({
-            code: "esm_parse_error",
-            stage: "static",
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
-      }).pipe(
-        Effect.asSome,
-        Effect.catchTag("PackageInvalid", (err) => {
-          issues.push({
-            stage: "static",
-            code: "esm_parse_error",
-            path: serverPath,
-            message: `Failed to lex ESM in "${serverPath}": ${err.message}`,
-          });
-          return Effect.succeed(
-            Option.none<readonly [readonly ImportSpecifier[], readonly ExportSpecifier[]]>(),
-          );
-        }),
-      );
-
+      const lexed = yield* lexEsmModule(files[serverPath]!, serverPath, issues);
       if (Option.isSome(lexed)) {
         serverLexOk = true;
         const [imports, exports] = lexed.value;
@@ -369,7 +371,7 @@ const make = Effect.gen(function* () {
         }
 
         for (const imp of imports) {
-          if (imp.t === 3) continue; // import.meta
+          if (imp.t === IMPORT_TYPE_META) continue;
           if (imp.n === undefined) {
             issues.push({
               stage: "static",
@@ -381,20 +383,18 @@ const make = Effect.gen(function* () {
           }
           importsSet.add(imp.n);
           if (imp.n.startsWith("./") || imp.n.startsWith("../")) {
-            if (!resolveBundleRelativeImport(serverPath, imp.n, files)) {
-              issues.push({
-                stage: "static",
-                code: "unresolved_relative_import",
-                path: serverPath,
-                message: `Relative import "${imp.n}" in "${serverPath}" does not exist in package bundle.`,
-              });
-            }
+            issues.push({
+              stage: "static",
+              code: "disallowed_server_relative_import",
+              path: serverPath,
+              message: `Relative import "${imp.n}" is disallowed in "${serverPath}". Backend entrypoints must be a single pre-bundled ESM file.`,
+            });
           } else if (!ALLOWED_SERVER_BARE_IMPORTS.has(imp.n)) {
             issues.push({
               stage: "static",
               code: "disallowed_server_import",
               path: serverPath,
-              message: `Disallowed bare import "${imp.n}" in "${serverPath}". Backend modules may only import "@tock/kernel" or relative files.`,
+              message: `Disallowed bare import "${imp.n}" in "${serverPath}". Backend modules may only import "@tock/kernel".`,
             });
           }
         }
@@ -418,72 +418,65 @@ const make = Effect.gen(function* () {
     }
 
     if (uiPath !== null) {
-      const uiSource = files[uiPath]!;
-      const lexed = yield* Effect.try({
-        try: () => parseEsm(uiSource, uiPath),
-        catch: (cause) =>
-          new PackageInvalid({
-            code: "esm_parse_error",
-            stage: "static",
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
-      }).pipe(
-        Effect.asSome,
-        Effect.catchTag("PackageInvalid", (err) => {
-          issues.push({
-            stage: "static",
-            code: "esm_parse_error",
-            path: uiPath,
-            message: `Failed to lex ESM in "${uiPath}": ${err.message}`,
-          });
-          return Effect.succeed(
-            Option.none<readonly [readonly ImportSpecifier[], readonly ExportSpecifier[]]>(),
-          );
-        }),
-      );
+      const visitedUiModules = new Set<string>([uiPath]);
+      const uiQueue: string[] = [uiPath];
+      const uiEntryExports = new Set<string>();
+      let uiEntryLexOk = false;
 
-      if (Option.isSome(lexed)) {
+      while (uiQueue.length > 0) {
+        const modPath = uiQueue.shift()!;
+        const lexed = yield* lexEsmModule(files[modPath]!, modPath, issues);
+        if (Option.isNone(lexed)) continue;
+
         const [imports, exports] = lexed.value;
-        const uiExports = new Set<string>();
-        for (const exp of exports) {
-          uiExports.add(exp.n);
-          exportsSet.add(exp.n);
+        if (modPath === uiPath) {
+          uiEntryLexOk = true;
+          for (const exp of exports) {
+            uiEntryExports.add(exp.n);
+            exportsSet.add(exp.n);
+          }
         }
 
         for (const imp of imports) {
-          if (imp.t === 3) continue;
+          if (imp.t === IMPORT_TYPE_META) continue;
           if (imp.n === undefined) {
             issues.push({
               stage: "static",
               code: "disallowed_dynamic_import",
-              path: uiPath,
-              message: `Non-static dynamic import() is disallowed in "${uiPath}".`,
+              path: modPath,
+              message: `Non-static dynamic import() is disallowed in "${modPath}".`,
             });
             continue;
           }
           importsSet.add(imp.n);
           if (imp.n.startsWith("./") || imp.n.startsWith("../")) {
-            if (!resolveBundleRelativeImport(uiPath, imp.n, files)) {
+            const resolved = resolveBundleRelativeImport(modPath, imp.n, files);
+            if (!resolved) {
               issues.push({
                 stage: "static",
                 code: "unresolved_relative_import",
-                path: uiPath,
-                message: `Relative import "${imp.n}" in "${uiPath}" does not exist in package bundle.`,
+                path: modPath,
+                message: `Relative import "${imp.n}" in "${modPath}" does not exist in package bundle.`,
               });
+            } else if (!visitedUiModules.has(resolved)) {
+              visitedUiModules.add(resolved);
+              uiQueue.push(resolved);
             }
           } else if (!ALLOWED_UI_EXTRA_IMPORTS.has(imp.n) && !isPinnedRuntimeImport(imp.n)) {
             issues.push({
               stage: "static",
               code: "disallowed_ui_import",
-              path: uiPath,
-              message: `Disallowed unpinned UI import "${imp.n}" in "${uiPath}".`,
+              path: modPath,
+              message: `Disallowed unpinned UI import "${imp.n}" in "${modPath}".`,
             });
           }
         }
+      }
 
-        const hasUiDefault = uiExports.has("default");
+      if (uiEntryLexOk) {
+        const hasUiDefault = uiEntryExports.has("default");
         for (const slot of manifest.tock.slots?.additive ?? []) {
-          if (slot.export && !uiExports.has(slot.export) && !hasUiDefault) {
+          if (slot.export && !uiEntryExports.has(slot.export) && !hasUiDefault) {
             issues.push({
               stage: "static",
               code: "missing_ui_export",
@@ -496,7 +489,7 @@ const make = Effect.gen(function* () {
           if (
             slot.slot !== "agent.loop" &&
             slot.export &&
-            !uiExports.has(slot.export) &&
+            !uiEntryExports.has(slot.export) &&
             !hasUiDefault
           ) {
             issues.push({
@@ -514,7 +507,6 @@ const make = Effect.gen(function* () {
       auditCssSkin(cssPath, files[cssPath]!, issues);
     }
 
-    // Stage 3: Backend Sandbox Dry-Run (djs) & Hook Matcher Verification
     for (const hook of manifest.tock.backend?.hooks ?? []) {
       if (hook.when?.pathGlob !== undefined) {
         const pattern = hook.when.pathGlob.trim();
@@ -526,7 +518,6 @@ const make = Effect.gen(function* () {
             message: `Hook "${hook.id}" has an invalid when.pathGlob pattern.`,
           });
         } else {
-          // Ensure pattern compiles cleanly with native effect/Glob
           Glob.make(pattern);
         }
       }
@@ -544,7 +535,6 @@ const make = Effect.gen(function* () {
       }
     }
 
-    // Stage 4: Capability & Permission Diff
     const permissionDiff = diffPermissions(input.previousPermissions, manifest.tock.permissions);
 
     return {
@@ -583,6 +573,6 @@ const make = Effect.gen(function* () {
   });
 
   return PackageValidator.of({ validate, validateAndDecode });
-});
+};
 
-export const layer = Layer.effect(PackageValidator, make);
+export const layer = Layer.sync(PackageValidator, makeValidator);

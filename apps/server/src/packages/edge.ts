@@ -4,7 +4,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { Env } from "../env.js";
-import { constantTimeEqual, sha256Hex } from "../lib/crypto.js";
+import { sha256Hex } from "../lib/crypto.js";
 import { readCappedOr413 } from "../lib/http.js";
 import { DEFAULT_LOCAL_OWNER } from "../security/access.js";
 import {
@@ -16,6 +16,8 @@ import {
 export const MAX_PACKAGE_WEBHOOK_BYTES = 256 * 1024;
 export const SAFE_MODE_HEADER = "x-tock-safe-mode";
 const PACKAGE_ASSET_CACHE_CONTROL = "private, max-age=31536000, immutable";
+const SANDBOXED_ASSET_CSP = "default-src 'none'; sandbox";
+const UNSANDBOXED_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs", ".css"]);
 
 const PKG_ASSET_PATH_RE = /^\/api\/packages\/pkg\/([^/]+)\/([^/]+)\/(.+)$/;
 const PKG_WEBHOOK_PATH_RE = /^\/api\/webhooks\/pkg\/([^/]+)\/([^/]+)$/;
@@ -27,6 +29,17 @@ const EXTERNAL_WEBHOOK_SIGNATURE_HEADERS = [
   "linear-signature",
   "x-kiko-signature",
 ] as const;
+
+const STRIPPED_WEBHOOK_HEADERS: ReadonlySet<string> = new Set([
+  "authorization",
+  "cookie",
+  "cf-access-jwt-assertion",
+  "cf-access-authenticated-user-email",
+  "x-kiko-owner",
+  "x-tock-webhook-token",
+  "x-kiko-hook-token",
+  "x-tock-safe-mode",
+]);
 
 const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   ".js": "application/javascript; charset=utf-8",
@@ -112,32 +125,24 @@ export function isSafePackageAssetPath(relPath: string): boolean {
   return true;
 }
 
-function isSafeVersionSegment(version: string): boolean {
+function isSafePathSegment(segment: string): boolean {
   return (
-    version.length > 0 &&
-    !version.includes("\0") &&
-    !version.includes("/") &&
-    !version.includes("\\") &&
-    !version.includes("..")
+    segment.length > 0 &&
+    !segment.includes("\0") &&
+    !segment.includes("/") &&
+    !segment.includes("\\") &&
+    !segment.includes("..")
   );
 }
 
-function isSafeHookSegment(hookName: string): boolean {
-  return (
-    hookName.length > 0 &&
-    !hookName.includes("\0") &&
-    !hookName.includes("/") &&
-    !hookName.includes("\\") &&
-    !hookName.includes("..")
-  );
+function assetExtension(relPath: string): string {
+  const lower = relPath.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  return dot < 0 ? "" : lower.slice(dot);
 }
 
 export function mimeTypeForPackageAsset(relPath: string): string {
-  const lower = relPath.toLowerCase();
-  const dot = lower.lastIndexOf(".");
-  if (dot < 0) return "text/plain; charset=utf-8";
-  const ext = lower.slice(dot);
-  return MIME_BY_EXTENSION[ext] ?? "text/plain; charset=utf-8";
+  return MIME_BY_EXTENSION[assetExtension(relPath)] ?? "text/plain; charset=utf-8";
 }
 
 function stripWeakPrefix(etag: string): string {
@@ -167,6 +172,37 @@ function hasExternalWebhookCredentials(request: Request, url: URL): boolean {
   return false;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringProp(value: unknown, key: string): string | undefined {
+  if (!isRecord(value)) return undefined;
+  const prop = value[key];
+  return typeof prop === "string" ? prop : undefined;
+}
+
+function parseWebhookConfigEntry(entry: unknown): WebhookSignatureConfig | null {
+  if (typeof entry === "string" && entry.trim().length > 0) {
+    return { secret: entry.trim() };
+  }
+  if (!isRecord(entry)) return null;
+  const secret = stringProp(entry, "secret")?.trim();
+  if (!secret) return null;
+  const header = stringProp(entry, "header");
+  const prefix = stringProp(entry, "prefix");
+  const encoding =
+    entry["encoding"] === "hex" || entry["encoding"] === "base64" ? entry["encoding"] : undefined;
+  const allowBearer = typeof entry["allowBearer"] === "boolean" ? entry["allowBearer"] : undefined;
+  return {
+    secret,
+    ...(header !== undefined ? { header } : {}),
+    ...(prefix !== undefined ? { prefix } : {}),
+    ...(encoding !== undefined ? { encoding } : {}),
+    ...(allowBearer !== undefined ? { allowBearer } : {}),
+  };
+}
+
 function lookupJsonSecretEntry(
   rawJson: string,
   keys: readonly string[],
@@ -180,56 +216,24 @@ function lookupJsonSecretEntry(
       error: `invalid_webhook_secrets_json:${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     return { ok: false, error: "invalid_webhook_secrets_json:expected_object" };
   }
-  const map = parsed as Record<string, unknown>;
   for (const key of keys) {
-    const entry = map[key];
-    if (typeof entry === "string" && entry.trim().length > 0) {
-      return { ok: true, config: { secret: entry.trim() } };
-    }
-    if (
-      entry &&
-      typeof entry === "object" &&
-      typeof (entry as WebhookSignatureConfig).secret === "string" &&
-      (entry as WebhookSignatureConfig).secret.trim().length > 0
-    ) {
-      const cfg = entry as WebhookSignatureConfig;
-      return { ok: true, config: { ...cfg, secret: cfg.secret.trim() } };
-    }
+    const config = parseWebhookConfigEntry(parsed[key]);
+    if (config) return { ok: true, config };
   }
   return { ok: true, config: null };
 }
 
 function errorMessageOf(cause: unknown): string {
   if (cause instanceof Error && cause.message) return cause.message;
-  if (
-    typeof cause === "object" &&
-    cause !== null &&
-    "message" in cause &&
-    typeof (cause as { message: unknown }).message === "string"
-  ) {
-    return (cause as { message: string }).message;
-  }
-  return String(cause);
+  return stringProp(cause, "message") ?? String(cause);
 }
 
 function webhookFailureStatus(cause: unknown, message: string): number {
-  const code =
-    typeof cause === "object" &&
-    cause !== null &&
-    "code" in cause &&
-    typeof (cause as { code: unknown }).code === "string"
-      ? (cause as { code: string }).code
-      : "";
-  const tag =
-    typeof cause === "object" &&
-    cause !== null &&
-    "_tag" in cause &&
-    typeof (cause as { _tag: unknown })._tag === "string"
-      ? (cause as { _tag: string })._tag
-      : "";
+  const code = stringProp(cause, "code") ?? "";
+  const tag = stringProp(cause, "_tag") ?? "";
   if (
     tag === "PackageNotFound" ||
     message.includes("package_not_found") ||
@@ -256,6 +260,17 @@ function webhookFailureStatus(cause: unknown, message: string): number {
   return 400;
 }
 
+function sanitizeForwardedWebhookHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
+  const safe: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    const lower = key.toLowerCase();
+    if (!STRIPPED_WEBHOOK_HEADERS.has(lower)) {
+      safe[lower] = value;
+    }
+  }
+  return safe;
+}
+
 const dispatchPackageWebhookBytes = Effect.fn("Packages.edge.dispatchWebhook")(function* (
   stub: PackageEdgeStub,
   packageId: string,
@@ -269,13 +284,14 @@ const dispatchPackageWebhookBytes = Effect.fn("Packages.edge.dispatchWebhook")(f
     rawBytes.byteLength === 0
       ? {}
       : Option.getOrElse(decodeJsonBody(rawText), () => rawText);
+  const safeHeaders = sanitizeForwardedWebhookHeaders(headers);
   const outcome = yield* Effect.result(
     attemptCall(() =>
       stub.dispatchPackageWebhook({
         packageId,
         hookName,
         method,
-        headers,
+        headers: safeHeaders,
         body: parsedBody,
       }),
     ),
@@ -313,7 +329,7 @@ export const handlePackageAssetRequest = Effect.fn("Packages.edge.asset")(functi
     Option.isNone(verOpt) ||
     Option.isNone(relPathOpt) ||
     !isPackageId(pkgIdOpt.value) ||
-    !isSafeVersionSegment(verOpt.value) ||
+    !isSafePathSegment(verOpt.value) ||
     !isSafePackageAssetPath(relPathOpt.value)
   ) {
     return Response.json(
@@ -331,10 +347,14 @@ export const handlePackageAssetRequest = Effect.fn("Packages.edge.asset")(functi
 
   const digest = (yield* Effect.promise(() => sha256Hex(fileContent))).slice(0, 16);
   const etag = `W/"${verOpt.value}-${fileContent.length}-${digest}"`;
+  const ext = assetExtension(relPathOpt.value);
   const baseHeaders: Record<string, string> = {
     etag,
     "cache-control": PACKAGE_ASSET_CACHE_CONTROL,
     "x-content-type-options": "nosniff",
+    ...(UNSANDBOXED_ASSET_EXTENSIONS.has(ext)
+      ? {}
+      : { "content-security-policy": SANDBOXED_ASSET_CSP }),
   };
 
   if (ifNoneMatchMatches(request.headers.get("if-none-match"), etag)) {
@@ -365,7 +385,7 @@ export const handleAuthedPackageWebhook = Effect.fn("Packages.edge.webhookAuthed
     Option.isNone(pkgIdOpt) ||
     Option.isNone(hookOpt) ||
     !isPackageId(pkgIdOpt.value) ||
-    !isSafeHookSegment(hookOpt.value)
+    !isSafePathSegment(hookOpt.value)
   ) {
     return Response.json(
       { ok: false, error: "invalid_package_webhook_path" },
@@ -419,7 +439,7 @@ export const handlePublicPackageWebhook = Effect.fn("Packages.edge.webhookPublic
     Option.isNone(pkgIdOpt) ||
     Option.isNone(hookOpt) ||
     !isPackageId(pkgIdOpt.value) ||
-    !isSafeHookSegment(hookOpt.value)
+    !isSafePathSegment(hookOpt.value)
   ) {
     return Response.json(
       { ok: false, error: "invalid_package_webhook_path" },
@@ -476,36 +496,26 @@ export const handlePublicPackageWebhook = Effect.fn("Packages.edge.webhookPublic
     url.searchParams.get("token")?.trim() ||
     "";
 
-  const hasSignatureHeader =
-    (secretConfig.header !== undefined && normalized[secretConfig.header.toLowerCase()] !== undefined) ||
-    EXTERNAL_WEBHOOK_SIGNATURE_HEADERS.some((h) => normalized[h] !== undefined);
-
-  if (hasSignatureHeader) {
-    const authRes = yield* Effect.promise(() =>
-      verifyWebhookAuth({
-        secret: secretConfig.secret,
-        rawBody: capped.bytes,
-        headers: normalized,
-        token: presentedToken,
-        config: secretConfig,
-      }),
-    );
-    if (!authRes.ok) {
-      return Response.json(
-        { ok: false, error: authRes.reason },
-        { status: 401, headers: { "cache-control": "no-store" } },
-      );
-    }
-  } else if (!presentedToken || !constantTimeEqual(secretConfig.secret, presentedToken)) {
+  const authRes = yield* Effect.promise(() =>
+    verifyWebhookAuth({
+      secret: secretConfig.secret,
+      rawBody: capped.bytes,
+      headers: normalized,
+      token: presentedToken,
+      config: secretConfig,
+    }),
+  );
+  if (!authRes.ok) {
     return Response.json(
-      { ok: false, error: "invalid_webhook_token" },
+      { ok: false, error: authRes.reason },
       { status: 401, headers: { "cache-control": "no-store" } },
     );
   }
 
-  const forwardedHeaders: Record<string, string> = { ...normalized, "x-tock-webhook-verified": "edge" };
-  delete forwardedHeaders["x-tock-webhook-token"];
-  delete forwardedHeaders["x-kiko-hook-token"];
+  const forwardedHeaders: Record<string, string> = {
+    ...normalized,
+    "x-tock-webhook-verified": "edge",
+  };
 
   return yield* dispatchPackageWebhookBytes(
     getStub(owner),
