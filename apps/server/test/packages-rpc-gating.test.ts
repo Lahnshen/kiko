@@ -233,6 +233,24 @@ describe("P3-2: Backend In-Box DO RPC Handler Gating", () => {
         readonly tasks: readonly { readonly id: string; readonly title: string }[];
       };
       expect(tasksBack.tasks.some((t) => t.id === seeded.taskId && t.title === "Preserved Task")).toBe(true);
+
+      // 8. @tock/artifacts -> artifact.*
+      await kiko.call("package.toggle", { id: "@tock/artifacts", enabled: false });
+      await expectPackageDisabled("@tock/artifacts", () => kiko.fails("artifact.tools", {}));
+      await expectPackageDisabled("@tock/artifacts", () =>
+        kiko.fails("artifact.mcpGrants.list", { artifactId: "art-1" }),
+      );
+      await kiko.call("package.toggle", { id: "@tock/artifacts", enabled: true });
+      const artTools = (await kiko.call("artifact.tools", {})) as { readonly tools: readonly unknown[] };
+      expect(Array.isArray(artTools.tools)).toBe(true);
+
+      // 9. @tock/codemode -> script.*
+      await kiko.call("package.toggle", { id: "@tock/codemode", enabled: false });
+      await expectPackageDisabled("@tock/codemode", () => kiko.fails("script.list", {}));
+      await expectPackageDisabled("@tock/codemode", () => kiko.fails("script.get", { runId: "run-1" }));
+      await kiko.call("package.toggle", { id: "@tock/codemode", enabled: true });
+      const scriptsBack = await kiko.call("script.list", {});
+      expect(Array.isArray(scriptsBack)).toBe(true);
     } finally {
       kiko.close();
     }
