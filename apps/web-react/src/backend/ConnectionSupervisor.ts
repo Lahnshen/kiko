@@ -168,8 +168,19 @@ export const layer = Layer.effect(
 
     // ---- endpoint and checks ----------------------------------------------------------------------------------------
 
+    const prevBootCrashed = (() => {
+      try {
+        const raw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("tock_pkg_boot_in_progress") : null
+        const t = raw ? Number(raw) : Number.NaN
+        const age = Date.now() - t
+        return Number.isFinite(t) && age >= 0 && age <= 15_000
+      } catch {
+        return false
+      }
+    })()
+
     const sameOrigin = (): Endpoint => {
-      const safe = typeof location !== "undefined" && new URLSearchParams(location.search).get("safe") === "1"
+      const safe = prevBootCrashed || (typeof location !== "undefined" && new URLSearchParams(location.search).get("safe") === "1")
       return {
         origin: location.origin,
         wsUrl: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${KIKO_API.ws()}${safe ? "?safe=1" : ""}`,

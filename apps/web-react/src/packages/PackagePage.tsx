@@ -1,5 +1,5 @@
 import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
-import type { ReactNode } from "react"
+import { createElement, type ComponentType, type ReactNode } from "react"
 import { PackageErrorBoundary } from "./PackageErrorBoundary"
 import { SandboxedSlotFrame } from "./runtime/SandboxedSlotFrame"
 import { usePackagePageEntry, usePackageSlotSnapshot } from "./slot-store"
@@ -24,15 +24,26 @@ function readPackageIdFromLocation(): string {
 
 function PackagePageEntryView({ entry }: { readonly entry: TockSlotEntryDescriptor }): ReactNode {
   if (entry.component && entry.sdk) {
-    const ComponentFn = entry.component
-    return ComponentFn({
+    const ComponentFn = entry.component as ComponentType<{
+      readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+      readonly slot: TockSlotEntryDescriptor["slot"]
+      readonly props: Readonly<Record<string, unknown>>
+    }>
+    return createElement(ComponentFn, {
       sdk: entry.sdk,
       slot: entry.slot,
       props: EMPTY_PROPS,
-    }) as ReactNode
+    })
   }
   if (entry.trust === "sandboxed") {
-    return <SandboxedSlotFrame entry={entry} fullHeight className="h-full w-full" />
+    return (
+      <SandboxedSlotFrame
+        key={`${entry.packageId}@${entry.version}:${entry.exportName}`}
+        entry={entry}
+        fullHeight
+        className="h-full w-full"
+      />
+    )
   }
   return (
     <div className="flex h-full w-full items-center justify-center p-6 text-footnote text-secondary">
@@ -68,12 +79,13 @@ function PackagePageContent({ rawPackageId }: { readonly rawPackageId: string })
     )
   }
 
+  const entryKey = `${entry.packageId}@${entry.version}:${entry.exportName}`
   return (
     <div className="h-full w-full overflow-hidden" data-package-page={entry.packageId}>
       <PackageErrorBoundary
         packageId={entry.packageId}
         slot={entry.slot}
-        resetKey={`${entry.packageId}@${entry.version}`}
+        resetKey={entryKey}
         fallback={
           <div
             role="alert"
@@ -83,7 +95,7 @@ function PackagePageContent({ rawPackageId }: { readonly rawPackageId: string })
           </div>
         }
       >
-        <PackagePageEntryView entry={entry} />
+        <PackagePageEntryView key={entryKey} entry={entry} />
       </PackageErrorBoundary>
     </div>
   )

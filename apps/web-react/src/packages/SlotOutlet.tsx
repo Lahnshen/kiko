@@ -1,6 +1,6 @@
 import type { AdditiveSlotName, ExclusiveSlotName } from "@kiko/protocol/packages"
 import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
-import { Fragment, type ReactNode } from "react"
+import { createElement, Fragment, type ComponentType, type ReactNode } from "react"
 import { PackageErrorBoundary } from "./PackageErrorBoundary"
 import {
   useAdditiveSlotEntries,
@@ -33,13 +33,18 @@ function SlotEntryView({
   readonly defaultContent?: ReactNode
 }): ReactNode {
   if (entry.component && entry.sdk) {
-    const ComponentFn = entry.component
-    return ComponentFn({
+    const ComponentFn = entry.component as ComponentType<{
+      readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+      readonly slot: TockSlotEntryDescriptor["slot"]
+      readonly props: Readonly<Record<string, unknown>>
+      readonly defaultContent?: ReactNode
+    }>
+    return createElement(ComponentFn, {
       sdk: entry.sdk,
       slot: entry.slot,
       props,
       defaultContent,
-    }) as ReactNode
+    })
   }
   if (entry.trust === "sandboxed" && sandboxedRenderer) {
     return sandboxedRenderer({ entry, props })
@@ -58,14 +63,15 @@ const EMPTY_PROPS: Readonly<Record<string, unknown>> = {}
 export function ExclusiveSlot({ name, props = EMPTY_PROPS, children = null }: ExclusiveSlotProps): ReactNode {
   const entry = useExclusiveSlotEntry(name)
   if (!entry) return children
+  const entryKey = `${entry.packageId}@${entry.version}:${entry.exportName}`
   return (
     <PackageErrorBoundary
       packageId={entry.packageId}
       slot={name}
-      resetKey={`${entry.packageId}@${entry.version}`}
+      resetKey={entryKey}
       fallback={children}
     >
-      <SlotEntryView entry={entry} props={props} defaultContent={children} />
+      <SlotEntryView key={entryKey} entry={entry} props={props} defaultContent={children} />
     </PackageErrorBoundary>
   )
 }

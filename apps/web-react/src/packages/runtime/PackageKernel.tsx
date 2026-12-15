@@ -44,8 +44,17 @@ export function PackageKernel({ activeThreadId, navigate }: PackageKernelProps):
   useEffect(() => {
     if (!hasSandboxedSlotRenderer()) installSandboxedSlotRenderer()
     const scope = activeThreadId ? toPackageScope(activeThreadId) : "global"
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearSettleTimer = (): void => {
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer)
+        settleTimer = null
+      }
+    }
 
     const enterSafeMode = (): void => {
+      clearSettleTimer()
       safeModeRef.current = true
       unmountAllSkins()
       clearSdkRegistry()
@@ -73,29 +82,39 @@ export function PackageKernel({ activeThreadId, navigate }: PackageKernelProps):
       }
 
       const seq = ++runSeqRef.current
+      const isStale = (): boolean => seq !== runSeqRef.current || safeModeRef.current === true
+      clearSettleTimer()
       setPackageBootState("booting", false)
-      beginPackageStage2Boot()
 
       try {
         const raw = await callBackend("package.resolve", { scope })
-        if (seq !== runSeqRef.current) return
+        if (isStale()) return
 
         const decoded = decodeResolvedProfile(raw)
         if (Option.isNone(decoded)) {
           setPackageBootState("error", false)
-          settlePackageStage2Boot()
           return
         }
 
         const profile = decoded.value
-        await syncPackageSkins(profile)
-        if (seq !== runSeqRef.current) return
+        beginPackageStage2Boot()
+
+        await syncPackageSkins(profile, { isStale })
+        if (isStale()) return
 
         const loaded = await loadProfileSlots(profile, {
           activeChannelId: activeThreadId ?? null,
           navigate: navigateRef.current,
+          isStale,
         })
-        if (seq !== runSeqRef.current) return
+        if (isStale()) return
+
+        const activeVersions = new Map<PackageId, string>()
+        for (const pkg of profile.packages) {
+          if (pkg.enabled && !pkg.degraded && pkg.kind !== "in_box") {
+            activeVersions.set(pkg.id, pkg.version)
+          }
+        }
 
         setPackageSlots({
           epoch: profile.epoch,
@@ -104,10 +123,15 @@ export function PackageKernel({ activeThreadId, navigate }: PackageKernelProps):
           exclusive: loaded.exclusive,
           additive: loaded.additive,
           pages: loaded.pages,
+          activeVersions,
         })
-        settlePackageStage2Boot()
+
+        settleTimer = setTimeout(() => {
+          settleTimer = null
+          if (!isStale()) settlePackageStage2Boot()
+        }, 0)
       } catch {
-        if (seq === runSeqRef.current) {
+        if (!isStale()) {
           setPackageBootState("error", false)
           settlePackageStage2Boot()
         }
@@ -126,6 +150,7 @@ export function PackageKernel({ activeThreadId, navigate }: PackageKernelProps):
 
     return () => {
       runSeqRef.current += 1
+      clearSettleTimer()
       offDomain()
       offReconnect()
     }

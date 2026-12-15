@@ -139,6 +139,7 @@ export interface CreatePackageSdkInput {
   readonly scope: PackageScope
   readonly activeChannelId?: string | null
   readonly navigate?: (path: string) => void
+  readonly register?: boolean
 }
 
 export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
@@ -214,17 +215,41 @@ export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
 
     const stateRef = useRef(state)
     stateRef.current = state
+    const scopeRef = useRef(resolvedScope)
+    scopeRef.current = resolvedScope
+    const prevScopeRef = useRef(resolvedScope)
+    const mountedRef = useRef(true)
+
+    // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- tracks mounted lifetime to prevent post-unmount state writes from in-flight patch RPCs
+    useEffect(() => {
+      mountedRef.current = true
+      return () => {
+        mountedRef.current = false
+      }
+    }, [])
 
     // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- loads initial package state snapshot via backend RPC and subscribes to live package.state.changed events for this package and scope
     useEffect(() => {
       let cancelled = false
 
-      const applySnapshot = (raw: unknown): void => {
+      if (prevScopeRef.current !== resolvedScope) {
+        prevScopeRef.current = resolvedScope
+        const reset = {
+          // oxlint-disable-next-line kiko/no-as-cast -- initial state before package.stateGet resolves for the new scope
+          value: undefined as T,
+          version: 0,
+          loading: true,
+        }
+        stateRef.current = reset
+        setState(reset)
+      }
+
+      const applySnapshot = (raw: unknown): boolean => {
         const decoded = decodeStateSnapshot(raw)
-        if (Option.isNone(decoded)) return
+        if (Option.isNone(decoded)) return false
         const snap = decoded.value
-        if (snap.packageId !== packageId || snap.scope !== resolvedScope) return
-        if (snap.version < stateRef.current.version) return
+        if (snap.packageId !== packageId || snap.scope !== resolvedScope) return false
+        if (snap.version < stateRef.current.version) return true
         const next = {
           // oxlint-disable-next-line kiko/no-as-cast -- generic package state value is schema-owned by the package
           value: snap.value as T,
@@ -233,6 +258,7 @@ export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
         }
         stateRef.current = next
         setState(next)
+        return true
       }
 
       const off = subscribeAppEvent("package.state.changed", (payload) => {
@@ -242,17 +268,7 @@ export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
       void callBackend("package.stateGet", { id: packageId, scope: resolvedScope })
         .then((raw) => {
           if (cancelled) return
-          const decoded = decodeStateSnapshot(raw)
-          if (Option.isSome(decoded)) {
-            const next = {
-              // oxlint-disable-next-line kiko/no-as-cast -- generic package state value is schema-owned by the package
-              value: decoded.value.value as T,
-              version: decoded.value.version,
-              loading: false,
-            }
-            stateRef.current = next
-            setState(next)
-          } else {
+          if (!applySnapshot(raw)) {
             setState((prev) => ({ ...prev, loading: false }))
           }
         })
@@ -268,6 +284,7 @@ export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
 
     const patch = useCallback(
       async (next: T | ((prev: T) => T)): Promise<void> => {
+        const targetScope = resolvedScope
         const current = stateRef.current
         const nextValue =
           typeof next === "function"
@@ -276,12 +293,13 @@ export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
             : next
         const raw = await callBackend("package.statePatch", {
           id: packageId,
-          scope: resolvedScope,
+          scope: targetScope,
           value: nextValue,
           expectedVersion: current.version,
         })
+        if (!mountedRef.current || scopeRef.current !== targetScope) return
         const decoded = decodeStateSnapshot(raw)
-        if (Option.isSome(decoded)) {
+        if (Option.isSome(decoded) && decoded.value.version >= stateRef.current.version) {
           const updated = {
             // oxlint-disable-next-line kiko/no-as-cast -- generic package state value is schema-owned by the package
             value: decoded.value.value as T,
@@ -363,6 +381,6 @@ export function createPackageSdk(input: CreatePackageSdkInput): TockClientSdk {
     onServerEvent,
   }
 
-  registerPackageSdk(sdk)
+  if (input.register !== false) registerPackageSdk(sdk)
   return sdk
 }

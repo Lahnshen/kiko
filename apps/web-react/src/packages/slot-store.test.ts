@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import type { AdditiveSlotName, ExclusiveSlotName } from "@kiko/protocol/packages"
 import type { TockClientSdk, TockSlotEntryDescriptor } from "@tock/package-sdk/client"
-import { act, createElement } from "react"
+import { act, createElement, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import {
@@ -193,5 +193,85 @@ describe("Package SlotOutlet & slot-store", () => {
     expect(host.querySelector('[data-testid="sandbox:@community/weather-pill"]')?.textContent).toBe(
       "Sandboxed Weather",
     )
+  })
+
+  it("swaps native ExclusiveSlot components with different hook counts cleanly and clears crashes on version upgrade", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const OneHookPkg = () => {
+      const [label] = useState("one-hook")
+      return createElement("div", { "data-testid": "hook-slot" }, label)
+    }
+    const ThreeHookPkg = () => {
+      const [a] = useState("a")
+      const [b] = useState("b")
+      const [c] = useState("c")
+      return createElement("div", { "data-testid": "hook-slot" }, `${a}-${b}-${c}`)
+    }
+
+    setPackageSlots({
+      exclusive: new Map([
+        ["chat.message", makeEntry({ packageId: "@alex/pkg-a", version: "1.0.0", slot: "chat.message", component: OneHookPkg })],
+      ]),
+      additive: new Map(),
+    })
+
+    const element = createElement(
+      ExclusiveSlot,
+      { name: "chat.message" },
+      createElement("p", { "data-testid": "default-msg" }, "Default"),
+    )
+    const host = await renderNode(element)
+    expect(host.querySelector('[data-testid="hook-slot"]')?.textContent).toBe("one-hook")
+
+    await act(async () => {
+      setPackageSlots({
+        exclusive: new Map([
+          ["chat.message", makeEntry({ packageId: "@alex/pkg-b", version: "1.0.0", slot: "chat.message", component: ThreeHookPkg })],
+        ]),
+        additive: new Map(),
+      })
+    })
+    expect(host.querySelector('[data-testid="hook-slot"]')?.textContent).toBe("a-b-c")
+
+    // Crash v1.0.0, verify blacklisted, then upgrade to v1.0.1 and verify automatic recovery.
+    await act(async () => {
+      setPackageSlots({
+        exclusive: new Map([
+          [
+            "chat.message",
+            makeEntry({
+              packageId: "@alex/flaky",
+              version: "1.0.0",
+              slot: "chat.message",
+              component: () => {
+                throw new Error("v1_crash")
+              },
+            }),
+          ],
+        ]),
+        additive: new Map(),
+      })
+    })
+    expect(getPackageSlotSnapshot().crashed.get("@alex/flaky")).toBe("v1_crash")
+    expect(host.querySelector('[data-testid="default-msg"]')?.textContent).toBe("Default")
+
+    await act(async () => {
+      setPackageSlots({
+        exclusive: new Map([
+          [
+            "chat.message",
+            makeEntry({
+              packageId: "@alex/flaky",
+              version: "1.0.1",
+              slot: "chat.message",
+              component: () => createElement("div", { "data-testid": "hook-slot" }, "fixed-v1.0.1"),
+            }),
+          ],
+        ]),
+        additive: new Map(),
+      })
+    })
+    expect(getPackageSlotSnapshot().crashed.has("@alex/flaky")).toBe(false)
+    expect(host.querySelector('[data-testid="hook-slot"]')?.textContent).toBe("fixed-v1.0.1")
   })
 })

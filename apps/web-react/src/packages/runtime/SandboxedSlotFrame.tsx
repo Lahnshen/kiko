@@ -38,7 +38,18 @@ const DISALLOWED_CSP_CHARS_RE = /[\s;,'"<>\\`@?#\u0000-\u001f\u007f]/
 const WILDCARD_SUBDOMAIN_RE = /^\*\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 const HOSTNAME_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
 const IPV4_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/
-const PACKAGE_SCOPE_RE = /^(?:global|channel:[a-zA-Z0-9._:-]{1,128})$/
+function toCloneable(value: unknown): unknown {
+  if (value === undefined) return {}
+  try {
+    return JSON.parse(JSON.stringify(value))
+  } catch {
+    return {}
+  }
+}
+
+function channelIdOfScope(scope: PackageScope): string | undefined {
+  return scope.startsWith("channel:") ? scope.slice("channel:".length) : undefined
+}
 
 function isValidIpv4(host: string): boolean {
   return IPV4_RE.test(host) && host.split(".").every((part) => Number(part) >= 0 && Number(part) <= 255)
@@ -201,13 +212,13 @@ export function buildSandboxedSlotHtml(input: SandboxedSlotHtmlInput): string {
     version: input.version ?? "0.0.0",
     slot: input.slot,
     exportName: input.exportName ?? "default",
-    config: input.config ?? {},
-    props: input.props ?? {},
+    config: toCloneable(input.config ?? {}),
+    props: toCloneable(input.props ?? {}),
     bundleCode: typeof input.bundleCode === "string" ? input.bundleCode : null,
   }
 
   return `<!doctype html>
-<html lang="en" data-theme="${escapeHtmlAttr(themeMode)}" data-nonce="${escapeHtmlAttr(input.nonce)}" data-package-id="${escapeHtmlAttr(input.packageId)}">
+<html lang="en" data-theme="${escapeHtmlAttr(themeMode)}" data-package-id="${escapeHtmlAttr(input.packageId)}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -319,7 +330,6 @@ function createFrameNonce(): string {
 function resolveBridgeScope(rawScope: unknown, defaultScope: PackageScope): PackageScope {
   if (rawScope === "global") return "global"
   if (rawScope === "channel") return defaultScope.startsWith("channel:") ? defaultScope : "global"
-  if (typeof rawScope === "string" && PACKAGE_SCOPE_RE.test(rawScope)) return rawScope as PackageScope
   return defaultScope
 }
 
@@ -366,6 +376,8 @@ export function SandboxedSlotFrame({
   entryRef.current = entry
   const propsRef = useRef(props)
   propsRef.current = props
+  const fullHeightRef = useRef(fullHeight)
+  fullHeightRef.current = fullHeight
 
   const [height, setHeight] = useState<number>(() => clampSandboxHeight(initialHeight))
 
@@ -423,6 +435,7 @@ export function SandboxedSlotFrame({
     }
 
     const onMessage = (event: MessageEvent<unknown>) => {
+      if (event.origin !== "null") return
       const contentWindow = iframeRef.current?.contentWindow
       if (!contentWindow || event.source !== contentWindow) return
       const raw = event.data
@@ -434,7 +447,12 @@ export function SandboxedSlotFrame({
         case "tock:pkg:ready": {
           frameReadyRef.current = true
           if (fetchedBundleRef.current) {
-            send({ type: "tock:pkg:loadBundle", code: fetchedBundleRef.current, props: propsRef.current, config: currentEntry.config })
+            send({
+              type: "tock:pkg:loadBundle",
+              code: fetchedBundleRef.current,
+              props: toCloneable(propsRef.current),
+              config: toCloneable(currentEntry.config),
+            })
           }
           break
         }
@@ -444,14 +462,14 @@ export function SandboxedSlotFrame({
             return
           }
           const args = isPlainRecord(raw.args) ? raw.args : undefined
-          const channelId = typeof raw.channelId === "string" && raw.channelId ? raw.channelId : undefined
+          const boundChannelId = channelIdOfScope(currentEntry.scope)
           const run = currentEntry.sdk
-            ? currentEntry.sdk.callServer(raw.action, args, channelId ? { channelId } : undefined)
+            ? currentEntry.sdk.callServer(raw.action, args, boundChannelId ? { channelId: boundChannelId } : undefined)
             : callBackend("package.call", {
                 id: currentEntry.packageId,
                 action: raw.action,
                 ...(args ? { args } : {}),
-                ...(channelId ? { channelId } : {}),
+                ...(boundChannelId ? { channelId: boundChannelId } : {}),
               })
           void run.then(
             (result) => reply(raw.requestId, true, { result }),
@@ -488,6 +506,10 @@ export function SandboxedSlotFrame({
           break
         }
         case "tock:pkg:sendMessage": {
+          if (currentEntry.config.allowSendMessage !== true) {
+            reply(raw.requestId, false, { error: "permission_denied:sendMessage" })
+            return
+          }
           if (typeof raw.text !== "string" || !raw.text.trim()) {
             reply(raw.requestId, false, { error: "empty_message" })
             return
@@ -496,8 +518,8 @@ export function SandboxedSlotFrame({
             reply(raw.requestId, false, { error: "send_message_unavailable" })
             return
           }
-          const threadId = typeof raw.threadId === "string" && raw.threadId ? raw.threadId : undefined
-          void currentEntry.sdk.sendMessage(raw.text, threadId ? { threadId } : undefined).then(
+          const boundThreadId = channelIdOfScope(currentEntry.scope)
+          void currentEntry.sdk.sendMessage(raw.text, boundThreadId ? { threadId: boundThreadId } : undefined).then(
             () => reply(raw.requestId, true, { result: { sent: true } }),
             (err) => reply(raw.requestId, false, { error: err instanceof Error ? err.message : String(err) }),
           )
@@ -510,7 +532,7 @@ export function SandboxedSlotFrame({
           break
         }
         case "tock:pkg:resize": {
-          if (fullHeight || typeof raw.height !== "number" || !Number.isFinite(raw.height)) return
+          if (fullHeightRef.current || typeof raw.height !== "number" || !Number.isFinite(raw.height)) return
           setHeight(clampSandboxHeight(raw.height))
           break
         }
@@ -519,7 +541,7 @@ export function SandboxedSlotFrame({
 
     window.addEventListener("message", onMessage)
     return () => window.removeEventListener("message", onMessage)
-  }, [fullHeight, nonce])
+  }, [nonce])
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- loads the package UI bundle asset over host fetch and posts it into the opaque-origin sandbox iframe
   useEffect(() => {
@@ -536,8 +558,8 @@ export function SandboxedSlotFrame({
           postToSandbox(iframeRef.current, nonce, entryRef.current.packageId, {
             type: "tock:pkg:loadBundle",
             code,
-            props: propsRef.current,
-            config: entryRef.current.config,
+            props: toCloneable(propsRef.current),
+            config: toCloneable(entryRef.current.config),
           })
         }
       })
@@ -558,7 +580,7 @@ export function SandboxedSlotFrame({
         : null
     observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] })
 
-    const unsubState = entry.sdk?.onServerEvent("state.changed", (payload) => {
+    const unsubState = entry.sdk?.onServerEvent("package.state.changed", (payload) => {
       const rec = isPlainRecord(payload) ? payload : { value: payload }
       postToSandbox(iframeRef.current, nonce, entryRef.current.packageId, {
         type: "tock:pkg:stateChanged",

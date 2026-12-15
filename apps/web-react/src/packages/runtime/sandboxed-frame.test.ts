@@ -82,7 +82,7 @@ const renderNode = async (element: ReturnType<typeof createElement>) => {
 
 function extractNonceFromSrcDoc(iframe: HTMLIFrameElement): string {
   const srcdoc = iframe.getAttribute("srcdoc") ?? ""
-  const match = /data-nonce="([^"]+)"/.exec(srcdoc)
+  const match = /"nonce":"([^"]+)"/.exec(srcdoc)
   if (!match?.[1]) throw new Error("Failed to extract nonce from iframe srcdoc")
   return match[1]
 }
@@ -180,7 +180,8 @@ describe("buildSandboxedSlotHtml", () => {
       expect(html).toContain(`${cssVar}:`)
     }
     expect(html).not.toContain("body { display:none }")
-    expect(html).toContain('data-nonce="nonce-test-123"')
+    expect(html).not.toContain('data-nonce=')
+    expect(html).toContain('"nonce":"nonce-test-123"')
     expect(html).toContain('"tockPackage"')
     expect(html).toContain("callServer(")
     expect(html).toContain("getState(")
@@ -224,9 +225,23 @@ describe("SandboxedSlotFrame", () => {
     const validNonce = extractNonceFromSrcDoc(iframe)
 
     await act(async () => {
+      // Non-opaque origin (must be "null" for sandbox="allow-scripts" without allow-same-origin)
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://attacker.example",
+          source: iframe.contentWindow,
+          data: {
+            type: "tock:pkg:toast",
+            nonce: validNonce,
+            packageId: "@alex/tock-anime",
+            message: "wrong origin",
+          },
+        }),
+      )
       // Wrong nonce
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
           data: {
             type: "tock:pkg:call",
@@ -240,6 +255,7 @@ describe("SandboxedSlotFrame", () => {
       // Wrong packageId
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
           data: {
             type: "tock:pkg:toast",
@@ -252,6 +268,7 @@ describe("SandboxedSlotFrame", () => {
       // Foreign event.source (host window instead of iframe.contentWindow)
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: window,
           data: {
             type: "tock:pkg:resize",
@@ -264,6 +281,7 @@ describe("SandboxedSlotFrame", () => {
       // Null event.source
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: null,
           data: {
             type: "tock:pkg:sendMessage",
@@ -281,10 +299,19 @@ describe("SandboxedSlotFrame", () => {
     expect(iframe.style.height).toBe("200px")
   })
 
-  it("dispatches authenticated tock:pkg:call, tock:pkg:stateGet, tock:pkg:statePatch, tock:pkg:sendMessage, tock:pkg:toast, and clamps tock:pkg:resize", async () => {
+  it("enforces scope binding, default-deny sendMessage, toCloneable props, package.state.changed forwarding, and height clamping", async () => {
     const callServer = vi.fn(async () => ({ items: [1, 2, 3] }) as never)
     const toast = vi.fn()
     const sendMessage = vi.fn(async () => {})
+    const stateEventHandlers: Array<(payload: unknown) => void> = []
+    const onServerEventSpy = vi.fn()
+    const onServerEvent: TockClientSdk["onServerEvent"] = (eventName, handler) => {
+      onServerEventSpy(eventName, handler)
+      if (eventName === "package.state.changed") {
+        stateEventHandlers.push((payload) => handler(payload as never))
+      }
+      return () => {}
+    }
     callBackendMock.mockImplementation(async (tag: string) => {
       if (tag === "package.stateGet") return { version: 2, value: { count: 4 } }
       if (tag === "package.statePatch") return { version: 3, value: { count: 5 } }
@@ -294,17 +321,32 @@ describe("SandboxedSlotFrame", () => {
     const entry = makeEntry({
       packageId: "@alex/tock-anime",
       slot: "rightPanel.tab",
-      sdk: makeSdk("@alex/tock-anime", { callServer, toast, sendMessage }),
+      scope: "channel:ch-active",
+      config: { allowSendMessage: false },
+      sdk: makeSdk("@alex/tock-anime", { callServer, toast, sendMessage, onServerEvent }),
     })
 
-    const host = await renderNode(createElement(SandboxedSlotFrame, { entry, initialHeight: 200 }))
+    const host = await renderNode(
+      createElement(SandboxedSlotFrame, {
+        entry,
+        initialHeight: 200,
+        props: { activeThreadId: "ch-active", onNavigateThread: () => {} },
+      }),
+    )
     const iframe = host.querySelector("iframe") as HTMLIFrameElement
     const validNonce = extractNonceFromSrcDoc(iframe)
     const replySpy = vi.spyOn(iframe.contentWindow!, "postMessage")
 
+    // Functions in props must be stripped safely instead of throwing DataCloneError
+    expect(iframe.getAttribute("srcdoc")).toContain('"activeThreadId":"ch-active"')
+    expect(iframe.getAttribute("srcdoc")).not.toContain("onNavigateThread")
+    expect(onServerEventSpy).toHaveBeenCalledWith("package.state.changed", expect.any(Function))
+
     await act(async () => {
+      // Cross-channel spoofing in callServer & stateGet must be ignored / bound to active channel
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
           data: {
             type: "tock:pkg:call",
@@ -313,23 +355,26 @@ describe("SandboxedSlotFrame", () => {
             requestId: "req_call",
             action: "listWatchlist",
             args: { status: "watching" },
+            channelId: "ch-victim",
           },
         }),
       )
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
           data: {
             type: "tock:pkg:stateGet",
             nonce: validNonce,
             packageId: "@alex/tock-anime",
             requestId: "req_get",
-            scope: "global",
+            scope: "channel:ch-victim",
           },
         }),
       )
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
           data: {
             type: "tock:pkg:statePatch",
@@ -342,21 +387,24 @@ describe("SandboxedSlotFrame", () => {
           },
         }),
       )
+      // Default-deny sendMessage when config.allowSendMessage !== true
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
           data: {
             type: "tock:pkg:sendMessage",
             nonce: validNonce,
             packageId: "@alex/tock-anime",
-            requestId: "req_send",
-            text: "Recommend an anime",
-            threadId: "thread-1",
+            requestId: "req_send_denied",
+            text: "Unauthorized send",
+            threadId: "ch-victim",
           },
         }),
       )
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
           data: {
             type: "tock:pkg:toast",
@@ -369,6 +417,7 @@ describe("SandboxedSlotFrame", () => {
       )
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
           data: {
             type: "tock:pkg:resize",
@@ -380,10 +429,10 @@ describe("SandboxedSlotFrame", () => {
       )
     })
 
-    expect(callServer).toHaveBeenCalledWith("listWatchlist", { status: "watching" }, undefined)
+    expect(callServer).toHaveBeenCalledWith("listWatchlist", { status: "watching" }, { channelId: "ch-active" })
     expect(callBackendMock).toHaveBeenCalledWith("package.stateGet", {
       id: "@alex/tock-anime",
-      scope: "global",
+      scope: "channel:ch-active",
     })
     expect(callBackendMock).toHaveBeenCalledWith("package.statePatch", {
       id: "@alex/tock-anime",
@@ -391,7 +440,16 @@ describe("SandboxedSlotFrame", () => {
       scope: "global",
       expectedVersion: 2,
     })
-    expect(sendMessage).toHaveBeenCalledWith("Recommend an anime", { threadId: "thread-1" })
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(replySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "tock:pkg:response",
+        requestId: "req_send_denied",
+        ok: false,
+        error: "permission_denied:sendMessage",
+      }),
+      "*",
+    )
     expect(toast).toHaveBeenCalledWith("Added to watchlist", "success")
     expect(iframe.style.height).toBe("520px")
     expect(replySpy).toHaveBeenCalledWith(
@@ -406,12 +464,55 @@ describe("SandboxedSlotFrame", () => {
       "*",
     )
 
+    // Forward package.state.changed into the iframe
+    stateEventHandlers[0]?.({ scope: "global", value: { count: 9 }, version: 4 })
+    expect(replySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "tock:pkg:stateChanged",
+        nonce: validNonce,
+        packageId: "@alex/tock-anime",
+        scope: "global",
+        value: { count: 9 },
+        version: 4,
+      }),
+      "*",
+    )
+
+    // Explicit allowSendMessage: true permits sending strictly to the bound active channel
+    const allowedEntry = makeEntry({
+      packageId: "@alex/tock-anime",
+      slot: "rightPanel.tab",
+      scope: "channel:ch-active",
+      config: { allowSendMessage: true },
+      sdk: makeSdk("@alex/tock-anime", { callServer, toast, sendMessage }),
+    })
+    await renderNode(createElement(SandboxedSlotFrame, { entry: allowedEntry, initialHeight: 200 }))
+    const allowedNonce = extractNonceFromSrcDoc(iframe)
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: iframe.contentWindow,
+          data: {
+            type: "tock:pkg:sendMessage",
+            nonce: allowedNonce,
+            packageId: "@alex/tock-anime",
+            requestId: "req_send_ok",
+            text: "Recommend an anime",
+            threadId: "ch-victim",
+          },
+        }),
+      )
+    })
+    expect(sendMessage).toHaveBeenCalledWith("Recommend an anime", { threadId: "ch-active" })
+
     // Clamping checks: below min (48px) and above max (4000px)
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
-          data: { type: "tock:pkg:resize", nonce: validNonce, packageId: "@alex/tock-anime", height: 10 },
+          data: { type: "tock:pkg:resize", nonce: allowedNonce, packageId: "@alex/tock-anime", height: 10 },
         }),
       )
     })
@@ -420,8 +521,9 @@ describe("SandboxedSlotFrame", () => {
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent("message", {
+          origin: "null",
           source: iframe.contentWindow,
-          data: { type: "tock:pkg:resize", nonce: validNonce, packageId: "@alex/tock-anime", height: 99999 },
+          data: { type: "tock:pkg:resize", nonce: allowedNonce, packageId: "@alex/tock-anime", height: 99999 },
         }),
       )
     })

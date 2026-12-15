@@ -36,6 +36,21 @@ let snapshot: PackageSlotSnapshot = {
 }
 
 const listeners = new Set<() => void>()
+const crashedVersions = new Map<PackageId, string>()
+
+function collectEntryVersions(source: {
+  readonly exclusive: ReadonlyMap<ExclusiveSlotName, TockSlotEntryDescriptor>
+  readonly additive: ReadonlyMap<AdditiveSlotName, readonly TockSlotEntryDescriptor[]>
+  readonly pages: ReadonlyMap<PackageId, TockSlotEntryDescriptor>
+}): Map<PackageId, string> {
+  const versions = new Map<PackageId, string>()
+  for (const entry of source.exclusive.values()) versions.set(entry.packageId, entry.version)
+  for (const list of source.additive.values()) {
+    for (const entry of list) versions.set(entry.packageId, entry.version)
+  }
+  for (const [id, entry] of source.pages) versions.set(id, entry.version)
+  return versions
+}
 
 function emit(): void {
   for (const listener of listeners) listener()
@@ -59,15 +74,48 @@ export function setPackageSlots(next: {
   readonly exclusive: ReadonlyMap<ExclusiveSlotName, TockSlotEntryDescriptor>
   readonly additive: ReadonlyMap<AdditiveSlotName, readonly TockSlotEntryDescriptor[]>
   readonly pages?: ReadonlyMap<PackageId, TockSlotEntryDescriptor>
+  readonly activeVersions?: ReadonlyMap<PackageId, string>
 }): void {
+  const nextPages = next.pages ?? EMPTY_PAGES
+  let nextCrashed: ReadonlyMap<PackageId, string> = snapshot.crashed
+
+  if (snapshot.crashed.size > 0) {
+    const prevVersions = collectEntryVersions(snapshot)
+    const entryVersions = collectEntryVersions({
+      exclusive: next.exclusive,
+      additive: next.additive,
+      pages: nextPages,
+    })
+    const mutableCrashed = new Map(snapshot.crashed)
+    let changed = false
+
+    for (const pkgId of snapshot.crashed.keys()) {
+      if (next.activeVersions && !next.activeVersions.has(pkgId)) {
+        mutableCrashed.delete(pkgId)
+        crashedVersions.delete(pkgId)
+        changed = true
+        continue
+      }
+      const nextVersion = next.activeVersions?.get(pkgId) ?? entryVersions.get(pkgId)
+      const crashedVersion = crashedVersions.get(pkgId) ?? prevVersions.get(pkgId)
+      if (nextVersion && crashedVersion && nextVersion !== crashedVersion) {
+        mutableCrashed.delete(pkgId)
+        crashedVersions.delete(pkgId)
+        changed = true
+      }
+    }
+
+    if (changed) nextCrashed = mutableCrashed
+  }
+
   snapshot = {
     epoch: next.epoch ?? snapshot.epoch + 1,
     safeMode: next.safeMode ?? snapshot.safeMode,
     bootState: next.bootState ?? "ready",
     exclusive: next.exclusive,
     additive: next.additive,
-    pages: next.pages ?? EMPTY_PAGES,
-    crashed: snapshot.crashed,
+    pages: nextPages,
+    crashed: nextCrashed,
   }
   emit()
 }
@@ -82,7 +130,8 @@ export function setPackageBootState(bootState: PackageBootState, safeMode?: bool
   emit()
 }
 
-export function markPackageCrashed(packageId: PackageId, message: string): void {
+export function markPackageCrashed(packageId: PackageId, message: string, version?: string): void {
+  if (version) crashedVersions.set(packageId, version)
   if (snapshot.crashed.get(packageId) === message) return
   const nextCrashed = new Map(snapshot.crashed)
   nextCrashed.set(packageId, message)
@@ -94,6 +143,7 @@ export function markPackageCrashed(packageId: PackageId, message: string): void 
 }
 
 export function clearPackageCrash(packageId: PackageId): void {
+  crashedVersions.delete(packageId)
   if (!snapshot.crashed.has(packageId)) return
   const nextCrashed = new Map(snapshot.crashed)
   nextCrashed.delete(packageId)
@@ -105,6 +155,7 @@ export function clearPackageCrash(packageId: PackageId): void {
 }
 
 export function resetPackageSlots(): void {
+  crashedVersions.clear()
   snapshot = {
     epoch: 0,
     safeMode: false,

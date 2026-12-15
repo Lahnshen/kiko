@@ -117,13 +117,16 @@ export async function syncPackageSkins(
   opts?: {
     readonly fetchImpl?: FetchLike
     readonly head?: ParentNode | null
+    readonly isStale?: () => boolean
   },
 ): Promise<readonly PackageSkinSpec[]> {
+  if (opts?.isStale?.()) return []
   const target = opts?.head ?? (typeof document !== "undefined" ? document.head : null)
   if (!target) return []
 
   const desired = resolveOrderedSkins(profile)
   if (desired.length === 0) {
+    if (opts?.isStale?.()) return []
     unmountAllSkins(target)
     return []
   }
@@ -134,6 +137,8 @@ export async function syncPackageSkins(
       css: await fetchPackageCss(spec.id, spec.version, spec.cssPath, opts?.fetchImpl),
     })),
   )
+
+  if (opts?.isStale?.()) return []
 
   const active = fetched.filter(
     (item): item is { readonly spec: PackageSkinSpec; readonly css: string } => item.css !== null,

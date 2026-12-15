@@ -101,6 +101,16 @@ const flush = async (ticks = 6): Promise<void> => {
   }
 }
 
+const waitForCondition = async (check: () => boolean, timeoutMs = 2000): Promise<void> => {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) return
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    })
+  }
+}
+
 let root: Root | undefined
 const getHost = (): HTMLDivElement => {
   let el = document.body.querySelector("#kernel-test-root") as HTMLDivElement | null
@@ -150,60 +160,62 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+async function connectSupervisorWsUrl(): Promise<string> {
+  const backend = useBackend(new FakeBackend())
+  vi.stubGlobal("WebSocket", FakeWebSocket)
+  vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "")
+
+  const httpLayer = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request, url) =>
+      Effect.sync(() => {
+        const answer = backend.http(url, {})
+        if (answer === "network") throw new Error("offline")
+        return HttpClientResponse.fromWeb(request, answer)
+      }),
+    ),
+  )
+  const syncLayer = Layer.effect(
+    BackendSync,
+    Effect.gen(function* () {
+      return BackendSync.of({
+        syncing: yield* SubscriptionRef.make(false),
+        latestWebBuildId: yield* SubscriptionRef.make(Option.none<string>()),
+        refresh: Effect.succeedNone,
+      })
+    }),
+  )
+
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const supervisor = yield* ConnectionSupervisor
+      yield* SubscriptionRef.changes(supervisor.phase).pipe(
+        Stream.filter((p) => p._tag === "Connected"),
+        Stream.runHead,
+        Effect.timeoutOrElse({
+          duration: "2 seconds",
+          orElse: () => Effect.die(new Error("ConnectionSupervisor did not connect")),
+        }),
+      )
+      return backend.open[0]?.url ?? ""
+    }).pipe(
+      Effect.provide(
+        supervisorLayer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(AuthSession.layer, BackendConfig.layer, httpLayer, syncLayer),
+          ),
+        ),
+      ),
+      Effect.scoped,
+    ),
+  )
+}
+
 describe("Phase 2 Frontend Package Kernel", () => {
   it("appends ?safe=1 to WebSocket URL in ConnectionSupervisor when page URL has ?safe=1", async () => {
     window.history.replaceState(null, "", "/?safe=1")
     expect(isSafeModeUrl()).toBe(true)
-
-    const backend = useBackend(new FakeBackend())
-    vi.stubGlobal("WebSocket", FakeWebSocket)
-    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "")
-
-    const httpLayer = Layer.succeed(
-      HttpClient.HttpClient,
-      HttpClient.make((request, url) =>
-        Effect.sync(() => {
-          const answer = backend.http(url, {})
-          if (answer === "network") throw new Error("offline")
-          return HttpClientResponse.fromWeb(request, answer)
-        }),
-      ),
-    )
-    const syncLayer = Layer.effect(
-      BackendSync,
-      Effect.gen(function* () {
-        return BackendSync.of({
-          syncing: yield* SubscriptionRef.make(false),
-          latestWebBuildId: yield* SubscriptionRef.make(Option.none<string>()),
-          refresh: Effect.succeedNone,
-        })
-      }),
-    )
-
-    const connectedUrl = await Effect.runPromise(
-      Effect.gen(function* () {
-        const supervisor = yield* ConnectionSupervisor
-        yield* SubscriptionRef.changes(supervisor.phase).pipe(
-          Stream.filter((p) => p._tag === "Connected"),
-          Stream.runHead,
-          Effect.timeoutOrElse({
-            duration: "2 seconds",
-            orElse: () => Effect.die(new Error("ConnectionSupervisor did not connect")),
-          }),
-        )
-        return backend.open[0]?.url ?? ""
-      }).pipe(
-        Effect.provide(
-          supervisorLayer.pipe(
-            Layer.provideMerge(
-              Layer.mergeAll(AuthSession.layer, BackendConfig.layer, httpLayer, syncLayer),
-            ),
-          ),
-        ),
-        Effect.scoped,
-      ),
-    )
-
+    const connectedUrl = await connectSupervisorWsUrl()
     expect(connectedUrl).toContain("?safe=1")
   })
 
@@ -349,21 +361,24 @@ describe("Phase 2 Frontend Package Kernel", () => {
     expect(elapsedMs).toBeLessThan(5)
   })
 
-  it("rewrites @tock/sdk, react, and react/jsx-runtime static imports cleanly", () => {
+  it("rewrites @tock/sdk, react, and react/jsx-runtime static imports including minified adjacent imports", () => {
     const src = [
       `import React, { useState as useS } from "react";`,
       `import { jsx } from 'react/jsx-runtime';`,
       `import { useTockSdk } from "@tock/sdk";`,
+      `import{useEffect}from"react";import*as Sdk from"@tock/package-sdk/client";`,
       `export default function Widget() { return null; }`,
     ].join("\n")
 
     const rewritten = rewritePackageImports(src, "@alex/tock-pomodoro")
     expect(rewritten).toContain("globalThis.__TOCK_UI_RUNTIME__.react")
     expect(rewritten).toContain("useState: useS")
+    expect(rewritten).toContain("const { useEffect } = globalThis.__TOCK_UI_RUNTIME__.react;")
+    expect(rewritten).toContain('const Sdk = globalThis.__TOCK_UI_RUNTIME__.getSdkModule("@alex/tock-pomodoro");')
     expect(rewritten).toContain("globalThis.__TOCK_UI_RUNTIME__.jsxRuntime")
-    expect(rewritten).toContain('globalThis.__TOCK_UI_RUNTIME__.getSdkModule("@alex/tock-pomodoro")')
     expect(rewritten).not.toContain('from "@tock/sdk"')
-    expect(rewritten).not.toContain('from "react"')
+    expect(rewritten).not.toContain('from"react"')
+    expect(rewritten).not.toContain('from"@tock/package-sdk/client"')
   })
 
   it("bridges @tock/sdk usePackageState with package.stateGet, package.statePatch, and live package.state.changed events", async () => {
@@ -580,7 +595,11 @@ describe("Phase 2 Frontend Package Kernel", () => {
     }
 
     const host = await renderNode(createElement(TestApp))
-    await flush(10)
+    await waitForCondition(
+      () =>
+        getPackageSlotSnapshot().bootState === "ready" &&
+        sessionStorage.getItem(PACKAGE_BOOT_MARKER_KEY) === null,
+    )
 
     expect(resolveScopes).toEqual(["channel:ch-42"])
     // Stage 2 boot marker must be settled after clean boot!
@@ -641,7 +660,11 @@ describe("Phase 2 Frontend Package Kernel", () => {
         payload: { domain: "packages", action: "upsert", id: "@alex/streamed-prose" },
       })
     })
-    await flush(10)
+    await waitForCondition(
+      () =>
+        getPackageSlotSnapshot().epoch === 2 &&
+        sessionStorage.getItem(PACKAGE_BOOT_MARKER_KEY) === null,
+    )
 
     expect(resolveScopes).toEqual(["channel:ch-42", "channel:ch-42"])
     expect(getPackageSlotSnapshot().epoch).toBe(2)
@@ -653,5 +676,114 @@ describe("Phase 2 Frontend Package Kernel", () => {
       "v2:LIVE:Hello world",
     )
     expect(host.querySelector('[data-testid="sandboxed-frame"]')).toBeNull()
+  })
+
+  it("aborts stale syncPackageSkins fetches without mutating DOM and forwards ?safe=1 on crash-loop WS reconnect", async () => {
+    let stale = false
+    const profile = makeProfile(
+      [
+        makeResolvedEntry({
+          id: "@alex/late-skin",
+          kind: "skin",
+          entries: { css: "late.css" },
+          slots: { exclusive: [{ slot: "theme.tokens" }] },
+        }),
+      ],
+      { exclusiveSlots: { "theme.tokens": "@alex/late-skin" } },
+    )
+    const fetchMock = vi.fn(async () => {
+      stale = true
+      return new Response(":root { --late: 1; }", { status: 200 })
+    })
+    const mounted = await syncPackageSkins(profile, { fetchImpl: fetchMock, isStale: () => stale })
+    expect(mounted).toEqual([])
+    expect(document.head.querySelector('style[data-tock-skin="@alex/late-skin"]')).toBeNull()
+
+    // Unsettled crash marker causes ConnectionSupervisor to dial with ?safe=1 without ?safe=1 in URL
+    beginPackageStage2Boot(Date.now())
+    const wsUrl = await connectSupervisorWsUrl()
+    expect(wsUrl).toContain("?safe=1")
+  })
+
+  it("resets usePackageState on scope change and ignores stale stateGet after newer WS push", async () => {
+    let resolveSlowGet: ((val: unknown) => void) | null = null
+    vi.spyOn(calls, "callBackend").mockImplementation((async (
+      tag: string,
+      payload: Record<string, unknown>,
+    ) => {
+      if (tag === "package.stateGet" && payload.scope === "channel:ch-a") {
+        return new Promise<unknown>((resolve) => {
+          resolveSlowGet = resolve
+        })
+      }
+      if (tag === "package.stateGet" && payload.scope === "channel:ch-b") {
+        return {
+          packageId: payload.id,
+          scope: "channel:ch-b",
+          version: 1,
+          value: { label: "channel-b" },
+          updatedAt: Date.now(),
+        }
+      }
+      return null
+    }) as typeof calls.callBackend)
+
+    const sdk = createPackageSdk({
+      packageId: "@alex/scope-state",
+      version: "1.0.0",
+      config: {},
+      scope: "global",
+      activeChannelId: null,
+    })
+
+    function ScopeConsumer() {
+      const st = sdk.usePackageState<{ label: string }>("channel")
+      return createElement(
+        "div",
+        { "data-testid": "scope-state" },
+        `v${st.version}|${st.value?.label ?? "empty"}|${String(st.loading)}`,
+      )
+    }
+
+    useAppStore.setState({ activeThreadId: "ch-a" })
+    const host = await renderNode(createElement(ScopeConsumer))
+    await flush(2)
+
+    // Newer WS push arrives BEFORE slow initial stateGet resolves
+    await act(async () => {
+      liveSyncHub.dispatchEvent({
+        seq: 50,
+        event: "unknown",
+        name: "package.state.changed",
+        payload: {
+          packageId: "@alex/scope-state",
+          scope: "channel:ch-a",
+          version: 5,
+          value: { label: "fresh-ws" },
+          updatedAt: Date.now(),
+        },
+      })
+    })
+    expect(host.querySelector('[data-testid="scope-state"]')?.textContent).toBe("v5|fresh-ws|false")
+
+    // Stale stateGet (version 2) resolves late and must NOT overwrite version 5
+    await act(async () => {
+      resolveSlowGet?.({
+        packageId: "@alex/scope-state",
+        scope: "channel:ch-a",
+        version: 2,
+        value: { label: "stale-get" },
+        updatedAt: Date.now(),
+      })
+    })
+    await flush(2)
+    expect(host.querySelector('[data-testid="scope-state"]')?.textContent).toBe("v5|fresh-ws|false")
+
+    // Switching active thread resets version & loads channel:ch-b cleanly (version 1 < old 5 must apply!)
+    await act(async () => {
+      useAppStore.setState({ activeThreadId: "ch-b" })
+    })
+    await flush(4)
+    expect(host.querySelector('[data-testid="scope-state"]')?.textContent).toBe("v1|channel-b|false")
   })
 })

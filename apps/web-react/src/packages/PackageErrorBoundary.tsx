@@ -36,7 +36,7 @@ export class PackageErrorBoundary extends Component<PackageErrorBoundaryProps, P
   }
 
   override componentDidCatch(error: Error, _info: ErrorInfo): void {
-    markPackageCrashed(this.props.packageId, error.message || "slot_render_failed")
+    markPackageCrashed(this.props.packageId, error.message || "slot_render_failed", this.props.resetKey)
   }
 
   override render(): ReactNode {

@@ -45,7 +45,7 @@ const REWRITABLE_SPECIFIERS = new Set([
 ])
 
 const STATIC_IMPORT_RE =
-  /(^|[;\n\r])([ \t]*)import\s+(?:([\s\S]*?)\s+from\s+)?["']([^"']+)["']\s*;?/g
+  /(^|[;\n\r])([ \t]*)import(?:\s+|(?=[{*"']))(?:([^;"']*?(?:\}|\s+))from(?:\s+|(?=["'])))?["']([^"']+)["'](?=\s*(?:;|$|\r|\n))/g
 
 const moduleCache = new Map<string, Promise<TockPackageUiModule>>()
 
@@ -95,7 +95,7 @@ function rewriteImportClause(clause: string | undefined, expr: string): string {
   const trimmed = clause.trim()
 
   if (trimmed.startsWith("*")) {
-    const ns = trimmed.match(/^\*\s+as\s+([A-Za-z_$][\w$]*)$/)
+    const ns = trimmed.match(/^\*\s*as\s+([A-Za-z_$][\w$]*)$/)
     return ns ? `const ${ns[1]} = ${expr};` : ""
   }
 
@@ -110,7 +110,7 @@ function rewriteImportClause(clause: string | undefined, expr: string): string {
     return `const ${defName} = (${expr}).default ?? (${expr}); const ${named} = ${expr};`
   }
 
-  const defaultAndNs = trimmed.match(/^([A-Za-z_$][\w$]*)\s*,\s*\*\s+as\s+([A-Za-z_$][\w$]*)$/)
+  const defaultAndNs = trimmed.match(/^([A-Za-z_$][\w$]*)\s*,\s*\*\s*as\s+([A-Za-z_$][\w$]*)$/)
   if (defaultAndNs) {
     return `const ${defaultAndNs[1]} = (${expr}).default ?? (${expr}); const ${defaultAndNs[2]} = ${expr};`
   }
@@ -230,18 +230,23 @@ export async function loadProfileSlots(
     readonly navigate?: (path: string) => void
     readonly fetchImpl?: FetchLike
     readonly importImpl?: (url: string) => Promise<TockPackageUiModule>
+    readonly isStale?: () => boolean
   },
 ): Promise<LoadedProfileSlots> {
   const exclusive = new Map<ExclusiveSlotName, TockSlotEntryDescriptor>()
   const additiveMutable = new Map<AdditiveSlotName, TockSlotEntryDescriptor[]>()
   const pages = new Map<PackageId, TockSlotEntryDescriptor>()
-  const activePackageIds = new Set<string>()
+  if (opts?.isStale?.()) return { exclusive, additive: new Map(), pages }
+
+  const activeSdks = new Map<string, TockClientSdk>()
 
   const entries = [...profile.packages]
     .filter((entry) => entry.enabled && !entry.degraded && entry.kind !== "in_box")
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
 
   for (const entry of entries) {
+    if (opts?.isStale?.()) return { exclusive, additive: new Map(), pages }
+
     const uiPath = entry.manifest.tock.entries?.ui?.trim()
     if (!uiPath) continue
 
@@ -265,8 +270,9 @@ export async function loadProfileSlots(
       scope: profile.scope,
       activeChannelId: opts?.activeChannelId,
       navigate: opts?.navigate,
+      register: false,
     })
-    activePackageIds.add(entry.id)
+    activeSdks.set(entry.id, sdk)
 
     let loadedMod: TockPackageUiModule | null = null
     if (trust === "native") {
@@ -279,10 +285,12 @@ export async function loadProfileSlots(
           importImpl: opts?.importImpl,
         })
       } catch (error) {
+        if (opts?.isStale?.()) return { exclusive, additive: new Map(), pages }
         const message = error instanceof Error ? error.message : String(error)
-        markPackageCrashed(entry.id, message)
+        markPackageCrashed(entry.id, message, entry.version)
         continue
       }
+      if (opts?.isStale?.()) return { exclusive, additive: new Map(), pages }
     }
 
     for (const decl of exclusiveDecls) {
@@ -335,9 +343,14 @@ export async function loadProfileSlots(
     }
   }
 
+  if (opts?.isStale?.()) return { exclusive, additive: new Map(), pages }
+
   const registry = getSdkRegistry()
+  for (const [id, sdk] of activeSdks) {
+    registry.set(id, sdk)
+  }
   for (const registeredId of Array.from(registry.keys())) {
-    if (!activePackageIds.has(registeredId)) {
+    if (!activeSdks.has(registeredId)) {
       registry.delete(registeredId)
     }
   }

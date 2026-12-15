@@ -209,10 +209,10 @@ function ChannelThreadRoute() {
 }
 
 function PackagePageRoute() {
-  const { packageId } = useParams({ from: "/p/$packageId" })
+  const params = useParams({ from: "/p/$" })
   return (
     <PageSuspense>
-      <LazyPackagePage packageId={packageId} />
+      <LazyPackagePage packageId={params._splat ?? ""} />
     </PageSuspense>
   )
 }
@@ -380,7 +380,7 @@ const routineRunRoute = createRoute({
 
 const packageRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/p/$packageId",
+  path: "/p/$",
   component: PackagePageRoute,
 })
 

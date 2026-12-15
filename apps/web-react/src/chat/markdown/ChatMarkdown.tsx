@@ -1292,13 +1292,20 @@ function BlockRendererEntryView({
   readonly defaultContent: ReactNode
 }): ReactNode {
   if (entry.component && entry.sdk) {
-    const rendered = entry.component({
-      sdk: entry.sdk,
-      slot: entry.slot,
-      props,
-      defaultContent,
-    }) as ReactNode
-    return rendered ?? defaultContent
+    const ComponentFn = entry.component as React.ComponentType<{
+      readonly sdk: NonNullable<TockSlotEntryDescriptor["sdk"]>
+      readonly slot: TockSlotEntryDescriptor["slot"]
+      readonly props: Readonly<Record<string, unknown>>
+      readonly defaultContent: ReactNode
+    }>
+    return (
+      <ComponentFn
+        sdk={entry.sdk}
+        slot={entry.slot}
+        props={props}
+        defaultContent={defaultContent}
+      />
+    )
   }
   return defaultContent
 }
@@ -1328,6 +1335,7 @@ function CustomBlockRenderer({
       fallback={fallback}
     >
       <BlockRendererEntryView
+        key={resetKey}
         entry={matched}
         props={{ language, code, isStreaming }}
         defaultContent={fallback}
