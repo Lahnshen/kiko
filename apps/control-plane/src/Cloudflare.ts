@@ -119,12 +119,6 @@ export interface WorkerUpload {
   readonly compatibilityFlags: ReadonlyArray<string>;
 }
 
-const copyBytes = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
-  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
-  copy.set(bytes);
-  return copy;
-};
-
 function uploadForm(input: WorkerUpload, migrateActorV2: boolean): FormData {
   const bindings: Array<Record<string, unknown>> = [
     { type: "durable_object_namespace", name: "TOCK_DO", class_name: "TockDO" },
@@ -166,9 +160,9 @@ function uploadForm(input: WorkerUpload, migrateActorV2: boolean): FormData {
   };
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
-  form.append("index.mjs", new Blob([copyBytes(input.mainModule)], { type: "application/javascript+module" }), "index.mjs");
+  form.append("index.mjs", new Blob([input.mainModule as unknown as BlobPart], { type: "application/javascript+module" }), "index.mjs");
   for (const mod of input.modules) {
-    form.append(mod.name, new Blob([copyBytes(mod.bytes)], { type: mod.contentType }), mod.name);
+    form.append(mod.name, new Blob([mod.bytes as unknown as BlobPart], { type: mod.contentType }), mod.name);
   }
   return form;
 }

@@ -8,22 +8,46 @@ const ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const ALLOW_HEADERS = `authorization, content-type, x-kiko-owner, x-kiko-hook-token, x-artifact-secret, ${KIKO_PROTOCOL_HEADER}`;
 const EXPOSE_HEADERS = "server-timing, retry-after";
 
-/** Default browser app origin when running as a headless API worker without local ASSETS. */
-export function defaultAppOrigin(env: Env): string {
-  const configured = (env.ALLOWED_ORIGINS ?? "")
+interface ParsedAllowedOrigins {
+  readonly set: ReadonlySet<string>;
+  readonly wildcard: boolean;
+  readonly first: string;
+}
+
+const ALLOWED_ORIGINS_CACHE_MAX = 8;
+const allowedOriginsCache = new Map<string, ParsedAllowedOrigins>();
+
+function parseAllowedOrigins(raw: string): ParsedAllowedOrigins {
+  const cached = allowedOriginsCache.get(raw);
+  if (cached) return cached;
+  const configured = raw
     .split(",")
     .map((value) => value.trim())
-    .filter((value) => value.length > 0 && value !== "*");
-  return (configured[0] ?? DEFAULT_ALLOWED_ORIGINS[0]!).replace(/\/$/, "");
+    .filter(Boolean);
+  const allowed = configured.length > 0 ? configured : DEFAULT_ALLOWED_ORIGINS;
+  const parsed: ParsedAllowedOrigins = {
+    set: new Set(allowed),
+    wildcard: allowed.includes("*"),
+    first: configured.find((value) => value !== "*") ?? DEFAULT_ALLOWED_ORIGINS[0]!,
+  };
+  if (allowedOriginsCache.size >= ALLOWED_ORIGINS_CACHE_MAX) {
+    allowedOriginsCache.delete(allowedOriginsCache.keys().next().value!);
+  }
+  allowedOriginsCache.set(raw, parsed);
+  return parsed;
+}
+
+/** Default browser app origin when running as a headless API worker without local ASSETS. */
+export function defaultAppOrigin(env: Env): string {
+  return parseAllowedOrigins(env.ALLOWED_ORIGINS ?? "").first.replace(/\/$/, "");
 }
 
 /** The request's origin when it may read responses: configured origins (default app.kiko.works) or any loopback port. */
 export function allowedOrigin(request: Request, env: Env): string | null {
   const origin = request.headers.get("origin")?.trim();
   if (!origin) return null;
-  const configured = (env.ALLOWED_ORIGINS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
-  const allowed = configured.length > 0 ? configured : DEFAULT_ALLOWED_ORIGINS;
-  if (allowed.includes("*") || allowed.includes(origin) || LOOPBACK_ORIGIN.test(origin)) return origin;
+  const allowed = parseAllowedOrigins(env.ALLOWED_ORIGINS ?? "");
+  if (allowed.wildcard || allowed.set.has(origin) || LOOPBACK_ORIGIN.test(origin)) return origin;
   return null;
 }
 
