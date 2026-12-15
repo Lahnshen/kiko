@@ -221,7 +221,29 @@ export const ARTIFACT_INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_artifact_pub_rate_limits ON tock_artifact_pub_rate_limits(publication_id, bucket_key, created_at)`,
 ];
 
+export const ARTIFACT_SCHEMA_VERSION = "1";
+
 const ensuredStorage = new WeakSet<SqlStorage>();
+
+const ARTIFACT_TABLE_NAMES: readonly string[] = [
+  "tock_artifacts",
+  "tock_artifact_revisions",
+  "tock_artifact_blobs",
+  "tock_artifact_state",
+  "tock_artifact_datasets",
+  "tock_artifact_bindings",
+  "tock_artifact_events",
+  "tock_artifact_publications",
+  "tock_artifact_library",
+  "tock_artifact_action_receipts",
+  "tock_artifact_records",
+  "tock_artifact_errors",
+  "tock_artifact_mcp_grants",
+  "tock_artifact_pub_rate_limits",
+  "tock_artifact_migrations",
+  "tock_artifact_cache",
+  "tock_artifact_data_blobs",
+];
 
 function tableColumns(sql: SqlStorage, table: string): Set<string> {
   return new Set(
@@ -234,6 +256,30 @@ function tableColumns(sql: SqlStorage, table: string): Set<string> {
 
 export function ensureArtifactTablesOnce(sql: SqlStorage): void {
   if (ensuredStorage.has(sql)) return;
+
+  // Persist the artifact schema version in tock_meta so DO hibernation does not re-run
+  // 36 idempotent DDL statements on the first artifact touch of every cold wake.
+  try {
+    const row = sql
+      .exec<{ value: string | null; table_count?: number | null }>(
+        `SELECT (SELECT value FROM tock_meta WHERE key = 'artifact_schema_v') AS value,
+                (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (${ARTIFACT_TABLE_NAMES.map((n) => `'${n}'`).join(", ")})) AS table_count`,
+      )
+      .toArray()[0];
+    const tableCount = row?.table_count;
+    // `table_count` is undefined for lightweight fake SqlStorage handles; only a numeric shortfall
+    // (e.g. a table dropped out from under the version marker) forces DDL re-assertion.
+    if (
+      row?.value === ARTIFACT_SCHEMA_VERSION &&
+      (tableCount === undefined || tableCount === null || Number(tableCount) === ARTIFACT_TABLE_STATEMENTS.length)
+    ) {
+      ensuredStorage.add(sql);
+      return;
+    }
+  } catch {
+    // `tock_meta` may not exist in standalone unit tests; fall through and ensure tables.
+  }
+
   ensuredStorage.add(sql);
   for (const stmt of ARTIFACT_TABLE_STATEMENTS) sql.exec(stmt);
   // Idempotently add columns on existing Durable Objects created before newer artifact revisions.
@@ -262,4 +308,13 @@ export function ensureArtifactTablesOnce(sql: SqlStorage): void {
     sql.exec(`ALTER TABLE tock_artifact_records ADD COLUMN receipt_id TEXT`);
   }
   for (const stmt of ARTIFACT_INDEX_STATEMENTS) sql.exec(stmt);
+  try {
+    sql.exec(
+      `INSERT INTO tock_meta (key, value) VALUES ('artifact_schema_v', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      ARTIFACT_SCHEMA_VERSION,
+    );
+  } catch {
+    // Standalone tests may call ensureArtifactTablesOnce without `tock_meta`; ignore.
+  }
 }
