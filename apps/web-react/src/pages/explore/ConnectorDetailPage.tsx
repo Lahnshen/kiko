@@ -177,6 +177,7 @@ export function ConnectorDetailPage(): ReactElement {
         s.name.toLowerCase() === lowerRawId ||
         (matchedHub &&
           (s.name.toLowerCase() === matchedHub.name.toLowerCase() ||
+            (matchedHub.id === "composio" && isComposioEndpointUrl(s.url)) ||
             (hubUrl && s.url.trim().replace(/\/+$/, "").toLowerCase() === hubUrl))) ||
         (catalogItem && s.name.toLowerCase() === catalogItem.name.toLowerCase()) ||
         (itemUrl &&

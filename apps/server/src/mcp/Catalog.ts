@@ -337,7 +337,9 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const mcpViews = yield* mcp.listServerViews();
     const mcpByEndpoint = new Map(mcpViews.map((v) => [endpointKey(v.url), v]));
-    const composioHubView = mcpViews.find((v) => isComposioEndpoint(v.url));
+    const composioHubView =
+      mcpViews.find((v) => isComposioEndpoint(v.url) && isServerReady(v)) ??
+      mcpViews.find((v) => isComposioEndpoint(v.url));
     const composioHubReady = isServerReady(composioHubView);
     const canFetchComposio = Boolean(env.COMPOSIO_API_KEY?.trim()) || composioHubReady;
     const stale = listSourceRows()
