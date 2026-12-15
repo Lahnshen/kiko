@@ -47,6 +47,7 @@ const LazyRoutineDetailPage = lazyChunk(() =>
   loadRoutineDetail().then((m) => ({ default: m.RoutineDetailPage })),
 )
 const LazyArtifactPage = lazyChunk(() => import("~/artifacts/ArtifactPage"), (m) => m.ArtifactPage)
+const LazyPackagePage = lazyChunk(() => import("~/packages/PackagePage"), (m) => m.PackagePage)
 const LazyMcpOAuthCallbackPage = lazyChunk(() => import("~/pages/McpOAuthCallbackPage"))
 
 function PageSuspense({ children }: { readonly children: ReactNode }) {
@@ -203,6 +204,15 @@ function ChannelThreadRoute() {
   return (
     <PageSuspense>
       <LazyThreadScreen sessionId={id} />
+    </PageSuspense>
+  )
+}
+
+function PackagePageRoute() {
+  const { packageId } = useParams({ from: "/p/$packageId" })
+  return (
+    <PageSuspense>
+      <LazyPackagePage packageId={packageId} />
     </PageSuspense>
   )
 }
@@ -368,6 +378,12 @@ const routineRunRoute = createRoute({
   ),
 })
 
+const packageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/p/$packageId",
+  component: PackagePageRoute,
+})
+
 function FallbackRoute() {
   const { pathname } = useLocation()
   return (
@@ -396,6 +412,7 @@ const routeTree = rootRoute.addChildren([
   routinesRoute,
   routineDetailRoute,
   routineRunRoute,
+  packageRoute,
   fallbackRoute,
 ])
 
