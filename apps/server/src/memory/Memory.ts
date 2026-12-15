@@ -533,7 +533,6 @@ const make = Effect.gen(function* () {
       const added = addedVectors;
       const removed = new Set(removedIds);
       vectorIndex.enqueueHotShardWork(() => vectorIndex.syncHotShardMutation(added, removed));
-      yield* Effect.promise(() => vectorIndex.drainPendingHotShardWork());
     }
     return { addedIds };
   });
