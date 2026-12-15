@@ -7,6 +7,35 @@ import { registerSandboxedSlotRenderer } from "../SlotOutlet"
 export const SANDBOX_MIN_HEIGHT = 48
 export const SANDBOX_MAX_HEIGHT = 4000
 const DEFAULT_INITIAL_HEIGHT = 240
+const BUNDLE_CACHE_MAX_ENTRIES = 32
+const bundleCache = new Map<string, Promise<string>>()
+
+export function clearSlotBundleCache(): void {
+  bundleCache.clear()
+}
+
+function loadSlotBundle(assetUrl: string): Promise<string> {
+  const cached = bundleCache.get(assetUrl)
+  if (cached) return cached
+
+  const request = fetch(assetUrl).then((response) => {
+    if (!response.ok) {
+      throw new Error(`Failed to fetch package slot bundle ${assetUrl} (${response.status})`)
+    }
+    return response.text()
+  })
+  const tracked = request.catch((error: unknown) => {
+    bundleCache.delete(assetUrl)
+    throw error
+  })
+  bundleCache.set(assetUrl, tracked)
+  while (bundleCache.size > BUNDLE_CACHE_MAX_ENTRIES) {
+    const oldest = bundleCache.keys().next().value
+    if (oldest === undefined) break
+    bundleCache.delete(oldest)
+  }
+  return tracked
+}
 
 const THEME_CSS_VARS = [
   "--background",
@@ -548,11 +577,10 @@ export function SandboxedSlotFrame({
     fetchedBundleRef.current = null
     const assetUrl = entry.uiAssetUrl
     if (!assetUrl || bundleCode) return
-    const controller = new AbortController()
-    void fetch(assetUrl, { signal: controller.signal })
-      .then((res) => (res.ok ? res.text() : null))
-      .then((code) => {
-        if (!code || controller.signal.aborted) return
+    let cancelled = false
+    void loadSlotBundle(assetUrl).then(
+      (code) => {
+        if (cancelled || !code) return
         fetchedBundleRef.current = code
         if (frameReadyRef.current) {
           postToSandbox(iframeRef.current, nonce, entryRef.current.packageId, {
@@ -562,9 +590,12 @@ export function SandboxedSlotFrame({
             config: toCloneable(entryRef.current.config),
           })
         }
-      })
-      .catch(() => {})
-    return () => controller.abort()
+      },
+      () => {},
+    )
+    return () => {
+      cancelled = true
+    }
   }, [bundleCode, entry.uiAssetUrl, nonce])
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- forwards host theme changes and server state events to the live sandboxed iframe

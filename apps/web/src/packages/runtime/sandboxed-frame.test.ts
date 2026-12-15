@@ -17,6 +17,7 @@ import {
   buildPackageSandboxCsp,
   buildSandboxedSlotHtml,
   clampSandboxHeight,
+  clearSlotBundleCache,
   installSandboxedSlotRenderer,
   SANDBOX_MAX_HEIGHT,
   SANDBOX_MIN_HEIGHT,
@@ -97,9 +98,16 @@ afterEach(async () => {
   document.body.innerHTML = ""
   resetPackageSlots()
   registerSandboxedSlotRenderer(null)
+  clearSlotBundleCache()
   callBackendMock.mockReset()
   vi.restoreAllMocks()
 })
+
+const flushAsync = async () => {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
 
 describe("buildPackageSandboxCsp", () => {
   it("sets connect-src 'none' when allowlist is empty", () => {
@@ -529,6 +537,122 @@ describe("SandboxedSlotFrame", () => {
     })
     expect(iframe.style.height).toBe(`${SANDBOX_MAX_HEIGHT}px`)
     expect(clampSandboxHeight(Number.NaN)).toBe(SANDBOX_MIN_HEIGHT)
+  })
+
+  it("caches fetched slot bundles by assetUrl so remounting costs zero extra fetches", async () => {
+    const bundle = "export default function mount() {}"
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(bundle, { status: 200 }))
+    const entry = makeEntry({
+      packageId: "@community/cached-widget",
+      slot: "rightPanel.tab",
+      uiAssetUrl: "/api/packages/pkg/%40community%2Fcached-widget/1.0.0/dist/widget.js",
+    })
+
+    const host = await renderNode(createElement(SandboxedSlotFrame, { entry }))
+    await flushAsync()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const iframe = host.querySelector("iframe") as HTMLIFrameElement
+    const nonce = extractNonceFromSrcDoc(iframe)
+    const postSpy = vi.spyOn(iframe.contentWindow!, "postMessage")
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: iframe.contentWindow,
+          data: { type: "tock:pkg:ready", nonce, packageId: entry.packageId },
+        }),
+      )
+    })
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "tock:pkg:loadBundle", code: bundle, nonce, packageId: entry.packageId }),
+      "*",
+    )
+
+    await act(async () => root?.unmount())
+    root = undefined
+    document.body.innerHTML = ""
+
+    const host2 = await renderNode(createElement(SandboxedSlotFrame, { entry }))
+    await flushAsync()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const iframe2 = host2.querySelector("iframe") as HTMLIFrameElement
+    const nonce2 = extractNonceFromSrcDoc(iframe2)
+    const postSpy2 = vi.spyOn(iframe2.contentWindow!, "postMessage")
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: iframe2.contentWindow,
+          data: { type: "tock:pkg:ready", nonce: nonce2, packageId: entry.packageId },
+        }),
+      )
+    })
+    expect(postSpy2).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "tock:pkg:loadBundle", code: bundle, nonce: nonce2, packageId: entry.packageId }),
+      "*",
+    )
+  })
+
+  it("evicts rejected and non-ok slot bundle fetches so a remount retries", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(new Response("missing", { status: 404 }))
+      .mockResolvedValueOnce(new Response("export default 1", { status: 200 }))
+    const entry = makeEntry({
+      packageId: "@community/retry-widget",
+      slot: "rightPanel.tab",
+      uiAssetUrl: "/api/packages/pkg/%40community%2Fretry-widget/1.0.0/dist/widget.js",
+    })
+
+    const remount = async () => {
+      await act(async () => root?.unmount())
+      root = undefined
+      document.body.innerHTML = ""
+      await renderNode(createElement(SandboxedSlotFrame, { entry }))
+      await flushAsync()
+    }
+
+    await renderNode(createElement(SandboxedSlotFrame, { entry }))
+    await flushAsync()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await remount()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await remount()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+
+    await remount()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it("bounds the module-level slot bundle cache at 32 entries", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("export default 1", { status: 200 }))
+    const entryFor = (index: number) =>
+      makeEntry({
+        packageId: "@community/bounded-widget",
+        slot: "rightPanel.tab",
+        uiAssetUrl: `/api/packages/pkg/%40community%2Fbounded-widget/1.0.0/dist/widget-${index}.js`,
+      })
+
+    for (let index = 0; index < 33; index += 1) {
+      await renderNode(createElement(SandboxedSlotFrame, { entry: entryFor(index) }))
+      await flushAsync()
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(33)
+
+    await renderNode(createElement(SandboxedSlotFrame, { entry: entryFor(0) }))
+    await flushAsync()
+    expect(fetchMock).toHaveBeenCalledTimes(34)
+
+    await renderNode(createElement(SandboxedSlotFrame, { entry: entryFor(32) }))
+    await flushAsync()
+    expect(fetchMock).toHaveBeenCalledTimes(34)
   })
 
   it("wires installSandboxedSlotRenderer into SlotOutlet for sandboxed additive entries", async () => {
