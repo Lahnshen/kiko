@@ -1,8 +1,9 @@
 import type { PiHarness } from "agents/harness/pi";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
+import type { VirtualActorDispatcher } from "../packages/VirtualActors.js";
 import * as DoTasks from "../platform/DoTasks.js";
-import { DomainLayer } from "../platform/DomainLayer.js";
+import { DomainLayer, makeDomainLayer } from "../platform/DomainLayer.js";
 import * as PlatformLayer from "../platform/PlatformLayer.js";
 import { DoInstance } from "./DoInstance.js";
 import { DoState } from "./DoState.js";
@@ -22,6 +23,7 @@ export interface DoSeed extends PlatformLayer.PlatformSeed {
   readonly owner: () => string;
   readonly scheduler: DoTasks.DoScheduler & RunState.AskScheduler;
   readonly state: DoState["Service"];
+  readonly virtualActors?: VirtualActorDispatcher;
 }
 
 /** One runtime per Durable Object instance: its services, the domain's and the platform's. Effects run on it only at the DO's entry points. */
@@ -34,13 +36,16 @@ export const makeDoRuntime = (seed: DoSeed) => {
       ),
     ),
   );
+  const domainLayer = seed.virtualActors
+    ? makeDomainLayer({ virtualActorDispatcher: seed.virtualActors })
+    : DomainLayer;
   return ManagedRuntime.make(
     DoRpc.layer.pipe(
       Layer.provideMerge(Layer.merge(SessionList.layer, RunSettlement.layer)),
       Layer.provideMerge(SessionOps.layer),
       Layer.provideMerge(Layer.mergeAll(RunState.layer(seed.scheduler), DoWork.layer, McpIdle.layer)),
       Layer.provideMerge(StreamHub.layer),
-      Layer.provideMerge(DomainLayer),
+      Layer.provideMerge(domainLayer),
       Layer.provideMerge(platform),
     ),
   );

@@ -8,6 +8,8 @@ import type { CredentialStore, MutableModels } from "@earendil-works/pi-ai";
 import type { UnaryTag } from "@kiko/protocol";
 import type { PackageId } from "@kiko/protocol/packages";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Pipelines from "../automation/Pipelines.js";
@@ -21,7 +23,14 @@ import * as Webhooks from "../automation/Webhooks.js";
 import { Email, type InboundEmailResult } from "../channels/Email.js";
 import { allowedOrigin, defaultAppOrigin } from "../security/cors.js";
 import { Threads } from "../channels/Threads.js";
-import type { Env } from "../env.js";
+import { resolveActorMode, type Env } from "../env.js";
+import {
+  EDGE_IO_TICKET_VERSION,
+  EdgeIoTicketError,
+  MAX_EDGE_IO_SUBREQUESTS,
+  MAX_EDGE_IO_TICKET_TTL_MS,
+  sealEdgeIoTicket,
+} from "../edge/io-ticket.js";
 import {
   exportArtifactBundle,
   importArtifactBundle,
@@ -82,6 +91,10 @@ import { isSafeModeRequest } from "../packages/edge.js";
 import { createPackagesExtension } from "../packages/Extension.js";
 import { PackageManager } from "../packages/Manager.js";
 import { PackageRegistry } from "../packages/Registry.js";
+import {
+  createVirtualActorDispatcher,
+  type VirtualActorDispatcher,
+} from "../packages/VirtualActors.js";
 import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
 import { kikoToolsDeps, type KikoContext } from "./context.js";
 import { DoRpc } from "./rpc-server.js";
@@ -131,6 +144,7 @@ class UnknownChannel extends Schema.TaggedError<UnknownChannel>()("UnknownChanne
 
 /** Every entry point opens a fresh guard slice before it does work. */
 const resetSlice = Guards.use((guards) => guards.resetSlice());
+const isEdgeIoTicketError = Schema.is(EdgeIoTicketError);
 
 const originOfUrl = (raw: string): string => {
   try {
@@ -143,8 +157,15 @@ const originOfUrl = (raw: string): string => {
 
 export const DEFAULT_OWNER = DEFAULT_LOCAL_OWNER;
 
+export interface WorkflowTicketRefreshResult {
+  readonly ticket: string;
+  readonly exp: number;
+  readonly missing: readonly string[];
+}
+
 export class TockDO extends DurableObject<Env> {
   readonly domain: DoRuntime;
+  private readonly virtualActors: VirtualActorDispatcher | undefined;
   private readonly rpc: DoRpc["Service"];
   private readonly sessionList: SessionList["Service"];
   private readonly settingsStore: Settings["Service"];
@@ -152,9 +173,6 @@ export class TockDO extends DurableObject<Env> {
   private readonly memory: Memory["Service"];
   private readonly guards: Guards["Service"];
   private readonly mcp: Mcp["Service"];
-  private readonly catalog: Catalog["Service"];
-  private readonly plugins: Plugins["Service"];
-  private readonly oauth: McpOAuth["Service"];
   private readonly conversations: Conversations["Service"];
   private readonly subagents: Subagents["Service"];
   private readonly files: Files["Service"];
@@ -166,7 +184,6 @@ export class TockDO extends DurableObject<Env> {
   private readonly artifacts: Artifacts["Service"];
   private readonly artifactLive: ArtifactLiveStore["Service"];
   private readonly visuals: Visuals["Service"];
-  private readonly emails: Email["Service"];
   private readonly webhooks: Webhooks.Webhooks["Service"];
   private readonly tasks: Tasks["Service"];
   private readonly deliverables: Deliverables["Service"];
@@ -185,7 +202,10 @@ export class TockDO extends DurableObject<Env> {
   private readonly stream: StreamHub["Service"];
   private readonly runState: RunState["Service"];
   private readonly ops: SessionOps["Service"];
-  private readonly kikoCtx: KikoContext;
+  private cachedCatalog?: Catalog["Service"];
+  private cachedPlugins?: Plugins["Service"];
+  private cachedEmails?: Email["Service"];
+  private cachedKikoCtx?: KikoContext;
   private readonly syncedModels = new Map<string, string>();
   private readonly lastOperationId = new Map<string, string>();
   private owner: string;
@@ -217,6 +237,16 @@ export class TockDO extends DurableObject<Env> {
       runFollowup: async (p: { sessionId: string; note: string }) => { await this.whenInBox("@tock/routines", SessionOps.use((ops) => ops.followup(p.sessionId, p.note))); },
       runPackageAlarm: async (p: { packageId: string; alarmName: string; payload?: Record<string, unknown> }) => {
         await this.domain.runPromise(Effect.andThen(resetSlice, PackageManager.use((m) => m.dispatchAlarm({ ...p, owner: this.owner }))).pipe(Effect.catch(() => Effect.void)));
+      },
+      runVirtualActorAlarm: async (p: { actorKey: string; alarmId: string }) => {
+        if (!this.virtualActors || resolveActorMode(this.env) !== "virtual") return;
+        const dispatcher = this.virtualActors;
+        await this.domain.runPromise(
+          Effect.andThen(
+            resetSlice,
+            Effect.promise(() => dispatcher.runVirtualActorAlarm(p.actorKey, p.alarmId).catch(() => undefined)),
+          ),
+        );
       },
       processWebhook: async (payload: WebhookDeliveryPayload) => { await this.whenInBox("@tock/routines", Effect.andThen(resetSlice, Webhooks.Webhooks.use((webhooks) => webhooks.processQueued(payload)))); },
       resumeScript: async (p: { runId: string }) => {
@@ -261,13 +291,88 @@ export class TockDO extends DurableObject<Env> {
   private requestSafeModeDepth = 0;
   private isSafeModeActive(): boolean { return this.requestSafeModeDepth > 0 || hasSafeModeSocket(this.ctx); }
 
+  readonly workflowInternal = {
+    pushEphemeralProgress: (threadId: string, payload: unknown): Promise<void> =>
+      this.pushEphemeralProgress(threadId, payload),
+    refreshWorkflowTicket: (
+      sessionId: string,
+      turnId: string,
+      secretNames: readonly string[],
+    ): Promise<WorkflowTicketRefreshResult> =>
+      this.refreshWorkflowTicket(sessionId, turnId, secretNames),
+  };
+
+  private get catalog(): Catalog["Service"] {
+    return (this.cachedCatalog ??= this.domain.runSync(Catalog.useSync((s) => s)));
+  }
+
+  private get plugins(): Plugins["Service"] {
+    return (this.cachedPlugins ??= this.domain.runSync(Plugins.useSync((s) => s)));
+  }
+
+  private get emails(): Email["Service"] {
+    return (this.cachedEmails ??= this.domain.runSync(Email.useSync((s) => s)));
+  }
+
+  private get kikoCtx(): KikoContext {
+    if (!this.cachedKikoCtx) {
+      const getCatalog = () => this.catalog;
+      const getPlugins = () => this.plugins;
+      const getEmails = () => this.emails;
+      this.cachedKikoCtx = {
+        ctx: this.ctx, env: this.env, domain: this.domain, harness: this.harness,
+        settingsStore: this.settingsStore, vault: this.vault, memory: this.memory, guards: this.guards,
+        mcp: this.mcp,
+        get catalog() { return getCatalog(); },
+        get plugins() { return getPlugins(); },
+        subagents: this.subagents, files: this.files, skills: this.skills,
+        workspace: this.workspace, routines: this.routines, pipelines: this.pipelines, reports: this.reports,
+        surfaces: this.surfaces, artifacts: this.artifacts, artifactLive: this.artifactLive, visuals: this.visuals,
+        get emails() { return getEmails(); },
+        webhooks: this.webhooks,
+        tasks: this.tasks, deliverables: this.deliverables, push: this.push, followups: this.followups, notes: this.notes,
+        djs: this.djs, scripts: this.scripts, models: this.models, credentials: this.credentials, threads: this.threads,
+        stream: this.stream, runState: this.runState, runningSessions: this.runningSessions,
+        backgroundSessions: this.backgroundSessions, syncedModels: this.syncedModels, naming: this.naming,
+        getOwner: () => this.owner,
+        getAppOrigin: () => this.getAppOrigin(),
+        rpc: this.rpc,
+        conversations: this.conversations,
+        startLifecycle: () => this.lifecycle.start(),
+        ops: this.ops,
+        warn: (k, m, c) => this.warn(k, m, c),
+      };
+    }
+    return this.cachedKikoCtx;
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"_tag":"Ping"}', '{"_tag":"Pong"}'));
     this.owner = env.EMAIL_OWNER?.trim() || DEFAULT_LOCAL_OWNER;
+    this.virtualActors = resolveActorMode(env) === "virtual"
+      ? createVirtualActorDispatcher({
+          sql: ctx.storage.sql,
+          scheduleAlarm: async (actorKey, delaySeconds, payload) => {
+            const alarmId =
+              payload &&
+              typeof payload === "object" &&
+              "alarmId" in payload &&
+              typeof (payload as { alarmId: unknown }).alarmId === "string"
+                ? (payload as { alarmId: string }).alarmId
+                : "";
+            if (!alarmId) return;
+            await this.scheduler.set(Math.max(1, Math.ceil(delaySeconds)), "runVirtualActorAlarm", {
+              actorKey,
+              alarmId,
+            });
+          },
+        })
+      : undefined;
     this.domain = makeDoRuntime({
       ctx, env, scheduler: this.scheduler, mcpClient: this.mcpClient, harness: this.harness, lifecycle: this.lifecycle,
       owner: () => this.owner,
+      virtualActors: this.virtualActors,
       state: {
         runningSessions: this.runningSessions, queuedSessions: this.queuedSessions, wakingSessions: this.wakingSessions,
         backgroundSessions: this.backgroundSessions, reconciledSessions: this.reconciledSessions,
@@ -294,12 +399,9 @@ export class TockDO extends DurableObject<Env> {
           runState: yield* RunState,
           ops: yield* SessionOps,
           mcp: yield* Mcp,
-          oauth: yield* McpOAuth,
           subagents: yield* Subagents,
           files: yield* Files,
           skills: yield* Skills,
-          plugins: yield* Plugins,
-          catalog: yield* Catalog,
           workspace: yield* Workspace,
           routines: yield* Routines.Routines,
           pipelines: yield* Pipelines.Pipelines,
@@ -308,7 +410,6 @@ export class TockDO extends DurableObject<Env> {
           artifacts: yield* Artifacts,
           artifactLive: yield* ArtifactLiveStore,
           visuals: yield* Visuals,
-          emails: yield* Email,
           webhooks: yield* Webhooks.Webhooks,
           tasks: yield* Tasks,
           deliverables: yield* Deliverables,
@@ -335,12 +436,9 @@ export class TockDO extends DurableObject<Env> {
     this.runState = services.runState;
     this.ops = services.ops;
     this.mcp = services.mcp;
-    this.oauth = services.oauth;
     this.subagents = services.subagents;
     this.files = services.files;
     this.skills = services.skills;
-    this.plugins = services.plugins;
-    this.catalog = services.catalog;
     this.workspace = services.workspace;
     this.routines = services.routines;
     this.pipelines = services.pipelines;
@@ -349,7 +447,6 @@ export class TockDO extends DurableObject<Env> {
     this.artifacts = services.artifacts;
     this.artifactLive = services.artifactLive;
     this.visuals = services.visuals;
-    this.emails = services.emails;
     this.webhooks = services.webhooks;
     this.tasks = services.tasks;
     this.deliverables = services.deliverables;
@@ -363,24 +460,6 @@ export class TockDO extends DurableObject<Env> {
     this.rpc = services.rpc;
     this.models = this.modelService.registry;
     this.credentials = this.modelService.credentials;
-    this.kikoCtx = {
-      ctx: this.ctx, env: this.env, domain: this.domain, harness: this.harness,
-      settingsStore: this.settingsStore, vault: this.vault, memory: this.memory, guards: this.guards,
-      mcp: this.mcp, catalog: this.catalog, plugins: this.plugins, subagents: this.subagents, files: this.files, skills: this.skills,
-      workspace: this.workspace, routines: this.routines, pipelines: this.pipelines, reports: this.reports,
-      surfaces: this.surfaces, artifacts: this.artifacts, artifactLive: this.artifactLive, visuals: this.visuals, emails: this.emails, webhooks: this.webhooks,
-      tasks: this.tasks, deliverables: this.deliverables, push: this.push, followups: this.followups, notes: this.notes,
-      djs: this.djs, scripts: this.scripts, models: this.models, credentials: this.credentials, threads: this.threads,
-      stream: this.stream, runState: this.runState, runningSessions: this.runningSessions,
-      backgroundSessions: this.backgroundSessions, syncedModels: this.syncedModels, naming: this.naming,
-      getOwner: () => this.owner,
-      getAppOrigin: () => this.getAppOrigin(),
-      rpc: this.rpc,
-      conversations: this.conversations,
-      startLifecycle: () => this.lifecycle.start(),
-      ops: this.ops,
-      warn: (k, m, c) => this.warn(k, m, c),
-    };
   }
 
   /**
@@ -601,6 +680,55 @@ export class TockDO extends DurableObject<Env> {
     console.warn(`${message}:`, cause instanceof Error ? cause.message : cause);
   }
 
+  private async pushEphemeralProgress(threadId: string, payload: unknown): Promise<void> {
+    const eventPayload =
+      payload && typeof payload === "object" && !Array.isArray(payload)
+        ? { ...(payload as Record<string, unknown>), threadId }
+        : { threadId, payload };
+    await this.readOnly(this.stream.announce("workflow.progress", eventPayload));
+  }
+
+  private async refreshWorkflowTicket(
+    sessionId: string,
+    turnId: string,
+    secretNames: readonly string[],
+  ): Promise<WorkflowTicketRefreshResult> {
+    return this.readOnly(
+      Effect.gen({ self: this }, function* () {
+        const exported = yield* this.vault.exportGrantsForEdge(secretNames, { requireOrigin: true });
+        const random = yield* SecureRandom.SecureRandom;
+        const jti = yield* random.uuidV4();
+        const now = yield* Clock.currentTimeMillis;
+        const exp = now + MAX_EDGE_IO_TICKET_TTL_MS;
+        const ticket = yield* Effect.tryPromise({
+          try: () =>
+            sealEdgeIoTicket(
+              {
+                v: EDGE_IO_TICKET_VERSION,
+                jti,
+                owner: this.owner,
+                sessionId,
+                turnId,
+                exp,
+                maxSubrequests: MAX_EDGE_IO_SUBREQUESTS,
+                secrets: exported.grants,
+              },
+              this.env.VAULT_MASTER_KEY ?? "",
+              { now },
+            ),
+          catch: (cause) =>
+            isEdgeIoTicketError(cause)
+              ? cause
+              : new EdgeIoTicketError({
+                  reason: "invalid_payload",
+                  detail: cause instanceof Error ? cause.message : String(cause),
+                }),
+        });
+        return { ticket, exp, missing: exported.missing };
+      }),
+    );
+  }
+
   // --- Public DO RPC surface ---
 
   /** Unary socket methods, answered by the RpcProtocol handlers (do/handlers) through the DO's RpcServer. */
@@ -654,7 +782,18 @@ export class TockDO extends DurableObject<Env> {
   renderHtmlVisual(visualId: string, origin?: string) { return this.started(this.visuals.renderDocument(visualId, origin)); }
   renderSharedHtmlVisual(visualId: string, nonce: string, origin?: string) { return this.started(this.visuals.renderDocument(visualId, origin, nonce)); }
   async exportBackup(): Promise<Uint8Array> { return this.started(Backup.use((backup) => backup.exportZip())); }
-  async importBackup(bytes: Uint8Array) { return this.started(this.ops.importBackup(bytes)); }
+  async importBackup(bytes: Uint8Array) {
+    return this.started(
+      Backup.use((backup) =>
+        Effect.gen({ self: this }, function* () {
+          const result = yield* backup.importZip(bytes);
+          yield* this.memory.invalidateCaches();
+          yield* this.routines.resyncAll((yield* this.settingsStore.get()).timezone);
+          return result;
+        }),
+      ),
+    );
+  }
   async upsertSkill(input: { name?: string; description?: string; bodyMd: string; files?: Record<string, string> }): Promise<SkillRecord> { return this.started(this.skills.upsert(input)); }
   async listSkills(): Promise<SkillRecord[]> { return this.readOnly(this.skills.list()); }
   async indexMcpTools(serverName: string, tools: ReadonlyArray<{ name: string; description: string; inputSchemaJson: string; readOnly: boolean }>) { return this.started(this.mcp.indexMcpTools(serverName, tools)); }
@@ -668,19 +807,23 @@ export class TockDO extends DurableObject<Env> {
   async listWebhookErrors(hookId?: string, limit = 25) { return this.started(this.webhooks.listErrors(hookId, limit)); }
   async enqueueWebhook(input: { hookId: string; deliveryId: string; token: string; headers: Record<string, string>; rawBody: string; payload: unknown; verifiedAtEdge: boolean; filterPlugin?: string; channelId?: string }) { return this.started(this.webhooks.enqueue({ ...input, rawBody: new TextEncoder().encode(input.rawBody) })); }
   async handleEmail(from: string, to: string, subject: string, rawBody: string, messageId?: string | null): Promise<InboundEmailResult> {
-    return this.started(Effect.flatMap(this.packageRegistry.isEnabled("@tock/email", "global"), (on) => on ? this.emails.handleInbound(from, to, subject, rawBody, messageId) : Effect.succeed<InboundEmailResult>({ accepted: false, emailId: "" })));
+    return this.started(
+      Effect.flatMap(this.packageRegistry.isEnabled("@tock/email", "global"), (on) =>
+        on ? Email.use((emails) => emails.handleInbound(from, to, subject, rawBody, messageId)) : Effect.succeed<InboundEmailResult>({ accepted: false, emailId: "" }),
+      ),
+    );
   }
   async resumePipeline(runId: string, approved = true, note?: string): Promise<Pipelines.PipelineRunRecord> { return this.started(this.pipelines.resume(runId, approved, note)); }
   async scheduleFollowup(when: FollowupWhenInput, note: string, sessionId = ROOT_SESSION) { return this.started(this.followups.schedule(when, note, sessionId)); }
   async listFollowups(sessionId?: string) { return this.started(this.followups.list(sessionId)); }
   async cancelFollowup(scheduleId: string) { return this.started(this.followups.cancel(scheduleId)); }
-  async oauthRegisterClient(input: { clientName: string; redirectUris: string[] }) { return this.started(this.oauth.registerClient(input)); }
-  async oauthGetClient(clientId: string) { return this.started(this.oauth.getClient(clientId)); }
-  async oauthIssueCode(input: { clientId: string; owner: string; redirectUri: string; codeChallenge: string; scope: McpScope; label: string }) { return this.started(this.oauth.issueCode(input)); }
-  async oauthExchangeCode(input: { code: string; clientId: string; redirectUri: string; codeVerifier: string }) { return this.started(this.oauth.exchangeCode(input)); }
-  async oauthVerifyToken(accessToken: string) { return this.started(this.oauth.verifyToken(accessToken)); }
-  async oauthListGrants(owner: string) { return this.started(this.oauth.listGrants(owner)); }
-  async oauthRevokeGrant(owner: string, idPrefix: string) { return this.started(this.oauth.revokeGrant(owner, idPrefix)); }
+  async oauthRegisterClient(input: { clientName: string; redirectUris: string[] }) { return this.started(McpOAuth.use((oauth) => oauth.registerClient(input))); }
+  async oauthGetClient(clientId: string) { return this.started(McpOAuth.use((oauth) => oauth.getClient(clientId))); }
+  async oauthIssueCode(input: { clientId: string; owner: string; redirectUri: string; codeChallenge: string; scope: McpScope; label: string }) { return this.started(McpOAuth.use((oauth) => oauth.issueCode(input))); }
+  async oauthExchangeCode(input: { code: string; clientId: string; redirectUri: string; codeVerifier: string }) { return this.started(McpOAuth.use((oauth) => oauth.exchangeCode(input))); }
+  async oauthVerifyToken(accessToken: string) { return this.started(McpOAuth.use((oauth) => oauth.verifyToken(accessToken))); }
+  async oauthListGrants(owner: string) { return this.started(McpOAuth.use((oauth) => oauth.listGrants(owner))); }
+  async oauthRevokeGrant(owner: string, idPrefix: string) { return this.started(McpOAuth.use((oauth) => oauth.revokeGrant(owner, idPrefix))); }
   async searchMemory(query: string, limit = 6, channelId?: string) { return this.started(this.memory.searchHybrid(query, limit, channelId)); }
   async listChannelsForMcp() {
     return this.started(Effect.map(this.threads.list(), (channels) => channels.map((c) => ({ id: c.id, title: c.meta.title ?? c.title, preview: c.preview, unread: c.meta.unread, archived: c.meta.archived, folder: c.meta.folder }))));
