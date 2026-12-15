@@ -28,6 +28,8 @@ export interface R2PresignInput {
   readonly responseContentDisposition?: string;
   /** GET only: clamped through safeDownloadContentType before signing. */
   readonly responseContentType?: string;
+  /** Extra query parameters signed alongside the `X-Amz-*` parameters (e.g. multipart `partNumber`/`uploadId`). */
+  readonly queryParams?: Readonly<Record<string, string>>;
   readonly now?: Date;
 }
 
@@ -324,6 +326,9 @@ export async function presignR2Url(input: R2PresignInput): Promise<R2PresignResu
   }
 
   const query: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input.queryParams ?? {})) {
+    if (typeof value === "string" && key.length > 0) query[key] = value;
+  }
   if (input.method === "GET") {
     if (input.responseContentDisposition) {
       query["response-content-disposition"] = input.responseContentDisposition;

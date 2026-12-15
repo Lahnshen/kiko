@@ -30,7 +30,7 @@ import { handleInboundMcpRequest } from "./http/mcp.js";
 import { isInvalidBackupError } from "./files/backup-shared.js";
 import { verifyShareToken } from "./storage/Visuals.js";
 import { handleAuthenticatedArtifactRequest, handlePublicArtifactRequest } from "./http/artifacts.js";
-import { handleFileDownload, handleFileUpload, handleWorkspaceFileDownload } from "./http/files.js";
+import { handleFileDownload, handleFileFastUploadRequest, handleFileUpload, handleWorkspaceFileDownload } from "./http/files.js";
 import {
   handleAuthenticatedPackageRequest,
   handlePublicPackageWebhook,
@@ -464,6 +464,10 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
   }
   if (url.pathname === "/api/files" && request.method === "POST") {
     return yield* handleFileUpload(request, url, env, stub);
+  }
+  if (url.pathname.startsWith("/api/files/") && request.method === "POST") {
+    const fastUpload = yield* handleFileFastUploadRequest(request, url, env, owner, () => stub);
+    if (fastUpload) return fastUpload;
   }
   if (url.pathname.startsWith("/api/files/") && (request.method === "GET" || request.method === "HEAD")) {
     const decoded = decodePathId(url.pathname, "/api/files/");
