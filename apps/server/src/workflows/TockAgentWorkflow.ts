@@ -7,10 +7,14 @@ import {
 import { NonRetryableError } from "cloudflare:workflows";
 import * as Schema from "effect/Schema";
 import type { ServerEnv } from "../env.js";
+import { injectTicketSecretsForUrl } from "../edge/http-mcp-proxy.js";
+import { openEdgeIoTicket } from "../edge/io-ticket.js";
+import { proxyLlmSseStream, resolveLlmUpstreamUrl } from "../edge/llm-proxy.js";
 import {
   applyInterruptResolution,
   createInitialBurstState,
   runPackedAgentBurst,
+  type BurstLlmResponse,
   type BurstLimits,
   type PackedBurstDeps,
   type PackedBurstResult,
@@ -85,8 +89,6 @@ export const DEFAULT_DLQ_RETRY_CONFIG: WorkflowStepConfig = {
   timeout: "1 minute",
 };
 
-
-
 export type NonRetryableFailureReason =
   | "auth"
   | "cancel"
@@ -112,7 +114,6 @@ export class WorkflowFatalError extends Schema.TaggedError<
 const isWorkflowFatalError = Schema.is(WorkflowFatalError);
 const isCheckpointSizeLimitError = Schema.is(CheckpointSizeLimitError);
 const isCheckpointKeyError = Schema.is(CheckpointKeyError);
-
 export interface WorkflowCommitPayload {
   readonly runId: string;
   readonly ownerHash: string;
@@ -180,8 +181,6 @@ export interface AgentWorkflowOrchestratorRuntime {
 }
 
 const VALID_RUN_KINDS: ReadonlySet<string> = new Set(WORKFLOW_RUN_KINDS);
-
-
 
 function readNumericStatus(err: unknown): number | null {
   if (!err || typeof err !== "object") return null;
@@ -330,6 +329,9 @@ export async function runAgentWorkflowOrchestration(
     const resolutionForBurst = pendingResolution;
 
     let receipt: BurstReceipt;
+    let waitResolution: WorkflowInterruptResolution | null = null;
+    let waitingForEvent = false;
+    let waitCheckpointKey: string | null = null;
     try {
       receipt = await step.do(`burst-${k}`, burstRetry, async () => {
         let baseState: AgentBurstState;
@@ -400,7 +402,19 @@ export async function runAgentWorkflowOrchestration(
           ...(burstResult.state.error !== null ? { errorCode: burstResult.state.error } : {}),
         });
       });
+      if (receipt.status === "waiting_human") {
+        waitingForEvent = true;
+        waitCheckpointKey = receipt.checkpointKey;
+        const humanEvent = await step.waitForEvent<WorkflowInterruptResolution>(`human-${k}`, {
+          type: "interrupt_resolved",
+          timeout: humanTimeout,
+        });
+        waitingForEvent = false;
+        waitResolution = humanEvent.payload;
+      }
     } catch (err) {
+      // Replay harness pause sentinel: Cloudflare hibernates without throwing; leave checkpoints intact.
+      if (readErrorMessage(err).includes("HIBERNATE_WAIT_FOR_EVENT")) throw err;
       const fatalReason = classifyNonRetryableFailure(err);
       await step.do("dlq", dlqRetry, async () => {
         await runtime.onDlq({
@@ -410,35 +424,34 @@ export async function runAgentWorkflowOrchestration(
           burstSeq: k,
           reason: fatalReason ?? "unrecoverable",
           error: readErrorMessage(err),
-          lastCheckpointKey: priorReceipt?.checkpointKey ?? null,
+          lastCheckpointKey: waitingForEvent
+            ? waitCheckpointKey
+            : priorReceipt?.checkpointKey ?? null,
           failedAt: now(),
         });
         await cleanupWorkflowCheckpoints(
           runtime.bucket,
           params.ownerHash,
           params.runId,
-          priorReceipt ? { keepBurstSeq: priorReceipt.burstSeq } : undefined,
+          waitingForEvent
+            ? undefined
+            : priorReceipt
+              ? { keepBurstSeq: priorReceipt.burstSeq }
+              : undefined,
         ).catch(() => undefined);
         return { recorded: true };
       });
-      if (fatalReason !== null) {
-        throw toNonRetryable(err, fatalReason);
+      if (fatalReason !== null) throw toNonRetryable(err, fatalReason);
+      if (waitingForEvent) {
+        throw new NonRetryableError(readErrorMessage(err), "NonRetryable:unrecoverable");
       }
       throw err;
     }
 
-    pendingResolution = null;
+    pendingResolution = waitResolution;
     lastReceipt = receipt;
     totalBursts = k + 1;
-
-    if (receipt.status === "waiting_human") {
-      const humanEvent = await step.waitForEvent<WorkflowInterruptResolution>(`human-${k}`, {
-        type: "interrupt_resolved",
-        timeout: humanTimeout,
-      });
-      pendingResolution = humanEvent.payload;
-      continue;
-    }
+    if (receipt.status === "waiting_human") continue;
 
     if (
       receipt.status === "completed" ||
@@ -519,6 +532,35 @@ function resolveDoStub(env: TockAgentWorkflowEnv, ownerHash: string): WorkflowDo
   return env.TOCK_DO.get(id) as unknown as WorkflowDoRpcTarget;
 }
 
+interface WorkflowProviderRequest {
+  readonly url: string;
+  readonly method?: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body?: string;
+  readonly aiGatewayUrl?: string;
+  readonly aiGatewayBaseUrl?: string;
+}
+function readWorkflowProviderRequest(raw: unknown): WorkflowProviderRequest | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.url !== "string" || !obj.url.trim()) return null;
+  const headers: Record<string, string> = {};
+  if (obj.headers && typeof obj.headers === "object" && !Array.isArray(obj.headers)) {
+    for (const [k, v] of Object.entries(obj.headers)) if (typeof v === "string") headers[k] = v;
+  }
+  return {
+    url: obj.url, method: typeof obj.method === "string" ? obj.method : "POST", headers,
+    ...(typeof obj.body === "string" ? { body: obj.body } : {}),
+    ...(typeof obj.aiGatewayUrl === "string" ? { aiGatewayUrl: obj.aiGatewayUrl } : {}),
+    ...(typeof obj.aiGatewayBaseUrl === "string" ? { aiGatewayBaseUrl: obj.aiGatewayBaseUrl } : {}),
+  };
+}
+function parseWorkflowToolArgs(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw || "{}") as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch { return {}; }
+}
 /**
  * Cloudflare Workflows Free-tier packed multi-turn agent entrypoint.
  * Packs K = 6–10 turns inside each `step.do("burst-k", ...)` and checkpoints gzipped state to R2
@@ -536,46 +578,117 @@ export class TockAgentWorkflow extends WorkflowEntrypoint<
         detail: "workflow_checkpoint_bucket_unbound",
       });
     }
-
     const stub = resolveDoStub(this.env, params.ownerHash);
-
+    let target = stub;
+    try {
+      const nested = (stub as WorkflowDoRpcTarget & { workflowInternal?: WorkflowDoRpcTarget }).workflowInternal;
+      if (typeof stub.execWorkflowToolBatch !== "function" && typeof stub.commitWorkflowRun !== "function" && nested) target = nested;
+    } catch {
+      // Direct RPC methods are primary; nested fallback is for in-process mocks.
+    }
+    const meta = params.metadata ?? {};
+    const metadataRequest = readWorkflowProviderRequest(meta.providerRequest ?? meta.provider_request);
+    const metadataBody = metadataRequest?.body;
+    const sessionId = params.conversationId ?? params.threadId ?? params.runId;
+    const callLlm = async (input: { readonly state: AgentBurstState; readonly turnIdx: number; readonly burstSeq: number }): Promise<BurstLlmResponse> => {
+      let provider = metadataRequest;
+      let ticket = typeof meta.ticket === "string" ? meta.ticket : undefined;
+      let aad = { owner: params.ownerHash, sessionId, turnId: params.runId };
+      const explicit = provider !== null;
+      if (!provider) {
+        const prepare = (target as unknown as { prepareTurnLease?: (request: unknown) => Promise<unknown> }).prepareTurnLease;
+        if (typeof prepare === "function") {
+          try {
+            const lastUser = [...input.state.messages].reverse().find((m) => m.role === "user")?.content;
+            const lease = (await prepare.call(target, {
+              owner: params.ownerHash, sessionId,
+              ...(params.threadId ? { threadId: params.threadId } : {}),
+              text: lastUser ?? params.prompt,
+              ...(params.model ? { model: params.model } : {}),
+            })) as { providerRequest?: unknown; ticket?: string; turnId?: string; sessionId?: string };
+            provider = readWorkflowProviderRequest(lease?.providerRequest);
+            if (lease?.ticket) ticket = lease.ticket;
+            if (lease?.turnId) aad = { owner: params.ownerHash, sessionId: lease.sessionId ?? sessionId, turnId: lease.turnId };
+          } catch (err) {
+            if (classifyNonRetryableFailure(err) === "auth") throw err;
+          }
+        }
+      }
+      if (!provider) {
+        const apiKey = this.env.OPENCODE_API_KEY?.trim();
+        if (!apiKey) throw new WorkflowFatalError({ reason: "auth", detail: "workflow_llm_provider_not_configured:no_provider_request_or_credentials" });
+        provider = {
+          url: "https://api.openai.com/v1/chat/completions", method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        };
+      }
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(provider.headers)) headers.set(k, v);
+      if (ticket && this.env.VAULT_MASTER_KEY) {
+        const opened = await openEdgeIoTicket(ticket, this.env.VAULT_MASTER_KEY, aad);
+        if (opened.ok) {
+          const injected = new Headers();
+          for (const [k, v] of headers) {
+            const result = injectTicketSecretsForUrl(provider.url, v, opened.payload.secrets);
+            injected.set(k, result.ok ? result.value : v);
+          }
+          headers.forEach((_, k) => headers.delete(k));
+          injected.forEach((v, k) => headers.set(k, v));
+        }
+      }
+      const gateway = provider.aiGatewayUrl ?? this.env.AI_GATEWAY_URL;
+      const resolved = resolveLlmUpstreamUrl({
+        upstreamUrl: provider.url,
+        ...(gateway ? { aiGatewayUrl: gateway } : {}),
+        ...(provider.aiGatewayBaseUrl ? { aiGatewayBaseUrl: provider.aiGatewayBaseUrl } : {}),
+      }) ?? provider.url;
+      const modelId = params.model?.includes("/") ? params.model.slice(params.model.indexOf("/") + 1) : (params.model ?? "deepseek-v4.1-flash");
+      const body = explicit && typeof metadataBody === "string" ? metadataBody : JSON.stringify({
+        model: modelId,
+        stream: true,
+        messages: input.state.messages.map((m) =>
+          m.role === "tool"
+            ? { role: "tool", tool_call_id: m.toolCallId ?? "tool", content: m.content }
+            : m.role === "assistant" && m.toolCalls?.length
+              ? { role: "assistant", content: m.content || null, tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) } })) }
+              : { role: m.role, content: m.content },
+        ),
+      });
+      const proxied = await proxyLlmSseStream({ upstreamUrl: resolved, method: provider.method ?? "POST", headers, body });
+      if (!proxied.ok) {
+        throw Object.assign(new Error(`workflow_llm_upstream_error:${proxied.reason}:${proxied.message}`), proxied.status !== undefined ? { status: proxied.status } : {});
+      }
+      await proxied.response.arrayBuffer().catch(() => undefined);
+      const summary = await proxied.summary;
+      const toolCalls = summary.toolCalls
+        .filter((call) => call.name.trim().length > 0)
+        .map((call, index) => ({
+          id: call.id || `call_${input.burstSeq}_${input.turnIdx}_${index}`,
+          name: call.name,
+          args: parseWorkflowToolArgs(call.arguments),
+        }));
+      return { assistantText: summary.text, ...(toolCalls.length > 0 ? { toolCalls } : {}), done: toolCalls.length === 0, subrequestsUsed: 1 };
+    };
+    const requireRpc = (name: "execWorkflowToolBatch" | "commitWorkflowRun" | "recordWorkflowDlq") => {
+      if (typeof target[name] !== "function") throw new WorkflowFatalError({ reason: "invalid_params", detail: `do_${name}_not_implemented` });
+      return target[name]!;
+    };
     return {
       bucket,
       burstDeps: {
-        callLlm: async () => {
-          throw new WorkflowFatalError({
-            reason: "invalid_params",
-            detail: "workflow_llm_executor_not_configured",
-          });
-        },
-        execWorkflowToolBatch: async (runId, burstSeq, turnIdx, ops) => {
-          if (typeof stub.execWorkflowToolBatch !== "function") {
-            throw new WorkflowFatalError({
-              reason: "invalid_params",
-              detail: "do_execWorkflowToolBatch_not_implemented",
-            });
-          }
-          return stub.execWorkflowToolBatch(runId, burstSeq, turnIdx, ops);
-        },
+        callLlm,
+        execWorkflowToolBatch: (runId, burstSeq, turnIdx, ops) =>
+          (requireRpc("execWorkflowToolBatch") as NonNullable<WorkflowDoRpcTarget["execWorkflowToolBatch"]>)(runId, burstSeq, turnIdx, ops),
       },
       onCommit: async (payload) => {
-        if (typeof stub.commitWorkflowRun === "function") {
-          await stub.commitWorkflowRun(payload);
-        }
+        await (requireRpc("commitWorkflowRun") as NonNullable<WorkflowDoRpcTarget["commitWorkflowRun"]>)(payload);
       },
       onDlq: async (payload) => {
-        if (typeof stub.recordWorkflowDlq === "function") {
-          await stub.recordWorkflowDlq(payload);
-        }
+        await (requireRpc("recordWorkflowDlq") as NonNullable<WorkflowDoRpcTarget["recordWorkflowDlq"]>)(payload);
       },
     };
   }
-
-  override async run(
-    event: Readonly<WorkflowEvent<AgentWorkflowParams>>,
-    step: WorkflowStep,
-  ): Promise<WorkflowRunOutcome> {
-    const runtime = this.createRuntime(event.payload);
-    return runAgentWorkflowOrchestration(event, step, runtime);
+  override async run(event: Readonly<WorkflowEvent<AgentWorkflowParams>>, step: WorkflowStep): Promise<WorkflowRunOutcome> {
+    return runAgentWorkflowOrchestration(event, step, this.createRuntime(event.payload));
   }
 }

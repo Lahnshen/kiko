@@ -48,6 +48,12 @@ import {
 } from "./ArtifactRecords.js";
 import { listArtifactActionReceipts } from "./ArtifactSql.js";
 
+declare module "./artifact-live-types.js" {
+  interface ArtifactLiveStoreService {
+    readonly clearOverrides: () => Effect.Effect<void>;
+  }
+}
+
 export class ArtifactLiveStore extends Context.Service<ArtifactLiveStore, ArtifactLiveStoreService>()(
   "@kiko/server/storage/ArtifactLiveStore",
 ) {}
@@ -72,6 +78,12 @@ const make = Effect.gen(function* () {
       ? { ...record, lastCheckedAt: override.lastCheckedAt, lastSuccessAt: override.lastSuccessAt }
       : record;
   };
+  const clearOverrides = Effect.fn("ArtifactLiveStore.clearOverrides")(() =>
+    Effect.sync(() => {
+      datasetCheckOverrides.clear();
+      bindingRunOverrides.clear();
+    }),
+  );
   const withBindingOverride = (record: ArtifactBindingRecord): ArtifactBindingRecord => {
     const override = bindingRunOverrides.get(record.id);
     return override
@@ -355,6 +367,8 @@ const make = Effect.gen(function* () {
       now,
       now,
     );
+    bindingRunOverrides.delete(resolvedId);
+    if (resolvedId !== id) bindingRunOverrides.delete(id);
     return withBindingOverride(
       mapBindingRow(sql.exec(`SELECT * FROM tock_artifact_bindings WHERE id = ?`, resolvedId).toArray()[0]!),
     );
@@ -611,6 +625,7 @@ const make = Effect.gen(function* () {
   });
 
   return {
+    clearOverrides,
     getDataset,
     listDatasets,
     upsertDatasetSnapshot,

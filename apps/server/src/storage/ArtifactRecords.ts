@@ -287,15 +287,14 @@ function runRecordQuery(
     ...params,
   );
   for (const row of cursor) {
-    const item = mapItem(row);
-    if (!matchesFilter(item.data, filter)) continue;
+    if (!matchesFilter(parseJson(String(row.data_json)), filter)) continue;
     matchedCount += 1;
     if (matchedCount <= offset) continue;
     if (matched.length < limit) {
-      matched.push(item);
+      matched.push(mapItem(row));
     } else {
       hasMore = true;
-      break;
+      if (!includeTotal) break;
     }
   }
   return { items: matched, total: includeTotal ? matchedCount : matched.length, hasMore };

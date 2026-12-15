@@ -52,6 +52,7 @@ export class Skills extends Context.Service<
   Skills,
   {
     readonly list: () => Effect.Effect<SkillRecord[]>;
+    readonly invalidateCache: () => Effect.Effect<void>;
     readonly listForChannel: (
       channelId?: string | null,
       allowedSkills?: readonly string[] | null,
@@ -123,6 +124,7 @@ const make = Effect.gen(function* () {
   }
 
   const list = Effect.fn("Skills.list")(() => Effect.sync((): SkillRecord[] => readList().slice()));
+  const invalidateCache = Effect.fn("Skills.invalidateCache")(() => Effect.sync(invalidateListCache));
 
   const listForChannel = Effect.fn("Skills.listForChannel")(
     (channelId?: string | null, allowedSkills?: readonly string[] | null) =>
@@ -603,6 +605,7 @@ const make = Effect.gen(function* () {
 
   return Skills.of({
     list,
+    invalidateCache,
     listForChannel,
     get,
     upsert,

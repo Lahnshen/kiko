@@ -7,6 +7,16 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HEARTBEAT_TRIAGE_SESSION } from "../automation/routine-records.js";
 import * as Routines from "../automation/Routines.js";
+import { Memory } from "../memory/Memory.js";
+import { Skills } from "../memory/Skills.js";
+import { Workspace } from "../files/Workspace.js";
+import { DoStorage } from "../platform/DoStorage.js";
+import { decodeJsonOr, encodeJson } from "../platform/Json.js";
+import { Subagents } from "../runtime/Subagents.js";
+import { ArchiveD1 } from "../storage/ArchiveD1.js";
+import { Tasks } from "../storage/Tasks.js";
+import type { DoToolOpResult, PendingDoToolOp } from "../workflows/checkpoint.js";
+import type { WorkflowCommitPayload, WorkflowDlqPayload } from "../workflows/TockAgentWorkflow.js";
 import { allowedOrigin, defaultAppOrigin } from "../security/cors.js";
 import type { Env } from "../env.js";
 import {
@@ -31,6 +41,7 @@ import {
   heartbeatSessionId,
   persistAppOrigin,
   persistSyncedBuiltinsHash,
+  setMetaValue,
   syncedBuiltinsHash,
 } from "./session-meta.js";
 import { OWNER_WS_TAG, writeAttachment } from "./ws-codec.js";
@@ -179,7 +190,278 @@ export interface WorkflowInternalHost {
   readonly runReadOnly: <A, E>(effect: Effect.Effect<A, E, DoServices>) => Promise<A>;
 }
 
+const errorMessageOf = (cause: Cause.Cause<unknown>): string => {
+  const err = Cause.squash(cause);
+  return err instanceof Error ? err.message : String(err);
+};
+
+class WorkflowToolFailed extends Schema.TaggedError<WorkflowToolFailed>()("WorkflowToolFailed", {
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+const decodeStoredJson = decodeJsonOr(Schema.Unknown, undefined);
+
+const runWorkflowTool = (
+  toolName: string,
+  args: Readonly<Record<string, unknown>>,
+): Effect.Effect<
+  { readonly ok: true; readonly output: unknown } | { readonly ok: false; readonly error: string },
+  never,
+  Memory | Skills | Workspace | Tasks
+> =>
+  Effect.gen(function* () {
+    const memory = yield* Memory;
+    const skills = yield* Skills;
+    const workspace = yield* Workspace;
+    const tasks = yield* Tasks;
+    const str = (value: unknown): string | undefined =>
+      typeof value === "string" && value.trim() ? value : undefined;
+    const fail = (detail: string) => new WorkflowToolFailed({ detail });
+    switch (toolName) {
+      case "memory_manage": {
+        const action = str(args.action);
+        if (action === "save") {
+          const kind = str(args.kind);
+          const content = str(args.content);
+          if (!kind || !content) return yield* fail("kind_and_content_required");
+          return yield* memory.applyBatchWithEmbeddings({
+            addItems: [{
+              kind: kind as "fact" | "decision" | "summary" | "preference",
+              topic: (str(args.topic) ?? "other") as never,
+              content,
+              ...(str(args.supersedesId) ? { supersedesId: str(args.supersedesId) } : {}),
+            }],
+          });
+        }
+        if (action === "save_skill") {
+          const name = str(args.name);
+          const description = str(args.description);
+          const bodyMd = str(args.bodyMd);
+          if (!name || !description || !bodyMd) {
+            return yield* fail("name_description_and_body_required");
+          }
+          const saved = yield* skills.upsert({
+            name,
+            description,
+            source: "learned",
+            bodyMd,
+            channels: Array.isArray(args.channels) ? args.channels.map(String) : null,
+          });
+          return { saved: true, name: saved.name, channels: saved.channels };
+        }
+        if (action === "topics") return { topics: yield* memory.listTopics(str(args.channelId) ?? null) };
+        if (action === "delete_topic") {
+          const topic = str(args.topic);
+          if (!topic) return yield* fail("topic_required");
+          return { deleted: yield* memory.deleteTopic(topic as never) };
+        }
+        if (action === "reset") return yield* memory.reset(str(args.channelId) ?? null);
+        return yield* fail(`unsupported_memory_action:${action ?? ""}`);
+      }
+      case "memory_save": {
+        const content = str(args.content);
+        if (!content) return yield* fail("content_required");
+        return yield* memory.applyBatchWithEmbeddings({
+          addItems: [{
+            kind: (str(args.kind) ?? "fact") as "fact" | "decision" | "summary" | "preference",
+            topic: (str(args.topic) ?? "other") as never,
+            content,
+            ...(str(args.supersedesId) ? { supersedesId: str(args.supersedesId) } : {}),
+          }],
+        });
+      }
+      case "memory_search":
+        return yield* memory.searchHybrid(
+          str(args.query) ?? "",
+          typeof args.limit === "number" ? args.limit : 8,
+          str(args.channelId) ?? null,
+        );
+      case "task_write": {
+        const action = str(args.action);
+        if (action === "propose") {
+          const title = str(args.title);
+          if (!title) return yield* fail("title_required");
+          return yield* tasks.propose({
+            title,
+            description: str(args.description),
+            channelId: str(args.channelId) ?? null,
+            status: (str(args.status) ?? "proposed") as "proposed" | "working" | "to_do",
+            dueAt: typeof args.dueAt === "number" ? args.dueAt : null,
+          });
+        }
+        if (action === "update") {
+          const taskId = str(args.taskId);
+          if (!taskId) return yield* fail("task_id_required");
+          return yield* tasks.updateByAgent(taskId, {
+            status: str(args.status) as never,
+            summary: str(args.summary),
+            description: str(args.description),
+          });
+        }
+        if (action === "suggest_done") {
+          const taskId = str(args.taskId);
+          const summary = str(args.summary);
+          if (!taskId || !summary) return yield* fail("task_id_and_summary_required");
+          return yield* tasks.suggestDone(taskId, summary);
+        }
+        if (action === "move") {
+          const taskId = str(args.taskId);
+          const channelId = str(args.channelId);
+          if (!taskId || !channelId) return yield* fail("task_id_and_channel_id_required");
+          return yield* tasks.move(taskId, channelId);
+        }
+        return yield* fail(`unsupported_task_action:${action ?? ""}`);
+      }
+      case "task_list":
+        return yield* tasks.list({
+          channelId: str(args.channelId) ?? null,
+          status: (str(args.status) ?? "active") as never,
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      case "file_write": {
+        const path = str(args.path) ?? str(args.file_path);
+        const content = typeof args.content === "string" ? args.content : str(args.text);
+        if (!path || content === undefined) return yield* fail("path_and_content_required");
+        return yield* workspace.write(path, content);
+      }
+      case "file_read": {
+        const path = str(args.path) ?? str(args.file_path);
+        if (!path) return yield* fail("path_required");
+        return { path, content: yield* workspace.read(path) };
+      }
+      case "skill_read": {
+        const name = str(args.name);
+        if (!name) return yield* fail("name_required");
+        return { content: yield* skills.readFile(name, str(args.file)) };
+      }
+      default:
+        return yield* fail(`unknown_tool:${toolName}`);
+    }
+  }).pipe(
+    Effect.map((output) => ({ ok: true as const, output })),
+    Effect.catchCause((cause) =>
+      Effect.succeed({ ok: false as const, error: errorMessageOf(cause) }),
+    ),
+  );
+
 export const createWorkflowInternal = (host: WorkflowInternalHost) => ({
+  execWorkflowToolBatch: async (
+    runId: string,
+    _burstSeq: number,
+    _turnIdx: number,
+    ops: readonly PendingDoToolOp[],
+  ): Promise<readonly DoToolOpResult[]> =>
+    host.runReadOnly(
+      Effect.gen(function* () {
+        const { sql } = yield* DoStorage;
+        const results: DoToolOpResult[] = [];
+        for (const op of ops) {
+          const key = `workflow_tool:${runId}:${op.idempotencyKey}`;
+          const cached = sql
+            .exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = ?", key)
+            .toArray()[0];
+          const parsed = cached ? decodeStoredJson(cached.value) : undefined;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            results.push(parsed as DoToolOpResult);
+            continue;
+          }
+          const outcome = yield* runWorkflowTool(op.toolName, op.args ?? {});
+          const result: DoToolOpResult = {
+            opId: op.opId,
+            idempotencyKey: op.idempotencyKey,
+            ...outcome,
+          };
+          setMetaValue(sql, key, yield* encodeJson(result));
+          results.push(result);
+        }
+        return results;
+      }),
+    ),
+  commitWorkflowRun: async (payload: WorkflowCommitPayload): Promise<void> => {
+    await host.runReadOnly(
+      Effect.gen(function* () {
+        const { sql } = yield* DoStorage;
+        const subagents = yield* Subagents;
+        setMetaValue(
+          sql,
+          `workflow_run:${payload.runId}`,
+          yield* encodeJson({ ...payload, persistedAt: yield* Clock.currentTimeMillis }),
+        );
+        if (payload.kind === "subagent") {
+          yield* subagents.listActive();
+          const status =
+            payload.status === "completed"
+              ? "completed"
+              : payload.status === "cancelled"
+                ? "cancelled"
+                : "failed";
+          const summary = payload.finalOutput ?? payload.error ?? undefined;
+          yield* subagents.release(payload.runId, {
+            status,
+            ...(summary !== undefined ? { summary } : {}),
+          });
+        } else if (payload.kind === "routine") {
+          const routines = yield* Routines.Routines;
+          yield* routines.finishRun(payload.runId, {
+            status: payload.status === "completed" ? "done" : payload.status === "cancelled" ? "skipped" : "failed",
+            changed: payload.status === "completed",
+            wokeModel: true,
+            error: payload.error,
+            summary: payload.finalOutput,
+          });
+        }
+        yield* host.stream().announce("workflow.committed", payload);
+      }),
+    );
+  },
+  recordWorkflowDlq: async (payload: WorkflowDlqPayload): Promise<void> => {
+    await host.runReadOnly(
+      Effect.gen(function* () {
+        const { sql } = yield* DoStorage;
+        const subagents = yield* Subagents;
+        setMetaValue(
+          sql,
+          `workflow_dlq:${payload.runId}`,
+          yield* encodeJson({ ...payload, persistedAt: yield* Clock.currentTimeMillis }),
+        );
+        if (payload.kind === "subagent") {
+          yield* subagents.listActive();
+          yield* subagents.release(payload.runId, {
+            status: payload.reason === "cancel" ? "cancelled" : "failed",
+            summary: `${payload.reason}:${payload.error}`.slice(0, 500),
+          });
+        } else if (payload.kind === "routine") {
+          const routines = yield* Routines.Routines;
+          yield* routines.finishRun(payload.runId, {
+            status: "failed",
+            error: payload.error,
+            summary: payload.reason,
+          });
+        }
+        const archive = yield* ArchiveD1;
+        if (yield* archive.isAvailable()) {
+          yield* archive
+            .recordWorkflowDlq(payload.ownerHash, {
+              id: `dlq_${payload.runId}_${payload.burstSeq}_${payload.failedAt}`,
+              workflowId: `tock-agent-workflow:${payload.kind}`,
+              runId: payload.runId,
+              stepId: `burst-${payload.burstSeq}`,
+              error: payload.error,
+              payload,
+              status: "open",
+              createdAt: payload.failedAt,
+              updatedAt: payload.failedAt,
+            })
+            .pipe(Effect.catchCause(() => Effect.void));
+        }
+        yield* host.stream().announce("workflow.dlq", payload);
+      }),
+    );
+  },
   pushEphemeralProgress: async (threadId: string, payload: unknown): Promise<void> => {
     const eventPayload =
       payload && typeof payload === "object" && !Array.isArray(payload)

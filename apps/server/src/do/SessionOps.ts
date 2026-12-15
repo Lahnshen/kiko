@@ -16,8 +16,10 @@ import { nameChannel } from "../channels/namer.js";
 import { Threads } from "../channels/Threads.js";
 import { Backup } from "../files/Backup.js";
 import { Files } from "../files/Files.js";
+import { Workspace } from "../files/Workspace.js";
 import type { InvalidBackup } from "../files/backup-shared.js";
 import { Memory } from "../memory/Memory.js";
+import { Skills } from "../memory/Skills.js";
 import { Notes } from "../memory/Notes.js";
 import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
@@ -28,6 +30,7 @@ import { Models } from "../runtime/Models.js";
 import { PackageManager } from "../packages/Manager.js";
 import { PackageRegistry } from "../packages/Registry.js";
 import { Settings, type InvalidSetting } from "../storage/Settings.js";
+import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Vault } from "../storage/Vault.js";
 import type { ModelSpec, NotificationUrgency, NotifyResult, OwnerSettings, ThinkingLevelOption, WakeSessionOptions } from "../types.js";
 import { DoSessions } from "../platform/DoSessions.js";
@@ -126,6 +129,9 @@ export const layer = Layer.effect(
       const models = yield* Models;
       const routines = yield* Routines;
       const memory = yield* Memory;
+      const skills = yield* Skills;
+      const workspace = yield* Workspace;
+      const artifactLive = yield* ArtifactLiveStore;
       const vault = yield* Vault;
       const notes = yield* Notes;
       const push = yield* Push;
@@ -516,6 +522,9 @@ export const layer = Layer.effect(
           yield* pi(() => lifecycle.start());
           const result = yield* backup.importZip(bytes);
           yield* memory.invalidateCaches();
+          yield* skills.invalidateCache();
+          yield* workspace.invalidateCache();
+          yield* artifactLive.clearOverrides();
           yield* routines.resyncAll((yield* settings.get()).timezone);
           return result;
         }),
