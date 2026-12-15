@@ -464,10 +464,18 @@ describe("Swappable agent.loop on primary chat.send WS & chatPrompt paths", () =
         instance.domain.runPromise(SessionOps.use((ops) => ops.consolidateMemory("main", sampleEntries))),
       );
 
-      const whileDisabled = (await kiko.call("memory.get", {})) as {
-        readonly core: { readonly content: string };
-        readonly recent: readonly { readonly content: string }[];
-      };
+      await expect(kiko.call("memory.get", {})).rejects.toThrow("package_disabled:@tock/memory");
+
+      const whileDisabled = await runInDurableObject(kiko.stub as DurableObjectStub<TockDO>, async (instance) =>
+        instance.domain.runPromise(
+          Memory.use((m) =>
+            Effect.all({
+              core: m.getCore(),
+              recent: m.recent(20),
+            }),
+          ),
+        ),
+      );
       expect(whileDisabled.core.content).toBe("Preserved core preference: concise answers.");
       expect(whileDisabled.recent.some((i) => i.content === "Keep existing memory intact")).toBe(true);
 

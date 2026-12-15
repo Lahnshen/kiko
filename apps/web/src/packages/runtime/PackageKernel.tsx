@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema"
 import { useEffect, useRef } from "react"
 import { callBackend } from "~/backend/calls"
 import { liveSyncHub } from "~/lib/live-sync"
+import { clearRegisteredIconOverrides } from "../icon-registry"
 import { hasSandboxedSlotRenderer } from "../SlotOutlet"
 import { setPackageBootState, setPackageSlots } from "../slot-store"
 import { loadProfileSlots } from "./loader"
@@ -57,6 +58,7 @@ export function PackageKernel({ activeThreadId, navigate }: PackageKernelProps):
       clearSettleTimer()
       safeModeRef.current = true
       unmountAllSkins()
+      clearRegisteredIconOverrides()
       clearSdkRegistry()
       setPackageSlots({
         safeMode: true,

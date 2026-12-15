@@ -277,7 +277,7 @@ export function runRepoChecks(repoRoot: string): string[] {
   }
 
   problems.push(
-    ...auditPackageCompleteness(repoRoot, { enforceSlotMounts: false, enforceRpcGates: false }).problems,
+    ...auditPackageCompleteness(repoRoot, { enforceSlotMounts: true, enforceRpcGates: true }).problems,
   )
 
   return problems

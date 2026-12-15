@@ -34,7 +34,14 @@ export interface PackageAuditReport {
 
 const NON_UI_EXCLUSIVE_SLOTS = new Set(["agent.loop"])
 const SKIN_SLOTS = new Set(["theme.tokens", "fonts.pack", "icons.pack"])
-const ALLOWED_REGISTRY_IMPORTS = ["@tock/package-sdk", "@kiko/protocol", "react", "effect"] as const
+const ALLOWED_REGISTRY_IMPORTS = [
+  "@tock/package-sdk",
+  "@tock/sdk",
+  "@tock/kernel",
+  "@kiko/protocol",
+  "react",
+  "effect",
+] as const
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git"])
 
 const toPosix = (p: string): string => p.replace(/\\/g, "/")
@@ -225,6 +232,13 @@ function findRegistryPackageRoot(repoRoot: string, relFile: string): string {
 
 function isHandlerGatedForPackage(src: string, handler: string, owner: string): boolean {
   const localConsts = collectStringConstants(src)
+  const builtinRefRe = new RegExp(
+    `\\bconst\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?::[^=]+)?=\\s*BUILTIN_RPC_HANDLER_TO_PACKAGE(?:\\.${handler}\\b|\\[["']${handler}["']\\])`,
+    "g",
+  )
+  for (const m of src.matchAll(builtinRefRe)) {
+    if (m[1]) localConsts.set(m[1], owner)
+  }
   for (const m of src.matchAll(/\b(?:requireInBoxEnabled|isEnabled)\s*\(/g)) {
     const openIdx = m.index + m[0].length - 1
     const closeIdx = findMatchingDelimiter(src, openIdx, "(", ")")
