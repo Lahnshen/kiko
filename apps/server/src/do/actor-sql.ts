@@ -38,15 +38,20 @@ export const ACTOR_TABLE_STATEMENTS: readonly string[] = [
 export const ensuredActorSql = new WeakSet<SqlStorage>();
 
 export function ensureActorTablesOnce(sql: SqlStorage): void {
-  if (ensuredActorSql.has(sql)) {
-    const exists = sql
-      .exec<{ readonly name: string }>(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'actor_meta' LIMIT 1`,
-      )
-      .toArray();
-    if (exists.length > 0) return;
-    ensuredActorSql.delete(sql);
+  // Warm path: once verified in this isolate, avoid all SQL/DDL probes.
+  // destroyActor removes the entry from ensuredActorSql after storage.deleteAll().
+  if (ensuredActorSql.has(sql)) return;
+
+  // Cold wake path: probe the singleton meta table instead of running all DDL.
+  // A successful probe means the schema already exists in durable storage.
+  try {
+    sql.exec("SELECT 1 FROM actor_meta LIMIT 1").toArray();
+    ensuredActorSql.add(sql);
+    return;
+  } catch {
+    // Table missing on a fresh DO, legacy schema, or after deleteAll().
   }
+
   for (const stmt of ACTOR_TABLE_STATEMENTS) {
     sql.exec(stmt);
   }
@@ -54,6 +59,7 @@ export function ensureActorTablesOnce(sql: SqlStorage): void {
 }
 
 export const MAX_ACTOR_SQL_ROWS = 500;
+export const MAX_ACTOR_LOG_ROWS = 500;
 export const MAX_KV_LIST_LIMIT = 500;
 export const MAX_LOG_RECENT_LIMIT = 200;
 export const MAX_SANDBOX_LOGS = 100;

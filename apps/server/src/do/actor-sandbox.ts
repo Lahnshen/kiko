@@ -1,5 +1,4 @@
 import { PACKAGE_LIMITS } from "@kiko/protocol/packages";
-import { init as initEsModuleLexer, parse as parseEsModule } from "es-module-lexer/minimal/js";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { decodeJsonOr } from "../platform/Json.js";
@@ -9,6 +8,7 @@ import {
   ACTOR_TABLE_STATEMENTS,
   ensuredActorSql,
   ensureActorTablesOnce,
+  MAX_ACTOR_LOG_ROWS,
   MAX_ACTOR_SQL_ROWS,
   MAX_DUE_ALARMS_PER_TICK,
   MAX_KV_LIST_LIMIT,
@@ -20,9 +20,19 @@ export {
   ACTOR_TABLE_STATEMENTS,
   ensuredActorSql,
   ensureActorTablesOnce,
+  MAX_ACTOR_LOG_ROWS,
+  MAX_ACTOR_SQL_ROWS,
   MAX_DUE_ALARMS_PER_TICK,
   validateActorSql,
 };
+
+/** Cap pending actor alarms per actor to bound alarm table growth and wakeups. */
+export const MAX_PENDING_ALARMS_PER_ACTOR = 16;
+/**
+ * Free-tier floor for actor alarm scheduling. Prevents delay=0 alarm churn while preserving
+ * fast 1s test alarms; override via `ActorCoreOptions.minAlarmDelaySeconds` when needed.
+ */
+export const DEFAULT_MIN_ACTOR_ALARM_DELAY_SECONDS = 1;
 
 const UnknownJson = Schema.fromJsonString(Schema.Unknown);
 const encodeJsonValueSync = Schema.encodeSync(UnknownJson);
@@ -65,6 +75,7 @@ export interface ActorCoreOptions {
   readonly createSandbox?: ActorSandboxFactory;
   readonly maxFuel?: number;
   readonly memoryLimit?: number;
+  readonly minAlarmDelaySeconds?: number;
 }
 
 export interface InitActorInput {
@@ -154,8 +165,9 @@ function prepareActorModule(source: string): Promise<PreparedModule> {
   const cached = preparedModuleCache.get(source);
   if (cached) return Promise.resolve(cached);
 
-  return initEsModuleLexer().then(() => {
-    const [imports, exports] = parseEsModule(source);
+  return import("es-module-lexer/minimal/js").then(async ({ init, parse }) => {
+    await init();
+    const [imports, exports] = parse(source);
     if (imports.length > 0) {
       const first = imports[0]!;
       throw new Error(`actor_imports_disallowed:${first.n ?? "dynamic"}`);
@@ -256,6 +268,7 @@ function buildActorHostFunctions(
   storage: ActorStorageLike,
   nowMs: () => number,
   allowAlarmSchedule: () => boolean,
+  minAlarmDelaySeconds: number,
 ): NonNullable<SandboxOptions["asyncFunctions"]> {
   const { sql } = storage;
   return {
@@ -341,6 +354,11 @@ function buildActorHostFunctions(
         )
         .toArray();
       const seq = Predicate.isNumber(inserted[0]?.seq) ? inserted[0].seq : 0;
+      if (seq > MAX_ACTOR_LOG_ROWS) {
+        // seq is AUTOINCREMENT (strictly increasing), so bounding by cutoff keeps at most
+        // MAX_ACTOR_LOG_ROWS rows (the newest ones) with a single indexed delete.
+        sql.exec("DELETE FROM actor_log WHERE seq <= ?", seq - MAX_ACTOR_LOG_ROWS);
+      }
       return { seq, createdAt: now };
     },
     "__actor.logRecent": (rawLimit?: unknown) => {
@@ -370,11 +388,20 @@ function buildActorHostFunctions(
       validateActorSql(rawQuery);
       const bindings = Array.isArray(rawBindings) ? rawBindings.map(toSqlBinding) : [];
       const cursor = sql.exec(rawQuery, ...bindings);
-      const rows = cursor.toArray().slice(0, MAX_ACTOR_SQL_ROWS);
+      const rows: Record<string, unknown>[] = [];
+      let truncated = false;
+      for (const row of cursor) {
+        if (rows.length >= MAX_ACTOR_SQL_ROWS) {
+          truncated = true;
+          break;
+        }
+        rows.push(row);
+      }
       return {
         rows,
         rowsRead: cursor.rowsRead,
         rowsWritten: cursor.rowsWritten,
+        truncated,
       };
     },
     "__actor.alarmSchedule": async (rawDelaySeconds: unknown, rawPayload?: unknown) => {
@@ -384,8 +411,14 @@ function buildActorHostFunctions(
       if (!Predicate.isNumber(rawDelaySeconds) || !Number.isFinite(rawDelaySeconds) || rawDelaySeconds < 0) {
         throw new Error("actor_alarm_invalid_delay");
       }
+      const pendingRows = sql.exec("SELECT COUNT(*) AS cnt FROM actor_alarms").toArray();
+      const pending = Predicate.isNumber(pendingRows[0]?.cnt) ? pendingRows[0].cnt : 0;
+      if (pending >= MAX_PENDING_ALARMS_PER_ACTOR) {
+        throw new Error(`actor_alarm_limit_exceeded:max_${MAX_PENDING_ALARMS_PER_ACTOR}`);
+      }
+      const effectiveDelaySeconds = Math.max(minAlarmDelaySeconds, rawDelaySeconds);
       const now = nowMs();
-      const dueAt = now + Math.round(rawDelaySeconds * 1_000);
+      const dueAt = now + Math.round(effectiveDelaySeconds * 1_000);
       const id = `alm_${crypto.randomUUID()}`;
       const payloadJson = encodeJsonValueSync(asPlainRecord(rawPayload));
       sql.exec(
@@ -427,12 +460,43 @@ export function createWarmActorSandbox(
   createSandbox: ActorSandboxFactory,
   maxFuel: number,
   memoryLimit: number,
+  minAlarmDelaySeconds: number = DEFAULT_MIN_ACTOR_ALARM_DELAY_SECONDS,
 ): WarmActorSandbox {
+  const normalizedMinAlarmDelay =
+    Predicate.isNumber(minAlarmDelaySeconds) &&
+    Number.isFinite(minAlarmDelaySeconds) &&
+    minAlarmDelaySeconds >= 0
+      ? minAlarmDelaySeconds
+      : DEFAULT_MIN_ACTOR_ALARM_DELAY_SECONDS;
+
   let cached: Sandbox | null = null;
-  let busy = false;
+  // Serialize sandbox leases so a single 128 MB TockActorDO never creates multiple
+  // concurrent 32 MB QuickJS sandboxes (previously each concurrent call made an isolated one).
+  let lockHeld = false;
+  let disposeRequested = false;
+  const waiters: Array<() => void> = [];
   let activeNowMs: () => number = () => 0;
   let activeLogs: string[] = [];
   let activeAllowAlarmSchedule = true;
+
+  const acquireLock = (): Promise<void> => {
+    if (!lockHeld) {
+      lockHeld = true;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      waiters.push(resolve);
+    });
+  };
+
+  const releaseLock = (): void => {
+    const next = waiters.shift();
+    if (next) {
+      next();
+      return;
+    }
+    lockHeld = false;
+  };
 
   const pushLog = (...args: unknown[]) => {
     if (activeLogs.length >= MAX_SANDBOX_LOGS) return;
@@ -443,42 +507,17 @@ export function createWarmActorSandbox(
     storage,
     () => activeNowMs(),
     () => activeAllowAlarmSchedule,
+    normalizedMinAlarmDelay,
   );
-
-  const makeIsolated = (nowMs: () => number, logs: string[], allowAlarmSchedule: boolean) => {
-    const pushIsolated = (...args: unknown[]) => {
-      if (logs.length >= MAX_SANDBOX_LOGS) return;
-      logs.push(args.map((a) => (Predicate.isString(a) ? a : encodeJsonValueSync(a))).join(" "));
-    };
-    return createSandbox({
-      memoryLimit,
-      maxFuel,
-      jsonBoundary: true,
-      frozenBuiltins: true,
-      typescript: false,
-      now: nowMs,
-      console: {
-        log: pushIsolated,
-        info: pushIsolated,
-        warn: pushIsolated,
-        error: pushIsolated,
-        debug: pushIsolated,
-      },
-      asyncFunctions: buildActorHostFunctions(storage, nowMs, () => allowAlarmSchedule),
-    });
-  };
 
   return {
     acquire: async (nowMs, logs, allowAlarmSchedule = true) => {
-      if (busy) {
-        return { sandbox: await makeIsolated(nowMs, logs, allowAlarmSchedule), pooled: false };
-      }
-      busy = true;
+      await acquireLock();
       activeNowMs = nowMs;
       activeLogs = logs;
       activeAllowAlarmSchedule = allowAlarmSchedule;
-      if (!cached) {
-        try {
+      try {
+        if (!cached) {
           cached = await createSandbox({
             memoryLimit,
             maxFuel,
@@ -495,13 +534,15 @@ export function createWarmActorSandbox(
             },
             asyncFunctions: hostFns,
           });
-        } catch (err) {
-          activeAllowAlarmSchedule = true;
-          busy = false;
-          throw err;
         }
+        return { sandbox: cached, pooled: true };
+      } catch (err) {
+        disposeRequested = false;
+        activeLogs = [];
+        activeAllowAlarmSchedule = true;
+        releaseLock();
+        throw err;
       }
-      return { sandbox: cached, pooled: true };
     },
     release: (sandbox, pooled, poisoned) => {
       if (!pooled) {
@@ -509,18 +550,29 @@ export function createWarmActorSandbox(
         return;
       }
       if (poisoned) {
-        cached = null;
+        if (cached === sandbox) cached = null;
         sandbox.dispose();
+      }
+      if (disposeRequested) {
+        disposeRequested = false;
+        if (cached) {
+          cached.dispose();
+          cached = null;
+        }
       }
       activeLogs = [];
       activeAllowAlarmSchedule = true;
-      busy = false;
+      releaseLock();
     },
     dispose: () => {
-      if (cached && !busy) {
-        cached.dispose();
-        cached = null;
+      if (!lockHeld) {
+        if (cached) {
+          cached.dispose();
+          cached = null;
+        }
+        return;
       }
+      disposeRequested = true;
     },
   };
 }
@@ -590,13 +642,13 @@ export async function runActorExportInSandbox(input: {
     return { missing: true, value: undefined, logs: [] };
   }
 
+  const script = buildActorInvokeScript(input.source, prepared.body, input.passActorOnly);
   const logs: string[] = [];
   const { sandbox: sb, pooled } = await input.warmSandbox.acquire(
     input.nowMs,
     logs,
     input.allowAlarmSchedule ?? true,
   );
-  const script = buildActorInvokeScript(input.source, prepared.body, input.passActorOnly);
 
   let poisoned = false;
   try {

@@ -13,10 +13,14 @@ import {
   createWarmActorSandbox,
   decodeRecordJson,
   defaultCreateActorSandbox,
+  DEFAULT_MIN_ACTOR_ALARM_DELAY_SECONDS,
   ensuredActorSql,
   ensureActorTablesOnce,
   errorMessage,
+  MAX_ACTOR_LOG_ROWS,
+  MAX_ACTOR_SQL_ROWS,
   MAX_DUE_ALARMS_PER_TICK,
+  MAX_PENDING_ALARMS_PER_ACTOR,
   readActorMeta,
   readTableCount,
   runActorExportInSandbox,
@@ -39,7 +43,11 @@ import {
 
 export {
   ACTOR_TABLE_STATEMENTS,
+  DEFAULT_MIN_ACTOR_ALARM_DELAY_SECONDS,
   ensureActorTablesOnce,
+  MAX_ACTOR_LOG_ROWS,
+  MAX_ACTOR_SQL_ROWS,
+  MAX_PENDING_ALARMS_PER_ACTOR,
   validateActorSql,
   type ActorAlarmFireResult,
   type ActorCoreContext,
@@ -71,7 +79,13 @@ export function createActorCore(
   const createSandbox = options?.createSandbox ?? defaultCreateActorSandbox;
   const maxFuel = options?.maxFuel ?? PACKAGE_LIMITS.maxActionFuel;
   const memoryLimit = options?.memoryLimit ?? PACKAGE_LIMITS.maxActionMemoryBytes;
-  const warmSandbox = createWarmActorSandbox(storage, createSandbox, maxFuel, memoryLimit);
+  const warmSandbox = createWarmActorSandbox(
+    storage,
+    createSandbox,
+    maxFuel,
+    memoryLimit,
+    options?.minAlarmDelaySeconds,
+  );
 
   const initActor = Effect.fn("TockActorDO.initActor")(function* (
     input: InitActorInput,
@@ -222,15 +236,13 @@ export function createActorCore(
         }),
     });
 
-    const updatedAt = yield* Clock.currentTimeMillis;
     if (source !== meta.serverSource) {
+      const updatedAt = yield* Clock.currentTimeMillis;
       storage.sql.exec(
         "UPDATE actor_meta SET server_source = ?, updated_at = ? WHERE id = 1",
         source,
         updatedAt,
       );
-    } else {
-      storage.sql.exec("UPDATE actor_meta SET updated_at = ? WHERE id = 1", updatedAt);
     }
 
     return {
