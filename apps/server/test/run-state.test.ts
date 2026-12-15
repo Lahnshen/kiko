@@ -256,31 +256,31 @@ describe("RunState run context", () => {
       await runtime.runPromise(
         RunState.RunState.use((runs) =>
           Effect.gen(function* () {
-            expect(yield* runs.readRunContext("s1")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
+            expect(yield* runs.readRunContext("s1")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
             yield* runs.writeRunContext("s1", "plain question");
-            expect(yield* runs.readRunContext("s1")).toEqual({ lastUserQuery: "plain question", lastVisualContext: "" });
+            expect(yield* runs.readRunContext("s1")).toEqual({ lastUserQuery: "plain question", lastVisualContext: "", handoff: null });
             yield* runs.writeRunContext("s2", "about the chart", "chart: revenue");
           }),
         ),
       );
       await runtime.dispose();
-      expect(await read("s1")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
-      expect(await read("s2")).toEqual({ lastUserQuery: "about the chart", lastVisualContext: "chart: revenue" });
+      expect(await read("s1")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
+      expect(await read("s2")).toEqual({ lastUserQuery: "about the chart", lastVisualContext: "chart: revenue", handoff: null });
       const again = ManagedRuntime.make(Layer.merge(harness(state.storage).layer, TestClock.layer()));
       await again.runPromise(
         RunState.RunState.use((runs) =>
           Effect.gen(function* () {
             yield* runs.writeRunContext("s2", "no chart now");
-            expect(yield* runs.readRunContext("s2")).toEqual({ lastUserQuery: "no chart now", lastVisualContext: "" });
+            expect(yield* runs.readRunContext("s2")).toEqual({ lastUserQuery: "no chart now", lastVisualContext: "", handoff: null });
             yield* runs.writeRunContext("s3", "q", "v");
             yield* runs.clearRunContext("s3");
-            expect(yield* runs.readRunContext("s3")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
+            expect(yield* runs.readRunContext("s3")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
           }),
         ),
       );
       await again.dispose();
-      expect(await read("s2")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
-      expect(await read("s3")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
+      expect(await read("s2")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
+      expect(await read("s3")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
     });
   });
 });

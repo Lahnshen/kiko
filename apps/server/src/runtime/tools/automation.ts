@@ -63,6 +63,8 @@ const ChannelParams = obj({
   emailAlias: opt(str()),
   channelId: opt(str({ minLength: 1 })),
   text: opt(str({ minLength: 1 })),
+  expectReply: opt(bool()),
+  replyToHandoffId: opt(str({ minLength: 1 })),
 });
 const SendEmailParams = obj({
   body: str({ minLength: 1 }),
@@ -314,9 +316,9 @@ export function createAutomationTools(deps: KikoToolsDeps): ToolRegistration[] {
     defineTool({
       name: "channel",
       description:
-        "Manage channels: action 'list' lists channels, 'create' creates a topic channel (title, optional folder/brief/emailAlias), and 'post' sends a handoff message to a channelId.",
+        "Manage channels: action 'list' lists channels, 'create' creates a topic channel (title, optional folder/brief/emailAlias), and 'post' sends a server-authenticated handoff message to a channelId (sender identity is stamped automatically by the server; pass expectReply=true to ask the target channel to reply back, and optional replyToHandoffId when answering a handoff).",
       parameters: ChannelParams,
-      async execute(args) {
+      async execute(args, api) {
         switch (args.action) {
           case "list":
             return okJson({
@@ -339,9 +341,20 @@ export function createAutomationTools(deps: KikoToolsDeps): ToolRegistration[] {
                 emailAlias: args.emailAlias,
               })),
             );
-          case "post":
+          case "post": {
             if (!args.channelId || !args.text) return errJson("channel_id_and_text_required");
-            return okJson(await runEffect(deps, deps.postToChannel(args.channelId, args.text)));
+            const res = await runEffect(
+              deps,
+              deps.postToChannel({
+                fromConversationId: String(api.conversationId),
+                channelId: args.channelId,
+                text: args.text,
+                ...(args.expectReply !== undefined ? { expectReply: args.expectReply } : {}),
+                ...(args.replyToHandoffId !== undefined ? { replyToHandoffId: args.replyToHandoffId } : {}),
+              }),
+            );
+            return res.ok ? okJson(res) : { ...okJson(res), isError: true as const };
+          }
           default: {
             const _exhaustive: never = args.action;
             throw new Error(`unsupported_channel_action:${String(_exhaustive)}`);

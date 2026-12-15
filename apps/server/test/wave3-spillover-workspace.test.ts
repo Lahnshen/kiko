@@ -89,7 +89,15 @@ function makeDeps(
     getChannelForSession: () => Effect.undefined,
     listChannels: () => Effect.sync(() => doInst.domain.runSync(doInst.threads.list())),
     createChannel: (input) => Effect.sync(() => ({ channelId: "ch-new", title: input.title })),
-    postToChannel: (channelId) => Effect.sync(() => ({ ok: true, channelId })),
+    postToChannel: ({ channelId }) =>
+      Effect.sync(() => ({
+        ok: true,
+        channelId,
+        handoffId: "handoff_stub",
+        fromThreadId: "main",
+        depth: 1,
+        expectReply: false,
+      })),
     readChannelHistory: () => Effect.succeed([]),
     searchHistory: () => Effect.succeed([]),
     sendEmail: () => Effect.sync(() => ({ ok: true, messageId: "<sent@kiko.test>" })),

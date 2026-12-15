@@ -39,7 +39,7 @@ import type { Routines } from "../../automation/Routines.js";
 import type { FollowupRecord } from "../../automation/Followups.js";
 import type { FollowupWhenInput, ScheduleInvalid } from "../../automation/schedule.js";
 import type { Vault } from "../../storage/Vault.js";
-import type { NotificationUrgency, NotifyResult } from "../../types.js";
+import type { NotificationUrgency, NotifyResult, VerifiedChannelHandoff } from "../../types.js";
 import type {
   WebhookErrorRecord,
   WebhookRecord,
@@ -55,6 +55,33 @@ export interface WorkspaceUpdatedEvent {
   readonly channelId: string | null;
   readonly toPath?: string;
 }
+
+export interface PostToChannelInput {
+  readonly fromConversationId?: string;
+  readonly channelId: string;
+  readonly text: string;
+  readonly expectReply?: boolean;
+  readonly replyToHandoffId?: string;
+}
+
+export type PostToChannelResult =
+  | {
+      readonly ok: true;
+      readonly channelId: string;
+      readonly handoffId: string;
+      readonly fromThreadId: string;
+      readonly depth: number;
+      readonly expectReply: boolean;
+      readonly replyToHandoffId?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly channelId: string;
+      readonly taskId?: string;
+      readonly maxDepth?: number;
+      readonly hint?: string;
+    };
 
 export interface HistoryExcerpt {
   readonly channelId: string;
@@ -125,6 +152,7 @@ export interface KikoToolsDeps {
   // What the Durable Object answers for the tools, as effects the tools run at their own boundary (`runEffect`).
   getLastUserQuery: (conversationId: string) => Effect.Effect<string>;
   getVisualContext: (conversationId: string) => Effect.Effect<string>;
+  getHandoffContext?: (conversationId: string) => Effect.Effect<VerifiedChannelHandoff | null>;
   isBackgroundSession: (conversationId: string) => boolean;
   getChannelForSession: (
     conversationId: string,
@@ -136,7 +164,7 @@ export interface KikoToolsDeps {
     brief?: string | null;
     emailAlias?: string | null;
   }) => Effect.Effect<{ channelId: string; title: string }>;
-  postToChannel: (channelId: string, text: string) => Effect.Effect<{ ok: boolean; channelId: string }>;
+  postToChannel: (input: PostToChannelInput) => Effect.Effect<PostToChannelResult>;
   readChannelHistory: (channelId: string, limit?: number) => Effect.Effect<HistoryExcerpt[]>;
   searchHistory: (query: string, channelId?: string, limit?: number) => Effect.Effect<HistoryExcerpt[]>;
   sendEmail: (input: {
