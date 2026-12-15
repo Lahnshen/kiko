@@ -2,203 +2,56 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import { parseWorkflowModes } from "../env.js";
-import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { Settings } from "../storage/Settings.js";
-import type { AgentWorkflowParams } from "../workflows/checkpoint.js";
-import {
-  makeWorkflowBridgeService,
-  WorkflowBridge,
-  type WorkflowBinding,
-  type WorkflowStartResult,
-} from "../workflows/WorkflowBridge.js";
-import { DoInstance } from "../do/DoInstance.js";
 import {
   newAgentId,
   newChatId,
   type SubagentRecord,
-  type SubagentStatus as ProtocolSubagentStatus,
   type ThreadSubagentBadge,
 } from "@kiko/protocol";
+import {
+  AGENT_HUES,
+  agentHue,
+  groupSubagentBadges,
+  makeWorkflowDispatch,
+  rowToRecord,
+  rowToRecordWithConversation,
+  SELECT_COLUMNS,
+  type SubagentAcquireInput,
+  type SubagentRecordWithConversation,
+  type SubagentSlot,
+  type SubagentRow,
+  type SubagentStatus,
+  type SubagentStatusEvent,
+  type SubagentWorkflowDispatchInput,
+  type WorkflowSubagentDispatchOptions,
+  type WorkflowSubagentDispatchResult,
+  type WorkflowSubagentLauncher,
+  type WorkflowSubagentSeed,
+} from "./subagents-workflow.js";
+
+export { AGENT_HUES };
+export type {
+  SubagentAcquireInput,
+  SubagentRecordWithConversation,
+  SubagentSlot,
+  SubagentStatus,
+  SubagentStatusEvent,
+  SubagentWorkflowDispatchInput,
+  WorkflowSubagentDispatchOptions,
+  WorkflowSubagentDispatchResult,
+  WorkflowSubagentLauncher,
+  WorkflowSubagentSeed,
+};
 
 const STALE_SLOT_MS = 15 * 60_000;
 const PROGRESS_THROTTLE_MS = 400;
 const PROGRESS_PERSIST_MS = 5_000;
 const BADGE_RECENCY_MS = 30 * 60_000;
 const MAX_BADGES_PER_THREAD = 5;
-
-export const AGENT_HUES = [
-  "#A78BFA",
-  "#F59E0B",
-  "#F472B6",
-  "#38BDF8",
-  "#2DD4BF",
-  "#A3E635",
-  "#FB7185",
-  "#818CF8",
-] as const;
-
-function agentHue(launchIndex: number): string {
-  const idx =
-    ((Math.trunc(launchIndex) % AGENT_HUES.length) + AGENT_HUES.length) % AGENT_HUES.length;
-  return AGENT_HUES[idx]!;
-}
-
-/** Keeps workflow checkpoint keys safe (`[A-Za-z0-9._-]`, no `..`, <= 128 chars). */
-function sanitizeWorkflowOwnerHash(raw: string | undefined): string {
-  const cleaned = (raw ?? "")
-    .trim()
-    .replace(/[^A-Za-z0-9._-]+/g, "_")
-    .replace(/\.\.+/g, "_")
-    .slice(0, 128);
-  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "local-owner";
-}
-
-function workflowOwnerFromDoInstance(
-  input: SubagentWorkflowDispatchInput,
-  options: WorkflowSubagentDispatchOptions | undefined,
-  seed: WorkflowSubagentSeed | undefined,
-): string | undefined {
-  const candidate =
-    options?.ownerHash ?? input.ownerHash ?? input.workflow?.ownerHash ?? seed?.ownerHash;
-  return candidate?.trim() ? candidate : undefined;
-}
-
-export interface SubagentSlot {
-  readonly taskId: string;
-  readonly conversationId: string;
-  readonly startedAt: number;
-}
-
-export type SubagentStatus = "started" | "completed" | "cancelled" | "failed";
-
-export interface SubagentStatusEvent {
-  readonly taskId: string;
-  readonly conversationId: string;
-  readonly status: SubagentStatus;
-  readonly summary?: string;
-}
-
-export interface SubagentAcquireInput {
-  readonly taskId: string;
-  readonly conversationId: string;
-  readonly callId?: string;
-  readonly parentThreadId?: string;
-  readonly childThreadId?: string;
-  readonly title?: string;
-  readonly prompt?: string;
-  readonly model?: string | null;
-  readonly thinkingLevel?: string | null;
-}
-
-export interface SubagentRecordWithConversation extends SubagentRecord {
-  readonly conversationId: string;
-}
-
-/** Optional Cloudflare Workflows seed used by the opt-in subagent offload hook. */
-export type WorkflowSubagentSeed = Partial<AgentWorkflowParams>;
-
-export type WorkflowSubagentLauncher = (
-  params: AgentWorkflowParams,
-) => Effect.Effect<WorkflowStartResult>;
-
-export interface WorkflowSubagentDispatchOptions {
-  /** Seed parameters for `TockAgentWorkflow`; required unless a custom `launcher` is provided. */
-  readonly seed?: WorkflowSubagentSeed;
-  /** Overrides `WorkflowBridge.startRun` for tests or embedding callers. */
-  readonly launcher?: WorkflowSubagentLauncher;
-  /** Optional owner hash; falls back to the seed, DoInstance owner, or a safe local value. */
-  readonly ownerHash?: string;
-}
-
-export interface SubagentWorkflowDispatchInput
-  extends SubagentAcquireInput,
-    WorkflowSubagentDispatchOptions {
-  /** Nested alias for callers that pass workflow options as one object. */
-  readonly workflow?: WorkflowSubagentDispatchOptions;
-}
-
-export type WorkflowSubagentDispatchResult =
-  | {
-      readonly ok: true;
-      readonly dispatched: true;
-      readonly mode: "workflow";
-      readonly taskId: string;
-      readonly runId: string;
-      readonly instanceId: string;
-      readonly record: SubagentRecord;
-    }
-  | {
-      readonly ok: false;
-      readonly dispatched: false;
-      readonly mode: "in_do";
-      readonly taskId: string;
-      readonly reason: "unbound" | "disabled" | "not_provided" | "missing_prompt" | "error";
-      readonly error?: string;
-      readonly record?: SubagentRecord;
-    };
-
-type SubagentRow = {
-  task_id: string;
-  conversation_id: string;
-  started_at: number;
-  parent_thread_id: string;
-  child_thread_id: string;
-  call_id: string;
-  title: string;
-  prompt: string;
-  launch_index: number;
-  hue: string;
-  model: string | null;
-  thinking_level: string | null;
-  status: string;
-  progress: string | null;
-  result: string | null;
-  ended_at: number | null;
-  updated_at: number;
-};
-
-const SELECT_COLUMNS = `task_id, conversation_id, started_at, parent_thread_id, child_thread_id, call_id, title, prompt, launch_index, hue, model, thinking_level, status, progress, result, ended_at, updated_at`;
-
-const VALID_STATUSES = new Set<string>(["queued", "running", "completed", "failed", "cancelled"]);
-
-function toProtocolStatus(raw: string): ProtocolSubagentStatus {
-  return VALID_STATUSES.has(raw) ? (raw as ProtocolSubagentStatus) : "running";
-}
-
-function rowToRecord(row: SubagentRow): SubagentRecord {
-  return {
-    taskId: String(row.task_id),
-    callId: String(row.call_id ?? ""),
-    parentThreadId: String(row.parent_thread_id ?? ""),
-    childThreadId: String(row.child_thread_id ?? ""),
-    title: String(row.title ?? ""),
-    prompt: String(row.prompt ?? ""),
-    launchIndex: Number(row.launch_index ?? 0),
-    hue: String(row.hue || AGENT_HUES[0]),
-    model: row.model === null || row.model === undefined ? null : String(row.model),
-    thinkingLevel:
-      row.thinking_level === null || row.thinking_level === undefined
-        ? null
-        : String(row.thinking_level),
-    status: toProtocolStatus(String(row.status ?? "running")),
-    progress: row.progress === null || row.progress === undefined ? null : String(row.progress),
-    result: row.result === null || row.result === undefined ? null : String(row.result),
-    startedAt: Number(row.started_at),
-    endedAt: row.ended_at === null || row.ended_at === undefined ? null : Number(row.ended_at),
-    updatedAt: Number(row.updated_at || row.started_at),
-  };
-}
-
-function rowToRecordWithConversation(row: SubagentRow): SubagentRecordWithConversation {
-  return {
-    ...rowToRecord(row),
-    conversationId: String(row.conversation_id),
-  };
-}
+const MISSING_CONVERSATION_CACHE_LIMIT = 256;
 
 /** Child-subagent slots: at most the owner's max_subagents run at once, and every change is announced. */
 export class Subagents extends Context.Service<
@@ -210,9 +63,7 @@ export class Subagents extends Context.Service<
     readonly listActiveByParent: (
       parentThreadId: string,
     ) => Effect.Effect<SubagentRecordWithConversation[]>;
-    readonly getByTaskId: (
-      taskId: string,
-    ) => Effect.Effect<SubagentRecordWithConversation | undefined>;
+    readonly getByTaskId: (taskId: string) => Effect.Effect<SubagentRecordWithConversation | undefined>;
     readonly getByChildThreadId: (
       childThreadId: string,
     ) => Effect.Effect<SubagentRecordWithConversation | undefined>;
@@ -259,29 +110,15 @@ const make = Effect.gen(function* () {
   >();
   const liveRecords = new Map<string, SubagentRecord>();
 
-  const resolveWorkflowBridge = Effect.fnUntraced(function* () {
-    const envOpt = yield* Effect.serviceOption(DoEnv);
-    const provided = yield* Effect.serviceOption(WorkflowBridge);
-    if (Option.isSome(provided)) {
-      const bindingBound = Option.isSome(envOpt) ? Boolean(envOpt.value.AGENT_WORKFLOW) : true;
-      return { bridge: provided.value, bindingBound };
-    }
-    if (Option.isNone(envOpt)) return undefined;
-    const env = envOpt.value;
-    const binding = env.AGENT_WORKFLOW
-      ? (env.AGENT_WORKFLOW as unknown as WorkflowBinding)
-      : undefined;
-    const modes = parseWorkflowModes(env);
-    const bridge = makeWorkflowBridgeService({
-      ...(binding ? { AGENT_WORKFLOW: binding } : {}),
-      WORKFLOW_MODES: [...modes].join(",") || "none",
-    });
-    return { bridge, bindingBound: binding !== undefined };
-  });
+  // Lazily loaded active (queued/running) rows: hot paths such as RunSettlement.observe and
+  // getHealth read these maps instead of hitting SQLite on every streaming delta.
+  const activeByTaskId = new Map<string, SubagentRecordWithConversation>();
+  const activeByConversationId = new Map<string, string>();
+  const missingConversations = new Set<string>();
+  let activeLoaded = false;
 
   const normalizeProgress = (progress: string | null | undefined): string | null =>
     progress?.trim() || null;
-
   const mergeLive = <T extends SubagentRecord>(record: T): T => {
     const live = liveProgress.get(record.taskId);
     if (!live) return record;
@@ -297,6 +134,123 @@ const make = Effect.gen(function* () {
     liveRecords.set(record.taskId, record);
   };
 
+  const forgetLive = (taskId: string): void => {
+    lastProgressAt.delete(taskId);
+    liveProgress.delete(taskId);
+    liveRecords.delete(taskId);
+  };
+
+  const rememberMissingConversation = (conversationId: string): void => {
+    if (missingConversations.has(conversationId)) return;
+    if (missingConversations.size >= MISSING_CONVERSATION_CACHE_LIMIT) {
+      const oldest = missingConversations.values().next().value;
+      if (oldest !== undefined) missingConversations.delete(oldest);
+    }
+    missingConversations.add(conversationId);
+  };
+
+  const rememberActive = (record: SubagentRecordWithConversation): void => {
+    activeByTaskId.set(record.taskId, record);
+    activeByConversationId.set(record.conversationId, record.taskId);
+    missingConversations.delete(record.conversationId);
+  };
+
+  const forgetActive = (taskId: string): void => {
+    const record = activeByTaskId.get(taskId);
+    activeByTaskId.delete(taskId);
+    if (
+      record !== undefined &&
+      activeByConversationId.get(record.conversationId) === taskId
+    ) {
+      activeByConversationId.delete(record.conversationId);
+    }
+  };
+
+  const pruneStaleFromStorage = (): void => {
+    ensureActiveLoaded();
+    const now = clock.currentTimeMillisUnsafe();
+    const cutoff = now - STALE_SLOT_MS;
+    let stale = false;
+    for (const [taskId, record] of activeByTaskId) {
+      if (record.status === "running" && record.startedAt < cutoff) {
+        forgetActive(taskId);
+        forgetLive(taskId);
+        stale = true;
+      }
+    }
+    if (activeByTaskId.size > 0) {
+      const expired = sql
+        .exec<{ task_id: string }>(
+          `SELECT task_id FROM tock_subagents WHERE status = 'running' AND started_at < ?`,
+          cutoff,
+        )
+        .toArray();
+      for (const row of expired) {
+        const taskId = String(row.task_id);
+        forgetActive(taskId);
+        forgetLive(taskId);
+        stale = true;
+      }
+    }
+    if (stale) pruneStaleSql(now, cutoff);
+  };
+
+  const pruneStaleSql = (now: number, cutoff: number): void => {
+    sql.exec(
+      `UPDATE tock_subagents
+       SET status = 'failed', ended_at = ?, updated_at = ?
+       WHERE status = 'running' AND started_at < ?`,
+      now,
+      now,
+      cutoff,
+    );
+  };
+
+  const ensureActiveLoaded = (): void => {
+    if (activeLoaded) return;
+    const now = clock.currentTimeMillisUnsafe();
+    const cutoff = now - STALE_SLOT_MS;
+    const rows = sql
+      .exec<SubagentRow>(
+        `SELECT ${SELECT_COLUMNS}
+         FROM tock_subagents
+         WHERE status IN ('queued', 'running')`,
+      )
+      .toArray();
+    let stale = false;
+    const fresh: SubagentRow[] = [];
+    for (const row of rows) {
+      if (String(row.status) === "running" && Number(row.started_at) < cutoff) {
+        stale = true;
+        continue;
+      }
+      fresh.push(row);
+    }
+    if (stale) pruneStaleSql(now, cutoff);
+    for (const row of fresh) rememberActive(rowToRecordWithConversation(row));
+    activeLoaded = true;
+  };
+
+  function pruneStale(): void {
+    ensureActiveLoaded();
+    const now = clock.currentTimeMillisUnsafe();
+    const cutoff = now - STALE_SLOT_MS;
+    let stale = false;
+    for (const [taskId, record] of activeByTaskId) {
+      if (record.status === "running" && record.startedAt < cutoff) {
+        forgetActive(taskId);
+        forgetLive(taskId);
+        stale = true;
+      }
+    }
+    if (stale) pruneStaleSql(now, cutoff);
+  }
+
+  function countActive(): number {
+    pruneStale();
+    return activeByTaskId.size;
+  }
+
   const limit = () => Effect.map(settings.get(), (s) => s.maxSubagents);
 
   const waitForRelease = Effect.callback<void>((resume) => {
@@ -308,57 +262,29 @@ const make = Effect.gen(function* () {
     });
   });
 
-  function pruneStale(): void {
-    const now = clock.currentTimeMillisUnsafe();
-    const cutoff = now - STALE_SLOT_MS;
-    sql.exec(
-      `UPDATE tock_subagents
-       SET status = 'failed', ended_at = ?, updated_at = ?
-       WHERE status = 'running' AND started_at < ?`,
-      now,
-      now,
-      cutoff,
-    );
-  }
-
-  function countActive(): number {
-    const row = sql
-      .exec<{ c: number }>(
-        `SELECT COUNT(*) AS c FROM tock_subagents WHERE status IN ('queued', 'running')`,
-      )
-      .one();
-    return Number(row.c ?? 0);
-  }
-
   const runningCount = Effect.fn("Subagents.runningCount")(() =>
     Effect.sync(() => {
       pruneStale();
-      return countActive();
+      return activeByTaskId.size;
     }),
   );
 
   const listActive = Effect.fn("Subagents.listActive")(() =>
     Effect.sync((): SubagentSlot[] => {
       pruneStale();
-      return sql
-        .exec<{ task_id: string; conversation_id: string; started_at: number }>(
-          `SELECT task_id, conversation_id, started_at
-         FROM tock_subagents
-         WHERE status IN ('queued', 'running')
-         ORDER BY started_at ASC`,
-        )
-        .toArray()
+      return [...activeByTaskId.values()]
+        .sort((a, b) => a.startedAt - b.startedAt)
         .map((r) => ({
-          taskId: String(r.task_id),
-          conversationId: String(r.conversation_id),
-          startedAt: Number(r.started_at),
+          taskId: r.taskId,
+          conversationId: r.conversationId,
+          startedAt: r.startedAt,
         }));
     }),
   );
 
   const listByParent = Effect.fn("Subagents.listByParent")((parentThreadId: string) =>
     Effect.sync((): SubagentRecord[] => {
-      pruneStale();
+      pruneStaleFromStorage();
       return sql
         .exec<SubagentRow>(
           `SELECT ${SELECT_COLUMNS}
@@ -374,7 +300,7 @@ const make = Effect.gen(function* () {
 
   const listActiveByParent = Effect.fn("Subagents.listActiveByParent")((parentThreadId: string) =>
     Effect.sync((): SubagentRecordWithConversation[] => {
-      pruneStale();
+      pruneStaleFromStorage();
       return sql
         .exec<SubagentRow>(
           `SELECT ${SELECT_COLUMNS}
@@ -390,7 +316,7 @@ const make = Effect.gen(function* () {
 
   const getByTaskId = Effect.fn("Subagents.getByTaskId")((taskId: string) =>
     Effect.sync((): SubagentRecordWithConversation | undefined => {
-      pruneStale();
+      pruneStaleFromStorage();
       const row = sql
         .exec<SubagentRow>(
           `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE task_id = ? LIMIT 1`,
@@ -403,7 +329,7 @@ const make = Effect.gen(function* () {
 
   const getByChildThreadId = Effect.fn("Subagents.getByChildThreadId")((childThreadId: string) =>
     Effect.sync((): SubagentRecordWithConversation | undefined => {
-      pruneStale();
+      pruneStaleFromStorage();
       const row = sql
         .exec<SubagentRow>(
           `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE child_thread_id = ? LIMIT 1`,
@@ -416,33 +342,38 @@ const make = Effect.gen(function* () {
 
   const getByConversationId = Effect.fn("Subagents.getByConversationId")((conversationId: string) =>
     Effect.sync((): SubagentRecordWithConversation | undefined => {
+      pruneStale();
+      const activeTaskId = activeByConversationId.get(conversationId);
+      if (activeTaskId !== undefined) {
+        const active = activeByTaskId.get(activeTaskId);
+        if (active) return mergeLive(active);
+      }
+      if (missingConversations.has(conversationId)) return undefined;
       const row = sql
         .exec<SubagentRow>(
           `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE conversation_id = ? LIMIT 1`,
           conversationId,
         )
         .toArray()[0];
-      return row ? mergeLive(rowToRecordWithConversation(row)) : undefined;
+      if (!row) {
+        rememberMissingConversation(conversationId);
+        return undefined;
+      }
+      const record = mergeLive(rowToRecordWithConversation(row));
+      if (record.status === "queued" || record.status === "running") rememberActive(record);
+      return record;
     }),
   );
 
   const getSlot = Effect.fn("Subagents.getSlot")((taskId: string) =>
     Effect.sync((): SubagentSlot | undefined => {
       pruneStale();
-      const row = sql
-        .exec<{ task_id: string; conversation_id: string; started_at: number }>(
-          `SELECT task_id, conversation_id, started_at
-         FROM tock_subagents
-         WHERE task_id = ? AND status IN ('queued', 'running')
-         LIMIT 1`,
-          taskId,
-        )
-        .toArray()[0];
-      if (!row) return undefined;
+      const record = activeByTaskId.get(taskId);
+      if (!record) return undefined;
       return {
-        taskId: String(row.task_id),
-        conversationId: String(row.conversation_id),
-        startedAt: Number(row.started_at),
+        taskId: record.taskId,
+        conversationId: record.conversationId,
+        startedAt: record.startedAt,
       };
     }),
   );
@@ -462,7 +393,7 @@ const make = Effect.gen(function* () {
 
   const listBadgesByParent = Effect.fn("Subagents.listBadgesByParent")(function* () {
     const now = yield* Clock.currentTimeMillis;
-    pruneStale();
+    pruneStaleFromStorage();
     const cutoff = now - BADGE_RECENCY_MS;
     const rows = sql
       .exec<{
@@ -482,35 +413,7 @@ const make = Effect.gen(function* () {
         cutoff,
       )
       .toArray();
-    const grouped = new Map<string, ThreadSubagentBadge[]>();
-    for (const r of rows) {
-      const parentId = String(r.parent_thread_id);
-      let list = grouped.get(parentId);
-      if (!list) {
-        list = [];
-        grouped.set(parentId, list);
-      }
-      list.push({
-        taskId: String(r.task_id),
-        childThreadId: String(r.child_thread_id),
-        title: String(r.title),
-        launchIndex: Number(r.launch_index),
-        hue: String(r.hue || AGENT_HUES[0]),
-        status: toProtocolStatus(String(r.status)),
-      });
-    }
-    for (const [parentId, list] of grouped) {
-      list.sort((a, b) => {
-        const aActive = a.status === "queued" || a.status === "running" ? 0 : 1;
-        const bActive = b.status === "queued" || b.status === "running" ? 0 : 1;
-        if (aActive !== bActive) return aActive - bActive;
-        return a.launchIndex - b.launchIndex;
-      });
-      if (list.length > MAX_BADGES_PER_THREAD) {
-        grouped.set(parentId, list.slice(0, MAX_BADGES_PER_THREAD));
-      }
-    }
-    return grouped;
+    return groupSubagentBadges(rows, MAX_BADGES_PER_THREAD);
   });
 
   const acquire = Effect.fn("Subagents.acquire")(function* (input: SubagentAcquireInput) {
@@ -531,6 +434,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         rememberLive(record, String(existing.status), now - PROGRESS_PERSIST_MS);
       }
+      rememberActive(rowToRecordWithConversation(existing));
       return mergeLive(record);
     }
 
@@ -605,6 +509,7 @@ const make = Effect.gen(function* () {
     };
 
     rememberLive(record, "running", now - PROGRESS_PERSIST_MS);
+    rememberActive({ ...record, conversationId: input.conversationId });
     yield* events.announce("subagent.status", {
       taskId,
       conversationId: input.conversationId,
@@ -620,22 +525,15 @@ const make = Effect.gen(function* () {
     kind = "text",
   ) {
     const now = yield* Clock.currentTimeMillis;
+    pruneStale();
     let live = liveProgress.get(taskId);
     let record = liveRecords.get(taskId);
     if (!live || !record) {
-      // Only a subagent that predates this instance (e.g. after a restart) reads the row once.
-      const existing = sql
-        .exec<SubagentRow>(
-          `SELECT ${SELECT_COLUMNS}
-           FROM tock_subagents
-           WHERE task_id = ? AND status IN ('queued', 'running')
-           LIMIT 1`,
-          taskId,
-        )
-        .toArray()[0];
-      if (!existing) return undefined;
-      record = rowToRecord(existing);
-      rememberLive(record, String(existing.status), now - PROGRESS_PERSIST_MS);
+      const active = activeByTaskId.get(taskId);
+      if (!active) return undefined;
+      const { conversationId: _conversationId, ...base } = active;
+      record = base;
+      rememberLive(record, active.status, now - PROGRESS_PERSIST_MS);
       live = liveProgress.get(taskId)!;
     }
     if (live.status !== "queued" && live.status !== "running") return undefined;
@@ -656,6 +554,10 @@ const make = Effect.gen(function* () {
       updatedAt: now,
     };
     liveRecords.set(taskId, updated);
+    const active = activeByTaskId.get(taskId);
+    if (active) {
+      activeByTaskId.set(taskId, { ...active, progress: nextProgress, updatedAt: now });
+    }
     if (now - live.lastPersistAt >= PROGRESS_PERSIST_MS) {
       sql.exec(
         `UPDATE tock_subagents SET progress = ?, updated_at = ? WHERE task_id = ?`,
@@ -673,15 +575,8 @@ const make = Effect.gen(function* () {
     taskId: string,
     outcome?: { readonly status?: Exclude<SubagentStatus, "started">; readonly summary?: string },
   ) {
-    const existing = sql
-      .exec<SubagentRow>(
-        `SELECT ${SELECT_COLUMNS}
-         FROM tock_subagents
-         WHERE task_id = ? AND status IN ('queued', 'running')
-         LIMIT 1`,
-        taskId,
-      )
-      .toArray()[0];
+    pruneStale();
+    const existing = activeByTaskId.get(taskId);
     if (!existing) return;
     const now = yield* Clock.currentTimeMillis;
     const status = outcome?.status ?? "completed";
@@ -703,18 +598,18 @@ const make = Effect.gen(function* () {
       now,
       taskId,
     );
-    lastProgressAt.delete(taskId);
-    liveProgress.delete(taskId);
-    liveRecords.delete(taskId);
+    forgetLive(taskId);
+    forgetActive(taskId);
 
     yield* events.announce("subagent.status", {
       taskId,
-      conversationId: String(existing.conversation_id),
+      conversationId: existing.conversationId,
       status,
       ...(outcome?.summary !== undefined ? { summary: outcome.summary } : {}),
     } satisfies SubagentStatusEvent);
+    const { conversationId: _conversationId, ...base } = existing;
     const updated: SubagentRecord = {
-      ...rowToRecord(existing),
+      ...base,
       status,
       result,
       progress,
@@ -732,88 +627,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const dispatchWorkflowSubagent = Effect.fn("Subagents.dispatchWorkflowSubagent")(function* (
-    input: SubagentWorkflowDispatchInput,
-    options?: WorkflowSubagentDispatchOptions,
-  ): Effect.fn.Return<WorkflowSubagentDispatchResult> {
-    const taskId =
-      typeof input.taskId === "string" && input.taskId.trim() ? input.taskId : newAgentId();
-    const fallback = (
-      reason: Exclude<WorkflowSubagentDispatchResult, { readonly ok: true }>["reason"],
-      extra?: { readonly error?: string; readonly record?: SubagentRecord },
-    ): WorkflowSubagentDispatchResult => ({
-      ok: false,
-      dispatched: false,
-      mode: "in_do",
-      taskId,
-      reason,
-      ...(extra?.error !== undefined ? { error: extra.error } : {}),
-      ...(extra?.record !== undefined ? { record: extra.record } : {}),
-    });
-
-    const resolved = yield* resolveWorkflowBridge();
-    if (!resolved) return fallback("unbound");
-    const enabled = yield* resolved.bridge.isEnabled("subagent");
-    if (!enabled) return fallback(resolved.bindingBound ? "disabled" : "unbound");
-
-    const seed = options?.seed ?? input.seed ?? input.workflow?.seed;
-    const launcher = options?.launcher ?? input.launcher ?? input.workflow?.launcher;
-    if (seed === undefined && launcher === undefined) return fallback("not_provided");
-
-    const prompt = (seed?.prompt ?? input.prompt ?? "").trim();
-    if (!prompt) return fallback("missing_prompt");
-
-    const doInstance = yield* Effect.serviceOption(DoInstance);
-    const ownerHash = sanitizeWorkflowOwnerHash(
-      workflowOwnerFromDoInstance(input, options, seed) ??
-        (Option.isSome(doInstance) ? doInstance.value.owner() : undefined),
-    );
-    const childThreadId = seed?.threadId ?? input.childThreadId;
-    const parentThreadId = seed?.parentThreadId ?? input.parentThreadId;
-    const conversationId = seed?.conversationId ?? input.conversationId;
-    const model = seed?.model ?? input.model;
-    const params: AgentWorkflowParams = {
-      runId: taskId,
-      ownerHash,
-      kind: "subagent",
-      prompt,
-      taskId,
-      conversationId,
-      ...(seed?.systemPrompt !== undefined ? { systemPrompt: seed.systemPrompt } : {}),
-      ...(childThreadId ? { threadId: childThreadId } : {}),
-      ...(parentThreadId ? { parentThreadId } : {}),
-      ...(typeof model === "string" && model.trim() ? { model } : {}),
-      ...(seed?.maxTurns !== undefined ? { maxTurns: seed.maxTurns } : {}),
-      ...(seed?.maxBursts !== undefined ? { maxBursts: seed.maxBursts } : {}),
-      ...(seed?.trustedTools !== undefined ? { trustedTools: seed.trustedTools } : {}),
-      ...(seed?.metadata !== undefined ? { metadata: seed.metadata } : {}),
-    };
-
-    const record = yield* acquire({ ...input, taskId });
-    const started = launcher ? yield* launcher(params) : yield* resolved.bridge.startRun(params);
-    if (!started.ok) {
-      const detail = started.error ?? `workflow_start_${started.reason}`;
-      yield* release(taskId, {
-        status: "failed",
-        summary: `workflow_start_failed: ${detail}`,
-      });
-      const updated = yield* getByTaskId(taskId);
-      return fallback(started.reason === "unbound" ? "unbound" : started.reason, {
-        error: detail,
-        ...(updated ? { record: updated } : {}),
-      });
-    }
-
-    return {
-      ok: true,
-      dispatched: true,
-      mode: "workflow",
-      taskId,
-      runId: started.runId,
-      instanceId: started.instanceId,
-      record,
-    };
-  });
+  const dispatchWorkflowSubagent = makeWorkflowDispatch({ acquire, release, getByTaskId });
 
   return Subagents.of({
     runningCount,

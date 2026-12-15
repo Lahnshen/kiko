@@ -19,7 +19,7 @@ import {
 
 const KEEP = 512;
 /** Prune the legacy event table only after it passes the retained window, in batches. */
-const PRUNE_EVERY = 32;
+const CHAT_EVENT_PRUNE_INTERVAL = 32;
 
 export const CHAT_RING_NAMESPACE = "chat_ring";
 export const CHAT_RING_MAX_EVENTS = KEEP;
@@ -226,7 +226,9 @@ const make = Effect.fn("ChatLog.make")(function* (options: ChatLogOptions = {}) 
       yield* Clock.currentTimeMillis,
     );
     rows.set(sessionId, { ...row, seq: update.seq, sentEntry: nextSentEntry });
-    if (update.seq > KEEP && update.seq % PRUNE_EVERY === 0) prune(sessionId, update.seq);
+    if (update.seq > KEEP && update.seq % CHAT_EVENT_PRUNE_INTERVAL === 0) {
+      prune(sessionId, update.seq);
+    }
     return update;
   });
 

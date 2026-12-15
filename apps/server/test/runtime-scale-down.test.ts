@@ -113,6 +113,32 @@ describe("runtime scale down", () => {
     });
   });
 
+  it("serves hot conversation lookups and running counts from memory without repeated SQLite access", async () => {
+    await inDO("runtime-scale-subagents-hot-cache@test", async (_sql, state) => {
+      const { queries } = loggingSql(state.storage.sql);
+      const { pool } = subagentsWith(state);
+
+      // First probe may read SQLite, then a normal chat conversation is remembered as a miss.
+      expect(pool.getByConversationId("normal-chat")).toBeUndefined();
+      queries.length = 0;
+      for (let i = 0; i < 25; i += 1) {
+        expect(pool.getByConversationId("normal-chat")).toBeUndefined();
+      }
+      expect(queries.filter((q) => /^SELECT/i.test(q))).toEqual([]);
+      expect(queries).toEqual([]);
+
+      await pool.acquire({ taskId: "hot-task", conversationId: "hot-conv" });
+      queries.length = 0;
+      expect(pool.runningCount()).toBe(1);
+      for (let i = 0; i < 25; i += 1) {
+        expect(pool.runningCount()).toBe(1);
+      }
+      expect(queries.filter((q) => /^SELECT/i.test(q))).toEqual([]);
+      expect(queries.filter((q) => /^(INSERT|UPDATE|DELETE|REPLACE)/i.test(q))).toEqual([]);
+      expect(queries).toEqual([]);
+    });
+  });
+
   it("prunes stored turns past the newest 100 and caps list reads at 100", async () => {
     await inDO("runtime-scale-steps@test", (sql, state) => {
       let clock = 1_000;
