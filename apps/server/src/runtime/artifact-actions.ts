@@ -1,4 +1,5 @@
 import type { UnaryTag } from "@kiko/protocol";
+import type { ArtifactManifest } from "@kiko/protocol/artifacts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -103,6 +104,9 @@ const __kiko_ext__ = Object.assign(Object.create(kiko), {
       list: (prefix) => kiko.artifactBlobList(prefix),
       delete: (key) => kiko.artifactBlobDelete(key),
     },
+    mcp: {
+      call: (server, tool, args) => kiko.artifactMcpCall(server, tool, args),
+    },
     withLock: async (name, fn, timeoutMs) => {
       const token = await kiko.artifactLockAcquire(name, timeoutMs);
       try {
@@ -153,6 +157,8 @@ export const executeArtifactServerAction = Effect.fn("Artifact.executeServerActi
   readonly vault: Vault["Service"];
   readonly artifactId: string;
   readonly revisionId: string;
+  readonly manifest?: ArtifactManifest;
+  readonly trusted?: boolean;
   readonly serverSource: string;
   readonly actionName: string;
   readonly args?: Record<string, unknown>;
@@ -170,6 +176,8 @@ export const executeArtifactServerAction = Effect.fn("Artifact.executeServerActi
     },
     {
       artifactId: input.artifactId,
+      artifactManifest: input.manifest,
+      artifactTrusted: input.trusted ?? true,
       maxFuel: 4_000_000,
       memoryLimit: 32 << 20,
       maxFetches: 15,

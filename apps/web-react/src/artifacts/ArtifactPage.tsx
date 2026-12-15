@@ -9,7 +9,7 @@ import type {
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { retireL0Paint } from "~/lib/l0"
 import { liveSyncHub } from "~/lib/live-sync"
-import { ArtifactFrame, type ArtifactLiveStatePush } from "./ArtifactFrame"
+import { ArtifactFrame, type ArtifactLiveStatePush, type ArtifactPublicationFrameInfo } from "./ArtifactFrame"
 import { artifactApi, type ArtifactDetailResponse } from "./artifact-api"
 
 type LoadedView =
@@ -23,6 +23,7 @@ type LoadedView =
       readonly revision: ArtifactRevisionDetail
       readonly datasets: readonly ArtifactDatasetRecord[]
       readonly states?: Readonly<Record<string, ArtifactStateEntry>>
+      readonly publication?: ArtifactPublicationFrameInfo
     }
 
 const PUB_SECRET_CACHE_PREFIX = "tock:pub-secret:"
@@ -105,7 +106,11 @@ function applyDatasetPush(
   return next
 }
 
-function publicPayloadToView(payload: ArtifactPublicPayload): Extract<LoadedView, { readonly status: "ready" }> {
+function publicPayloadToView(
+  payload: ArtifactPublicPayload,
+  owner: string,
+  secret: string,
+): Extract<LoadedView, { readonly status: "ready" }> {
   const datasets: ArtifactDatasetRecord[] = Object.entries(payload.datasets).map(([slot, entry]) => ({
     id: `${payload.artifactId}:${slot}`,
     artifactId: payload.artifactId,
@@ -123,7 +128,7 @@ function publicPayloadToView(payload: ArtifactPublicPayload): Extract<LoadedView
   const revision: ArtifactRevisionDetail = {
     id: payload.revisionId,
     artifactId: payload.artifactId,
-    revisionNumber: 1,
+    revisionNumber: payload.revisionNumber ?? 1,
     parentRevisionId: null,
     manifestDigest: "",
     entry: payload.manifest.entry,
@@ -143,6 +148,14 @@ function publicPayloadToView(payload: ArtifactPublicPayload): Extract<LoadedView
     title: payload.title || payload.manifest.title,
     revision,
     datasets,
+    publication: {
+      owner,
+      publicationId: payload.publicationId,
+      secret,
+      mode: payload.mode ?? "view",
+      submitCollections: payload.submitCollections ?? [],
+      readCollections: payload.readCollections ?? [],
+    },
   }
 }
 
@@ -213,7 +226,7 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
               : readAndStripPublicationSecret(pubKey)
           pubSecretRef.current = { key: pubKey, secret }
           const payload = await artifactApi.getPublication(segments[1], segments[2], secret)
-          if (!cancelled) setView(publicPayloadToView(payload))
+          if (!cancelled) setView(publicPayloadToView(payload, segments[1], secret))
           return
         }
         const artifactId = segments[0]!
@@ -310,7 +323,7 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
             })
             .catch(() => {})
         }
-      } else if (payload.kind === "revision") {
+      } else if (payload.kind === "revision" || payload.kind === "reload") {
         refetchFull()
       }
     }
@@ -377,6 +390,7 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
         initialState={view.states}
         liveStatePush={liveStatePush}
         mode={view.mode}
+        publication={view.publication}
         surface="standalone"
       />
     </main>

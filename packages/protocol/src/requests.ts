@@ -244,6 +244,17 @@ export const Requests = {
     values: optional(Schema.Record(Schema.String, Schema.Unknown)),
   },
   "script.cancel": { runId: NonEmpty, reason: optional(Text(500)) },
+  "artifact.mcpGrants.list": { artifactId: NonEmpty },
+  "artifact.mcpGrants.approve": {
+    artifactId: NonEmpty,
+    server: NonEmpty,
+    tools: optional(Schema.NullOr(Schema.Array(NonEmpty))),
+  },
+  "artifact.mcpGrants.revoke": {
+    artifactId: NonEmpty,
+    server: NonEmpty,
+    tool: optional(NonEmpty),
+  },
 } as const satisfies Record<string, Schema.Struct.Fields>
 export type RequestTag = keyof typeof Requests
 

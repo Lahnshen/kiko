@@ -98,6 +98,10 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     revision_id TEXT NOT NULL,
     title TEXT NOT NULL,
     refresh_mode TEXT NOT NULL DEFAULT 'frozen',
+    mode TEXT NOT NULL DEFAULT 'view',
+    submit_collections_json TEXT NOT NULL DEFAULT '[]',
+    read_collections_json TEXT NOT NULL DEFAULT '[]',
+    wake_agent INTEGER NOT NULL DEFAULT 0,
     projections_json TEXT NOT NULL DEFAULT '[]',
     frozen_datasets_json TEXT NOT NULL DEFAULT '{}',
     secret_hash TEXT NOT NULL,
@@ -136,10 +140,41 @@ export const ARTIFACT_TABLE_STATEMENTS: readonly string[] = [
     id TEXT NOT NULL,
     data_json TEXT NOT NULL,
     sort_key TEXT,
+    receipt_id TEXT,
     version INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (artifact_id, collection, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS tock_artifact_errors (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL,
+    revision_id TEXT NOT NULL,
+    revision_number INTEGER NOT NULL,
+    message_hash TEXT NOT NULL,
+    message TEXT NOT NULL,
+    stack TEXT,
+    phase TEXT NOT NULL DEFAULT 'runtime',
+    source TEXT NOT NULL DEFAULT 'runtime',
+    self_heal_queued INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    UNIQUE(artifact_id, revision_id, message_hash)
+  )`,
+  `CREATE TABLE IF NOT EXISTS tock_artifact_mcp_grants (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL,
+    server TEXT NOT NULL,
+    tools_json TEXT,
+    granted_by TEXT NOT NULL DEFAULT 'owner',
+    granted_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    UNIQUE(artifact_id, server)
+  )`,
+  `CREATE TABLE IF NOT EXISTS tock_artifact_pub_rate_limits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    publication_id TEXT NOT NULL,
+    bucket_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS tock_artifact_migrations (
     artifact_id TEXT NOT NULL,
@@ -178,28 +213,53 @@ export const ARTIFACT_INDEX_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_artifact_publications_artifact ON tock_artifact_publications(artifact_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_library_pinned ON tock_artifact_library(pinned, pin_order ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_records_collection ON tock_artifact_records(artifact_id, collection, sort_key, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_artifact_records_receipt ON tock_artifact_records(artifact_id, collection, receipt_id)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_cache_expires ON tock_artifact_cache(expires_at)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_receipts_artifact_created ON tock_artifact_action_receipts(artifact_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_artifact_errors_artifact_rev ON tock_artifact_errors(artifact_id, revision_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_artifact_mcp_grants_artifact ON tock_artifact_mcp_grants(artifact_id, server)`,
+  `CREATE INDEX IF NOT EXISTS idx_artifact_pub_rate_limits ON tock_artifact_pub_rate_limits(publication_id, bucket_key, created_at)`,
 ];
 
 const ensuredStorage = new WeakSet<SqlStorage>();
+
+function tableColumns(sql: SqlStorage, table: string): Set<string> {
+  return new Set(
+    sql
+      .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+      .toArray()
+      .map((r) => String(r.name)),
+  );
+}
 
 export function ensureArtifactTablesOnce(sql: SqlStorage): void {
   if (ensuredStorage.has(sql)) return;
   ensuredStorage.add(sql);
   for (const stmt of ARTIFACT_TABLE_STATEMENTS) sql.exec(stmt);
-  // Idempotently add trace columns on existing Durable Objects created before v2.5.
-  const cols = new Set(
-    sql
-      .exec<{ name: string }>(`PRAGMA table_info(tock_artifact_action_receipts)`)
-      .toArray()
-      .map((r) => String(r.name)),
-  );
-  if (!cols.has("duration_ms")) {
+  // Idempotently add columns on existing Durable Objects created before newer artifact revisions.
+  const receiptCols = tableColumns(sql, "tock_artifact_action_receipts");
+  if (!receiptCols.has("duration_ms")) {
     sql.exec(`ALTER TABLE tock_artifact_action_receipts ADD COLUMN duration_ms INTEGER`);
   }
-  if (!cols.has("logs_json")) {
+  if (!receiptCols.has("logs_json")) {
     sql.exec(`ALTER TABLE tock_artifact_action_receipts ADD COLUMN logs_json TEXT`);
+  }
+  const pubCols = tableColumns(sql, "tock_artifact_publications");
+  if (!pubCols.has("mode")) {
+    sql.exec(`ALTER TABLE tock_artifact_publications ADD COLUMN mode TEXT NOT NULL DEFAULT 'view'`);
+  }
+  if (!pubCols.has("submit_collections_json")) {
+    sql.exec(`ALTER TABLE tock_artifact_publications ADD COLUMN submit_collections_json TEXT NOT NULL DEFAULT '[]'`);
+  }
+  if (!pubCols.has("read_collections_json")) {
+    sql.exec(`ALTER TABLE tock_artifact_publications ADD COLUMN read_collections_json TEXT NOT NULL DEFAULT '[]'`);
+  }
+  if (!pubCols.has("wake_agent")) {
+    sql.exec(`ALTER TABLE tock_artifact_publications ADD COLUMN wake_agent INTEGER NOT NULL DEFAULT 0`);
+  }
+  const recordCols = tableColumns(sql, "tock_artifact_records");
+  if (!recordCols.has("receipt_id")) {
+    sql.exec(`ALTER TABLE tock_artifact_records ADD COLUMN receipt_id TEXT`);
   }
   for (const stmt of ARTIFACT_INDEX_STATEMENTS) sql.exec(stmt);
 }

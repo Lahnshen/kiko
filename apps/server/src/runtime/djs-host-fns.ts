@@ -1,4 +1,5 @@
 import { classifyAgentRpc, decodeAgentRpcPayload, isAgentBlockedRpc, type UnaryTag } from "@kiko/protocol";
+import type { ArtifactManifest } from "@kiko/protocol/artifacts";
 import type { auditHtmlRender } from "@kiko/protocol/html-render";
 import type * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
@@ -98,6 +99,8 @@ export interface BuildBaseHostFunctionsInput {
     readonly allowedMcp?: readonly string[] | null;
     readonly channelId?: string | null;
     readonly artifactId?: string | null;
+    readonly artifactManifest?: ArtifactManifest;
+    readonly artifactTrusted?: boolean;
     readonly getAppOrigin?: () => string;
     readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
     readonly allowApprovedDestructiveRpc?: boolean;
@@ -395,11 +398,14 @@ export function buildBaseHostFunctions(
       artifacts,
       live: artifactLive,
       events,
+      mcp,
       sql,
       blobsBucket,
       locks: artifactLocks,
       heldLocks,
       defaultArtifactId: opts?.artifactId,
+      artifactManifest: opts?.artifactManifest,
+      trusted: opts?.artifactTrusted !== false && !opts?.readOnly,
       readOnly: opts?.readOnly,
       run,
     }),

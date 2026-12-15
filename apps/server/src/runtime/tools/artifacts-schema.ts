@@ -21,13 +21,19 @@ const ProjectionSchema = obj({
   allowedFields: arr(str()),
 });
 
+const AllowedMcpSchema = obj({
+  server: str({ minLength: 1 }),
+  tools: opt(arr(str())),
+});
+
 export const ArtifactToolParams = obj({
   action: strEnum([
     "discover", "create", "read", "patch", "restore", "list", "list_revisions",
     "set_lifecycle", "pin", "state_get", "state_patch", "dataset_read", "dataset_update",
     "bind_dataset", "list_bindings", "set_binding_enabled", "publish", "list_publications",
-    "rotate_publication", "revoke_publication", "invoke_action", "logs", "fork", "promote",
+    "rotate_publication", "revoke_publication", "invoke_action", "logs", "errors", "fork", "promote",
     "db_list_collections", "db_query", "db_get", "db_put", "db_patch", "db_delete",
+    "mcp_grants_list", "mcp_grant_approve", "mcp_grant_revoke",
   ]),
   artifactId: opt(str({ minLength: 1 })),
   id: opt(str()),
@@ -38,6 +44,7 @@ export const ArtifactToolParams = obj({
   files: opt(map(str())),
   datasets: opt(arr(str())),
   actions: opt(arr(str())),
+  allowedMcp: opt(arr(AllowedMcpSchema)),
   stateScopes: opt(arr(union([lit("personal"), lit("shared"), lit("draft")]))),
   revisionId: opt(str()),
   targetRevisionId: opt(str()),
@@ -71,10 +78,17 @@ export const ArtifactToolParams = obj({
   enabled: opt(bool()),
   publicationId: opt(str()),
   refreshMode: opt(union([lit("frozen"), lit("live"), lit("follow_releases")])),
+  mode: opt(union([lit("view"), lit("submit")])),
+  submitCollections: opt(arr(str())),
+  readCollections: opt(arr(str())),
+  wakeAgent: opt(bool()),
   projections: opt(arr(ProjectionSchema)),
   allowRemix: opt(bool()),
   allowDownload: opt(bool()),
   expiresAt: opt(num()),
+  mcpServer: opt(str()),
+  mcpTools: opt(arr(str())),
+  mcpTool: opt(str()),
   actionName: opt(str()),
   requestId: opt(str()),
   actionArgs: opt(map(unknown())),

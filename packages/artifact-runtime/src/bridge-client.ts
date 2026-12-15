@@ -56,10 +56,27 @@ export type DbMutationResponse =
   | { readonly ok: false; readonly conflict: true; readonly currentVersion: number; readonly currentRecord: ArtifactRecordItem | null }
   | { readonly ok: false; readonly error: string }
 
+export const MAX_ERRORS_PER_PAGE_LOAD = 5
+
+export interface EarlyErrorEntry {
+  readonly message: string
+  readonly stack?: string
+  readonly phase?: "load" | "render" | "runtime"
+  readonly source?: string
+  readonly revisionId?: string
+  readonly revisionNumber?: number
+}
+
+export interface ReloadEventPayload {
+  readonly revisionId: string
+  readonly revisionNumber: number
+}
+
 export interface ArtifactBridgeClient {
   readonly context: () => ArtifactContextPayload | null
   readonly onTheme: (listener: (update: ThemeChangePayload) => void) => () => void
   readonly onVisibility: (listener: (visible: boolean) => void) => () => void
+  readonly onReload: (listener: (update: ReloadEventPayload) => void) => () => void
   readonly onDomainChange: (
     domainsOrListener: string | readonly string[] | ((event: DomainChangePayload) => void),
     listener?: (event: DomainChangePayload) => void,
@@ -113,7 +130,12 @@ export interface ArtifactBridgeClient {
   readonly host: {
     readonly ready: (height?: number) => void
     readonly resize: (height: number) => void
-    readonly reportError: (message: string, phase?: "load" | "render" | "runtime", stack?: string) => void
+    readonly reportError: (
+      message: string,
+      phase?: "load" | "render" | "runtime",
+      stack?: string,
+      source?: string,
+    ) => void
   }
   readonly _attachPort: (
     port: MessagePort,
@@ -138,15 +160,63 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
   const pending = new Map<string, PendingCall>()
   const themeListeners = new Set<(update: ThemeChangePayload) => void>()
   const visibilityListeners = new Set<(visible: boolean) => void>()
+  const reloadListeners = new Set<(update: ReloadEventPayload) => void>()
   const datasetListeners = new Map<string, Set<(payload: DatasetSnapshotPayload) => void>>()
   const datasetCache = new Map<string, DatasetSnapshotPayload>()
   const stateListeners = new Map<ArtifactStateScope, Set<(update: StateUpdatePayload) => void>>()
   const stateCache = new Map<ArtifactStateScope, { readonly version: number; readonly value: unknown }>()
   const dbListeners = new Map<string, Set<(event: DbRecordEventPayload) => void>>()
   const domainListeners = new Set<{ readonly domains: ReadonlySet<string> | null; readonly fn: (event: DomainChangePayload) => void }>()
+  const reportedErrorKeys = new Set<string>()
+  const queuedErrors: Extract<SandboxToHostMessage, { readonly kind: "report_error" }>[] = []
+
+  const readDocumentRevisionMeta = (): { readonly revisionId?: string; readonly revisionNumber?: number } => {
+    if (typeof document === "undefined") return {}
+    const ds = document.documentElement?.dataset
+    if (!ds) return {}
+    const revisionId = ds.revisionId || undefined
+    const parsedNum = ds.revisionNumber !== undefined ? Number(ds.revisionNumber) : undefined
+    const revisionNumber =
+      parsedNum !== undefined && Number.isInteger(parsedNum) && parsedNum >= 0 ? parsedNum : undefined
+    return {
+      ...(revisionId ? { revisionId } : {}),
+      ...(revisionNumber !== undefined ? { revisionNumber } : {}),
+    }
+  }
 
   const post = (message: SandboxToHostMessage): void => {
     port?.postMessage(message)
+  }
+
+  const enqueueOrPostError = (
+    message: string,
+    phase: "load" | "render" | "runtime" = "runtime",
+    stack?: string,
+    source?: string,
+    overrideRev?: { readonly revisionId?: string; readonly revisionNumber?: number },
+  ): void => {
+    const normalized = String(message || "Uncaught error").trim().slice(0, 2000)
+    if (!normalized) return
+    if (reportedErrorKeys.has(normalized) || reportedErrorKeys.size >= MAX_ERRORS_PER_PAGE_LOAD) return
+    reportedErrorKeys.add(normalized)
+    const docMeta = readDocumentRevisionMeta()
+    const revisionId = overrideRev?.revisionId ?? currentContext?.revisionId ?? docMeta.revisionId
+    const revisionNumber = overrideRev?.revisionNumber ?? currentContext?.revisionNumber ?? docMeta.revisionNumber
+    const payload: Extract<SandboxToHostMessage, { readonly kind: "report_error" }> = {
+      protocol: ARTIFACT_BRIDGE_PROTOCOL,
+      kind: "report_error",
+      message: normalized,
+      phase,
+      ...(typeof stack === "string" ? { stack: stack.slice(0, 4000) } : {}),
+      ...(revisionId ? { revisionId } : {}),
+      ...(revisionNumber !== undefined ? { revisionNumber } : {}),
+      source: source ?? phase,
+    }
+    if (port) {
+      post(payload)
+    } else if (queuedErrors.length < MAX_ERRORS_PER_PAGE_LOAD) {
+      queuedErrors.push(payload)
+    }
   }
 
   const rpc = <T>(request: Omit<BridgeRpcRequest, "id">, callTimeoutMs = timeoutMs): Promise<T> => {
@@ -185,8 +255,12 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
   const handleHostMessage = (message: HostToSandboxMessage): void => {
     if (message.protocol !== ARTIFACT_BRIDGE_PROTOCOL) return
     switch (message.kind) {
-      case "init":
+      case "init": {
+        const prevRev = currentContext?.revisionId
         currentContext = message.context
+        if (prevRev && prevRev !== message.context.revisionId) {
+          reportedErrorKeys.clear()
+        }
         datasetCache.clear()
         if (message.initialDatasets) {
           for (const [slot, snap] of Object.entries(message.initialDatasets)) {
@@ -202,6 +276,7 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
           }
         }
         break
+      }
       case "theme_update":
         if (currentContext) {
           currentContext = {
@@ -282,6 +357,12 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
       case "rpc_response":
         resolveRpc(message.response)
         break
+      case "reload":
+        reportedErrorKeys.clear()
+        for (const fn of reloadListeners) {
+          fn({ revisionId: message.revisionId, revisionNumber: message.revisionNumber })
+        }
+        break
       case "dispose":
         dispose()
         break
@@ -296,10 +377,13 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
     pending.clear()
     themeListeners.clear()
     visibilityListeners.clear()
+    reloadListeners.clear()
     datasetListeners.clear()
     stateListeners.clear()
     dbListeners.clear()
     domainListeners.clear()
+    reportedErrorKeys.clear()
+    queuedErrors.length = 0
     if (port) {
       port.onmessage = null
       port.close()
@@ -319,6 +403,12 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
       visibilityListeners.add(listener)
       return () => {
         visibilityListeners.delete(listener)
+      }
+    },
+    onReload: (listener) => {
+      reloadListeners.add(listener)
+      return () => {
+        reloadListeners.delete(listener)
       }
     },
     onDomainChange: (domainsOrListener, maybeListener) => {
@@ -501,8 +591,7 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
     host: {
       ready: (height) => post({ protocol: ARTIFACT_BRIDGE_PROTOCOL, kind: "ready", height }),
       resize: (height) => post({ protocol: ARTIFACT_BRIDGE_PROTOCOL, kind: "resize", height }),
-      reportError: (message, phase = "runtime", stack) =>
-        post({ protocol: ARTIFACT_BRIDGE_PROTOCOL, kind: "report_error", message, phase, stack }),
+      reportError: (message, phase = "runtime", stack, source) => enqueueOrPostError(message, phase, stack, source),
     },
     _attachPort: (nextPort, onMessage, onBeforeDispose) => {
       if (port && port !== nextPort) {
@@ -520,9 +609,43 @@ export function createArtifactBridgeClient(timeoutMs = 15_000): ArtifactBridgeCl
         onMessage?.(event.data)
       }
       port.start()
+      if (queuedErrors.length > 0) {
+        const pendingErrors = queuedErrors.splice(0, queuedErrors.length)
+        for (const errMsg of pendingErrors) post(errMsg)
+      }
     },
     _handleHostMessage: handleHostMessage,
     _dispose: dispose,
+  }
+}
+
+/** Captures uncaught window errors and unhandled promise rejections, tagged with revision metadata and capped at 5 unique messages per load. */
+export function installGlobalErrorCapture(
+  bridge: ArtifactBridgeClient,
+  target: Pick<Window, "addEventListener" | "removeEventListener"> & { __tockEarlyErrors?: EarlyErrorEntry[] } = window,
+): () => void {
+  const early = target.__tockEarlyErrors
+  if (Array.isArray(early) && early.length > 0) {
+    const drained = early.splice(0, early.length)
+    for (const item of drained) {
+      bridge.host.reportError(item.message, item.phase ?? "runtime", item.stack, item.source ?? "window.error")
+    }
+  }
+  const onError = (event: Event): void => {
+    const e = event as ErrorEvent
+    const stack = e.error instanceof Error ? e.error.stack : undefined
+    bridge.host.reportError(e.message || "Uncaught error", "runtime", stack, "window.error")
+  }
+  const onRejection = (event: Event): void => {
+    const e = event as PromiseRejectionEvent
+    const reason = e.reason instanceof Error ? e.reason : new Error(String(e.reason ?? "Unhandled rejection"))
+    bridge.host.reportError(reason.message || "Unhandled rejection", "runtime", reason.stack, "unhandledrejection")
+  }
+  target.addEventListener("error", onError)
+  target.addEventListener("unhandledrejection", onRejection)
+  return () => {
+    target.removeEventListener("error", onError)
+    target.removeEventListener("unhandledrejection", onRejection)
   }
 }
 
@@ -531,6 +654,7 @@ export const defaultBridge: ArtifactBridgeClient = createArtifactBridgeClient()
 export const context = () => defaultBridge.context()
 export const onTheme = defaultBridge.onTheme
 export const onVisibility = defaultBridge.onVisibility
+export const onReload = defaultBridge.onReload
 export const onDomainChange = defaultBridge.onDomainChange
 export const data = defaultBridge.data
 export const state = defaultBridge.state
