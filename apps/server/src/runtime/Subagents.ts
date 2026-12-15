@@ -144,6 +144,9 @@ export class Subagents extends Context.Service<
     readonly getByConversationId: (
       conversationId: string,
     ) => Effect.Effect<SubagentRecordWithConversation | undefined>;
+    readonly getActiveByConversationId: (
+      conversationId: string,
+    ) => Effect.Effect<SubagentRecordWithConversation | undefined>;
     readonly getSlot: (taskId: string) => Effect.Effect<SubagentSlot | undefined>;
     readonly isSubagentConversation: (conversationId: string) => Effect.Effect<boolean>;
     readonly listBadgesByParent: () => Effect.Effect<Map<string, ThreadSubagentBadge[]>>;
@@ -278,7 +281,7 @@ const make = Effect.gen(function* () {
       pruneStale();
       const row = sql
         .exec<SubagentRow>(
-          `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE child_thread_id = ? LIMIT 1`,
+          `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE child_thread_id = ? ORDER BY started_at DESC LIMIT 1`,
           childThreadId,
         )
         .toArray()[0];
@@ -290,12 +293,30 @@ const make = Effect.gen(function* () {
     Effect.sync((): SubagentRecordWithConversation | undefined => {
       const row = sql
         .exec<SubagentRow>(
-          `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE conversation_id = ? LIMIT 1`,
+          `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE conversation_id = ? ORDER BY started_at DESC LIMIT 1`,
           conversationId,
         )
         .toArray()[0];
       return row ? rowToRecordWithConversation(row) : undefined;
     }),
+  );
+
+  const getActiveByConversationId = Effect.fn("Subagents.getActiveByConversationId")(
+    (conversationId: string) =>
+      Effect.sync((): SubagentRecordWithConversation | undefined => {
+        pruneStale();
+        const row = sql
+          .exec<SubagentRow>(
+            `SELECT ${SELECT_COLUMNS}
+             FROM tock_subagents
+             WHERE conversation_id = ? AND status IN ('queued', 'running')
+             ORDER BY started_at DESC
+             LIMIT 1`,
+            conversationId,
+          )
+          .toArray()[0];
+        return row ? rowToRecordWithConversation(row) : undefined;
+      }),
   );
 
   const getSlot = Effect.fn("Subagents.getSlot")((taskId: string) =>
@@ -581,6 +602,7 @@ const make = Effect.gen(function* () {
     getByTaskId,
     getByChildThreadId,
     getByConversationId,
+    getActiveByConversationId,
     getSlot,
     isSubagentConversation,
     listBadgesByParent,

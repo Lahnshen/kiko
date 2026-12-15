@@ -10,6 +10,7 @@ import { DoStorage } from "../platform/DoStorage.js";
 import { DoTasks } from "../platform/DoTasks.js";
 import { encodeJson } from "../platform/Json.js";
 import { OwnerAnswer, type OwnerAsk } from "../runtime/tools/index.js";
+import type { VerifiedChannelHandoff } from "../types.js";
 import { DoInstance, pi, type PiError } from "./DoInstance.js";
 import { DoState } from "./DoState.js";
 import { StreamHub } from "./StreamHub.js";
@@ -70,8 +71,19 @@ export interface AskScheduler {
 export class RunState extends Context.Service<
   RunState,
   {
-    readonly readRunContext: (sessionId: string) => Effect.Effect<{ lastUserQuery: string; lastVisualContext: string }>;
-    readonly writeRunContext: (sessionId: string, lastUserQuery: string, lastVisualContext?: string) => Effect.Effect<void>;
+    readonly readRunContext: (
+      sessionId: string,
+    ) => Effect.Effect<{
+      lastUserQuery: string;
+      lastVisualContext: string;
+      handoff: VerifiedChannelHandoff | null;
+    }>;
+    readonly writeRunContext: (
+      sessionId: string,
+      lastUserQuery: string,
+      lastVisualContext?: string,
+      handoff?: VerifiedChannelHandoff | null,
+    ) => Effect.Effect<void>;
     readonly clearRunContext: (sessionId: string) => Effect.Effect<void>;
     readonly getPendingAsk: (sessionId: string) => Effect.Effect<PendingAskRecord | undefined>;
     readonly listPendingAsks: Effect.Effect<Map<string, PendingAskRecord>>;
@@ -100,7 +112,14 @@ export const layer = (scheduler: AskScheduler) =>
        * visual context is persisted (one row), so an ordinary warm turn writes no row here, and a turn that outlives an
        * eviction keeps the part the transcript cannot give back.
        */
-      const runContext = new Map<string, { lastUserQuery: string; lastVisualContext: string }>();
+      const runContext = new Map<
+        string,
+        {
+          lastUserQuery: string;
+          lastVisualContext: string;
+          handoff: VerifiedChannelHandoff | null;
+        }
+      >();
 
       /** A step a sweep or an answer must survive: its failure (or defect) is logged and the rest goes on. */
       const logged = <A, E>(effect: Effect.Effect<A, E>, what: string) =>
@@ -244,12 +263,21 @@ export const layer = (scheduler: AskScheduler) =>
               )
               .toArray()[0];
             return row
-              ? { lastUserQuery: String(row.last_user_query ?? ""), lastVisualContext: String(row.last_visual_context ?? "") }
-              : { lastUserQuery: "", lastVisualContext: "" };
+              ? {
+                  lastUserQuery: String(row.last_user_query ?? ""),
+                  lastVisualContext: String(row.last_visual_context ?? ""),
+                  handoff: null,
+                }
+              : { lastUserQuery: "", lastVisualContext: "", handoff: null };
           }),
         ),
-        writeRunContext: Effect.fn("RunState.writeRunContext")(function* (sessionId: string, lastUserQuery: string, lastVisualContext = "") {
-          runContext.set(sessionId, { lastUserQuery, lastVisualContext });
+        writeRunContext: Effect.fn("RunState.writeRunContext")(function* (
+          sessionId: string,
+          lastUserQuery: string,
+          lastVisualContext = "",
+          handoff: VerifiedChannelHandoff | null = null,
+        ) {
+          runContext.set(sessionId, { lastUserQuery, lastVisualContext, handoff });
           if (!lastVisualContext) {
             // Drops a visual context an earlier turn persisted; writes nothing when there is none.
             sql.exec("DELETE FROM tock_run_context WHERE session_id = ?", sessionId);

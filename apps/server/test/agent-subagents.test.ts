@@ -26,7 +26,17 @@ describe("the subagent tools", () => {
 
     await kiko.call("chat.send", { sessionId: main, text: "compare hotels" });
     const childAnswer = `done: [Subagent worker: Hotels] ${WORKER}\n\nCompare Lisbon hotels`;
-    expect(toolOutcomes(await kiko.reply(main, "done: compare hotels"))).toEqual([{ name: "spawn_subagent", isError: false, value: childAnswer }]);
+    const [spawnOutcome] = toolOutcomes(await kiko.reply(main, "done: compare hotels"));
+    expect(spawnOutcome).toMatchObject({
+      name: "spawn_subagent",
+      isError: false,
+      value: {
+        taskId: expect.any(String),
+        childThreadId: expect.stringMatching(/^chat_/),
+        resumed: false,
+        text: childAnswer,
+      },
+    });
 
     const { subagents } = await kiko.call("subagent.list", { parentThreadId: main });
     expect(subagents).toEqual([
@@ -133,6 +143,81 @@ describe("the subagent tools", () => {
       state.storage.sql.exec("UPDATE tock_subagents SET started_at = ? WHERE task_id = ?", Date.now() - 16 * 60_000, running.taskId);
     });
     expect((await kiko.call("subagent.list", { parentThreadId: main })).subagents.find((subagent) => subagent.taskId === running.taskId)?.status).toBe("failed");
+    kiko.close();
+  });
+
+  it("resume a completed subagent by taskId or childThreadId with its prior transcript intact", async () => {
+    let firstTaskId = "";
+    let firstChildThreadId = "";
+    const kiko = await connect(
+      "agent-subagents-resume@test",
+      scriptedAgent({
+        "research lisbon": [
+          () => ({ name: "spawn_subagent", args: { task: "Find top 3 Lisbon hotels", title: "Hotels" } }),
+        ],
+        "follow up on breakfast": [
+          () => ({ name: "spawn_subagent", args: { task: "Which of those include breakfast?", resumeTaskId: firstTaskId } }),
+        ],
+        "follow up by thread id": [
+          () => ({ name: "spawn_subagent", args: { task: "Check late checkout too", resumeTaskId: firstChildThreadId } }),
+        ],
+        "resume missing": [
+          () => ({ name: "spawn_subagent", args: { task: "Hello?", resumeTaskId: "task_does_not_exist" } }),
+        ],
+      }),
+    );
+
+    const main = newChatId();
+    await kiko.call("chat.send", { sessionId: main, text: "research lisbon" });
+    const [firstOutcome] = toolOutcomes(await kiko.reply(main, "done: research lisbon"));
+    const firstVal = firstOutcome!.value as { taskId: string; childThreadId: string; resumed: boolean; text: string };
+    expect(firstVal).toMatchObject({
+      taskId: expect.any(String),
+      childThreadId: expect.stringMatching(/^chat_/),
+      resumed: false,
+    });
+    firstTaskId = firstVal.taskId;
+    firstChildThreadId = firstVal.childThreadId;
+
+    await kiko.call("chat.send", { sessionId: main, text: "follow up on breakfast" });
+    const [secondOutcome] = toolOutcomes(await kiko.reply(main, "done: follow up on breakfast")).slice(-1);
+    const secondVal = secondOutcome!.value as { taskId: string; childThreadId: string; resumed: boolean; text: string };
+    expect(secondOutcome!.isError).toBe(false);
+    expect(secondVal).toMatchObject({
+      taskId: expect.any(String),
+      childThreadId: firstChildThreadId,
+      resumed: true,
+      text: expect.stringContaining("[Subagent follow-up: Hotels]"),
+    });
+    expect(secondVal.taskId).not.toBe(firstTaskId);
+
+    await kiko.call("chat.send", { sessionId: main, text: "follow up by thread id" });
+    const [thirdOutcome] = toolOutcomes(await kiko.reply(main, "done: follow up by thread id")).slice(-1);
+    expect(thirdOutcome).toMatchObject({
+      isError: false,
+      value: {
+        childThreadId: firstChildThreadId,
+        resumed: true,
+        text: expect.stringContaining("Check late checkout too"),
+      },
+    });
+
+    // All three turns live in the same persistent child conversation
+    const childMessages = await kiko.messages(firstChildThreadId);
+    const userTexts = childMessages.filter((m) => m.role === "user").map((m) => String(m.content));
+    expect(userTexts).toHaveLength(3);
+    expect(userTexts[0]).toContain("Find top 3 Lisbon hotels");
+    expect(userTexts[1]).toContain("Which of those include breakfast?");
+    expect(userTexts[2]).toContain("Check late checkout too");
+
+    // Missing resumeTaskId returns a structured error
+    await kiko.call("chat.send", { sessionId: main, text: "resume missing" });
+    const [missingOutcome] = toolOutcomes(await kiko.reply(main, "done: resume missing")).slice(-1);
+    expect(missingOutcome).toMatchObject({
+      isError: true,
+      value: { error: "subagent_not_found", resumeTaskId: "task_does_not_exist" },
+    });
+
     kiko.close();
   });
 });

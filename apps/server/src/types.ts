@@ -11,12 +11,27 @@ export interface ModelSpec {
   readonly id: string;
 }
 
+export const MAX_HANDOFF_DEPTH = 3;
+
+export interface VerifiedChannelHandoff {
+  readonly handoffId: string;
+  readonly fromThreadId: string;
+  readonly fromTitle: string;
+  readonly fromKind: "channel" | "subagent";
+  readonly toThreadId: string;
+  readonly depth: number;
+  readonly expectReply: boolean;
+  readonly replyToHandoffId: string | null;
+  readonly sentAt: number;
+}
+
 export interface WakeSessionOptions {
   readonly sessionId: string;
   readonly threadId?: string | null;
   readonly text: string;
   readonly runContextQuery?: string;
   readonly visualContext?: string;
+  readonly handoff?: VerifiedChannelHandoff | null;
   readonly background?: boolean;
   readonly useBackgroundModel?: boolean;
   readonly model?: ModelSpec;

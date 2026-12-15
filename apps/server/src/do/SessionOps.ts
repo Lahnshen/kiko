@@ -226,7 +226,12 @@ export const layer = Layer.effect(
         yield* mcpIdle.cancel;
         if (opts.background) state.backgroundSessions.add(opts.sessionId);
         else state.backgroundSessions.delete(opts.sessionId);
-        yield* runs.writeRunContext(opts.sessionId, opts.runContextQuery ?? opts.text, opts.visualContext ?? "");
+        yield* runs.writeRunContext(
+          opts.sessionId,
+          opts.runContextQuery ?? opts.text,
+          opts.visualContext ?? "",
+          opts.handoff ?? null,
+        );
         if (opts.model || opts.thinkingLevel) {
           yield* configure(opts.sessionId, { model: opts.model, thinkingLevel: opts.thinkingLevel });
         } else if (opts.useBackgroundModel) {
