@@ -1,3 +1,7 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
+import { AssistantEntry, UserEntry } from "@earendil-works/pi-durable";
+import { ROOT_SESSION } from "agents/harness/pi";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -7,6 +11,7 @@ import {
   EdgeIoTicketError,
   MAX_EDGE_IO_SUBREQUESTS,
   MAX_EDGE_IO_TICKET_TTL_MS,
+  createSealedSecretGrant,
   sealEdgeIoTicket,
   type EdgeIoTicketPayload,
   type SealedSecretGrant,
@@ -16,13 +21,21 @@ import type {
   LlmStreamSummary,
   LlmTokenUsage,
 } from "../edge/llm-proxy.js";
+import type { Env } from "../env.js";
 import { createHmacTokenCodec } from "../lib/crypto.js";
-import type {
-  EdgeSecretGrants,
-  ExportGrantsForEdgeOptions,
-  VaultKeyMissing,
+import { allowedSpec, chatModelSpec, resolveModel } from "../runtime/model-spec.js";
+import { Models } from "../runtime/Models.js";
+import { ArchiveD1, hashOwner } from "../storage/ArchiveD1.js";
+import { Settings } from "../storage/Settings.js";
+import {
+  Vault,
+  type EdgeSecretGrants,
+  type ExportGrantsForEdgeOptions,
+  type VaultKeyMissing,
 } from "../storage/Vault.js";
 import type { ThinkingLevelOption } from "../types.js";
+import { DoInstance } from "./DoInstance.js";
+import { setMetaValue } from "./session-meta.js";
 
 export const DEFAULT_TURN_LEASE_TTL_MS = 90_000;
 export const DEFAULT_TURN_MAX_SUBREQUESTS = 32;
@@ -257,129 +270,52 @@ export interface EdgeLeaseDoStub {
   readonly commitLivingDelta?: (delta: LivingDeltaCommit) => Promise<LivingDeltaCommitResult>;
 }
 
-const CommitTokenPayloadSchema = Schema.Struct({
-  v: Schema.Literal(1),
-  leaseId: Schema.String,
-  owner: Schema.String,
-  sessionId: Schema.String,
-  turnId: Schema.String,
-  exp: Schema.Number,
-});
-
+const CommitTokenPayloadSchema = Schema.Struct({ v: Schema.Literal(1), leaseId: Schema.String, owner: Schema.String, sessionId: Schema.String, turnId: Schema.String, exp: Schema.Number });
 const decodeCommitTokenPayload = Schema.decodeUnknownOption(CommitTokenPayloadSchema);
 const isEdgeIoTicketError = Schema.is(EdgeIoTicketError);
 
 const commitTokenCodec = createHmacTokenCodec<CommitTokenPayload>({
-  domain: "tock:edge-commit:v1",
-  tokenPrefix: EDGE_COMMIT_TOKEN_PREFIX,
-  signingPrefix: "ect1:",
+  domain: "tock:edge-commit:v1", tokenPrefix: EDGE_COMMIT_TOKEN_PREFIX, signingPrefix: "ect1:",
   validate(value): CommitTokenPayload | null {
     const decoded = decodeCommitTokenPayload(value);
     if (Option.isNone(decoded)) return null;
-    const payload = decoded.value;
-    if (
-      !payload.leaseId.trim() ||
-      !payload.owner.trim() ||
-      !payload.sessionId.trim() ||
-      !payload.turnId.trim() ||
-      !Number.isFinite(payload.exp)
-    ) {
-      return null;
-    }
-    return payload;
+    const p = decoded.value;
+    return p.leaseId.trim() && p.owner.trim() && p.sessionId.trim() && p.turnId.trim() && Number.isFinite(p.exp) ? p : null;
   },
 });
 
-function defaultCreateId(): string {
-  return crypto.randomUUID();
-}
+function defaultCreateId(): string { return crypto.randomUUID(); }
+const clampTtlMs = (raw: number | undefined): number => { const v = raw === undefined || !Number.isFinite(raw) ? DEFAULT_TURN_LEASE_TTL_MS : Math.trunc(raw); return Math.max(MIN_TURN_LEASE_TTL_MS, Math.min(MAX_EDGE_IO_TICKET_TTL_MS, v)); };
+const clampMaxSubrequests = (raw: number | undefined): number => { const v = raw === undefined || !Number.isFinite(raw) ? DEFAULT_TURN_MAX_SUBREQUESTS : Math.trunc(raw); return Math.max(0, Math.min(MAX_EDGE_IO_SUBREQUESTS, v)); };
 
-function clampTtlMs(raw: number | undefined): number {
-  const value = raw === undefined || !Number.isFinite(raw) ? DEFAULT_TURN_LEASE_TTL_MS : Math.trunc(raw);
-  return Math.max(MIN_TURN_LEASE_TTL_MS, Math.min(MAX_EDGE_IO_TICKET_TTL_MS, value));
-}
-
-function clampMaxSubrequests(raw: number | undefined): number {
-  const value =
-    raw === undefined || !Number.isFinite(raw) ? DEFAULT_TURN_MAX_SUBREQUESTS : Math.trunc(raw);
-  return Math.max(0, Math.min(MAX_EDGE_IO_SUBREQUESTS, value));
-}
-
-function mergeSecretNames(
-  a?: readonly string[],
-  b?: readonly string[],
-): readonly string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const list of [a, b]) {
-    if (!list) continue;
-    for (const raw of list) {
-      const name = raw.trim();
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      out.push(name);
-    }
-  }
+function mergeSecretNames(a?: readonly string[], b?: readonly string[]): readonly string[] {
+  const out: string[] = []; const seen = new Set<string>();
+  for (const list of [a, b]) for (const raw of list ?? []) { const name = raw.trim(); if (name && !seen.has(name)) { seen.add(name); out.push(name); } }
   return out;
 }
 
-function mergeSecretGrants(
-  vaultGrants: readonly SealedSecretGrant[],
-  extraGrants?: readonly SealedSecretGrant[],
-): readonly SealedSecretGrant[] {
+function mergeSecretGrants(vaultGrants: readonly SealedSecretGrant[], extraGrants?: readonly SealedSecretGrant[]): readonly SealedSecretGrant[] {
   if (!extraGrants || extraGrants.length === 0) return vaultGrants;
   const byName = new Map<string, SealedSecretGrant>();
-  for (const grant of vaultGrants) {
-    byName.set(grant.name, grant);
-  }
-  for (const grant of extraGrants) {
-    byName.set(grant.name, grant);
-  }
+  for (const grant of [...vaultGrants, ...extraGrants]) byName.set(grant.name, grant);
   return [...byName.values()];
 }
 
-async function sealTicketResult(
-  payload: EdgeIoTicketPayload,
-  masterKey: string,
-  now: number,
-): Promise<
-  | { readonly ok: true; readonly ticket: string }
-  | { readonly ok: false; readonly error: EdgeIoTicketError }
-> {
-  try {
-    const ticket = await sealEdgeIoTicket(payload, masterKey, { now });
-    return { ok: true, ticket };
-  } catch (cause) {
-    if (isEdgeIoTicketError(cause)) {
-      return { ok: false, error: cause };
-    }
-    return {
-      ok: false,
-      error: new EdgeIoTicketError({
-        reason: "invalid_payload",
-        detail: cause instanceof Error ? cause.message : String(cause),
-      }),
-    };
+async function sealTicketResult(payload: EdgeIoTicketPayload, masterKey: string, now: number): Promise<{ readonly ok: true; readonly ticket: string } | { readonly ok: false; readonly error: EdgeIoTicketError }> {
+  try { return { ok: true, ticket: await sealEdgeIoTicket(payload, masterKey, { now }) }; }
+  catch (cause) {
+    return { ok: false, error: isEdgeIoTicketError(cause) ? cause : new EdgeIoTicketError({ reason: "invalid_payload", detail: cause instanceof Error ? cause.message : String(cause) }) };
   }
 }
 
-export async function signCommitToken(
-  payload: CommitTokenPayload,
-  masterKey: string,
-): Promise<string> {
+export async function signCommitToken(payload: CommitTokenPayload, masterKey: string): Promise<string> {
   return commitTokenCodec.sign(payload, masterKey.trim());
 }
 
-export async function verifyCommitToken(
-  token: string,
-  masterKey: string,
-  now: number = Date.now(),
-): Promise<CommitTokenPayload | null> {
-  const trimmedKey = masterKey.trim();
-  if (!trimmedKey) return null;
+export async function verifyCommitToken(token: string, masterKey: string, now: number = Date.now()): Promise<CommitTokenPayload | null> {
+  const trimmedKey = masterKey.trim(); if (!trimmedKey) return null;
   const payload = await commitTokenCodec.verify(token, trimmedKey);
-  if (!payload || payload.exp <= now) return null;
-  return payload;
+  return payload && payload.exp > now ? payload : null;
 }
 
 /** Resolves origin-locked secrets via `Vault.exportGrantsForEdge` and seals them into an `EdgeIoTicket`. */
@@ -634,4 +570,111 @@ export const commitLivingDelta = Effect.fn("EdgeLease.commitLivingDelta")(functi
     deduplicated: false,
     committedAt,
   } satisfies LivingDeltaCommitResult;
+});
+
+export type MintEdgeIoTicketOptions = Omit<MintEdgeIoTicketInput, "masterKey" | "owner"> & { readonly owner?: string };
+const leaseCache = new Map<string, TurnLeaseResponse>();
+const parseToolArgs = (raw: string): JsonObject => { try { const value = JSON.parse(raw || "{}") as unknown; return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {}; } catch { return {}; } };
+
+/** Builds and records a turn lease on TockDO from the live model, vault and settings without starting the lifecycle. */
+export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(function* (request: TurnLeaseRequest, env: Env) {
+  const instance = yield* DoInstance; const models = yield* Models; const settings = yield* Settings; yield* models.ready();
+  const owner = request.owner.trim() || instance.owner(); const sessionId = request.sessionId === "root" ? ROOT_SESSION : request.sessionId;
+  const cfg = yield* settings.get(); const spec = allowedSpec(env, request.model) ?? chatModelSpec(env, cfg.model);
+  const model = resolveModel(models.registry, spec, env);
+  const auth = model ? yield* Effect.promise(() => models.registry.getAuth(model)).pipe(Effect.orElseSucceed(() => undefined)) : undefined;
+  const api = model?.api ?? "openai-completions"; const modelId = model?.id ?? "deepseek-v4.1-flash"; const providerId = model?.provider ?? "opencode-go";
+  const base = (auth?.auth.baseUrl ?? model?.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+  const url = /^https?:\/\//.test(base) ? (api === "anthropic-messages" ? `${base}/messages` : api === "google-generative-ai" ? `${base}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse` : `${base}${api === "openai-responses" ? "/responses" : "/chat/completions"}`) : "https://api.openai.com/v1/chat/completions";
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  for (const [k, v] of Object.entries({ ...model?.headers, ...auth?.auth.headers })) if (typeof v === "string" && v) headers[k] = v;
+  const key = auth?.auth.apiKey?.trim(); const origin = (() => { try { const u = new URL(url); return u.protocol === "https:" ? u.origin : ""; } catch { return ""; } })();
+  const extraGrants = key && origin ? [createSealedSecretGrant({ name: "LLM_KEY", origin, value: key })] : [];
+  const headerName = api === "anthropic-messages" ? "x-api-key" : api === "google-generative-ai" ? "x-goog-api-key" : "authorization";
+  const bare = api === "anthropic-messages" || api === "google-generative-ai"; const named = request.secretNames?.map((n) => n.trim()).find(Boolean);
+  if (extraGrants.length > 0) headers[headerName] = bare ? "{{secret:LLM_KEY}}" : "Bearer {{secret:LLM_KEY}}";
+  else if (named) headers[headerName] = bare ? `{{secret:${named}}}` : `Bearer {{secret:${named}}}`;
+  if (api === "anthropic-messages") headers["anthropic-version"] ??= "2023-06-01";
+  const payload = api === "anthropic-messages" ? { model: modelId, max_tokens: model?.maxTokens ?? 4096, stream: true, messages: [{ role: "user", content: request.text }] } : api === "google-generative-ai" ? { contents: [{ role: "user", parts: [{ text: request.text }] }] } : api === "openai-responses" ? { model: modelId, stream: true, input: request.text } : { model: modelId, stream: true, messages: [{ role: "user", content: request.text }] };
+  return yield* prepareTurnLease({ ...request, owner, sessionId }, {
+    masterKey: env.VAULT_MASTER_KEY ?? "", vault: yield* Vault,
+    resolveExistingLease: (opId) => Effect.sync(() => leaseCache.get(`${owner}:${opId}`) ?? null),
+    recordLease: (lease, opId) => Effect.sync(() => { if (opId) leaseCache.set(`${owner}:${opId}`, lease); }),
+    buildProviderRequest: () => Effect.succeed({ providerRequest: { url, method: "POST", headers, body: JSON.stringify(payload), providerId, modelId }, ...(extraGrants.length > 0 ? { extraGrants } : {}) }),
+  });
+});
+
+/** Verifies the commit token and idempotently appends the streamed slice into the session's pi transcript. */
+export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(function* (commit: TurnSliceCommit, env: Env) {
+  const instance = yield* DoInstance; const sql = instance.ctx.storage.sql; const masterKey = env.VAULT_MASTER_KEY ?? "";
+  const now = yield* Clock.currentTimeMillis;
+  const verified = yield* Effect.promise(() => verifyCommitToken(commit.commitToken, masterKey, now));
+  const owner = verified?.owner ?? instance.owner();
+  const persistEntries = (c: TurnSliceCommit): Effect.Effect<number> => Effect.promise(async () => {
+    const key = `edge_turn:${c.leaseId}:${c.turnId}:${c.seq}`;
+    const existing = sql.exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = ?", key).toArray()[0];
+    if (existing) return Number(existing.value) || c.entries.length;
+    const requested = !c.sessionId.trim() || c.sessionId === "root" ? ROOT_SESSION : c.sessionId;
+    const resolveConv = async () => { try { return await instance.harness.conversation(requested); } catch { return instance.harness.conversation((await instance.harness.sessions.create()).id); } };
+    const conv = await resolveConv(); const at = now;
+    const count = await conv.commit(async (tx) => {
+      for (const e of c.entries) {
+        if (e.role === "assistant") {
+          const blocks: AssistantMessage["content"] = [];
+          if (e.reasoning) blocks.push({ type: "thinking", thinking: e.reasoning });
+          if (e.content) blocks.push({ type: "text", text: e.content });
+          for (const call of e.toolCalls ?? []) blocks.push({ type: "toolCall", id: call.id, name: call.name, arguments: parseToolArgs(call.arguments) });
+          const usage = e.usage ?? {};
+          const stopReason = e.finishReason === "length" ? "length" as const : e.finishReason === "tool_calls" || e.finishReason === "tool_use" ? "toolUse" as const : "stop" as const;
+          await tx.appendEntry(AssistantEntry, conv.id, { model: [{ role: "assistant", content: blocks, api: "openai-completions", provider: "kiko", model: "edge", usage: { input: usage.inputTokens ?? 0, output: usage.outputTokens ?? 0, cacheRead: 0, cacheWrite: 0, totalTokens: usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason, timestamp: at }] });
+        } else if (e.role === "user") {
+          await tx.appendEntry(UserEntry, conv.id, { model: [{ role: "user", content: e.content, timestamp: at }] });
+        } else {
+          await tx.appendEntry(conv.id, { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: e.toolCallId ?? "tool", toolName: e.toolName ?? "tool", content: [{ type: "text", text: e.content }], isError: false, timestamp: at }] });
+        }
+      }
+      return c.entries.length;
+    }, BACKGROUND_CONTEXT);
+    setMetaValue(sql, key, String(count));
+    return count;
+  });
+  return yield* commitTurnSlice(commit, { owner, masterKey, persistEntries });
+});
+
+/** Idempotently records a living-source delta and advances the watched routine's last hash. */
+export const commitTockLivingDelta = Effect.fn("EdgeLease.commitTockLivingDelta")(function* (delta: LivingDeltaCommit) {
+  const sql = (yield* DoInstance).ctx.storage.sql;
+  return yield* commitLivingDelta(delta, {
+    hasCommitted: (routineId, sourceEventId, hash) => Effect.sync(() => sql.exec<{ key: string }>("SELECT key FROM tock_meta WHERE key = ?", `edge_living:${routineId}:${sourceEventId}:${hash}`).toArray().length > 0),
+    applyDelta: (d, at) => Effect.sync(() => {
+      setMetaValue(sql, `edge_living:${d.routineId}:${d.sourceEventId}:${d.hash}`, String(at));
+      sql.exec("UPDATE tock_routines SET last_hash = ?, last_run_at = ?, updated_at = ? WHERE id = ?", d.hash, at, at, d.routineId);
+    }),
+  });
+});
+
+export interface CompactColdArchiveOptions { readonly owner?: string; readonly maxAgeDays?: number; readonly limit?: number; }
+export interface CompactColdArchiveResult { readonly archived: number; readonly deleted: number; readonly skipped: boolean; }
+
+/** Archives old routine runs and turn steps to D1 when bound; unbound archives skip with zero SQLite writes. */
+export const compactColdArchive = Effect.fn("EdgeLease.compactColdArchive")(function* (options?: CompactColdArchiveOptions) {
+  const archive = yield* Effect.serviceOption(ArchiveD1);
+  if (Option.isNone(archive) || !(yield* archive.value.isAvailable())) return { archived: 0, deleted: 0, skipped: true } satisfies CompactColdArchiveResult;
+  const owner = options?.owner?.trim() || (yield* DoInstance).owner(); const ownerHash = yield* Effect.promise(() => hashOwner(owner));
+  const limit = Math.max(1, Math.min(500, Math.trunc(options?.limit ?? 100)));
+  const cutoff = (yield* Clock.currentTimeMillis) - Math.max(1, Math.trunc(options?.maxAgeDays ?? 7)) * 86_400_000;
+  const sql = (yield* DoInstance).ctx.storage.sql;
+  type RunRow = { id: string; routine_id: string; status: string; started_at: number; ended_at: number | null; changed: number; woke_model: number; error: string | null; summary: string | null; session_id: string | null; operation_id: string | null };
+  const runs = sql.exec<RunRow>("SELECT id, routine_id, status, started_at, ended_at, changed, woke_model, error, summary, session_id, operation_id FROM tock_routine_runs WHERE ended_at IS NOT NULL AND ended_at < ? ORDER BY started_at ASC LIMIT ?", cutoff, limit).toArray();
+  const turns = runs.length >= limit ? [] : sql.exec<{ session: string; turn_id: string; steps_json: string }>("SELECT session, turn_id, steps_json FROM tock_turn_steps WHERE CAST(json_extract(CASE WHEN json_valid(steps_json) THEN steps_json ELSE '[]' END, '$[0].startedAt') AS INTEGER) < ? ORDER BY turn_id ASC LIMIT ?", cutoff, limit - runs.length).toArray();
+  let archived = 0; let deleted = 0;
+  if (runs.length > 0) {
+    const res = yield* archive.value.archiveRoutineRuns(ownerHash, runs.map((r) => ({ id: r.id, routineId: r.routine_id, status: r.status, startedAt: r.started_at, endedAt: r.ended_at, changed: r.changed === 1, wokeModel: r.woke_model === 1, error: r.error, summary: r.summary, sessionId: r.session_id, operationId: r.operation_id })));
+    archived += res.archived; sql.exec(`DELETE FROM tock_routine_runs WHERE id IN (${runs.map(() => "?").join(",")})`, ...runs.map((r) => r.id)); deleted += runs.length;
+  }
+  if (turns.length > 0) {
+    const res = yield* archive.value.archiveTurnSteps(ownerHash, turns.map((t) => ({ sessionId: t.session, turnId: t.turn_id, stepsJson: t.steps_json })));
+    archived += res.archived; for (const t of turns) sql.exec("DELETE FROM tock_turn_steps WHERE session = ? AND turn_id = ?", t.session, t.turn_id); deleted += turns.length;
+  }
+  return { archived, deleted, skipped: false } satisfies CompactColdArchiveResult;
 });

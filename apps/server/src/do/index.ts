@@ -82,6 +82,7 @@ import {
 } from "../packages/VirtualActors.js";
 import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
 import { kikoToolsDeps, type KikoContext } from "./context.js";
+import * as EdgeLease from "./edge-lease.js";
 import { DoRpc } from "./rpc-server.js";
 import { RunState } from "./RunState.js";
 import { requestedModel, SessionOps } from "./SessionOps.js";
@@ -628,5 +629,20 @@ export class TockDO extends DurableObject<Env> {
   }
   async dispatchPackageWebhook(input: { readonly packageId: string; readonly hookName: string; readonly method: string; readonly headers: Record<string, string>; readonly body: unknown }) {
     return this.started(this.packageManager.dispatchWebhook({ ...input, owner: this.owner }));
+  }
+  async mintEdgeIoTicket?(options: EdgeLease.MintEdgeIoTicketOptions): Promise<EdgeLease.MintedEdgeIoTicket> {
+    return this.readOnly(EdgeLease.mintEdgeIoTicket({ ...options, owner: options.owner ?? this.owner, masterKey: this.env.VAULT_MASTER_KEY ?? "" }, this.vault));
+  }
+  async prepareTurnLease?(request: EdgeLease.TurnLeaseRequest): Promise<EdgeLease.TurnLeaseResponse> {
+    return this.readOnly(EdgeLease.prepareTockTurnLease(request, this.env));
+  }
+  async commitTurnSlice?(commit: EdgeLease.TurnSliceCommit): Promise<EdgeLease.TurnSliceCommitResult> {
+    return this.started(EdgeLease.commitTockTurnSlice(commit, this.env));
+  }
+  async commitLivingDelta?(delta: EdgeLease.LivingDeltaCommit): Promise<EdgeLease.LivingDeltaCommitResult> {
+    return this.readOnly(EdgeLease.commitTockLivingDelta(delta));
+  }
+  async compactColdArchive?(options?: EdgeLease.CompactColdArchiveOptions): Promise<EdgeLease.CompactColdArchiveResult> {
+    return this.readOnly(EdgeLease.compactColdArchive(options));
   }
 }
