@@ -55,6 +55,7 @@ import { Skills } from "../memory/Skills.js";
 import { parseGitHubRepoUrl } from "./catalog-shared.js";
 import { pluginFromRow } from "./plugin-row.js";
 import { archiveBundle, companionFilesOf } from "./plugin-archive.js";
+import { ByteBoundedCache, jsonByteLength, REMOTE_INSPECT_CACHE_LIMITS } from "./catalog-cache.js";
 
 /** A plugin request named nothing usable, or a plugin, file or archive that is not there. */
 export class PluginInvalid extends Schema.TaggedError<PluginInvalid>()("PluginInvalid", {
@@ -83,6 +84,10 @@ export class Plugins extends Context.Service<
   Plugins,
   {
     readonly list: () => Effect.Effect<PluginRecord[]>;
+    /** Slug/enabled flags only; reads no `files_json` when cold. */
+    readonly listSlugsEnabled: () => Effect.Effect<
+      ReadonlyArray<{ readonly slug: string; readonly enabled: boolean }>
+    >;
     /**
      * Look up a plugin by ID or legacy slug/name. Plugins installed without a
      * usable slug are keyed by their minted `plg_…` ID (stored in the unchanged
@@ -160,10 +165,12 @@ const make = Effect.gen(function* () {
       return yield* new PluginInvalid({ code: "plugin_file_binary", subject: path });
     return content;
   });
-  const remoteInspectCache = new Map<string, { at: number; data: RemotePluginInspection }>();
+  const remoteInspectCache = new ByteBoundedCache<RemotePluginInspection>(REMOTE_INSPECT_CACHE_LIMITS);
   let listCache: PluginRecord[] | null = null;
+  let slugStateCache: ReadonlyArray<{ readonly slug: string; readonly enabled: boolean }> | null = null;
   const invalidateListCache = (): void => {
     listCache = null;
+    slugStateCache = null;
   };
 
   const list = Effect.fn("Plugins.list")(() =>
@@ -175,6 +182,23 @@ const make = Effect.gen(function* () {
           .map((r) => pluginFromRow(r));
       }
       return listCache.map((record) => ({ ...record }));
+    }),
+  );
+
+  const listSlugsEnabled = Effect.fn("Plugins.listSlugsEnabled")(() =>
+    Effect.sync((): ReadonlyArray<{ readonly slug: string; readonly enabled: boolean }> => {
+      if (listCache !== null) {
+        return listCache.map((record) => ({ slug: record.slug, enabled: record.enabled }));
+      }
+      if (slugStateCache === null) {
+        slugStateCache = sql
+          .exec<{ slug: string; enabled: number }>(
+            `SELECT slug, enabled FROM tock_plugins ORDER BY updated_at DESC`,
+          )
+          .toArray()
+          .map((row) => ({ slug: String(row.slug), enabled: Boolean(row.enabled) }));
+      }
+      return slugStateCache.map((record) => ({ ...record }));
     }),
   );
 
@@ -255,11 +279,7 @@ const make = Effect.gen(function* () {
       hooks: bundle.hooks,
       files: bundle.files,
     };
-    if (remoteInspectCache.size >= 50) {
-      const oldest = remoteInspectCache.keys().next().value;
-      if (oldest) remoteInspectCache.delete(oldest);
-    }
-    remoteInspectCache.set(cacheKey, { at: now, data });
+    remoteInspectCache.set(cacheKey, now, data, jsonByteLength(data));
     return data;
   });
 
@@ -645,6 +665,7 @@ const make = Effect.gen(function* () {
 
   return Plugins.of({
     list,
+    listSlugsEnabled,
     get,
     findEnabledAgent,
     inspectRemote,
