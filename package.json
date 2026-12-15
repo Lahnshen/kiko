@@ -21,6 +21,7 @@
     "packages:build": "bun scripts/packages-build.ts",
     "verify:artifacts": "bun scripts/verify-artifact-sandbox.ts",
     "verify:browser": "bun scripts/verify-live-browser.ts",
+    "verify:frontend": "bun scripts/verify-frontend-nirvana.ts",
     "verify:backend-access": "bun scripts/verify-backend-access.ts",
     "verify:edge": "node scripts/live-edge-contracts.mjs",
     "verify:prod": "bun scripts/verify-prod-walk.ts",
@@ -61,7 +62,6 @@
   },
   "patchedDependencies": {
     "agents@0.34.0": "patches/agents@0.34.0.patch",
-    "skullet@0.0.3": "patches/skullet@0.0.3.patch",
     "@earendil-works/pi-ai@1.6.1": "patches/@earendil-works%2Fpi-ai@1.6.1.patch"
   }
 }
