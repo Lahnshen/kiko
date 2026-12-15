@@ -1,6 +1,12 @@
-import type { PackageId, PackageScope, ResolvedPackageEntry } from "@kiko/protocol/packages";
-import * as Clock from "effect/Clock";
+import type {
+  HookEventName,
+  PackageHookDecl,
+  PackageId,
+  PackageScope,
+  ResolvedPackageEntry,
+} from "@kiko/protocol/packages";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import type { Push } from "../automation/Push.js";
 import type { Mcp } from "../mcp/Mcp.js";
 import type { DoTasks } from "../platform/DoTasks.js";
@@ -8,14 +14,12 @@ import type { Guards } from "../runtime/Guards.js";
 import type { Vault } from "../storage/Vault.js";
 import type { PackageActors } from "./Actors.js";
 import type { PackageError } from "./errors.js";
-import { compileGlobAllowlist } from "./HookMatcher.js";
+import { compileGlobAllowlist, getCompiledHookMatcher, matchesHook } from "./HookMatcher.js";
 import type { PackageRegistry } from "./Registry.js";
 import type { PackageHostCapabilities, PackageRuntimeDescriptor } from "./Runtime.js";
-import { ensurePackageTablesOnce } from "./schema.js";
 
 const DEFAULT_OWNER = "owner";
 export const MAX_TOOL_CALL_DEPTH = 4;
-export const INTERNAL_ALARM_CACHE_PREFIX = "__tock_sys__:alarm:";
 
 export interface RuntimeBridgeOverrides {
   readonly owner?: string;
@@ -47,102 +51,107 @@ export interface ManagerHostDeps {
 const scopeOfChannel = (channelId?: string | null): PackageScope =>
   channelId && channelId.trim().length > 0 ? `channel:${channelId.trim()}` : "global";
 
-export function recordTrackedAlarm(
-  sql: SqlStorage,
+const isPackageAlarmOwnedBy = (
+  task: { readonly callback: string; readonly payload: unknown },
   packageId: PackageId,
-  scheduleId: string,
-  alarmName: string,
-  nowMs: number,
-): void {
-  ensurePackageTablesOnce(sql);
-  sql.exec(
-    `INSERT INTO tock_package_cache (package_id, cache_key, value_json, expires_at, updated_at)
-     VALUES (?, ?, ?, NULL, ?)
-     ON CONFLICT(package_id, cache_key) DO UPDATE SET
-       value_json = excluded.value_json,
-       expires_at = NULL,
-       updated_at = excluded.updated_at`,
-    packageId,
-    `${INTERNAL_ALARM_CACHE_PREFIX}${scheduleId}`,
-    JSON.stringify({ alarmName, scheduleId }),
-    nowMs,
-  );
-}
+): boolean => {
+  if (task.callback !== "runPackageAlarm") return false;
+  const payload = task.payload as { readonly packageId?: unknown } | null | undefined;
+  return typeof payload?.packageId === "string" && payload.packageId === packageId;
+};
 
-export function removeTrackedAlarm(sql: SqlStorage, packageId: PackageId, scheduleId: string): void {
-  ensurePackageTablesOnce(sql);
-  sql.exec(
-    `DELETE FROM tock_package_cache WHERE package_id = ? AND cache_key = ?`,
-    packageId,
-    `${INTERNAL_ALARM_CACHE_PREFIX}${scheduleId}`,
-  );
-}
-
-export function readTrackedAlarmIdsByPackage(
-  sql: SqlStorage,
-  packageIds: readonly PackageId[],
-): ReadonlyMap<PackageId, readonly string[]> {
-  ensurePackageTablesOnce(sql);
-  const out = new Map<PackageId, string[]>();
-  const prefixLen = INTERNAL_ALARM_CACHE_PREFIX.length;
-  for (const packageId of packageIds) {
-    const rows = sql
-      .exec<{ readonly cache_key: string }>(
-        `SELECT cache_key FROM tock_package_cache WHERE package_id = ? AND substr(cache_key, 1, ?) = ?`,
-        packageId,
-        prefixLen,
-        INTERNAL_ALARM_CACHE_PREFIX,
-      )
-      .toArray();
-    if (rows.length > 0) {
-      out.set(
-        packageId,
-        rows.map((r) => r.cache_key.slice(prefixLen)).filter((id) => id.length > 0),
-      );
-    }
-  }
-  return out;
-}
-
-export const cancelTrackedPackageAlarms = Effect.fn("PackageManager.cancelTrackedPackageAlarms")(
+export const cancelPackageAlarms = Effect.fn("PackageManager.cancelPackageAlarms")(
   function* (input: {
     readonly tasks: DoTasks["Service"];
     readonly removedIds: readonly PackageId[];
-    readonly trackedAlarmsByPkg: ReadonlyMap<PackageId, readonly string[]>;
   }): Effect.fn.Return<number> {
     const removedSet = new Set<PackageId>(input.removedIds);
-    const alarmIdsToCancel = new Set<string>();
-    for (const removedId of input.removedIds) {
-      for (const scheduleId of input.trackedAlarmsByPkg.get(removedId) ?? []) {
-        alarmIdsToCancel.add(scheduleId);
-      }
-    }
     const scheduledTasks = yield* input.tasks.list().pipe(Effect.orElseSucceed(() => []));
+    let cancelledAlarms = 0;
     for (const task of scheduledTasks) {
       if (task.callback !== "runPackageAlarm") continue;
       const payload = task.payload as { readonly packageId?: unknown } | null | undefined;
       if (typeof payload?.packageId === "string" && removedSet.has(payload.packageId)) {
-        alarmIdsToCancel.add(task.id);
+        const cancelled = yield* input.tasks.cancel(task.id).pipe(Effect.orElseSucceed(() => false));
+        if (cancelled) cancelledAlarms += 1;
       }
-    }
-    let cancelledAlarms = 0;
-    for (const scheduleId of alarmIdsToCancel) {
-      const cancelled = yield* input.tasks.cancel(scheduleId).pipe(Effect.orElseSucceed(() => false));
-      if (cancelled) cancelledAlarms += 1;
     }
     return cancelledAlarms;
   },
 );
 
-const isMcpServerPermitted = (allowedMcp: readonly string[], serverName: string): boolean => {
-  if (allowedMcp.length === 0) return false;
-  if (compileGlobAllowlist(allowedMcp)(serverName)) return true;
+export const purgePackageSecrets = Effect.fn("PackageManager.purgePackageSecrets")(function* (
+  vault: Vault["Service"],
+  packageIds: readonly PackageId[],
+): Effect.fn.Return<number> {
+  const secretMetas = yield* vault.listMeta().pipe(Effect.catchDefect(() => Effect.succeed([])));
+  let purged = 0;
+  for (const targetId of packageIds) {
+    const prefix = `pkg:${targetId}:`;
+    for (const meta of secretMetas) {
+      if (!meta.name.startsWith(prefix)) continue;
+      const deleted = yield* vault.delete(meta.name).pipe(Effect.catchDefect(() => Effect.succeed(false)));
+      if (deleted) purged += 1;
+    }
+  }
+  return purged;
+});
+
+/** Pre-filters active package hooks synchronously and sorts matches by ascending priority (lower runs first). */
+export function selectMatchedHooks(input: {
+  readonly packages: readonly ResolvedPackageEntry[];
+  readonly event: HookEventName;
+  readonly eventPayload: Readonly<Record<string, unknown>>;
+  readonly channelId?: string | null;
+  readonly toolName?: string | null;
+  readonly path?: string | null;
+}): readonly { readonly entry: ResolvedPackageEntry; readonly hookDecl: PackageHookDecl }[] {
+  const payloadTool = Predicate.isString(input.eventPayload.toolName)
+    ? input.eventPayload.toolName
+    : Predicate.isString(input.eventPayload.tool)
+      ? input.eventPayload.tool
+      : null;
+  const payloadChannel = Predicate.isString(input.eventPayload.channelId)
+    ? input.eventPayload.channelId
+    : null;
+  const payloadPath = Predicate.isString(input.eventPayload.path) ? input.eventPayload.path : null;
+  const matchCtx = {
+    toolName: input.toolName ?? payloadTool,
+    channelId: input.channelId ?? payloadChannel,
+    path: input.path ?? payloadPath,
+  };
+
+  const matched: Array<{
+    readonly entry: ResolvedPackageEntry;
+    readonly hookDecl: PackageHookDecl;
+    readonly seq: number;
+  }> = [];
+  let seq = 0;
+  for (const entry of input.packages) {
+    if (!entry.enabled || entry.degraded || entry.kind === "in_box") continue;
+    for (const hookDecl of entry.manifest.tock.backend?.hooks ?? []) {
+      if (hookDecl.event !== input.event) continue;
+      if (!matchesHook(getCompiledHookMatcher(entry.id, entry.version, hookDecl), matchCtx)) continue;
+      matched.push({ entry, hookDecl, seq });
+      seq += 1;
+    }
+  }
+  if (matched.length <= 1) return matched;
+  matched.sort((a, b) => (a.hookDecl.priority ?? 0) - (b.hookDecl.priority ?? 0) || a.seq - b.seq);
+  return matched;
+}
+
+const compileMcpServerAllowlist = (allowedMcp: readonly string[]): ((serverName: string) => boolean) => {
+  if (allowedMcp.length === 0) return () => false;
+  const directAllowed = compileGlobAllowlist(allowedMcp);
   const serverPatterns: string[] = [];
   for (const raw of allowedMcp) {
     const colonIdx = raw.indexOf(":");
     if (colonIdx > 0) serverPatterns.push(raw.slice(0, colonIdx));
   }
-  return serverPatterns.length > 0 && compileGlobAllowlist(serverPatterns)(serverName);
+  if (serverPatterns.length === 0) return directAllowed;
+  const serverAllowed = compileGlobAllowlist(serverPatterns);
+  return (serverName: string) => directAllowed(serverName) || serverAllowed(serverName);
 };
 
 export function buildManagerHostCapabilities(
@@ -194,13 +203,7 @@ export function buildManagerHostCapabilities(
                 currentVersion: 0,
                 currentValue: null,
               }),
-            PackageInvalid: () =>
-              Effect.succeed({
-                ok: false as const,
-                conflict: true as const,
-                currentVersion: 0,
-                currentValue: null,
-              }),
+            PackageInvalid: (err) => Effect.die(new Error(`${err.code}:${err.message}`)),
           }),
         ),
     },
@@ -216,14 +219,16 @@ export function buildManagerHostCapabilities(
           alarmName,
           ...(payload ? { payload } : {}),
         });
-        const nowMs = yield* Clock.currentTimeMillis;
-        recordTrackedAlarm(deps.sql, packageId, task.id, alarmName, nowMs);
         return { scheduleId: task.id };
       }),
-      cancel: (packageId, scheduleId) =>
-        deps.tasks
-          .cancel(scheduleId)
-          .pipe(Effect.tap(() => Effect.sync(() => removeTrackedAlarm(deps.sql, packageId, scheduleId)))),
+      cancel: Effect.fn("PackageHost.alarms.cancel")(function* (packageId, scheduleId) {
+        const scheduledTasks = yield* deps.tasks.list().pipe(Effect.orElseSucceed(() => []));
+        const owned = scheduledTasks.some(
+          (task) => task.id === scheduleId && isPackageAlarmOwnedBy(task, packageId),
+        );
+        if (!owned) return false;
+        return yield* deps.tasks.cancel(scheduleId);
+      }),
     },
     notify: (_packageId, title, body, urgency) =>
       deps.push
@@ -258,10 +263,11 @@ export function buildManagerHostCapabilities(
           }
         }
         if (allowedMcp.length > 0) {
+          const mcpServerAllowed = compileMcpServerAllowlist(allowedMcp);
           const servers = yield* deps.mcp.listServers();
           for (const server of servers) {
             if (!server.enabled) continue;
-            if (isMcpServerPermitted(allowedMcp, server.name)) {
+            if (mcpServerAllowed(server.name)) {
               items.push({
                 name: server.name,
                 description: `MCP server ${server.name}`,

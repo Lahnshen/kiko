@@ -18,10 +18,8 @@ import {
   decodePatchJson,
   decodeScope,
   decodeUnknownJson,
-  packageTablePrefix,
   readAllPackagesSql,
   readPackageByIdSql,
-  SAFE_PLG_IDENT_RE,
   USER_PIN_PARENT,
   utf8,
   type PatchPackageStateOptions,
@@ -30,6 +28,7 @@ import {
   type UninstallPackageResult,
 } from "./registry-sql.js";
 import { resolveProfile } from "./Resolver.js";
+import { dropPackageTables } from "./SqlSandbox.js";
 
 export interface RegistryLifecycleDeps {
   readonly storage: DurableObjectStorage;
@@ -123,32 +122,10 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
               }
             }
 
-            const prefix = packageTablePrefix(currentId);
-            const objects = sql
-              .exec<{ readonly name: string; readonly type: string }>(
-                `SELECT name, type FROM sqlite_master WHERE type IN ('view', 'table') AND name LIKE ?`,
-                `${prefix}%`,
-              )
-              .toArray()
-              .filter((obj) => obj.name.startsWith(prefix) && SAFE_PLG_IDENT_RE.test(obj.name));
-
-            for (const obj of objects) {
-              if (obj.type === "view") {
-                sql.exec(`DROP VIEW IF EXISTS "${obj.name}"`);
-                droppedTables.push(obj.name);
-              }
-            }
-            for (const obj of objects) {
-              if (obj.type === "table") {
-                sql.exec(`DROP TABLE IF EXISTS "${obj.name}"`);
-                droppedTables.push(obj.name);
-              }
-            }
+            const { dropped } = dropPackageTables(sql, currentId);
+            droppedTables.push(...dropped);
 
             sql.exec(`DELETE FROM tock_package_state WHERE package_id = ?`, currentId);
-            sql.exec(`DELETE FROM tock_package_cache WHERE package_id = ?`, currentId);
-            sql.exec(`DELETE FROM tock_package_blobs WHERE package_id = ?`, currentId);
-            sql.exec(`DELETE FROM tock_package_migrations WHERE package_id = ?`, currentId);
             sql.exec(`DELETE FROM tock_package_actors WHERE package_id = ?`, currentId);
             sql.exec(`DELETE FROM tock_package_patches WHERE target_id = ?`, currentId);
 
@@ -358,10 +335,16 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
     return yield* withLock(
       id,
       Effect.gen(function* () {
-        const exists = sql
-          .exec<{ readonly id: string }>(`SELECT id FROM tock_packages WHERE id = ?`, id)
+        const row = sql
+          .exec<{ readonly failure_count: number; readonly last_error: string | null }>(
+            `SELECT failure_count, last_error FROM tock_packages WHERE id = ?`,
+            id,
+          )
           .toArray()[0];
-        if (!exists) return yield* new PackageNotFound({ packageId: id });
+        if (!row) return yield* new PackageNotFound({ packageId: id });
+        if (Number(row.failure_count) === 0 && row.last_error === null) {
+          return readPackageById(id)!;
+        }
 
         const now = yield* Clock.currentTimeMillis;
         sql.exec(

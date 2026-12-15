@@ -24,7 +24,6 @@ import { Guards } from "../runtime/Guards.js";
 import { Vault } from "../storage/Vault.js";
 import { PackageActors } from "./Actors.js";
 import {
-  PackageCircuitOpen,
   PackageInvalid,
   PackageNotFound,
   PackagePermissionDenied,
@@ -40,8 +39,9 @@ import {
 } from "./manager-bundles.js";
 import {
   buildManagerHostCapabilities,
-  cancelTrackedPackageAlarms,
-  readTrackedAlarmIdsByPackage,
+  cancelPackageAlarms,
+  purgePackageSecrets,
+  selectMatchedHooks,
   type RuntimeBridgeOverrides,
 } from "./manager-host.js";
 import { PackageRegistry, type UninstallPackageResult } from "./Registry.js";
@@ -49,6 +49,7 @@ import {
   PackageRuntime,
   type PackageCircuitState,
   type PackageExecutionResult,
+  type PackageHostCapabilities,
   type PackageRuntimeDescriptor,
 } from "./Runtime.js";
 
@@ -304,7 +305,6 @@ const make = Effect.gen(function* () {
 
   const uninstall = Effect.fn("PackageManager.uninstall")(function* (id: PackageId, owner = DEFAULT_OWNER) {
     const plannedIds = yield* registry.previewUninstall(id);
-    const trackedAlarmsByPkg = readTrackedAlarmIdsByPackage(sql, plannedIds);
 
     let destroyedActors = 0;
     for (const targetId of plannedIds) {
@@ -314,11 +314,12 @@ const make = Effect.gen(function* () {
       destroyedActors += actorRes.destroyedCount;
     }
 
+    const purgedSecrets = yield* purgePackageSecrets(vault, plannedIds);
+
     const regRes = yield* registry.uninstall(id);
-    const cancelledAlarms = yield* cancelTrackedPackageAlarms({
+    const cancelledAlarms = yield* cancelPackageAlarms({
       tasks,
       removedIds: regRes.removedIds,
-      trackedAlarmsByPkg,
     });
 
     for (const removedId of regRes.removedIds) {
@@ -326,7 +327,12 @@ const make = Effect.gen(function* () {
       evictCompiledHooks(removedId);
     }
 
-    return { ...regRes, destroyedActors, cancelledAlarms };
+    return {
+      ...regRes,
+      removedSecrets: regRes.removedSecrets + purgedSecrets,
+      destroyedActors,
+      cancelledAlarms,
+    };
   });
 
   const getDiagnostics = Effect.fn("PackageManager.getDiagnostics")(function* (
@@ -484,33 +490,57 @@ const make = Effect.gen(function* () {
   }) {
     const scope = scopeForChannel(input.channelId);
     const profile = yield* registry.resolve(scope);
+    const matched = selectMatchedHooks({
+      packages: profile.packages,
+      event: input.event,
+      eventPayload: input.eventPayload,
+      channelId: input.channelId,
+      toolName: input.toolName,
+      path: input.path,
+    });
+    if (matched.length === 0) return [];
+
+    const loadedByPkg = new Map<
+      PackageId,
+      {
+        readonly pkg: PackageRuntimeDescriptor;
+        readonly serverSource: string;
+        readonly host: PackageHostCapabilities;
+      } | null
+    >();
+
     const results: { readonly packageId: PackageId; readonly hookId: string; readonly value: unknown }[] = [];
-    for (const entry of profile.packages) {
-      if (!entry.enabled || entry.degraded || entry.kind === "in_box") continue;
-      const hooks = (entry.manifest.tock.backend?.hooks ?? []).filter((h) => h.event === input.event);
-      if (hooks.length === 0) continue;
-      const serverPath = normalizeEntryPath(entry.manifest.tock.entries?.server);
-      const serverSource = yield* registry.getFile(entry.id, serverPath, entry.version);
-      if (!serverSource) continue;
-      const pkg = toDescriptor(entry);
-      const host = buildHostCapabilities(pkg, serverSource, input.bridge, input.channelId ?? null);
-      for (const hookDecl of hooks) {
-        const res = yield* trackRuntimeOutcome(
-          entry.id,
-          runtime.invokeHook({
-            pkg,
-            serverSource,
-            hookDecl,
-            eventPayload: input.eventPayload,
-            channelId: input.channelId ?? null,
-            toolName: input.toolName ?? null,
-            path: input.path ?? null,
-            host,
-          }),
-        ).pipe(Effect.orElseSucceed(() => ({ skipped: true as const })));
-        if (!res.skipped) {
-          results.push({ packageId: entry.id, hookId: hookDecl.id, value: res.value });
+    for (const { entry, hookDecl } of matched) {
+      let loaded = loadedByPkg.get(entry.id);
+      if (loaded === undefined) {
+        const serverPath = normalizeEntryPath(entry.manifest.tock.entries?.server);
+        const serverSource = yield* registry.getFile(entry.id, serverPath, entry.version);
+        if (!serverSource) {
+          loadedByPkg.set(entry.id, null);
+          continue;
         }
+        const pkg = toDescriptor(entry);
+        const host = buildHostCapabilities(pkg, serverSource, input.bridge, input.channelId ?? null);
+        loaded = { pkg, serverSource, host };
+        loadedByPkg.set(entry.id, loaded);
+      }
+      if (loaded === null) continue;
+
+      const res = yield* trackRuntimeOutcome(
+        entry.id,
+        runtime.invokeHook({
+          pkg: loaded.pkg,
+          serverSource: loaded.serverSource,
+          hookDecl,
+          eventPayload: input.eventPayload,
+          channelId: input.channelId ?? null,
+          toolName: input.toolName ?? null,
+          path: input.path ?? null,
+          host: loaded.host,
+        }),
+      ).pipe(Effect.orElseSucceed(() => ({ skipped: true as const })));
+      if (!res.skipped) {
+        results.push({ packageId: entry.id, hookId: hookDecl.id, value: res.value });
       }
     }
     return results;
@@ -557,7 +587,7 @@ const make = Effect.gen(function* () {
       });
     }
     const declared = entry.manifest.tock.backend?.webhooks ?? [];
-    if (declared.length > 0 && !declared.includes(input.hookName)) {
+    if (!declared.includes(input.hookName)) {
       return yield* new PackageNotFound({
         packageId: input.packageId,
         detail: `webhook_not_declared:${input.hookName}`,
@@ -608,12 +638,9 @@ const make = Effect.gen(function* () {
       }),
     ).pipe(
       Effect.map((result) => ({ kind: "handled" as const, packageId: winner, result })),
-      Effect.catchTags({
-        PackageCircuitOpen: (err: PackageCircuitOpen) =>
-          Effect.succeed({ kind: "fallback" as const, packageId: winner, reason: err.message }),
-        PackageSandboxError: (err) =>
-          Effect.succeed({ kind: "fallback" as const, packageId: winner, reason: err.message }),
-      }),
+      Effect.catch((err) =>
+        Effect.succeed({ kind: "fallback" as const, packageId: winner, reason: err.message }),
+      ),
     );
     return outcome;
   });

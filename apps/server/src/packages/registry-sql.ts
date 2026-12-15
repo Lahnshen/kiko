@@ -20,7 +20,6 @@ import { decodeJsonOr } from "../platform/Json.js";
 import { IN_BOX_BY_ID } from "./InBox.js";
 
 export const USER_PIN_PARENT = "__user__";
-export const SAFE_PLG_IDENT_RE = /^plg_[0-9a-f]{8}_[a-zA-Z0-9_]+$/;
 export const utf8 = new TextEncoder();
 
 const StringRecordSchema = Schema.Record(Schema.String, Schema.String);
@@ -33,17 +32,6 @@ export const decodeScope = Schema.decodeUnknownOption(PackageScope);
 export const decodeExclusiveSlot = Schema.decodeUnknownOption(ExclusiveSlotName);
 export const decodeManifest = Schema.decodeUnknownOption(PackageManifest);
 export const decodePatchValue = Schema.decodeUnknownOption(PackagePatchValue);
-
-/** Deterministic SQLite table prefix scoped strictly to one package (`plg_<8hex>_`), matching `artifactTablePrefix`. */
-export function packageTablePrefix(packageId: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < packageId.length; i += 1) {
-    h ^= packageId.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  const hex = (h >>> 0).toString(16).padStart(8, "0");
-  return `plg_${hex}_`;
-}
 
 export interface PackageRevisionDetail {
   readonly packageId: PackageId;
@@ -290,4 +278,175 @@ export function readBundleChildIdsSql(sql: SqlStorage): ReadonlySet<PackageId> {
     )
     .toArray();
   return new Set(rows.map((r) => r.child_id));
+}
+
+export function seedInBoxPackagesSql(
+  sql: SqlStorage,
+  rows: readonly {
+    readonly manifest: PackageManifest;
+    readonly manifestJson: string;
+    readonly permissionsJson: string;
+  }[],
+  now: number,
+): void {
+  for (const item of rows) {
+    const trust = item.manifest.tock.trust ?? "native";
+    sql.exec(
+      `INSERT OR IGNORE INTO tock_packages
+        (id, kind, source, source_ref, active_version, previous_version, trust, enabled, auto_update, failure_count, last_error, granted_permissions_json, installed_at, updated_at)
+       VALUES (?, 'in_box', 'builtin', NULL, ?, NULL, ?, 1, 0, 0, NULL, ?, ?, ?)`,
+      item.manifest.name,
+      item.manifest.version,
+      trust,
+      item.permissionsJson,
+      now,
+      now,
+    );
+    sql.exec(
+      `INSERT OR IGNORE INTO tock_package_revisions
+        (package_id, version, sha256, api_version, manifest_json, permissions_json, files_json, created_at)
+       VALUES (?, ?, '', ?, ?, ?, '{}', ?)`,
+      item.manifest.name,
+      item.manifest.version,
+      item.manifest.tock.apiVersion,
+      item.manifestJson,
+      item.permissionsJson,
+      now,
+    );
+  }
+}
+
+export function commitRevisionSql(
+  sql: SqlStorage,
+  params: {
+    readonly id: PackageId;
+    readonly version: SemVerString;
+    readonly kind: PackageKind;
+    readonly trust: PackageTrust;
+    readonly apiVersion: string;
+    readonly input: CommitPackageRevisionInput;
+    readonly manifestJson: string;
+    readonly permissionsJson: string;
+    readonly grantedJson: string;
+    readonly filesJson: string;
+    readonly now: number;
+  },
+): { readonly ok: true } | { readonly ok: false } {
+  const { id, version, kind, trust, apiVersion, input, manifestJson, permissionsJson, grantedJson, filesJson, now } =
+    params;
+  const existing = sql
+    .exec<{
+      readonly kind: string;
+      readonly active_version: string;
+      readonly previous_version: string | null;
+      readonly installed_at: number;
+      readonly enabled: number;
+      readonly auto_update: number;
+    }>(
+      `SELECT kind, active_version, previous_version, installed_at, enabled, auto_update
+       FROM tock_packages WHERE id = ?`,
+      id,
+    )
+    .toArray()[0];
+
+  if (input.source !== "builtin" && existing?.kind === "in_box") {
+    return { ok: false };
+  }
+
+  const previousVersion = existing
+    ? existing.active_version !== version
+      ? existing.active_version
+      : existing.previous_version
+    : null;
+  const installedAt = existing ? Number(existing.installed_at) : now;
+  const enabledVal =
+    input.enabled !== undefined ? (input.enabled ? 1 : 0) : existing ? Number(existing.enabled) : 1;
+  const autoUpdateVal =
+    input.autoUpdate !== undefined
+      ? input.autoUpdate
+        ? 1
+        : 0
+      : existing
+        ? Number(existing.auto_update)
+        : 0;
+
+  sql.exec(
+    `INSERT INTO tock_package_revisions
+      (package_id, version, sha256, api_version, manifest_json, permissions_json, files_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(package_id, version) DO UPDATE SET
+       sha256 = excluded.sha256,
+       api_version = excluded.api_version,
+       manifest_json = excluded.manifest_json,
+       permissions_json = excluded.permissions_json,
+       files_json = excluded.files_json,
+       created_at = excluded.created_at`,
+    id,
+    version,
+    input.sha256 ?? "",
+    apiVersion,
+    manifestJson,
+    permissionsJson,
+    filesJson,
+    now,
+  );
+
+  sql.exec(
+    `INSERT INTO tock_packages
+      (id, kind, source, source_ref, active_version, previous_version, trust, enabled, auto_update, failure_count, last_error, granted_permissions_json, installed_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       kind = excluded.kind,
+       source = excluded.source,
+       source_ref = excluded.source_ref,
+       active_version = excluded.active_version,
+       previous_version = excluded.previous_version,
+       trust = excluded.trust,
+       enabled = excluded.enabled,
+       auto_update = excluded.auto_update,
+       failure_count = 0,
+       last_error = NULL,
+       granted_permissions_json = excluded.granted_permissions_json,
+       updated_at = excluded.updated_at`,
+    id,
+    kind,
+    input.source,
+    input.sourceRef ?? null,
+    version,
+    previousVersion,
+    trust,
+    enabledVal,
+    autoUpdateVal,
+    grantedJson,
+    installedAt,
+    now,
+  );
+
+  if (input.pinnedByUser) {
+    sql.exec(
+      `INSERT INTO tock_package_deps (parent_id, child_id, version_range, pinned_by_user)
+       VALUES (?, ?, '*', 1)
+       ON CONFLICT(parent_id, child_id) DO UPDATE SET pinned_by_user = 1`,
+      USER_PIN_PARENT,
+      id,
+    );
+  }
+
+  if (input.deps !== undefined) {
+    sql.exec(`DELETE FROM tock_package_deps WHERE parent_id = ?`, id);
+    for (const dep of input.deps) {
+      sql.exec(
+        `INSERT INTO tock_package_deps (parent_id, child_id, version_range, pinned_by_user)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(parent_id, child_id) DO UPDATE SET
+           version_range = excluded.version_range,
+           pinned_by_user = MAX(tock_package_deps.pinned_by_user, excluded.pinned_by_user)`,
+        id,
+        dep.childId,
+        dep.versionRange,
+        dep.pinnedByUser ? 1 : 0,
+      );
+    }
+  }
+  return { ok: true };
 }

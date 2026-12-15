@@ -8,6 +8,7 @@ import {
   type PackagePermissions,
   type PackageRecord,
   type PackageSource,
+  type PackageTrust,
   type PackageUpdateCandidate,
   type PackageValidationReport,
 } from "@kiko/protocol/packages";
@@ -53,7 +54,7 @@ export const validatePreparedForCommit = Effect.fnUntraced(function* (
       message: first?.message ?? "Package failed validation.",
     });
   }
-  if (prepared.validationReport.permissionDiff.escalated && approvePermissions === false) {
+  if (prepared.validationReport.permissionDiff.escalated && approvePermissions !== true) {
     return yield* new PackagePermissionDenied({
       packageId: prepared.id,
       capability: prepared.validationReport.permissionDiff.added.join(","),
@@ -244,12 +245,23 @@ export const commitPreparedPackage = Effect.fn("PackageManager.commitPreparedPac
 }): Effect.fn.Return<PackageRecord, PackageError> {
   yield* validatePreparedForCommit(input.prepared, input.approvePermissions);
   const granted: PackagePermissions = input.prepared.manifest.tock.permissions ?? EMPTY_PERMISSIONS;
+  const kind = input.prepared.manifest.tock.kind ?? "package";
+  const entries = input.prepared.manifest.tock.entries;
+  const hasCode =
+    Boolean(entries?.server || entries?.ui) ||
+    Object.keys(input.prepared.files).some((file) => /\.(?:m?js|cjs|ts|tsx|jsx)$/i.test(file));
+  const trust: PackageTrust =
+    input.prepared.source === "builtin"
+      ? "native"
+      : kind === "skin" && !hasCode
+        ? "declarative"
+        : "sandboxed";
   const record = yield* input.registry.commitRevision({
     manifest: input.prepared.manifest,
-    kind: input.prepared.manifest.tock.kind ?? "package",
+    kind,
     source: input.prepared.source,
     sourceRef: input.prepared.sourceRef,
-    trust: input.prepared.manifest.tock.trust ?? "sandboxed",
+    trust,
     sha256: input.prepared.sha256,
     files: input.prepared.files,
     grantedPermissions: granted,

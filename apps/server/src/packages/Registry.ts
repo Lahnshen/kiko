@@ -28,6 +28,7 @@ import { IN_BOX_PACKAGES } from "./InBox.js";
 import { createRegistryLifecycleOps } from "./registry-lifecycle.js";
 import {
   channelIdOfScope,
+  commitRevisionSql,
   decodeExclusiveSlot,
   decodeManifest,
   decodePatchJson,
@@ -36,13 +37,12 @@ import {
   mapPatchRow,
   mapRevisionRow,
   normalizeFilePath,
-  packageTablePrefix,
   readAllPackagesSql,
   readBundleChildIdsSql,
   readPackageByIdSql,
   readPackagesSeedVersionSql,
   readPatchesForScopeSql,
-  USER_PIN_PARENT,
+  seedInBoxPackagesSql,
   writePackagesSeedVersionSql,
   type CachedScopeEntry,
   type CommitPackageDepInput,
@@ -56,6 +56,7 @@ import {
 } from "./registry-sql.js";
 import { resolveProfile } from "./Resolver.js";
 import { ensurePackageTablesOnce } from "./schema.js";
+import { packageTablePrefix } from "./SqlSandbox.js";
 
 export {
   packageTablePrefix,
@@ -132,6 +133,7 @@ export class PackageRegistry extends Context.Service<PackageRegistry, PackageReg
 
 
 const IN_BOX_SEED_VERSION = `1:${IN_BOX_PACKAGES.length}`;
+const MAX_CACHED_SCOPES = 64;
 
 const make = Effect.gen(function* () {
   const { storage, sql } = yield* DoStorage;
@@ -143,13 +145,8 @@ const make = Effect.gen(function* () {
     scopes: new Map(),
   });
 
-  // Lazy per-instance initialization: zero SQLite reads on cold DO wakes that don't touch packages,
-  // and a single indexed PK read on `tock_meta` once seeded (immune to `storage.deleteAll()`).
-  let ready = false;
   const ensureReady = Effect.fnUntraced(function* () {
-    if (ready) return;
     if (readPackagesSeedVersionSql(sql) === IN_BOX_SEED_VERSION) {
-      ready = true;
       return;
     }
 
@@ -171,36 +168,14 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.map((encoded) => ({ manifest, ...encoded }))),
       );
       storage.transactionSync(() => {
-        for (const item of encodedRows) {
-          const trust = item.manifest.tock.trust ?? "native";
-          sql.exec(
-            `INSERT OR IGNORE INTO tock_packages
-              (id, kind, source, source_ref, active_version, previous_version, trust, enabled, auto_update, failure_count, last_error, granted_permissions_json, installed_at, updated_at)
-             VALUES (?, 'in_box', 'builtin', NULL, ?, NULL, ?, 1, 0, 0, NULL, ?, ?, ?)`,
-            item.manifest.name,
-            item.manifest.version,
-            trust,
-            item.permissionsJson,
-            now,
-            now,
-          );
-          sql.exec(
-            `INSERT OR IGNORE INTO tock_package_revisions
-              (package_id, version, sha256, api_version, manifest_json, permissions_json, files_json, created_at)
-             VALUES (?, ?, '', ?, ?, ?, '{}', ?)`,
-            item.manifest.name,
-            item.manifest.version,
-            item.manifest.tock.apiVersion,
-            item.manifestJson,
-            item.permissionsJson,
-            now,
-          );
-        }
+        seedInBoxPackagesSql(sql, encodedRows, now);
       });
     }
 
     writePackagesSeedVersionSql(sql, IN_BOX_SEED_VERSION);
-    ready = true;
+    yield* SubscriptionRef.update(cacheRef, (prev) =>
+      prev.scopes.size === 0 ? prev : { epoch: prev.epoch + 1, scopes: new Map() },
+    );
   });
 
   const readAllPackages = () => readAllPackagesSql(sql);
@@ -238,6 +213,12 @@ const make = Effect.gen(function* () {
     yield* SubscriptionRef.update(cacheRef, (curr) => {
       if (curr.epoch !== before.epoch) return curr;
       const nextScopes = new Map(curr.scopes);
+      if (nextScopes.has(scope)) {
+        nextScopes.delete(scope);
+      } else if (nextScopes.size >= MAX_CACHED_SCOPES) {
+        const oldest = nextScopes.keys().next().value;
+        if (oldest !== undefined) nextScopes.delete(oldest);
+      }
       nextScopes.set(scope, cached);
       return { epoch: curr.epoch, scopes: nextScopes };
     });
@@ -520,6 +501,20 @@ const make = Effect.gen(function* () {
     const version = manifest.version;
     const kind: PackageKind = input.kind ?? manifest.tock.kind ?? "package";
     const trust: PackageTrust = input.trust ?? manifest.tock.trust ?? "sandboxed";
+    if (
+      input.source !== "builtin" &&
+      (kind === "in_box" ||
+        manifest.tock.kind === "in_box" ||
+        trust === "native" ||
+        manifest.tock.trust === "native")
+    ) {
+      return yield* new PackageInvalid({
+        code: "forbidden_builtin_privilege",
+        stage: "manifest",
+        packageId: id,
+        message: `External package "${id}" cannot declare kind="in_box" or trust="native".`,
+      });
+    }
     const permissions = manifest.tock.permissions ?? EMPTY_PERMISSIONS;
     const grantedPermissions = input.grantedPermissions ?? permissions;
 
@@ -533,117 +528,29 @@ const make = Effect.gen(function* () {
         const grantedJson = yield* encodeJson(grantedPermissions);
         const filesJson = yield* encodeJson(input.files ?? {});
 
-        storage.transactionSync(() => {
-          const existing = sql
-            .exec<{
-              readonly active_version: string;
-              readonly previous_version: string | null;
-              readonly installed_at: number;
-              readonly enabled: number;
-              readonly auto_update: number;
-            }>(
-              `SELECT active_version, previous_version, installed_at, enabled, auto_update
-               FROM tock_packages WHERE id = ?`,
-              id,
-            )
-            .toArray()[0];
-
-          const previousVersion = existing
-            ? existing.active_version !== version
-              ? existing.active_version
-              : existing.previous_version
-            : null;
-          const installedAt = existing ? Number(existing.installed_at) : now;
-          const enabledVal =
-            input.enabled !== undefined ? (input.enabled ? 1 : 0) : existing ? Number(existing.enabled) : 1;
-          const autoUpdateVal =
-            input.autoUpdate !== undefined
-              ? input.autoUpdate
-                ? 1
-                : 0
-              : existing
-                ? Number(existing.auto_update)
-                : 0;
-
-          sql.exec(
-            `INSERT INTO tock_package_revisions
-              (package_id, version, sha256, api_version, manifest_json, permissions_json, files_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(package_id, version) DO UPDATE SET
-               sha256 = excluded.sha256,
-               api_version = excluded.api_version,
-               manifest_json = excluded.manifest_json,
-               permissions_json = excluded.permissions_json,
-               files_json = excluded.files_json,
-               created_at = excluded.created_at`,
+        const outcome = storage.transactionSync(() =>
+          commitRevisionSql(sql, {
             id,
             version,
-            input.sha256 ?? "",
-            manifest.tock.apiVersion,
+            kind,
+            trust,
+            apiVersion: manifest.tock.apiVersion,
+            input,
             manifestJson,
             permissionsJson,
+            grantedJson,
             filesJson,
             now,
-          );
+          }),
+        );
 
-          sql.exec(
-            `INSERT INTO tock_packages
-              (id, kind, source, source_ref, active_version, previous_version, trust, enabled, auto_update, failure_count, last_error, granted_permissions_json, installed_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-               kind = excluded.kind,
-               source = excluded.source,
-               source_ref = excluded.source_ref,
-               active_version = excluded.active_version,
-               previous_version = excluded.previous_version,
-               trust = excluded.trust,
-               enabled = excluded.enabled,
-               auto_update = excluded.auto_update,
-               failure_count = 0,
-               last_error = NULL,
-               granted_permissions_json = excluded.granted_permissions_json,
-               updated_at = excluded.updated_at`,
-            id,
-            kind,
-            input.source,
-            input.sourceRef ?? null,
-            version,
-            previousVersion,
-            trust,
-            enabledVal,
-            autoUpdateVal,
-            grantedJson,
-            installedAt,
-            now,
-          );
-
-          if (input.pinnedByUser) {
-            sql.exec(
-              `INSERT INTO tock_package_deps (parent_id, child_id, version_range, pinned_by_user)
-               VALUES (?, ?, '*', 1)
-               ON CONFLICT(parent_id, child_id) DO UPDATE SET pinned_by_user = 1`,
-              USER_PIN_PARENT,
-              id,
-            );
-          }
-
-          if (input.deps !== undefined) {
-            sql.exec(`DELETE FROM tock_package_deps WHERE parent_id = ?`, id);
-            for (const dep of input.deps) {
-              sql.exec(
-                `INSERT INTO tock_package_deps (parent_id, child_id, version_range, pinned_by_user)
-                 VALUES (?, ?, ?, ?)
-                 ON CONFLICT(parent_id, child_id) DO UPDATE SET
-                   version_range = excluded.version_range,
-                   pinned_by_user = MAX(tock_package_deps.pinned_by_user, excluded.pinned_by_user)`,
-                id,
-                dep.childId,
-                dep.versionRange,
-                dep.pinnedByUser ? 1 : 0,
-              );
-            }
-          }
-        });
+        if (!outcome.ok) {
+          return yield* new PackageConflict({
+            code: "cannot_overwrite_in_box",
+            packageId: id,
+            message: `Cannot overwrite built-in package "${id}" from external source "${input.source}".`,
+          });
+        }
 
         yield* invalidateCache;
         yield* events.changed("packages", { action: "upsert", id });

@@ -1,7 +1,6 @@
 /**
  * Idempotent SQLite DDL for the Tock Package System inside `TockDO`.
- * Uses a `WeakSet<SqlStorage>` so subsequent wakes pay ~0 ns (matching `artifact-schema.ts`),
- * and works cleanly on both fresh and existing production Durable Objects without bumping `schema_version`.
+ * Works cleanly on both fresh and existing production Durable Objects without bumping `schema_version`.
  */
 export const PACKAGE_TABLE_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS tock_packages (
