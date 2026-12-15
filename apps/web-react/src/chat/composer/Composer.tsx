@@ -59,13 +59,6 @@ import {
 import { AppIcon } from "~/components/ui/huge-icon"
 import { ApprovalDock } from "~/chat/cards/ApprovalDock"
 import { ComposerPendingUserInputPanel, PendingQuestionPrimaryActions, usePendingQuestionController, type PendingQuestionPrimaryActionsState } from "~/chat/cards/ComposerPendingUserInputPanel"
-import type { ScriptResolveSubmission } from "~/chat/cards/ScriptApprovalCard"
-import {
-  useCancelScriptMutation,
-  useResolveScriptInterruptMutation,
-  useScriptRunsQuery,
-} from "~/chat/cards/script-queries"
-import { selectActiveScriptRun } from "~/chat/cards/script-selection"
 import { SubagentWaitingBar } from "~/chat/cards/SubagentWaitingBar"
 import { registerComposerMentionInserter } from "~/components/files/fileTreeDragMention"
 import { openLightbox, type LightboxItem } from "~/chat/lightbox-state"
@@ -174,8 +167,8 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { NO_ITEMS } from "~/lib/no-items"
 
-const LazyScriptApprovalCard = lazy(() =>
-  import("~/chat/cards/ScriptApprovalCard").then((m) => ({ default: m.ScriptApprovalCard })),
+const LazyScriptApprovalDock = lazy(() =>
+  import("~/chat/cards/ScriptApprovalDock").then((m) => ({ default: m.ScriptApprovalDock })),
 )
 
 type Kit = typeof import("./editor-kit")
@@ -738,27 +731,6 @@ export function Composer({
   const workspaceFolders = workspaceTree?.folders ?? NO_ITEMS
   const { data: skillsData = [] } = useSkillsQuery()
   const { data: pluginsData = [] } = usePluginsQuery()
-  const { data: scriptRuns = [] } = useScriptRunsQuery(
-    sessionId === MAIN_THREAD_ID ? undefined : sessionId,
-  )
-  const resolveScriptMutation = useResolveScriptInterruptMutation()
-  const cancelScriptMutation = useCancelScriptMutation()
-  const activeScriptRun = useMemo(
-    () => selectActiveScriptRun(scriptRuns, sessionId),
-    [scriptRuns, sessionId],
-  )
-  const handleResolveScript = useCallback(
-    (submission: ScriptResolveSubmission) => {
-      resolveScriptMutation.mutate(submission)
-    },
-    [resolveScriptMutation],
-  )
-  const handleCancelScript = useCallback(
-    (runId: string) => {
-      cancelScriptMutation.mutate({ runId })
-    },
-    [cancelScriptMutation],
-  )
   const pierreLoaded = usePierreIcons()
 
   const attachments: AttachmentsStore = useMemo(() => getAttachmentsForSession(sessionId), [sessionId])
@@ -2514,17 +2486,9 @@ export function Composer({
       <ConnectionNotice />
       <QueueStrip sessionId={sessionId} />
 
-      {activeScriptRun ? (
-        <Suspense fallback={null}>
-          <LazyScriptApprovalCard
-            run={activeScriptRun}
-            disabled={!online}
-            isSubmitting={resolveScriptMutation.isPending || cancelScriptMutation.isPending}
-            onResolve={handleResolveScript}
-            onCancel={handleCancelScript}
-          />
-        </Suspense>
-      ) : null}
+      <Suspense fallback={null}>
+        <LazyScriptApprovalDock sessionId={sessionId} disabled={!online} />
+      </Suspense>
 
       {questionController.panelProps ? (
         <ComposerPendingUserInputPanel {...questionController.panelProps} />
