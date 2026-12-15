@@ -15,7 +15,9 @@ import {
   builtinUnchanged,
   deriveTriggerKind,
   EMPTY_RUN_STATS,
+  HEARTBEAT_ROUTINE_ID,
   mapRoutineRow,
+  MORNING_BRIEF_ROUTINE_ID,
   ROUTINE_COLUMNS,
   RoutineInvalid,
   type RoutineExecution,
@@ -69,6 +71,7 @@ export class Routines extends Context.Service<
     ) => Effect.Effect<RoutineRunRecord | null>;
     readonly finishRun: (runId: string, outcome: RoutineRunOutcome) => Effect.Effect<void>;
     readonly listRuns: (routineId?: string, limit?: number) => Effect.Effect<RoutineRunRecord[]>;
+    readonly listRunningRuns: (limit?: number) => Effect.Effect<RoutineRunRecord[]>;
     /** Runs a routine now: its watch or check, then a surface patch or a model wake. A failure is recorded, then retried once. */
     readonly execute: (
       routineId: string,
@@ -82,7 +85,14 @@ const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
   const tasks = yield* DoTasks;
   const events = yield* DomainEvents;
-  let runInserts = 0;
+  /** The settings signature and records of the last completed builtin sync, per service instance. */
+  let builtinSync: {
+    readonly signature: string;
+    readonly result: { readonly heartbeat: RoutineRecord; readonly morningBrief: RoutineRecord };
+  } | null = null;
+  const invalidateBuiltins = (id: string) => {
+    if (id === HEARTBEAT_ROUTINE_ID || id === MORNING_BRIEF_ROUTINE_ID) builtinSync = null;
+  };
 
   const read = (id: string): RoutineRecord | undefined => {
     const row = sql.exec(`SELECT ${ROUTINE_COLUMNS} FROM tock_routines WHERE id = ?`, id).toArray()[0];
@@ -156,6 +166,7 @@ const make = Effect.gen(function* () {
       yield* Clock.currentTimeMillis,
       routine.id,
     );
+    invalidateBuiltins(routine.id);
     yield* changed("upsert", routine.id, routine.channelId);
   });
 
@@ -256,6 +267,7 @@ const make = Effect.gen(function* () {
     const keep = <K extends keyof RoutineInput & keyof RoutineRecord>(key: K, fallback: RoutineRecord[K]) =>
       input[key] !== undefined ? input[key] : (existing?.[key] ?? fallback);
     const channelId = keep("channelId", null);
+    invalidateBuiltins(id);
     sql.exec(
       `INSERT INTO tock_routines (${ROUTINE_COLUMNS})
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -301,6 +313,7 @@ const make = Effect.gen(function* () {
   });
 
   const resyncAll = Effect.fn("Routines.resyncAll")(function* (timezone: string) {
+    builtinSync = null;
     for (const routine of yield* list()) {
       if (!routine.enabled && !routine.schedulerJobId) continue;
       if (routine.enabled && (yield* isDelayedConsumed(routine))) {
@@ -349,6 +362,7 @@ const make = Effect.gen(function* () {
       yield* Clock.currentTimeMillis,
       id,
     );
+    invalidateBuiltins(id);
     yield* changed("upsert", id, routine.channelId);
     return read(id);
   });
@@ -357,13 +371,20 @@ const make = Effect.gen(function* () {
     settings: OwnerSettings,
     forceRescheduleDaily = false,
   ) {
+    const signature = `${settings.timezone}\n${settings.proactiveHeartbeat ? "1" : "0"}\n${settings.morningBriefTime ?? ""}`;
+    if (!forceRescheduleDaily && builtinSync?.signature === signature) return builtinSync.result;
     const sync = Effect.fnUntraced(function* (input: RoutineInput) {
       const current = input.id ? read(input.id) : undefined;
       if (!forceRescheduleDaily && current && builtinUnchanged(current, input)) return current;
       return yield* Effect.orDie(upsert(input, settings.timezone));
     });
     const builtins = builtinRoutines(settings);
-    return { heartbeat: yield* sync(builtins.heartbeat), morningBrief: yield* sync(builtins.morningBrief) };
+    const result = {
+      heartbeat: yield* sync(builtins.heartbeat),
+      morningBrief: yield* sync(builtins.morningBrief),
+    };
+    builtinSync = { signature, result };
+    return result;
   });
 
   const remove = Effect.fn("Routines.delete")(function* (id: string) {
@@ -372,6 +393,7 @@ const make = Effect.gen(function* () {
     if (existing.schedulerJobId) yield* tasks.cancel(existing.schedulerJobId);
     sql.exec(`DELETE FROM tock_routines WHERE id = ?`, id);
     sql.exec(`DELETE FROM tock_routine_runs WHERE routine_id = ?`, id);
+    invalidateBuiltins(id);
     yield* changed("delete", id, existing.channelId);
     return true;
   });
@@ -401,8 +423,8 @@ const make = Effect.gen(function* () {
   });
   const startRun = Effect.fn("Routines.startRun")(function* (routineId: string) {
     const id = newRunId();
-    runInserts += 1;
-    Ledger.insertRun(sql, id, routineId, yield* Clock.currentTimeMillis, runInserts % 64 === 0);
+    // Prune on every insert so the cap holds across DO hibernations, where any in-memory counter resets.
+    Ledger.insertRun(sql, id, routineId, yield* Clock.currentTimeMillis, true);
     return id;
   });
   const attachOperation = Effect.fn("Routines.attachOperation")(
@@ -421,6 +443,9 @@ const make = Effect.gen(function* () {
   });
   const listRuns = Effect.fn("Routines.listRuns")(function* (routineId?: string, limit = 25) {
     return Ledger.listRuns(sql, routineId, limit, yield* Clock.currentTimeMillis);
+  });
+  const listRunningRuns = Effect.fn("Routines.listRunningRuns")(function* (limit = 50) {
+    return Ledger.listRunningRuns(sql, limit, yield* Clock.currentTimeMillis);
   });
 
   const execute = yield* makeExecute({ read, reschedule, remove, markRun, hasActiveRun, startRun, finishRun, attachOperation });
@@ -442,6 +467,7 @@ const make = Effect.gen(function* () {
     settleByOperationOrSession,
     finishRun,
     listRuns,
+    listRunningRuns,
     execute,
   });
 });
