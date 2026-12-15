@@ -533,7 +533,7 @@ export class TockDO extends DurableObject<Env> {
       }),
     );
   }
-  async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null }) { return this.started(this.files.registerR2(input)); }
+  async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null; preExtractedText?: string | null }) { return this.started(this.files.registerR2(input)); }
   async listFiles(sessionId?: string) { return this.readOnly(this.files.list(sessionId)); }
   async searchFiles(query: string, limit = 10) { return this.readOnly(this.files.search(query, limit)); }
   renderHtmlVisual(visualId: string, origin?: string) { return this.readOnly(this.visuals.renderDocument(visualId, origin)); }
@@ -545,6 +545,9 @@ export class TockDO extends DurableObject<Env> {
         Effect.gen({ self: this }, function* () {
           const result = yield* backup.importZip(bytes);
           yield* this.memory.invalidateCaches();
+          yield* this.skills.invalidateCache();
+          yield* Workspace.use((ws) => ws.invalidateCache());
+          yield* ArtifactLiveStore.use((live) => live.clearOverrides());
           yield* this.routines.resyncAll((yield* this.settingsStore.get()).timezone);
           return result;
         }),
