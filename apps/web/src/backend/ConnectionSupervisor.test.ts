@@ -122,7 +122,7 @@ afterEach(() => {
 })
 
 describe("ConnectionSupervisor endpoint", () => {
-  it("dials app.kiko.works' gateway on this page's own origin, never the backend or its key", async () => {
+  it("dials app.kiko.works' gateway directly over /ws on this page's own origin without a serial health request", async () => {
     const asked: string[] = []
     backend.http = (url, headers) => {
       asked.push(`${url.origin}${url.pathname} ${headers.authorization ?? "no authorization"}`)
@@ -130,7 +130,7 @@ describe("ConnectionSupervisor endpoint", () => {
     }
     const phase = await run(Effect.andThen(signedInWithBackend, phaseTag("Connected")))
     expect(phase).toEqual({ _tag: "Connected", generation: 1 })
-    expect(asked).toEqual([`${location.origin}/api/v1/health no authorization`])
+    expect(asked).toEqual([])
     expect(backend.sockets.map((socket) => [socket.url, socket.protocols])).toEqual([[`ws://${location.host}/ws`, undefined]])
   })
 
@@ -146,6 +146,7 @@ describe("ConnectionSupervisor endpoint", () => {
       new Response(JSON.stringify({ ok: false, error }), { status, headers: { "x-kiko-gateway": error } })
     const phaseFor = (error: string, status: number, tag: ConnectionPhase["_tag"]) => {
       backend.http = gatewayRefusing(error, status)
+      backend.refuseSocket = true
       return run(
         Effect.gen(function* () {
           const config = yield* BackendConfig.BackendConfig
@@ -225,10 +226,11 @@ describe("ConnectionSupervisor endpoint", () => {
   })
 })
 
-describe("ConnectionSupervisor health check", () => {
+describe("ConnectionSupervisor failed-socket diagnosis", () => {
   const blockedOrBackoff = (phase: ConnectionPhase) => phase._tag === "Blocked" || phase._tag === "Backoff"
   const settleOn = (health: (url: URL) => Response | "network") => {
     backend.http = (url) => health(url)
+    backend.refuseSocket = true
     return run(Effect.andThen(signedInWithBackend, phaseWhere(blockedOrBackoff)))
   }
   const errorOf = (phase: ConnectionPhase) => (phase._tag === "Blocked" || phase._tag === "Backoff" ? { ...phase.error } : null)
@@ -329,6 +331,24 @@ describe("ConnectionSupervisor socket", () => {
       }),
     )
     expect(generations).toEqual([1, 2])
+    expect(backend.sockets).toHaveLength(2)
+  })
+
+  it("reconnects directly over /ws with no health request", async () => {
+    const asked: string[] = []
+    backend.http = (url) => {
+      asked.push(url.pathname)
+      return json(HEALTHY)
+    }
+    await run(
+      Effect.gen(function* () {
+        yield* signedInWithBackend
+        yield* phaseTag("Connected")
+        backend.open[0]!.drop()
+        yield* phaseWhere((phase) => phase._tag === "Connected" && phase.generation === 2, 5_000)
+      }),
+    )
+    expect(asked.filter((path) => path === "/api/v1/health")).toEqual([])
     expect(backend.sockets).toHaveLength(2)
   })
 
@@ -527,9 +547,11 @@ describe("ConnectionSupervisor deadlines", () => {
   it("includes a stalled health body in the eight-second deadline", async () => {
     vi.useFakeTimers(FAKE)
     vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "")
+    backend.refuseSocket = true
     try {
       backend.http = () => new Response(new ReadableStream<Uint8Array>())
       const phase = await run(Effect.gen(function* () {
+        yield* advance(50)
         yield* advance(8_100)
         return yield* SubscriptionRef.get((yield* ConnectionSupervisor).phase)
       }))

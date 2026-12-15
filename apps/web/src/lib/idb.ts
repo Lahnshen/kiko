@@ -4,100 +4,27 @@ import {
   type AppendEntriesOptions,
   type BootSnapshotResult,
   type StorageOp,
-  type StorageWorkerMessage,
-  type StorageWorkerResponse,
   type StoreName,
   type ThreadMetaRecord,
   type ThreadStreamCursor,
 } from "./storage-worker"
 
-export { CACHE_SCHEMA_VERSION,   }
+export { CACHE_SCHEMA_VERSION }
 export type { AppendEntriesOptions, BootSnapshotResult, StoreName, ThreadMetaRecord, ThreadStreamCursor }
 
-interface PendingRequest {
-  readonly op: StorageOp
-  readonly resolve: (value: unknown) => void
-}
-
-let worker: Worker | null = null
-let workerUnavailable = false
-let nextRequestId = 1
-const pending = new Map<number, PendingRequest>()
-
-function fallbackAllPending(): void {
-  const inflight = [...pending.values()]
-  pending.clear()
-  for (const item of inflight) {
-    void executeStorageOp(item.op)
-      .then(item.resolve)
-      .catch(() => item.resolve(undefined))
-  }
-}
-
-function disableWorkerAndFallback(): void {
-  workerUnavailable = true
-  const active = worker
-  worker = null
-  active?.terminate()
-  fallbackAllPending()
-}
-
-function getWorker(): Worker | null {
-  if (worker || workerUnavailable) return worker
-  // Keep main-thread fallback in environments without Worker or IndexedDB (e.g., Bun/Vitest, SSR).
-  if (typeof Worker !== "function" || typeof indexedDB === "undefined" || typeof window === "undefined") {
-    workerUnavailable = true
-    return null
-  }
-  let created: Worker
-  try {
-    created = new Worker(new URL("./storage-worker.ts", import.meta.url), { type: "module" })
-  } catch {
-    workerUnavailable = true
-    return null
-  }
-  worker = created
-  created.addEventListener("message", (event: MessageEvent<StorageWorkerResponse>) => {
-    const response = event.data
-    if (!response || typeof response.id !== "number") return
-    const entry = pending.get(response.id)
-    if (!entry) return
-    pending.delete(response.id)
-    if (response.ok) entry.resolve(response.value)
-    else entry.resolve(undefined)
-  })
-  const handleWorkerFailure = () => {
-    if (worker !== created) return
-    disableWorkerAndFallback()
-  }
-  created.addEventListener("error", handleWorkerFailure)
-  created.addEventListener("messageerror", handleWorkerFailure)
-  return created
-}
-
+/**
+ * Run the operation directly on the main thread. IndexedDB is already asynchronous, so this adds no blocking work,
+ * avoids spawning a Dedicated Worker (and its module fetch + V8 isolate) during cold boot, and keeps every read/write
+ * on one IDB connection so there is no versionchange / lock contention between threads sharing the `"tock"` database.
+ */
 function dispatch<T>(op: StorageOp, fallbackValue: T): Promise<T> {
-  const activeWorker = getWorker()
-  if (!activeWorker) {
-    return executeStorageOp(op)
-      .then((value) => (value === undefined ? fallbackValue : (value as T)))
-      .catch(() => fallbackValue)
-  }
-  const id = nextRequestId++
-  return new Promise<T>((resolve) => {
-    pending.set(id, {
-      op,
-      resolve: (value) => resolve(value === undefined ? fallbackValue : (value as T)),
-    })
-    try {
-      activeWorker.postMessage({ id, op } satisfies StorageWorkerMessage)
-    } catch {
-      disableWorkerAndFallback()
-    }
-  })
+  return executeStorageOp(op)
+    .then((value) => (value === undefined ? fallbackValue : (value as T)))
+    .catch(() => fallbackValue)
 }
 
 export const idb = {
-  // Backwards-compatible API (transparently backed by IDB v3 split stores + worker offload)
+  // Backwards-compatible API (transparently backed by IDB v3 split stores)
   get: <T>(store: StoreName, key: string) => dispatch<T | undefined>({ kind: "get", store, key }, undefined),
   put: (store: StoreName, key: string, value: unknown) => dispatch<unknown>({ kind: "put", store, key, value }, undefined),
   del: (store: StoreName, key: string) => dispatch<unknown>({ kind: "del", store, key }, undefined),

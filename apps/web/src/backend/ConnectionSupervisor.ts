@@ -345,7 +345,6 @@ export const layer = Layer.effect(
     // ---- supervision ------------------------------------------------------------------------------------------------
 
     const dial = Effect.fn("Connection.dial")(function* (endpoint: Endpoint, attemptNo: number, onOpen: () => void) {
-      yield* checkHealth(endpoint)
       yield* SubscriptionRef.set(phase, { _tag: "Connecting", attempt: attemptNo, stage: "opening" })
       let opened = false
       yield* open(endpoint, () => {
@@ -353,6 +352,10 @@ export const layer = Layer.effect(
         onOpen()
       }).pipe(Effect.scoped)
       if (!opened) {
+        // The socket never connected: diagnose why on HTTP after the fact instead of paying a serial health RTT on
+        // every healthy dial. A blocking or transient health answer propagates as-is; a healthy answer falls through
+        // to the authenticated refusal probe.
+        yield* checkHealth(endpoint)
         const refusal = yield* probeRefusal(endpoint)
         if (Option.isSome(refusal)) return yield* refusal.value
       }
