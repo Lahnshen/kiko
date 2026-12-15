@@ -31,7 +31,7 @@
     "knip:check:exports": "knip --include exports,nsExports --no-config-hints",
     "fmt": "oxfmt apps packages scripts",
     "fmt:check": "oxfmt --check apps packages scripts",
-    "test": "bun test scripts/asset-history.test.ts && bun run --cwd packages/artifact-runtime test && bun run --cwd apps/control-plane test && bun run --cwd apps/server test && bun run --cwd packages/client test",
+    "test": "bun test scripts/asset-history.test.ts scripts/cf-free-verify.test.ts && bun run --cwd packages/artifact-runtime test && bun run --cwd apps/control-plane test && bun run --cwd apps/server test && bun run --cwd packages/client test",
     "budget": "bun scripts/budget.ts",
     "bench:sidebar": "bun scripts/bench-sidebar.ts",
     "bench:scale": "bun scripts/bench-scale.ts",
