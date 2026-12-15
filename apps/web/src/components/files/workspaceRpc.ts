@@ -101,7 +101,9 @@ async function storedFileDelete(fileId: string): Promise<void> {
   await callBackend("file.delete", { fileId })
 }
 
-const workspaceTreeQueryKey = ["workspace", "tree"] as const
+// Share the canonical workspace list query key with ~/state/queries so Composer and the Files
+// panel hit the same cached workspace.list answer instead of firing duplicate RPCs.
+const workspaceTreeQueryKey = queryKeys.workspaceFiles
 
 function workspaceFileQueryKey(path: string) {
   return ["workspace", "read", path] as const
@@ -127,7 +129,6 @@ export function useWorkspaceWriteMutation() {
     mutationFn: ({ path, content }: { readonly path: string; readonly content: string }) =>
       workspaceWriteFile(path, content),
     onSuccess: () => {
-      invalidateQueries(queryKeys.workspaceFiles)
       invalidateQueries(workspaceTreeQueryKey)
     },
   })
@@ -138,7 +139,6 @@ export function useWorkspaceMoveMutation() {
     mutationFn: ({ fromPath, toPath }: { readonly fromPath: string; readonly toPath: string }) =>
       workspaceMovePath(fromPath, toPath),
     onSettled: () => {
-      invalidateQueries(queryKeys.workspaceFiles)
       invalidateQueries(workspaceTreeQueryKey)
     },
   })
@@ -148,7 +148,6 @@ export function useWorkspaceMkdirMutation() {
   return useBackendMutation({
     mutationFn: ({ path }: { readonly path: string }) => workspaceMkdirPath(path),
     onSettled: () => {
-      invalidateQueries(queryKeys.workspaceFiles)
       invalidateQueries(workspaceTreeQueryKey)
     },
   })
@@ -159,7 +158,6 @@ export function useWorkspaceDeleteMutation() {
     mutationFn: ({ path, recursive }: { readonly path: string; readonly recursive?: boolean }) =>
       workspaceDeletePath(path, recursive),
     onSettled: () => {
-      invalidateQueries(queryKeys.workspaceFiles)
       invalidateQueries(workspaceTreeQueryKey)
     },
   })
