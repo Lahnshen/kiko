@@ -151,19 +151,34 @@ const make = Effect.gen(function* () {
   const list = Effect.fn("Steps.list")((session: string) =>
     Effect.sync((): StepsById => {
       const out: Record<string, StepRecord> = {};
-      const rows = sql
+      // Fast path: pruned sessions have <= MAX_STORED_TURNS rows, so scan PK index with zero temp B-tree sort.
+      const fastRows = sql
         .exec<{ steps_json: string }>(
-          `SELECT steps_json FROM tock_turn_steps
-           WHERE session = ?
-           ORDER BY ${TURN_ORDER} DESC, turn_id DESC
-           LIMIT ?`,
+          "SELECT steps_json FROM tock_turn_steps WHERE session = ? LIMIT ?",
           session,
-          MAX_STORED_TURNS,
+          MAX_STORED_TURNS + 1,
         )
         .toArray();
-      for (let i = rows.length - 1; i >= 0; i -= 1) {
-        const records = decodeStepRecords(rows[i]!.steps_json);
-        for (const record of records) out[record.id] = record;
+      if (fastRows.length <= MAX_STORED_TURNS) {
+        for (const row of fastRows) {
+          const records = decodeStepRecords(row.steps_json);
+          for (const record of records) out[record.id] = record;
+        }
+      } else {
+        const rows = sql
+          .exec<{ steps_json: string }>(
+            `SELECT steps_json FROM tock_turn_steps
+             WHERE session = ?
+             ORDER BY ${TURN_ORDER} DESC, turn_id DESC
+             LIMIT ?`,
+            session,
+            MAX_STORED_TURNS,
+          )
+          .toArray();
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+          const records = decodeStepRecords(rows[i]!.steps_json);
+          for (const record of records) out[record.id] = record;
+        }
       }
       for (const record of pendingTurn.get(session) ?? []) out[record.id] = record;
       for (const step of open.get(session)?.values() ?? []) {

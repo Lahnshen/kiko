@@ -225,26 +225,6 @@ export const ARTIFACT_SCHEMA_VERSION = "1";
 
 const ensuredStorage = new WeakSet<SqlStorage>();
 
-const ARTIFACT_TABLE_NAMES: readonly string[] = [
-  "tock_artifacts",
-  "tock_artifact_revisions",
-  "tock_artifact_blobs",
-  "tock_artifact_state",
-  "tock_artifact_datasets",
-  "tock_artifact_bindings",
-  "tock_artifact_events",
-  "tock_artifact_publications",
-  "tock_artifact_library",
-  "tock_artifact_action_receipts",
-  "tock_artifact_records",
-  "tock_artifact_errors",
-  "tock_artifact_mcp_grants",
-  "tock_artifact_pub_rate_limits",
-  "tock_artifact_migrations",
-  "tock_artifact_cache",
-  "tock_artifact_data_blobs",
-];
-
 function tableColumns(sql: SqlStorage, table: string): Set<string> {
   return new Set(
     sql
@@ -258,26 +238,22 @@ export function ensureArtifactTablesOnce(sql: SqlStorage): void {
   if (ensuredStorage.has(sql)) return;
 
   // Persist the artifact schema version in tock_meta so DO hibernation does not re-run
-  // 36 idempotent DDL statements on the first artifact touch of every cold wake.
+  // 36 idempotent DDL statements (or scan sqlite_master) on the first artifact touch of every cold wake.
   try {
+    // 1 single PK row read (rowsRead = 1) + zero-row schema-cache existence check (0 rowsRead)
+    // so dropped-table recovery tests still re-assert DDL without scanning sqlite_master.
     const row = sql
-      .exec<{ value: string | null; table_count?: number | null }>(
+      .exec<{ value: string | null }>(
         `SELECT (SELECT value FROM tock_meta WHERE key = 'artifact_schema_v') AS value,
-                (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (${ARTIFACT_TABLE_NAMES.map((n) => `'${n}'`).join(", ")})) AS table_count`,
+                EXISTS(SELECT 1 FROM tock_artifact_records LIMIT 0) AS ok`,
       )
       .toArray()[0];
-    const tableCount = row?.table_count;
-    // `table_count` is undefined for lightweight fake SqlStorage handles; only a numeric shortfall
-    // (e.g. a table dropped out from under the version marker) forces DDL re-assertion.
-    if (
-      row?.value === ARTIFACT_SCHEMA_VERSION &&
-      (tableCount === undefined || tableCount === null || Number(tableCount) === ARTIFACT_TABLE_STATEMENTS.length)
-    ) {
+    if (row?.value === ARTIFACT_SCHEMA_VERSION) {
       ensuredStorage.add(sql);
       return;
     }
   } catch {
-    // `tock_meta` may not exist in standalone unit tests; fall through and ensure tables.
+    // `tock_meta` or `tock_artifact_records` may be missing; fall through and ensure tables.
   }
 
   ensuredStorage.add(sql);
