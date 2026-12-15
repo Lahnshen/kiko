@@ -8,6 +8,7 @@ import type { MarkdownRenderProps, OpenFileTarget, SurfaceRenderProps } from "~/
 import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { loadComposer } from "~/lib/route-chunks"
+import { ExclusiveSlot } from "~/packages/SlotOutlet"
 import { openThread, sendMessage } from "~/state/app-store"
 import { queryKeys } from "~/state/queries"
 import { getQueryData } from "~/state/query-atoms"
@@ -155,7 +156,9 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
   const renderComposer = useCallback(
     (id: string) => (
       <Suspense fallback={<div aria-hidden="true" className="h-[104px]" />}>
-        <LazyComposer sessionId={id} />
+        <ExclusiveSlot name="chat.composer" props={{ sessionId: id }}>
+          <LazyComposer sessionId={id} />
+        </ExclusiveSlot>
       </Suspense>
     ),
     [],
@@ -179,13 +182,15 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
   )
 
   return (
-    <Transcript
-      sessionId={sessionId}
-      renderMarkdown={renderMarkdown}
-      renderComposer={renderComposer}
-      renderSurface={renderSurface}
-      onOpenFile={handleOpenFileTarget}
-      onOpenThread={handleOpenThread}
-    />
+    <ExclusiveSlot name="chat.transcript" props={{ sessionId }}>
+      <Transcript
+        sessionId={sessionId}
+        renderMarkdown={renderMarkdown}
+        renderComposer={renderComposer}
+        renderSurface={renderSurface}
+        onOpenFile={handleOpenFileTarget}
+        onOpenThread={handleOpenThread}
+      />
+    </ExclusiveSlot>
   )
 }

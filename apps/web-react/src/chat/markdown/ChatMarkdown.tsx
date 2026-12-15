@@ -25,6 +25,9 @@ import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
 import { createIncrementalBlockSplitter, splitOpenUISegments } from "./splitOpenUISegments"
 import { unitEndsAfter } from "./stream-units"
 import { NO_ITEMS } from "~/lib/no-items"
+import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
+import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
+import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 
 const LazyMarkdownMermaidCodeBlock = lazyChunk(() => import("./MarkdownMermaidCodeBlock"))
 const LazyStreamingFlowchart = lazyChunk(() => import("~/flowchart/StreamingFlowchart"))
@@ -1245,6 +1248,94 @@ function expandDiagram(src: string) {
  * functions serve both states and nothing remounts when a block closes. */
 const StreamingBlock = createContext<{ readonly streaming: boolean; readonly text: string }>({ streaming: false, text: "" })
 
+function selectBlockRenderer(
+  entries: readonly TockSlotEntryDescriptor[],
+  language: string,
+  crashed: ReadonlyMap<string, string>,
+): TockSlotEntryDescriptor | undefined {
+  const target = language.trim().toLowerCase()
+  let wildcard: TockSlotEntryDescriptor | undefined
+  for (const entry of entries) {
+    if (crashed.has(entry.packageId) || !entry.component || !entry.sdk) continue
+    const single = entry.config.language
+    const list = entry.config.languages
+    const hasSingle = typeof single === "string" && single.trim().length > 0
+    const hasList = Array.isArray(list)
+    if (!hasSingle && !hasList) {
+      wildcard ??= entry
+      continue
+    }
+    if (hasSingle) {
+      const normalized = single.trim().toLowerCase()
+      if (normalized === target) return entry
+      if (normalized === "*") wildcard ??= entry
+    }
+    if (hasList) {
+      for (const item of list) {
+        if (typeof item !== "string") continue
+        const normalized = item.trim().toLowerCase()
+        if (normalized === target) return entry
+        if (normalized === "*") wildcard ??= entry
+      }
+    }
+  }
+  return wildcard
+}
+
+function BlockRendererEntryView({
+  entry,
+  props,
+  defaultContent,
+}: {
+  readonly entry: TockSlotEntryDescriptor
+  readonly props: Readonly<Record<string, unknown>>
+  readonly defaultContent: ReactNode
+}): ReactNode {
+  if (entry.component && entry.sdk) {
+    const rendered = entry.component({
+      sdk: entry.sdk,
+      slot: entry.slot,
+      props,
+      defaultContent,
+    }) as ReactNode
+    return rendered ?? defaultContent
+  }
+  return defaultContent
+}
+
+function CustomBlockRenderer({
+  entries,
+  language,
+  code,
+  isStreaming,
+  fallback,
+}: {
+  readonly entries: readonly TockSlotEntryDescriptor[]
+  readonly language: string
+  readonly code: string
+  readonly isStreaming: boolean
+  readonly fallback: ReactNode
+}): ReactNode {
+  const { crashed } = usePackageSlotSnapshot()
+  const matched = selectBlockRenderer(entries, language, crashed)
+  if (!matched) return fallback
+  const resetKey = `${matched.packageId}@${matched.version}:${matched.exportName}`
+  return (
+    <PackageErrorBoundary
+      packageId={matched.packageId}
+      slot="message.blockRenderer"
+      resetKey={resetKey}
+      fallback={fallback}
+    >
+      <BlockRendererEntryView
+        entry={matched}
+        props={{ language, code, isStreaming }}
+        defaultContent={fallback}
+      />
+    </PackageErrorBoundary>
+  )
+}
+
 function makeMarkdownComponents(): Components {
   return {
     a: MarkdownAnchor,
@@ -1265,6 +1356,7 @@ function makeMarkdownComponents(): Components {
     table: MarkdownTable,
     img: MarkdownImage,
     pre: function MarkdownPre({ node, children }) {
+      const blockRenderers = useAdditiveSlotEntries("message.blockRenderer")
       const block = useContext(StreamingBlock)
       const isStreaming = block.streaming
       const extracted = extractCodeElement(node)
@@ -1280,12 +1372,22 @@ function makeMarkdownComponents(): Components {
           </Suspense>
         )
       }
-      return (
+      const defaultCodeBlock = (
         <MarkdownCodeBlock
           code={extracted.code}
           language={extracted.language}
           title={extracted.title}
           isStreaming={isStreaming}
+        />
+      )
+      if (blockRenderers.length === 0) return defaultCodeBlock
+      return (
+        <CustomBlockRenderer
+          entries={blockRenderers}
+          language={extracted.language}
+          code={extracted.code}
+          isStreaming={isStreaming}
+          fallback={defaultCodeBlock}
         />
       )
     },

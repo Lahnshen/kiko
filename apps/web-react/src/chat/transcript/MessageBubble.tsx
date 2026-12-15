@@ -47,6 +47,7 @@ import { dirOf } from "~/lib/dir"
 import { cn } from "~/lib/utils"
 import { plainText, pushAppToast, titleOf, useSessions } from "~/state/app-store"
 import { useStoredFilesQuery } from "~/state/queries"
+import { ExclusiveSlot } from "~/packages/SlotOutlet"
 import type { MarkdownRenderProps, MessageAttachment, OpenFileTarget } from "./types"
 
 export interface UserMessageBubbleProps {
@@ -865,7 +866,7 @@ function ProseAgentBubble({
   )
 }
 
-export function MessageBubble(props: MessageBubbleProps) {
+function DefaultMessageBubble(props: MessageBubbleProps) {
   const [actionsOpen, setActionsOpen] = useState(false)
   const selectionAtMouseDownRef = useRef(false)
   const handleMouseDownSnapshot = () => {
@@ -1207,5 +1208,23 @@ export function MessageBubble(props: MessageBubbleProps) {
         <PlainMarkdownFallback content={displayBody} />
       </ProseAgentBubble>
     </div>
+  )
+}
+
+export function MessageBubble(props: MessageBubbleProps) {
+  return (
+    <ExclusiveSlot
+      name="chat.message"
+      props={{
+        role: props.role,
+        text: props.text,
+        sessionId: props.sessionId,
+        messageRef: props.messageRef,
+        timestamp: props.timestamp,
+        isStreaming: props.role === "assistant" ? Boolean(props.isStreaming) : false,
+      }}
+    >
+      <DefaultMessageBubble {...props} />
+    </ExclusiveSlot>
   )
 }
