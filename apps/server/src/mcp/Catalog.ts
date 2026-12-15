@@ -16,13 +16,8 @@ import { canonicalizeCategories, matchesCategoryFilter } from "./catalog-categor
 import {
   canonicalSourceUrlKey,
   CATALOG_TTL_MS,
-  composioDirectoryRequest,
-  type ComposioToolkitsApiResponse,
   endpointKey,
-  inferToolReadOnly,
   mapCatalogSourceRow,
-  normalizeComposioToolkits,
-  parseCachedItems,
   redactSecrets,
   SOURCE_COLUMNS,
   SOURCE_META_COLUMNS,
@@ -32,6 +27,7 @@ import {
 import { isComposioEndpoint } from "./composio-parse.js";
 import { Plugins } from "./Plugins.js";
 import { makeSourceFetchers } from "./catalog-sources.js";
+import { createComposioCatalogFetchers, createSourceItemsCache } from "./catalog-cache.js";
 import { Skills } from "../memory/Skills.js";
 import { slugifySkillName } from "../memory/skill-frontmatter.js";
 import type {
@@ -50,8 +46,6 @@ import {
   registryResults,
   registrySearchUrl,
 } from "./catalog-shared.js";
-
-const MAX_TOOLKIT_TOOLS_CACHE = 100;
 
 /** A catalog request named no label, an invalid or duplicate URL, or a source that does not exist. */
 export class CatalogInvalid extends Schema.TaggedError<CatalogInvalid>()("CatalogInvalid", {
@@ -146,8 +140,7 @@ const make = Effect.gen(function* () {
   const mcp = yield* Mcp;
   const pluginStore = yield* Plugins;
   const skillStore = yield* Skills;
-  type ToolkitTools = Array<{ name: string; slug?: string; description?: string; readOnly?: boolean }>;
-  const toolkitToolsCache = new Map<string, { fetchedAt: number; tools: ToolkitTools }>();
+  const sourceItemsCache = createSourceItemsCache();
   const inFlightSources = new Map<string, Deferred.Deferred<void, CatalogFetchFailed>>();
   let sourcesCache: CatalogSourceRecord[] | null = null;
   const invalidateSourcesCache = (): void => { sourcesCache = null; };
@@ -171,6 +164,13 @@ const make = Effect.gen(function* () {
 
   function listSourceRows(): SourceRow[] {
     return sql.exec(`SELECT ${SOURCE_COLUMNS} FROM tock_catalog_sources ORDER BY id ASC`).toArray().map((r) => mapCatalogSourceRow(r));
+  }
+
+  function getSourceRow(id: string): SourceRow | undefined {
+    const row = sql
+      .exec(`SELECT ${SOURCE_COLUMNS} FROM tock_catalog_sources WHERE id = ?`, id)
+      .toArray()[0];
+    return row ? mapCatalogSourceRow(row) : undefined;
   }
 
   function getSourceMetaRow(id: string): CatalogSourceRecord | undefined {
@@ -248,6 +248,7 @@ const make = Effect.gen(function* () {
       result.warningCount ?? 0,
     );
     invalidateSourcesCache();
+    sourceItemsCache.invalidate(id);
     yield* events.changed("catalog", { action: "upsert", id });
     return { ...getSourceMetaRow(id)!, itemCount: result.items.length };
   });
@@ -269,6 +270,7 @@ const make = Effect.gen(function* () {
       id,
     );
     invalidateSourcesCache();
+    sourceItemsCache.invalidate(id);
     yield* events.changed("catalog", { action: "upsert", id });
     return getSourceMetaRow(id)!;
   });
@@ -284,6 +286,7 @@ const make = Effect.gen(function* () {
     );
     if (deleted) {
       invalidateSourcesCache();
+      sourceItemsCache.invalidate(id);
       if (uninstallPlugins) {
         yield* pluginStore.uninstallBySource(id);
       }
@@ -295,7 +298,7 @@ const make = Effect.gen(function* () {
   const needsAuthUpgrade = (s: SourceRow): boolean =>
     s.kind === "mcp-registry" &&
     Boolean(s.cachedJson) &&
-    parseCachedItems(s.cachedJson).some((i) => i.kind === "connector" && !i.authSchemes?.length);
+    sourceItemsCache.itemsFor(s).some((i) => i.kind === "connector" && !i.authSchemes?.length);
 
   const isServerReady = (
     v: Effect.Success<ReturnType<typeof mcp.listServerViews>>[number] | undefined,
@@ -306,9 +309,19 @@ const make = Effect.gen(function* () {
     return (yield* mcp.listServerViews()).some((v) => isComposioEndpoint(v.url) && isServerReady(v));
   });
 
+  const { fetchItemTools, searchComposioToolkits } = createComposioCatalogFetchers({
+    httpFetch,
+    guards,
+    env,
+    hasReadyComposioHub,
+  });
+
   const refresh = Effect.fn("Catalog.refresh")(function* (sourceId?: string) {
+    const matched = sourceId ? getSourceRow(sourceId) : undefined;
     const targets = sourceId
-      ? listSourceRows().filter((s) => s.id === sourceId)
+      ? matched
+        ? [matched]
+        : []
       : listSourceRows().filter((s) => s.enabled);
     if (sourceId && targets.length === 0) {
       return yield* new CatalogInvalid({ code: "catalog_source_not_found", subject: sourceId });
@@ -338,7 +351,8 @@ const make = Effect.gen(function* () {
       mcpViews.find((v) => isComposioEndpoint(v.url));
     const composioHubReady = isServerReady(composioHubView);
     const canFetchComposio = Boolean(env.COMPOSIO_API_KEY?.trim()) || composioHubReady;
-    const stale = listSourceRows()
+    const initialRows = listSourceRows();
+    const stale = initialRows
       .filter((s) => s.enabled)
       .filter(
         (s) =>
@@ -357,13 +371,13 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const freshRows = listSourceRows();
-    const parsedBySource = new Map<string, CatalogItem[]>();
+    const freshRows = stale.length > 0 ? listSourceRows() : initialRows;
+    const parsedBySource = new Map<string, readonly CatalogItem[]>();
     const composioCandidateSlugs: string[] = [];
     for (const row of freshRows) {
       if (!row.enabled) continue;
       if (row.kind === "composio-toolkits" && !canFetchComposio) continue;
-      const parsed = parseCachedItems(row.cachedJson);
+      const parsed = sourceItemsCache.itemsFor(row);
       parsedBySource.set(row.id, parsed);
       if (row.kind === "composio-toolkits") {
         for (const item of parsed) {
@@ -384,9 +398,9 @@ const make = Effect.gen(function* () {
             )
         : yield* mcp.listConnectedComposioToolkits();
     const composioConnected = new Set(syncedComposio.map((s) => s.toLowerCase()));
-    const plugins = yield* pluginStore.list();
+    const pluginStates = yield* pluginStore.listSlugsEnabled();
     const skills = yield* skillStore.list();
-    const pluginBySlug = new Map(plugins.map((p) => [p.slug, p]));
+    const pluginBySlug = new Map(pluginStates.map((p) => [p.slug, p]));
     const skillByKey = new Map<string, (typeof skills)[number]>();
     for (const s of skills) {
       skillByKey.set(s.name.toLowerCase(), s);
@@ -541,6 +555,7 @@ const make = Effect.gen(function* () {
             source.id,
           );
           invalidateSourcesCache();
+          sourceItemsCache.invalidate(source.id);
           return yield* new CatalogFetchFailed({ sourceId: source.id, detail: safeMsg.slice(0, 500) });
         }
         const result = fetched.value;
@@ -556,6 +571,7 @@ const make = Effect.gen(function* () {
             source.id,
           );
           invalidateSourcesCache();
+          sourceItemsCache.invalidate(source.id);
         } else {
           sql.exec(
             `UPDATE tock_catalog_sources
@@ -570,6 +586,7 @@ const make = Effect.gen(function* () {
             source.id,
           );
           invalidateSourcesCache();
+          sourceItemsCache.invalidate(source.id);
         }
       }),
     ).pipe(
@@ -581,81 +598,6 @@ const make = Effect.gen(function* () {
     );
     yield* Deferred.done(deferred, outcome);
     return yield* outcome;
-  });
-
-  const fetchItemTools = Effect.fn("Catalog.fetchItemTools")(function* (itemId: string) {
-    if (!itemId.startsWith("composio:")) return [];
-    const slug = itemId.slice("composio:".length).trim().toLowerCase();
-    if (!slug) return [];
-
-    const now = yield* Clock.currentTimeMillis;
-    const cached = toolkitToolsCache.get(slug);
-    if (cached && now - cached.fetchedAt < CATALOG_TTL_MS) {
-      return cached.tools;
-    }
-
-    const allowProxy = env.COMPOSIO_API_KEY?.trim() ? false : yield* hasReadyComposioHub();
-    const req = composioDirectoryRequest(
-      "tools",
-      `toolkit_slug=${encodeURIComponent(slug)}&limit=60`,
-      env.COMPOSIO_API_KEY,
-      allowProxy,
-    );
-    if (!req) return [];
-    if (!(yield* guards.recordSubrequest(1)).allowed) return cached?.tools ?? [];
-
-    return yield* Effect.gen(function* () {
-      const res = yield* httpFetch(req.url, { headers: req.headers, redirect: "error" });
-      if (!res.ok) return cached?.tools ?? [];
-
-      const body = (yield* Effect.promise(() => res.json())) as { items?: unknown };
-      const rawItems = Array.isArray(body.items) ? body.items : [];
-      const tools: Array<{ name: string; slug?: string; description?: string; readOnly?: boolean }> = [];
-      for (const raw of rawItems) {
-        if (!raw || typeof raw !== "object") continue;
-        const rec = raw as Record<string, unknown>;
-        const toolSlug = typeof rec.slug === "string" ? rec.slug.trim() : "";
-        const toolName = typeof rec.name === "string" ? rec.name.trim() : "";
-        const description =
-          typeof rec.description === "string" ? rec.description.trim().slice(0, 260) : "";
-        if (!toolName && !toolSlug) continue;
-        tools.push({
-          name: toolName || toolSlug,
-          ...(toolSlug ? { slug: toolSlug } : {}),
-          ...(description ? { description } : {}),
-          readOnly: inferToolReadOnly(toolName || toolSlug, toolSlug),
-        });
-      }
-      if (toolkitToolsCache.size >= MAX_TOOLKIT_TOOLS_CACHE) {
-        const oldestKey = toolkitToolsCache.keys().next().value;
-        if (oldestKey) toolkitToolsCache.delete(oldestKey);
-      }
-      toolkitToolsCache.set(slug, { fetchedAt: now, tools });
-      return tools;
-    }).pipe(Effect.catchCause(() => Effect.succeed(cached?.tools ?? [])));
-  });
-
-  const searchComposioToolkits = Effect.fnUntraced(function* (
-    source: SourceRow,
-    query: string,
-    allowProxy: boolean,
-  ) {
-    const req = composioDirectoryRequest(
-      "toolkits",
-      `search=${encodeURIComponent(query)}&limit=40&sort_by=usage`,
-      env.COMPOSIO_API_KEY,
-      allowProxy,
-    );
-    if (!req) return [];
-    if (!(yield* guards.recordSubrequest(1)).allowed) return [];
-    return yield* httpFetch(req.url, { headers: req.headers, redirect: "error" }).pipe(
-      Effect.flatMap((res) =>
-        res.ok
-          ? Effect.map(Effect.promise(() => res.json()), (body) => normalizeComposioToolkits(source, body as ComposioToolkitsApiResponse))
-          : Effect.succeed([]),
-      ),
-      Effect.catchCause(() => Effect.succeed([])),
-    );
   });
 
   const searchRegistry = Effect.fn("Catalog.searchRegistry")(function* (
