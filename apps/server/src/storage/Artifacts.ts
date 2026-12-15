@@ -40,7 +40,26 @@ import { applyArtifactPatchOps, validateArtifactDraft } from "./artifact-validat
 
 export type { ArtifactBackupBundle, ArtifactCommitResult };
 
-const R2_BLOB_THRESHOLD_BYTES = 32 * 1024;
+/** Metadata locator for one file in an artifact revision: either inline content or an immutable R2 blob key. */
+export interface ArtifactFileLocator {
+  readonly path: string;
+  readonly digest: string | null;
+  readonly r2Key: string | null;
+  readonly inlineContent: string | null;
+  readonly bytes: number;
+  readonly mediaType: string;
+}
+
+/** Revision metadata without hydrating R2 blobs through the DO, for edge-side hydration in Phase 2. */
+export interface ArtifactRevisionLocators extends ArtifactRevisionSummary {
+  readonly manifest: ArtifactManifest;
+  readonly files: Readonly<Record<string, ArtifactFileLocator>>;
+}
+
+const R2_BLOB_THRESHOLD_BYTES = 8 * 1024;
+const R2_HYDRATE_CONCURRENCY = 4;
+const BLOB_CACHE_MAX_ENTRIES = 32;
+const BLOB_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 
 export class Artifacts extends Context.Service<
   Artifacts,
@@ -69,6 +88,10 @@ export class Artifacts extends Context.Service<
       artifactId: string,
       revisionId?: string,
     ) => Effect.Effect<ArtifactRevisionDetail | undefined>;
+    readonly getRevisionLocators: (
+      artifactId: string,
+      version?: string,
+    ) => Effect.Effect<ArtifactRevisionLocators | undefined>;
     readonly listRevisions: (artifactId: string, limit?: number) => Effect.Effect<readonly ArtifactRevisionSummary[]>;
     readonly patch: (input: {
       readonly artifactId: string
@@ -158,24 +181,111 @@ const make = Effect.gen(function* () {
       return { normalizedMap, digestMap };
     });
 
+  // Content-addressed SHA-256 blobs are immutable, so hydrated file contents can be cached per DO wake.
+  // Repeated getRevision calls for the same revision then perform zero SQLite blob reads and zero R2 gets.
+  const blobCache = new Map<string, { readonly content: string; readonly bytes: number }>();
+  let blobCacheBytes = 0;
+  const inFlightBlobs = new Map<string, Promise<string>>();
+
+  const cacheGetBlob = (digest: string): string | undefined => {
+    const cached = blobCache.get(digest);
+    if (!cached) return undefined;
+    blobCache.delete(digest);
+    blobCache.set(digest, cached);
+    return cached.content;
+  };
+
+  const cacheSetBlob = (digest: string, content: string) => {
+    const bytes = toBytes(content).byteLength;
+    if (bytes > BLOB_CACHE_MAX_BYTES) return;
+    const existing = blobCache.get(digest);
+    if (existing) {
+      blobCache.delete(digest);
+      blobCacheBytes -= existing.bytes;
+    }
+    blobCache.set(digest, { content, bytes });
+    blobCacheBytes += bytes;
+    while (blobCache.size > BLOB_CACHE_MAX_ENTRIES || blobCacheBytes > BLOB_CACHE_MAX_BYTES) {
+      const oldest = blobCache.keys().next().value;
+      if (oldest === undefined) break;
+      const evicted = blobCache.get(oldest);
+      blobCache.delete(oldest);
+      if (evicted) blobCacheBytes -= evicted.bytes;
+    }
+    if (blobCacheBytes < 0) blobCacheBytes = 0;
+  };
+
+  const readBlobContent = (digest: string): Promise<string> => {
+    const cached = cacheGetBlob(digest);
+    if (cached !== undefined) return Promise.resolve(cached);
+    const pending = inFlightBlobs.get(digest);
+    if (pending) return pending;
+    const load = (async (): Promise<string> => {
+      const blobRow = sql
+        .exec(`SELECT r2_key, inline_content FROM tock_artifact_blobs WHERE digest = ?`, digest)
+        .toArray()[0];
+      let content: string;
+      if (blobRow?.inline_content !== null && blobRow?.inline_content !== undefined) {
+        content = String(blobRow.inline_content);
+      } else if (blobRow?.r2_key && env.FILES) {
+        const obj = await env.FILES.get(String(blobRow.r2_key));
+        content = obj ? await obj.text() : "";
+      } else {
+        content = "";
+      }
+      cacheSetBlob(digest, content);
+      return content;
+    })().finally(() => {
+      inFlightBlobs.delete(digest);
+    });
+    inFlightBlobs.set(digest, load);
+    return load;
+  };
+
+  const mapWithConcurrency = async <T, R>(
+    items: readonly T[],
+    limit: number,
+    fn: (item: T) => Promise<R>,
+  ): Promise<R[]> => {
+    const results: R[] = [];
+    let nextIndex = 0;
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const index = nextIndex++;
+        if (index >= items.length) return;
+        const item = items[index];
+        if (item === undefined) return;
+        results[index] = await fn(item);
+      }
+    };
+    const workers = Math.min(Math.max(1, limit), items.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+    return results;
+  };
+
   const hydrateFilesFromDigests = (filesJson: string) =>
     Effect.promise(async (): Promise<ArtifactFileMap> => {
       const parsed = parseJsonSafe<Record<string, string>>(filesJson, {});
+      const entries = Object.entries(parsed);
+      const digests = Array.from(
+        new Set(
+          entries
+            .filter(([, ref]) => typeof ref === "string" && ref.startsWith("sha256:"))
+            .map(([, ref]) => ref.slice("sha256:".length)),
+        ),
+      );
+      const contentsByDigest = new Map<string, string>();
+      if (digests.length > 0) {
+        const contents = await mapWithConcurrency(digests, R2_HYDRATE_CONCURRENCY, readBlobContent);
+        for (let i = 0; i < digests.length; i++) {
+          const digest = digests[i];
+          if (digest !== undefined) contentsByDigest.set(digest, contents[i] ?? "");
+        }
+      }
       const out: Record<string, string> = {};
-      for (const [path, ref] of Object.entries(parsed)) {
-        if (ref.startsWith("sha256:")) {
-          const digest = ref.slice("sha256:".length);
-          const blobRow = sql
-            .exec(`SELECT r2_key, inline_content FROM tock_artifact_blobs WHERE digest = ?`, digest)
-            .toArray()[0];
-          if (blobRow?.inline_content !== null && blobRow?.inline_content !== undefined) {
-            out[path] = String(blobRow.inline_content);
-          } else if (blobRow?.r2_key && env.FILES) {
-            const obj = await env.FILES.get(String(blobRow.r2_key));
-            out[path] = obj ? await obj.text() : "";
-          } else {
-            out[path] = "";
-          }
+      for (const [path, ref] of entries) {
+        if (typeof ref === "string" && ref.startsWith("sha256:")) {
+          out[path] = contentsByDigest.get(ref.slice("sha256:".length)) ?? "";
         } else {
           out[path] = ref;
         }
@@ -247,6 +357,87 @@ const make = Effect.gen(function* () {
       const files = yield* hydrateFilesFromDigests(String(row.files_json));
       return { ...summary, manifest, files };
     }),
+  );
+
+  const getRevisionLocators = Effect.fn("Artifacts.getRevisionLocators")(
+    (artifactId: string, version?: string) =>
+      Effect.gen(function* () {
+        ensure();
+        let targetRevRef = version;
+        if (!targetRevRef) {
+          const artifact = yield* get(artifactId);
+          if (!artifact?.activeRevisionId) return undefined;
+          targetRevRef = artifact.activeRevisionId;
+        }
+        let row = sql
+          .exec(
+            `SELECT * FROM tock_artifact_revisions WHERE artifact_id = ? AND id = ?`,
+            artifactId,
+            targetRevRef,
+          )
+          .toArray()[0];
+        if (!row && /^\d+$/.test(targetRevRef)) {
+          row = sql
+            .exec(
+              `SELECT * FROM tock_artifact_revisions WHERE artifact_id = ? AND revision_number = ?`,
+              artifactId,
+              Number(targetRevRef),
+            )
+            .toArray()[0];
+        }
+        if (!row) return undefined;
+        const summary = mapRevisionSummary(row);
+        const manifest = parseJsonSafe<ArtifactManifest>(row.manifest_json, {
+          entry: summary.entry,
+          runtimeVersion: summary.runtimeVersion,
+          title: artifactId,
+          permissions: { stateScopes: ["personal"], datasets: [], actions: [] },
+        });
+        const parsed = parseJsonSafe<Record<string, string>>(String(row.files_json), {});
+        const files: Record<string, ArtifactFileLocator> = {};
+        for (const [path, ref] of Object.entries(parsed)) {
+          if (typeof ref === "string" && ref.startsWith("sha256:")) {
+            const digest = ref.slice("sha256:".length);
+            const blobRow = sql
+              .exec(
+                `SELECT bytes, media_type, r2_key, inline_content FROM tock_artifact_blobs WHERE digest = ?`,
+                digest,
+              )
+              .toArray()[0];
+            if (blobRow) {
+              const hasInline = blobRow.inline_content !== null && blobRow.inline_content !== undefined;
+              files[path] = {
+                path,
+                digest,
+                r2Key: hasInline || !blobRow.r2_key ? null : String(blobRow.r2_key),
+                inlineContent: hasInline ? String(blobRow.inline_content) : null,
+                bytes: Number(blobRow.bytes ?? 0),
+                mediaType: String(blobRow.media_type ?? mediaTypeOf(path)),
+              };
+            } else {
+              files[path] = {
+                path,
+                digest,
+                r2Key: null,
+                inlineContent: "",
+                bytes: 0,
+                mediaType: mediaTypeOf(path),
+              };
+            }
+          } else {
+            const content = typeof ref === "string" ? ref : "";
+            files[path] = {
+              path,
+              digest: null,
+              r2Key: null,
+              inlineContent: content,
+              bytes: toBytes(content).byteLength,
+              mediaType: mediaTypeOf(path),
+            };
+          }
+        }
+        return { ...summary, manifest, files };
+      }),
   );
 
   const listRevisions = Effect.fn("Artifacts.listRevisions")((artifactId: string, limit = 30) =>
@@ -675,6 +866,7 @@ const make = Effect.gen(function* () {
     get,
     list,
     getRevision,
+    getRevisionLocators,
     listRevisions,
     patch,
     restoreRevision,
