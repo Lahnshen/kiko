@@ -29,6 +29,74 @@ export interface RegisteredPublication {
   readonly createdAt: number
 }
 
+interface RegistryEntry {
+  readonly handle: string;
+  readonly clerk_user_id: string;
+  readonly owner_key: string;
+  readonly backend_origin: string;
+  readonly publication_id: string;
+  readonly created_at: number;
+}
+
+interface CachedRegistryEntry {
+  readonly entry: RegistryEntry;
+  readonly expiresAt: number;
+}
+
+const ENTRY_CACHE_TTL_MS = 60_000;
+const ENTRY_CACHE_MAX_ENTRIES = 256;
+const entryCaches = new WeakMap<D1Database, Map<string, CachedRegistryEntry>>();
+
+const cacheFor = (db: D1Database): Map<string, CachedRegistryEntry> => {
+  let cache = entryCaches.get(db);
+  if (!cache) {
+    cache = new Map();
+    entryCaches.set(db, cache);
+  }
+  return cache;
+};
+
+const cacheEntry = (db: D1Database, handle: string, entry: RegistryEntry, expiresAt: number): void => {
+  const cache = cacheFor(db);
+  cache.delete(handle);
+  cache.set(handle, { entry, expiresAt });
+  while (cache.size > ENTRY_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+};
+
+const readCachedEntry = (db: D1Database, handle: string, now: number): RegistryEntry | null => {
+  const cache = entryCaches.get(db);
+  const cached = cache?.get(handle);
+  if (!cache || !cached) return null;
+  if (cached.expiresAt <= now) {
+    cache.delete(handle);
+    return null;
+  }
+  // Refresh recency so this entry is not the oldest when the cache fills.
+  cache.delete(handle);
+  cache.set(handle, cached);
+  return cached.entry;
+};
+
+const invalidateEntry = (db: D1Database, handle: string): void => {
+  entryCaches.get(db)?.delete(handle);
+};
+
+const discardBody = (response: Response): Effect.Effect<void> =>
+  Effect.promise(() => {
+    const body = response.body;
+    if (!body) return Promise.resolve();
+    return Promise.resolve()
+      .then(() => body.cancel())
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+  });
+
 const ensuredDbs = new WeakSet<D1Database>();
 
 const ensureTable = (db: D1Database) => {
@@ -84,6 +152,19 @@ export const register = Effect.fn("Publications.register")(function* (
       .bind(handle, input.clerkUserId, input.ownerKey, input.backendOrigin, input.publicationId, now)
       .run(),
   );
+  cacheEntry(
+    db,
+    handle,
+    {
+      handle,
+      clerk_user_id: input.clerkUserId,
+      owner_key: input.ownerKey,
+      backend_origin: input.backendOrigin,
+      publication_id: input.publicationId,
+      created_at: now,
+    },
+    now + ENTRY_CACHE_TTL_MS,
+  );
   return { handle, publicationId: input.publicationId, createdAt: now } satisfies RegisteredPublication;
 });
 
@@ -100,6 +181,7 @@ export const unregister = Effect.fn("Publications.unregister")(function* (
       .bind(handle, clerkUserId)
       .run(),
   );
+  invalidateEntry(db, handle);
   return (res.meta?.changes ?? 0) > 0;
 });
 
@@ -121,6 +203,9 @@ function extractSecret(request: Request): string {
 
 const lookupEntry = Effect.fn("Publications.lookupEntry")(function* (db: D1Database, handle: string) {
   if (!SAFE_HANDLE.test(handle)) return null;
+  const now = yield* Clock.currentTimeMillis;
+  const cached = readCachedEntry(db, handle, now);
+  if (cached) return cached;
   yield* ensureTable(db);
   const rawRow = yield* Effect.promise(() =>
     db.prepare(`SELECT * FROM artifact_publications_registry WHERE handle = ?1`).bind(handle).first(),
@@ -130,6 +215,7 @@ const lookupEntry = Effect.fn("Publications.lookupEntry")(function* (db: D1Datab
   if (parsed._tag === "None") return null;
   const entry = parsed.value;
   if (!FORWARDABLE_ORIGIN.test(entry.backend_origin)) return null;
+  cacheEntry(db, handle, entry, now + ENTRY_CACHE_TTL_MS);
   return entry;
 });
 
@@ -156,14 +242,20 @@ export const resolve = Effect.fn("Publications.resolve")(function* (
     catch: (cause) => new PublicationUpstreamUnreachable({ cause }),
   }).pipe(Effect.result);
 
-  if (fetched._tag === "Failure" || !fetched.success.ok) {
+  if (fetched._tag === "Failure") {
     return unavailable();
   }
-  const body = yield* Effect.promise(() => fetched.success.text());
-  return new Response(request.method === "HEAD" ? null : body, {
-    status: 200,
-    headers: { "content-type": "application/json; charset=utf-8", ...PUBLIC_HEADERS },
-  });
+  const upstream = fetched.success;
+  if (!upstream.ok) {
+    yield* discardBody(upstream);
+    return unavailable();
+  }
+  const headers = { "content-type": "application/json; charset=utf-8", ...PUBLIC_HEADERS };
+  if (request.method === "HEAD") {
+    yield* discardBody(upstream);
+    return new Response(null, { status: 200, headers });
+  }
+  return new Response(upstream.body, { status: 200, headers });
 });
 
 /**
@@ -215,15 +307,21 @@ export const forwardSubpath = Effect.fn("Publications.forwardSubpath")(function*
 
   if (fetched._tag === "Failure") return unavailable();
   const upstream = fetched.success;
-  if (upstream.status >= 300 && upstream.status < 400) return unavailable();
+  if (upstream.status >= 300 && upstream.status < 400) {
+    yield* discardBody(upstream);
+    return unavailable();
+  }
   const respHeaders: Record<string, string> = {
     "content-type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
     ...PUBLIC_HEADERS,
   };
   const retryAfter = upstream.headers.get("retry-after");
   if (retryAfter) respHeaders["retry-after"] = retryAfter;
-  const respBody = request.method === "HEAD" ? null : yield* Effect.promise(() => upstream.text());
-  return new Response(respBody, { status: upstream.status, headers: respHeaders });
+  if (request.method === "HEAD") {
+    yield* discardBody(upstream);
+    return new Response(null, { status: upstream.status, headers: respHeaders });
+  }
+  return new Response(upstream.body, { status: upstream.status, headers: respHeaders });
 });
 
 function escapeHtmlAttr(value: string): string {
