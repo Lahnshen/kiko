@@ -58,6 +58,8 @@ type Method = (
 interface Session {
   readonly generation: number
   readonly client: Record<string, Method>
+  /** The underlying transport, when it exposes raw frames for a zero-wake ping. */
+  readonly socket: WebSocket | undefined
   readonly close: Effect.Effect<void>
 }
 
@@ -149,11 +151,13 @@ export const layer = Layer.effect(
       lastFrameAt = performance.now()
       lastFrameHidden = hiddenSoFar()
     }
-    const frameStampingWebSocket = Layer.succeed(Socket.WebSocketConstructor)((url, options) => {
-      const socket = new globalThis.WebSocket(url, typeof options === "string" || Array.isArray(options) ? options : undefined)
-      socket.addEventListener("message", stampFrame)
-      return socket
-    })
+    const frameStampingWebSocket = (onSocket: (socket: WebSocket) => void) =>
+      Layer.succeed(Socket.WebSocketConstructor)((url, options) => {
+        const socket = new globalThis.WebSocket(url, typeof options === "string" || Array.isArray(options) ? options : undefined)
+        onSocket(socket)
+        socket.addEventListener("message", stampFrame)
+        return socket
+      })
     const silentFor = () => performance.now() - lastFrameAt - (hiddenSoFar() - lastFrameHidden)
 
     const waitVisible = Effect.fnUntraced(function* (ms: number) {
@@ -291,6 +295,7 @@ export const layer = Layer.effect(
       const closing = { value: false }
       let connected = false
       let builtClient: Record<string, Method> | null = null
+      let rawSocket: WebSocket | undefined
       const teardown = Effect.suspend(() => {
         closing.value = true
         const current = SubscriptionRef.getUnsafe(session)
@@ -300,7 +305,12 @@ export const layer = Layer.effect(
         if (!connected || builtClient === null || closing.value) return Effect.void
         onOpen()
         stampFrame()
-        return SubscriptionRef.set(session, Option.some({ generation: sessionGeneration, client: builtClient, close: Deferred.succeed(ended, undefined).pipe(Effect.asVoid) })).pipe(
+        return SubscriptionRef.set(session, Option.some({
+          generation: sessionGeneration,
+          client: builtClient,
+          socket: rawSocket,
+          close: Deferred.succeed(ended, undefined).pipe(Effect.asVoid),
+        })).pipe(
           Effect.andThen(SubscriptionRef.set(phase, { _tag: "Connected", generation: sessionGeneration })),
         )
       })
@@ -316,7 +326,9 @@ export const layer = Layer.effect(
         RpcClient.makeProtocolSocket({ pingInterval: "2.5 seconds", pingTimeout: "27.5 seconds", retryTransientErrors: false, retryPolicy: Schedule.recurs(0) }),
       ).pipe(
         Layer.provide(Socket.layerWebSocket(endpoint.wsUrl, { openTimeout: "10 seconds" })),
-        Layer.provide(frameStampingWebSocket),
+        Layer.provide(frameStampingWebSocket((socket) => {
+          rawSocket = socket
+        })),
         Layer.provide(RpcSerialization.layerJson),
         Layer.provide(Layer.succeed(RpcClient.ConnectionHooks, hooks)),
       )
@@ -411,16 +423,63 @@ export const layer = Layer.effect(
       Effect.map(Option.flatten),
     )
 
+    const supportsRawPing = (socket: WebSocket | undefined): socket is WebSocket =>
+      socket !== undefined &&
+      typeof socket.send === "function" &&
+      typeof socket.addEventListener === "function" &&
+      typeof socket.removeEventListener === "function"
+
+    const rawPing = (socket: WebSocket): Effect.Effect<boolean> => {
+      if (socket.readyState !== 1) return Effect.succeed(false)
+      return Effect.callback<boolean>((resume) => {
+        let settled = false
+        const cleanup = () => {
+          socket.removeEventListener("message", onMessage)
+          socket.removeEventListener("close", onClose)
+          socket.removeEventListener("error", onError)
+        }
+        const settle = (alive: boolean) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resume(Effect.succeed(alive))
+        }
+        const onMessage = () => settle(true)
+        const onClose = () => settle(false)
+        const onError = () => settle(false)
+        socket.addEventListener("message", onMessage)
+        socket.addEventListener("close", onClose)
+        socket.addEventListener("error", onError)
+        try {
+          // TockDO answers this exact frame at the edge with a WebSocket auto-response: no DO wake, no SQLite.
+          socket.send('{"_tag":"Ping"}')
+        } catch {
+          settle(false)
+        }
+        return Effect.sync(cleanup)
+      }).pipe(
+        Effect.timeoutOption(LIVENESS_TIMEOUT),
+        Effect.map(Option.getOrElse(() => false)),
+      )
+    }
+
     const probeLiveness = Effect.fn("Connection.probeLiveness")(function* () {
       const current = SubscriptionRef.getUnsafe(session)
       if (Option.isNone(current)) return
-      const method = current.value.client["owner.get"]
-      if (!method) return
-      const probe = method({} as never) as Effect.Effect<unknown, RpcClientError.RpcClientError | RequestError>
-      const alive = yield* probe.pipe(Effect.timeoutOption(LIVENESS_TIMEOUT), Effect.option, Effect.map(Option.flatten))
+      const live = current.value
+      let alive: boolean
+      if (supportsRawPing(live.socket)) {
+        alive = yield* rawPing(live.socket)
+      } else {
+        // Fall back for transports without raw frames (for example, mock RPC clients in tests).
+        const method = live.client["owner.get"]
+        if (!method) return
+        const probe = method({} as never) as Effect.Effect<unknown, RpcClientError.RpcClientError | RequestError>
+        alive = Option.isSome(yield* probe.pipe(Effect.timeoutOption(LIVENESS_TIMEOUT), Effect.option, Effect.map(Option.flatten)))
+      }
       const now = SubscriptionRef.getUnsafe(session)
       // Only a probe against the still-current session may replace it.
-      if (Option.isNone(alive) && Option.isSome(now) && now.value.generation === current.value.generation) {
+      if (!alive && Option.isSome(now) && now.value.generation === live.generation) {
         yield* now.value.close
       }
     })
@@ -485,7 +544,7 @@ export const layer = Layer.effect(
           hiddenAt = undefined
           const current = yield* SubscriptionRef.get(phase)
           if (current._tag !== "Connected") yield* wake
-          else if (hiddenFor >= 15_000) yield* Effect.forkDetach(probeLiveness())
+          else if (hiddenFor >= 60_000) yield* Effect.forkDetach(probeLiveness())
         }),
       ),
       Effect.forkScoped,
