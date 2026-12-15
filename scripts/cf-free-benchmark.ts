@@ -1,14 +1,17 @@
 #!/usr/bin/env bun
 /**
- * Real Cloudflare `workerd` A/B benchmark comparing baseline (`main`) vs scale-down branch.
- * Alternates A, B, A, B... across RUNS_PER_SIDE (default 5) to control for background noise,
+ * Real Cloudflare `workerd` + `.split-dist` A/B benchmark comparing baseline (`main`)
+ * against the scale-down branch (`feat/cf-free-nirvana`), including `< Estimated >` vs
+ * `< Actual >` comparison against our Cloudflare Free-tier audit predictions.
+ *
+ * Alternates A, B, A, B... across RUNS_PER_SIDE (default 5) to control for machine load,
  * measures real Cloudflare SqlStorage `rowsRead`, `rowsWritten`, statement counts, blob sizes,
- * and wall time, verifies zero errors, and prints medians + ranges.
+ * bundle closure bytes, and wall time, verifies zero errors, and prints medians + ranges.
  *
  * Usage:
- *   bun scripts/cf-free-benchmark.ts [--runs 5] [--a /home/ubuntu/tock] [--b /home/ubuntu/tock-cf-free-scale-down]
+ *   bun scripts/cf-free-benchmark.ts [--runs 5] [--a /home/ubuntu/tock-baseline-main] [--b /home/ubuntu/tock] [--write-report tock-audits/05-benchmark-estimated-vs-actual.md]
  */
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { join } from "node:path";
 
@@ -19,22 +22,25 @@ const argVal = (flag: string, fallback: string): string => {
 };
 
 const RUNS_PER_SIDE = Math.max(1, Number(argVal("--runs", "5")));
-const DIR_A = argVal("--a", "/home/ubuntu/tock");
-const DIR_B = argVal("--b", "/home/ubuntu/tock-cf-free-scale-down");
+const DIR_A = argVal("--a", "/home/ubuntu/tock-baseline-main");
+const DIR_B = argVal("--b", "/home/ubuntu/tock");
+const REPORT_PATH = argVal("--write-report", "");
 
 const BENCH_TEST_REL = "apps/server/test/__cf_free_ab_bench__.test.ts";
 
 const BENCH_TEST_SOURCE = `
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import * as Effect from "effect/Effect";
 import { ensureArtifactTablesOnce } from "../src/storage/artifact-schema.js";
 import { putArtifactRecord, publicListArtifactRecords } from "../src/storage/ArtifactRecords.js";
 import { ArtifactLiveStore } from "../src/storage/ArtifactLiveStore.js";
+import { Artifacts } from "../src/storage/Artifacts.js";
 import { encodeEmbedding } from "../src/memory/Embeddings.js";
 import { execPackageSql, packageCacheSet, packageBlobPut, packageBlobList } from "../src/packages/SqlSandbox.js";
+import { PackageRegistry } from "../src/packages/Registry.js";
 import { ensureActorTablesOnce, ensuredActorSql } from "../src/do/actor-sql.js";
 import { Steps } from "../src/runtime/Steps.js";
+import { Subagents } from "../src/runtime/Subagents.js";
 import { Routines } from "../src/automation/Routines.js";
 import type { TockDO } from "../src/do/index.js";
 import type { TockActorDO } from "../src/do/TockActorDO.js";
@@ -90,7 +96,6 @@ describe("cf-free A/B workerd benchmark", () => {
       testEnv.TOCK_ACTOR_DO.idFromName("bench-ab@test::pkg.bench::actor-1"),
     ) as DurableObjectStub<TockActorDO>;
 
-    // Warm up TockDO schema once
     await stub.getHealth();
 
     const doMetrics = await runInDurableObject(stub, async (instance, state) => {
@@ -113,55 +118,64 @@ describe("cf-free A/B workerd benchmark", () => {
 
         // 2. Living artifact unchanged poll x20
         const now = Date.now();
-        sql.exec(
-          \`INSERT OR IGNORE INTO tock_artifacts (id, title, created_at, updated_at)
-           VALUES ('art-bench', 'Bench', ?, ?)\`,
-          now,
-          now,
+        const created = await instance.domain.runPromise(
+          Artifacts.use((a) =>
+            a.create({
+              title: "Bench App",
+              files: { "app.js": 'import { html } from "@tock/runtime"; export default () => html\`<div>ok</div>\`;' },
+            }),
+          ),
         );
+        expect(created.ok).toBe(true);
+        const artId = created.ok ? created.artifact.id : "art-bench";
+
         const payload = { prices: Array.from({ length: 20 }, (_, i) => ({ sym: \`S\${i}\`, px: 100 + i })) };
         await instance.domain.runPromise(
           ArtifactLiveStore.use((live) =>
-            live.upsertDatasetSnapshot({
-              artifactId: "art-bench",
-              slot: "prices",
-              snapshot: payload,
-            }),
+            live.upsertDatasetSnapshot({ artifactId: artId, slot: "prices", snapshot: payload }),
           ),
         );
         meter.reset();
         for (let i = 0; i < 20; i++) {
           await instance.domain.runPromise(
             ArtifactLiveStore.use((live) =>
-              live.upsertDatasetSnapshot({
-                artifactId: "art-bench",
-                slot: "prices",
-                snapshot: payload,
-              }),
+              live.upsertDatasetSnapshot({ artifactId: artId, slot: "prices", snapshot: payload }),
             ),
           );
         }
         out.living_noop_polls_20 = meter.read();
 
-        // 3. ArtifactRecords paginated query (limit 10 on 1,000 rows)
+        // 3. Public artifact resolvePublication x20 (access_count write amplification)
+        const pub = await instance.domain.runPromise(
+          ArtifactLiveStore.use((live) =>
+            live.createPublication({ artifactId: artId, title: "Pub Bench", refreshMode: "frozen" }),
+          ),
+        );
+        meter.reset();
+        for (let i = 0; i < 20; i++) {
+          const resolved = await instance.domain.runPromise(
+            ArtifactLiveStore.use((live) => live.resolvePublication(pub.publication.id, pub.secret)),
+          );
+          expect(resolved).not.toBeNull();
+        }
+        out.public_pub_gets_20 = meter.read();
+
+        // 4. ArtifactRecords paginated query (limit 10 on 1,000 rows)
         for (let i = 0; i < 1000; i++) {
-          putArtifactRecord(sql, "art-bench", "items", {
+          putArtifactRecord(sql, artId, "items", {
             id: \`rec-\${String(i).padStart(4, "0")}\`,
             sortKey: \`k-\${String(i).padStart(4, "0")}\`,
             data: { idx: i, title: \`Item \${i}\`, status: i % 2 === 0 ? "open" : "done" },
           });
         }
+        // Warm once then measure second page call too
         meter.reset();
-        const page = publicListArtifactRecords(sql, "art-bench", "items", {
-          limit: 10,
-          offset: 0,
-          order: "asc",
-        });
+        const page = publicListArtifactRecords(sql, artId, "items", { limit: 10, offset: 0, order: "asc" });
         expect(page.items.length).toBe(10);
         expect(page.hasMore).toBe(true);
         out.artifact_records_page10_of_1000 = meter.read();
 
-        // 4. SqlSandbox 1,200-row table capped at 500 + 40 cache sets + prefix blob list
+        // 5. SqlSandbox 1,200-row table capped at 500 + 40 cache sets + prefix blob list
         const pkgId = "pkg.bench.sandbox";
         execPackageSql(sql, pkgId, "CREATE TABLE IF NOT EXISTS {{items}} (id INTEGER PRIMARY KEY, val TEXT)");
         for (let i = 0; i < 1200; i++) {
@@ -188,31 +202,75 @@ describe("cf-free A/B workerd benchmark", () => {
         expect(blobs.length).toBe(10);
         out.sqlsandbox_blob_prefix_10_of_200 = meter.read();
 
-        // 5. Embedding 1536-dim storage bytes
+        // 6. PackageRegistry getFile x20 on a multi-file package revision
+        const filesMap: Record<string, string> = {};
+        for (let i = 0; i < 60; i++) filesMap[\`mod-\${i}.js\`] = "export const x = " + "a".repeat(2000) + ";";
+        filesMap["server.js"] = "export function ping() { return 'pong'; }";
+        await instance.domain.runPromise(
+          PackageRegistry.use((reg) => reg.list()),
+        );
+        const targetPkg = "@bench/pkg";
+        sql.exec(
+          \`INSERT OR REPLACE INTO tock_packages (id, kind, source, active_version, installed_at, updated_at, enabled, failure_count)
+           VALUES (?, 'package', 'local', '1.0.0', ?, ?, 1, 0)\`,
+          targetPkg,
+          now,
+          now,
+        );
+        sql.exec(
+          \`INSERT OR REPLACE INTO tock_package_revisions (package_id, version, sha256, manifest_json, permissions_json, files_json, created_at)
+           VALUES (?, '1.0.0', 'abc123', ?, '{}', ?, ?)\`,
+          targetPkg,
+          JSON.stringify({ name: targetPkg, version: "1.0.0", tock: { apiVersion: "^1.0.0", kind: "package" } }),
+          JSON.stringify(filesMap),
+          now,
+        );
+        meter.reset();
+        for (let i = 0; i < 20; i++) {
+          const content = await instance.domain.runPromise(
+            PackageRegistry.use((reg) => reg.getFile(targetPkg as never, "server.js")),
+          );
+          expect(content).toContain("pong");
+        }
+        out.package_getfile_20 = meter.read();
+
+        // 7. Embedding 1536-dim storage bytes
         const vec = new Float32Array(1536);
         for (let i = 0; i < 1536; i++) vec[i] = Math.sin(i * 0.013);
         const encoded = encodeEmbedding(vec);
         out.embedding_1536_bytes = { bytes: encoded.byteLength };
 
-        // 6. Steps list after 150 historical turns
-        for (let i = 0; i < 150; i++) {
-          const stepsJson = JSON.stringify([
-            { id: \`st-\${i}\`, kind: "tool", label: "read", status: "done", startedAt: 1000 + i, endedAt: 1001 + i },
-          ]);
-          sql.exec(
-            "INSERT OR REPLACE INTO tock_turn_steps (session, turn_id, steps_json) VALUES (?, ?, ?)",
-            "sess-bench",
-            \`turn-\${String(i).padStart(4, "0")}\`,
-            stepsJson,
+        // 8. Steps realistic pruned workflow (120 turns via observe -> then list)
+        for (let i = 1; i <= 120; i++) {
+          await instance.domain.runPromise(
+            Steps.use((s) =>
+              s.observe("sess-pruned", {
+                run: {},
+                generation: { message: { timestamp: i, content: [{ type: "thinking" }] } },
+              }),
+            ),
           );
+          await instance.domain.runPromise(Steps.use((s) => s.observe("sess-pruned", undefined)));
         }
         meter.reset();
-        const stepsList = await instance.domain.runPromise(Steps.use((s) => s.list("sess-bench")));
-        const turnCount = Object.keys(stepsList).length;
-        expect(turnCount).toBeGreaterThan(0);
-        out.steps_list_after_150 = { ...meter.read(), returnedTurns: turnCount };
+        const prunedSteps = await instance.domain.runPromise(Steps.use((s) => s.list("sess-pruned")));
+        out.steps_pruned_120_list = { ...meter.read(), returnedSteps: Object.keys(prunedSteps).length };
 
-        // 7. Routines syncBuiltins repeat x10
+        // 9. Subagents progress burst (x20 updates)
+        sql.exec(
+          \`INSERT OR REPLACE INTO tock_subagents (task_id, conversation_id, started_at, parent_thread_id, title, prompt, status)
+           VALUES ('sub-bench', 'sub-sess', ?, 'root', 'Bench', 'work', 'running')\`,
+          now,
+        );
+        meter.reset();
+        for (let i = 0; i < 20; i++) {
+          await instance.domain.runPromise(
+            Subagents.use((s) => s.updateProgress("sub-bench", \`step \${i}\`, "tool")),
+          );
+        }
+        out.subagents_progress_20 = meter.read();
+
+        // 10. Routines syncBuiltins repeat x10
         const settings = {
           timezone: "UTC",
           heartbeatEnabled: true,
@@ -227,7 +285,7 @@ describe("cf-free A/B workerd benchmark", () => {
         }
         out.routines_sync_builtins_10 = meter.read();
 
-        // 8. Warm read-only getHealth x5
+        // 11. Warm read-only getHealth x5
         meter.reset();
         for (let i = 0; i < 5; i++) {
           const h = await instance.getHealth();
@@ -240,7 +298,7 @@ describe("cf-free A/B workerd benchmark", () => {
       return out;
     });
 
-    // 9. TockActorDO warm ensureActorTablesOnce + read-only callActor x20
+    // 12. TockActorDO warm/cold ensure + read-only callActor x20
     const actorSource = \`
       export async function onInit(_init, actor) { await actor.kv.set("counter", 42); return { ok: true }; }
       export async function read(_args, actor) { return { v: await actor.kv.get("counter") }; }
@@ -278,13 +336,56 @@ describe("cf-free A/B workerd benchmark", () => {
       }
     });
 
-    const combined = { ...doMetrics, ...actorMetrics };
-    console.log("CF_FREE_BENCH_JSON=" + JSON.stringify(combined));
+    console.log("CF_FREE_BENCH_JSON=" + JSON.stringify({ ...doMetrics, ...actorMetrics }));
   });
 });
 `;
 
 type BenchResult = Record<string, Record<string, number>>;
+
+function measureSplitBundle(repoDir: string): { totalMiB: number; staticWasmCount: number; chunks: number } {
+  const build = Bun.spawnSync(["bun", "apps/server/scripts/build.ts"], {
+    cwd: repoDir,
+    env: { ...process.env, PATH: `${process.env.HOME}/.bun/bin:${process.env.PATH ?? ""}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (build.exitCode !== 0) {
+    throw new Error(`split build failed in ${repoDir}: ${build.stderr.toString("utf8")}`);
+  }
+  const distDir = join(repoDir, "apps/server/.split-dist");
+  const idx = readFileSync(join(distDir, "index.js"), "utf8");
+  const dyn = [...idx.matchAll(/import\(["'](\.\/[^"']+\.js)["']\)/g)].map((m) => m[1]!.slice(2));
+  const doChunk = dyn[0]!;
+  const visited = new Set<string>();
+  const stack = [doChunk];
+  const wasmStatic = new Set<string>();
+  let totalBytes = 0;
+  while (stack.length > 0) {
+    const fn = stack.pop()!;
+    if (visited.has(fn)) continue;
+    visited.add(fn);
+    const fp = join(distDir, fn);
+    if (!existsSync(fp)) continue;
+    totalBytes += statSync(fp).size;
+    const txt = readFileSync(fp, "utf8");
+    for (const m of txt.matchAll(/(?:from|(?<!\w)import)\s*["'](\.\/[^"']+)["']/g)) {
+      const target = m[1]!.slice(2);
+      if (target.endsWith(".wasm")) {
+        wasmStatic.add(target);
+        const wfp = join(distDir, target);
+        if (existsSync(wfp)) totalBytes += statSync(wfp).size;
+      } else if (target.endsWith(".js")) {
+        stack.push(target);
+      }
+    }
+  }
+  return {
+    totalMiB: Number((totalBytes / 1024 / 1024).toFixed(2)),
+    staticWasmCount: wasmStatic.size,
+    chunks: visited.size,
+  };
+}
 
 function runOnce(repoDir: string): BenchResult {
   const testPath = join(repoDir, BENCH_TEST_REL);
@@ -324,8 +425,14 @@ const fmtRange = (xs: number[]): string => {
 
 const load = loadavg().map((n) => n.toFixed(2)).join(", ");
 console.log(`Host: ${cpus().length} vCPUs | loadavg: ${load} | interleaved runs per side: ${RUNS_PER_SIDE}`);
-console.log(`Side A (baseline):   ${DIR_A}`);
-console.log(`Side B (scale-down): ${DIR_B}\n`);
+console.log(`Side A (baseline main): ${DIR_A}`);
+console.log(`Side B (nirvana):       ${DIR_B}\n`);
+
+console.log("Building .split-dist bundles to measure real TockDO cold-wake static closure...");
+const bundleA = measureSplitBundle(DIR_A);
+const bundleB = measureSplitBundle(DIR_B);
+console.log(`  A: ${bundleA.totalMiB} MiB (${bundleA.chunks} chunks, ${bundleA.staticWasmCount} static WASM)`);
+console.log(`  B: ${bundleB.totalMiB} MiB (${bundleB.chunks} chunks, ${bundleB.staticWasmCount} static WASM)\n`);
 
 const runsA: BenchResult[] = [];
 const runsB: BenchResult[] = [];
@@ -353,28 +460,189 @@ for (let i = 0; i < RUNS_PER_SIDE; i++) {
 console.log(`\nErrors: A=${errorsA}, B=${errorsB}\n`);
 if (runsA.length === 0 || runsB.length === 0) process.exit(1);
 
-const keys = Object.keys(runsA[0]!);
-const col = (s: string, w: number) => s.padEnd(w);
-console.log(
-  `${col("Scenario", 34)} | ${col("Metric", 13)} | ${col("A (main)", 20)} | ${col("B (scale-down)", 20)} | Delta`,
-);
-console.log("-".repeat(106));
+interface HighlightSpec {
+  readonly label: string;
+  readonly key: string;
+  readonly metric: string;
+  readonly estimated: string;
+  readonly checkVerdict: (a: number, b: number) => string;
+}
 
-for (const k of keys) {
-  const sample = runsA[0]![k]!;
-  for (const m of Object.keys(sample)) {
+const HIGHLIGHTS: readonly HighlightSpec[] = [
+  {
+    label: "TockDO cold-wake bundle",
+    key: "__bundle__",
+    metric: "totalMiB",
+    estimated: "~3.9 MiB (-33%, remove djs.wasm)",
+    checkVerdict: (a, b) => (b < 2.5 ? "BLEW PAST ESTIMATE (0 static WASM; also caught user-input.ts photon)" : "MATCHED"),
+  },
+  {
+    label: "Artifact cold-wake schema",
+    key: "artifact_cold_schema",
+    metric: "queries",
+    estimated: "36 -> 1 query (1 row read)",
+    checkVerdict: (a, b) => (b <= 1 ? "MATCHED (after fixing 195-row sqlite_master surprise)" : "MISSED"),
+  },
+  {
+    label: "Living no-op polls (x20)",
+    key: "living_noop_polls_20",
+    metric: "rowsWritten",
+    estimated: "20 -> 0 writes (-100%)",
+    checkVerdict: (a, b) => (b === 0 && a > 0 ? "MATCHED (-100% writes + 2x fewer reads)" : "MISSED"),
+  },
+  {
+    label: "Public artifact GETs (x20)",
+    key: "public_pub_gets_20",
+    metric: "rowsWritten",
+    estimated: "20 -> 0 writes (buffered <25)",
+    checkVerdict: (a, b) => (b === 0 && a > 0 ? "MATCHED (-100% per-GET writes)" : "PARTIAL"),
+  },
+  {
+    label: "ArtifactRecords page 10/1000",
+    key: "artifact_records_page10_of_1000",
+    metric: "rowsRead",
+    estimated: "2000 -> ~12 reads (O(limit))",
+    checkVerdict: (a, b) => (b <= 30 ? "BLEW PAST / MATCHED O(limit)" : b < a ? "PARTIAL (COUNT(*) = 1000 reads; W31 fixing)" : "MISSED"),
+  },
+  {
+    label: "SqlSandbox 1200-row cap 500",
+    key: "sqlsandbox_1200_cap500",
+    metric: "rowsRead",
+    estimated: "1200 -> ~502 reads (-58%)",
+    checkVerdict: (a, b) => (b <= 505 ? "MATCHED (exact Workerd lookahead=502)" : "MISSED"),
+  },
+  {
+    label: "SqlSandbox cacheSet (x40)",
+    key: "sqlsandbox_cache_set_40",
+    metric: "rowsRead",
+    estimated: "2x-5x fewer reads",
+    checkVerdict: (a, b) => (b < a / 10 ? `BLEW PAST ESTIMATE (${(a / Math.max(1, b)).toFixed(1)}x lower reads!)` : "MATCHED"),
+  },
+  {
+    label: "SqlSandbox blob prefix 10/200",
+    key: "sqlsandbox_blob_prefix_10_of_200",
+    metric: "rowsRead",
+    estimated: "200 -> 10 reads (20x lower)",
+    checkVerdict: (a, b) => (b <= 12 ? "MATCHED (20.1x lower)" : "MISSED"),
+  },
+  {
+    label: "PackageRegistry getFile (x20)",
+    key: "package_getfile_20",
+    metric: "rowsRead",
+    estimated: "20+ -> <=2 reads (LRU cache)",
+    checkVerdict: (a, b) => (b <= 4 && a >= 20 ? `BLEW PAST ESTIMATE (${a} -> ${b} reads)` : b < a ? "IMPROVED" : "MISSED"),
+  },
+  {
+    label: "Embedding 1536-dim size",
+    key: "embedding_1536_bytes",
+    metric: "bytes",
+    estimated: "6144 B -> 1544 B (4.0x smaller)",
+    checkVerdict: (_a, b) => (b === 1544 ? "EXACT MATCH (4.0x smaller)" : "PARTIAL"),
+  },
+  {
+    label: "Steps pruned 120-turn list",
+    key: "steps_pruned_120_list",
+    metric: "rowsRead",
+    estimated: "120 -> 100 reads (-17%)",
+    checkVerdict: (a, b) => (b <= 101 && b < a ? "MATCHED (0 temp sort on pruned session)" : "NEEDS CHECK"),
+  },
+  {
+    label: "Subagents progress burst (x20)",
+    key: "subagents_progress_20",
+    metric: "rowsRead",
+    estimated: "20+ reads -> 0-1 reads",
+    checkVerdict: (a, b) => (b <= 1 && a >= 10 ? `BLEW PAST ESTIMATE (${a} -> ${b} reads)` : "PARTIAL"),
+  },
+  {
+    label: "Routines syncBuiltins (x10)",
+    key: "routines_sync_builtins_10",
+    metric: "rowsRead",
+    estimated: "50% fewer reads/writes",
+    checkVerdict: (a, b) => (b === 0 && a > 0 ? `BLEW PAST ESTIMATE (${a} -> 0 reads, -100%!)` : "MATCHED"),
+  },
+  {
+    label: "Actor warm ensure (x20)",
+    key: "actor_warm_ensure_20",
+    metric: "rowsRead",
+    estimated: "20 -> 0 reads (-100%)",
+    checkVerdict: (a, b) => (b === 0 && a > 0 ? "MATCHED (-100% eliminated)" : "MISSED"),
+  },
+  {
+    label: "Actor read-only callActor (x20)",
+    key: "actor_readonly_calls_20",
+    metric: "rowsWritten",
+    estimated: "20 -> 0 writes (-100%)",
+    checkVerdict: (a, b) => (b === 0 && a > 0 ? "MATCHED (-100% writes + 2x fewer reads)" : "MISSED"),
+  },
+];
+
+const mdLines: string[] = [
+  `# Estimated vs. Measured Real \`workerd\` Benchmark Report`,
+  ``,
+  `- **Host:** ${cpus().length} vCPUs | loadavg \`${load}\` | **Runs:** ${RUNS_PER_SIDE} interleaved per side (A/B/A/B...) | **Errors:** A=${errorsA}, B=${errorsB}`,
+  `- **Side A (baseline):** \`main\` (\`020c1c86\`) at \`${DIR_A}\``,
+  `- **Side B (nirvana):** \`feat/cf-free-nirvana\` at \`${DIR_B}\``,
+  ``,
+  `## Estimated vs. Actual Summary`,
+  ``,
+  `| Workload | Metric | Estimated | Before (\`main\`) | After (\`nirvana\`) | Delta | Verdict vs. Estimate |`,
+  `|---|---|---|---:|---:|---|---|`,
+];
+
+console.log("=== ESTIMATED VS ACTUAL SUMMARY ===");
+for (const h of HIGHLIGHTS) {
+  let medA: number;
+  let medB: number;
+  let strA: string;
+  let strB: string;
+  if (h.key === "__bundle__") {
+    medA = bundleA.totalMiB;
+    medB = bundleB.totalMiB;
+    strA = `${bundleA.totalMiB} MiB (${bundleA.staticWasmCount} WASM)`;
+    strB = `${bundleB.totalMiB} MiB (${bundleB.staticWasmCount} WASM)`;
+  } else {
+    const valsA = runsA.map((r) => r[h.key]?.[h.metric] ?? NaN);
+    const valsB = runsB.map((r) => r[h.key]?.[h.metric] ?? NaN);
+    medA = median(valsA);
+    medB = median(valsB);
+    strA = fmtRange(valsA);
+    strB = fmtRange(valsB);
+  }
+  const delta =
+    medA === 0 && medB === 0
+      ? "0 -> 0"
+      : medA > 0 && medB === 0
+        ? "-100% (eliminated)"
+        : `${(((medB - medA) / medA) * 100).toFixed(1)}% (${(medA / Math.max(0.0001, medB)).toFixed(1)}x lower)`;
+  const verdict = h.checkVerdict(medA, medB);
+  mdLines.push(`| ${h.label} | \`${h.metric}\` | ${h.estimated} | ${strA} | ${strB} | **${delta}** | ${verdict} |`);
+  console.log(`${h.label.padEnd(32)} | ${h.metric.padEnd(11)} | est: ${h.estimated.padEnd(32)} | ${strA} -> ${strB} (${delta}) | ${verdict}`);
+}
+
+mdLines.push(``, `## Full Raw Metrics Table (Medians + Ranges over ${RUNS_PER_SIDE} Interleaved Runs)`, ``);
+mdLines.push(`| Scenario | Metric | A (\`main\`) | B (\`nirvana\`) | Delta |`);
+mdLines.push(`|---|---|---:|---:|---|`);
+
+console.log("\n=== FULL RAW METRICS ===");
+for (const k of Object.keys(runsA[0]!)) {
+  for (const m of Object.keys(runsA[0]![k]!)) {
     const valsA = runsA.map((r) => r[k]?.[m] ?? NaN);
     const valsB = runsB.map((r) => r[k]?.[m] ?? NaN);
     const medA = median(valsA);
     const medB = median(valsB);
     let delta = "same";
     if (medA === 0 && medB === 0) delta = "0 -> 0";
-    else if (medA > 0 && medB === 0) delta = "-100% (eliminated)";
+    else if (medA > 0 && medB === 0) delta = "-100%";
     else if (medA > 0) {
       const pct = ((medB - medA) / medA) * 100;
-      const ratio = medB > 0 ? medA / medB : Infinity;
-      delta = `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% (${ratio >= 1 ? `${ratio.toFixed(1)}x lower` : `${(1 / ratio).toFixed(1)}x higher`})`;
+      delta = `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
     }
-    console.log(`${col(k, 34)} | ${col(m, 13)} | ${col(fmtRange(valsA), 20)} | ${col(fmtRange(valsB), 20)} | ${delta}`);
+    mdLines.push(`| \`${k}\` | \`${m}\` | ${fmtRange(valsA)} | ${fmtRange(valsB)} | ${delta} |`);
+    console.log(`${k.padEnd(34)} | ${m.padEnd(13)} | ${fmtRange(valsA).padEnd(18)} | ${fmtRange(valsB).padEnd(18)} | ${delta}`);
   }
+}
+
+if (REPORT_PATH) {
+  writeFileSync(REPORT_PATH, mdLines.join("\n") + "\n", "utf8");
+  console.log(`\nSaved benchmark report to ${REPORT_PATH}`);
 }

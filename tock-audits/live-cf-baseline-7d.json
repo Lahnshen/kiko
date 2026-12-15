@@ -1,0 +1,361 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-15T11:43:03.620Z",
+  "window": "7d",
+  "windowDays": 7,
+  "range": {
+    "start": "2026-12-08T11:43:03.620Z",
+    "end": "2026-12-15T11:43:03.620Z"
+  },
+  "limits": {
+    "workersRequestsPerDay": 100000,
+    "workersCpuMsPerInvocation": 10,
+    "doRequestsPerDay": 100000,
+    "doDurationGbSecondsPerDay": 13000,
+    "doSqliteRowsReadPerDay": 5000000,
+    "doSqliteRowsWrittenPerDay": 100000,
+    "r2ClassAOpsPerMonth": 1000000,
+    "r2ClassBOpsPerMonth": 10000000,
+    "r2DaysPerMonth": 30,
+    "doMemoryGb": 0.125,
+    "strictThresholdPct": 80
+  },
+  "inventory": {
+    "workers": [
+      {
+        "name": "kiko-app"
+      },
+      {
+        "name": "kiko-canary-base-34d4a5"
+      },
+      {
+        "name": "kiko-canary-ownerdo-34d4a5"
+      },
+      {
+        "name": "kiko-canary-plain-34d4a5"
+      },
+      {
+        "name": "kiko-canary-r2-34d4a5"
+      },
+      {
+        "name": "stats"
+      }
+    ],
+    "doNamespaces": [
+      {
+        "id": "df4e8d06bf61452097629d607029eb7e",
+        "name": "kiko-app_ConnectJob"
+      },
+      {
+        "id": "391c0692565c4a158915c6744f9cd908",
+        "name": "kiko-canary-base-34d4a5_TockDO"
+      },
+      {
+        "id": "d056503026a34f72842f8309cc60388f",
+        "name": "kiko-canary-ownerdo-34d4a5_OwnerDO"
+      },
+      {
+        "id": "c46a4000f1bf4d47b7e2e86c17bed817",
+        "name": "kiko-canary-r2-34d4a5_TockDO"
+      }
+    ],
+    "r2Buckets": [
+      {
+        "name": "kiko-files"
+      }
+    ],
+    "d1Databases": [
+      {
+        "name": "hbanalytics",
+        "id": "a9c9198b-5f03-4c17-b926-3cacaee58b2a"
+      },
+      {
+        "name": "kiko-auth",
+        "id": "d8244d9d-2856-4c0a-adbc-b34edeffc198"
+      }
+    ],
+    "kvNamespaces": [],
+    "workflows": []
+  },
+  "workers": [
+    {
+      "scriptName": "__unknown__",
+      "requests": 2625,
+      "errors": 15,
+      "subrequests": 1487,
+      "cpuP50Ms": 1.5276190476190477,
+      "cpuP99Ms": 22.47318819047619,
+      "requestsPerDay": 375,
+      "requestsUtilizationPct": 0.375,
+      "cpuP50UtilizationPct": 15.276190476190477,
+      "cpuP99UtilizationPct": 224.7318819047619,
+      "errorRatePct": 0.5714285714285714
+    },
+    {
+      "scriptName": "kiko-app",
+      "requests": 10786,
+      "errors": 1,
+      "subrequests": 9835,
+      "cpuP50Ms": 0.8155162247357686,
+      "cpuP99Ms": 23.914600593361765,
+      "requestsPerDay": 1540.857142857143,
+      "requestsUtilizationPct": 1.540857142857143,
+      "cpuP50UtilizationPct": 8.155162247357687,
+      "cpuP99UtilizationPct": 239.14600593361763,
+      "errorRatePct": 0.009271277582050807
+    },
+    {
+      "scriptName": "kiko-canary-base-34d4a5",
+      "requests": 8,
+      "errors": 0,
+      "subrequests": 1,
+      "cpuP50Ms": 3.252625,
+      "cpuP99Ms": 4.587,
+      "requestsPerDay": 1.1428571428571428,
+      "requestsUtilizationPct": 0.0011428571428571427,
+      "cpuP50UtilizationPct": 32.526250000000005,
+      "cpuP99UtilizationPct": 45.87,
+      "errorRatePct": 0
+    },
+    {
+      "scriptName": "kiko-canary-ownerdo-34d4a5",
+      "requests": 0,
+      "errors": 0,
+      "subrequests": 0,
+      "cpuP50Ms": 0,
+      "cpuP99Ms": 0,
+      "requestsPerDay": 0,
+      "requestsUtilizationPct": 0,
+      "cpuP50UtilizationPct": 0,
+      "cpuP99UtilizationPct": 0,
+      "errorRatePct": 0
+    },
+    {
+      "scriptName": "kiko-canary-plain-34d4a5",
+      "requests": 0,
+      "errors": 0,
+      "subrequests": 0,
+      "cpuP50Ms": 0,
+      "cpuP99Ms": 0,
+      "requestsPerDay": 0,
+      "requestsUtilizationPct": 0,
+      "cpuP50UtilizationPct": 0,
+      "cpuP99UtilizationPct": 0,
+      "errorRatePct": 0
+    },
+    {
+      "scriptName": "kiko-canary-r2-34d4a5",
+      "requests": 8,
+      "errors": 0,
+      "subrequests": 1,
+      "cpuP50Ms": 2.86525,
+      "cpuP99Ms": 7.984,
+      "requestsPerDay": 1.1428571428571428,
+      "requestsUtilizationPct": 0.0011428571428571427,
+      "cpuP50UtilizationPct": 28.652500000000003,
+      "cpuP99UtilizationPct": 79.84,
+      "errorRatePct": 0
+    },
+    {
+      "scriptName": "stats",
+      "requests": 5085,
+      "errors": 0,
+      "subrequests": 28,
+      "cpuP50Ms": 5.512,
+      "cpuP99Ms": 16.544,
+      "requestsPerDay": 726.4285714285714,
+      "requestsUtilizationPct": 0.7264285714285714,
+      "cpuP50UtilizationPct": 55.11999999999999,
+      "cpuP99UtilizationPct": 165.44,
+      "errorRatePct": 0
+    }
+  ],
+  "durableObjects": [
+    {
+      "namespaceId": "df4e8d06bf61452097629d607029eb7e",
+      "namespaceName": "kiko-app_ConnectJob",
+      "requests": 60,
+      "errors": 0,
+      "activeTimeUs": 50625312,
+      "activeGbSeconds": 6.328164,
+      "sqliteRowsRead": 152,
+      "sqliteRowsWritten": 46,
+      "requestsPerDay": 8.571428571428571,
+      "activeGbSecondsPerDay": 0.9040234285714286,
+      "sqliteRowsReadPerDay": 21.714285714285715,
+      "sqliteRowsWrittenPerDay": 6.571428571428571,
+      "rowsReadPerRequest": 2.533333333333333,
+      "rowsWrittenPerRequest": 0.7666666666666667,
+      "requestsUtilizationPct": 0.008571428571428572,
+      "durationUtilizationPct": 0.006954026373626373,
+      "sqliteRowsReadUtilizationPct": 0.0004342857142857143,
+      "sqliteRowsWrittenUtilizationPct": 0.006571428571428572,
+      "errorRatePct": 0
+    },
+    {
+      "namespaceId": "391c0692565c4a158915c6744f9cd908",
+      "namespaceName": "kiko-canary-base-34d4a5_TockDO",
+      "requests": 4,
+      "errors": 0,
+      "activeTimeUs": 48571,
+      "activeGbSeconds": 0.006071375,
+      "sqliteRowsRead": 449,
+      "sqliteRowsWritten": 243,
+      "requestsPerDay": 0.5714285714285714,
+      "activeGbSecondsPerDay": 0.0008673392857142857,
+      "sqliteRowsReadPerDay": 64.14285714285714,
+      "sqliteRowsWrittenPerDay": 34.714285714285715,
+      "rowsReadPerRequest": 112.25,
+      "rowsWrittenPerRequest": 60.75,
+      "requestsUtilizationPct": 0.0005714285714285714,
+      "durationUtilizationPct": 0.000006671840659340659,
+      "sqliteRowsReadUtilizationPct": 0.0012828571428571427,
+      "sqliteRowsWrittenUtilizationPct": 0.03471428571428572,
+      "errorRatePct": 0
+    },
+    {
+      "namespaceId": "d056503026a34f72842f8309cc60388f",
+      "namespaceName": "kiko-canary-ownerdo-34d4a5_OwnerDO",
+      "requests": 0,
+      "errors": 0,
+      "activeTimeUs": 0,
+      "activeGbSeconds": 0,
+      "sqliteRowsRead": 0,
+      "sqliteRowsWritten": 0,
+      "requestsPerDay": 0,
+      "activeGbSecondsPerDay": 0,
+      "sqliteRowsReadPerDay": 0,
+      "sqliteRowsWrittenPerDay": 0,
+      "rowsReadPerRequest": 0,
+      "rowsWrittenPerRequest": 0,
+      "requestsUtilizationPct": 0,
+      "durationUtilizationPct": 0,
+      "sqliteRowsReadUtilizationPct": 0,
+      "sqliteRowsWrittenUtilizationPct": 0,
+      "errorRatePct": 0
+    },
+    {
+      "namespaceId": "c46a4000f1bf4d47b7e2e86c17bed817",
+      "namespaceName": "kiko-canary-r2-34d4a5_TockDO",
+      "requests": 4,
+      "errors": 0,
+      "activeTimeUs": 62097,
+      "activeGbSeconds": 0.007762125,
+      "sqliteRowsRead": 449,
+      "sqliteRowsWritten": 243,
+      "requestsPerDay": 0.5714285714285714,
+      "activeGbSecondsPerDay": 0.001108875,
+      "sqliteRowsReadPerDay": 64.14285714285714,
+      "sqliteRowsWrittenPerDay": 34.714285714285715,
+      "rowsReadPerRequest": 112.25,
+      "rowsWrittenPerRequest": 60.75,
+      "requestsUtilizationPct": 0.0005714285714285714,
+      "durationUtilizationPct": 0.000008529807692307694,
+      "sqliteRowsReadUtilizationPct": 0.0012828571428571427,
+      "sqliteRowsWrittenUtilizationPct": 0.03471428571428572,
+      "errorRatePct": 0
+    }
+  ],
+  "r2": {
+    "classAOps": 14,
+    "classBOps": 10,
+    "freeOps": 0,
+    "otherOps": 0,
+    "classAPerDay": 2,
+    "classBPerDay": 1.4285714285714286,
+    "classAEstimatedMonthlyOps": 60,
+    "classBEstimatedMonthlyOps": 42.85714285714286,
+    "classAUtilizationPct": 0.006,
+    "classBUtilizationPct": 0.00042857142857142866,
+    "byAction": [
+      {
+        "actionType": "HeadBucket",
+        "requests": 10,
+        "operationClass": "classB"
+      },
+      {
+        "actionType": "ListBuckets",
+        "requests": 14,
+        "operationClass": "classA"
+      }
+    ]
+  },
+  "totals": {
+    "workersRequests": 18512,
+    "workersRequestsPerDay": 2644.5714285714284,
+    "workersRequestsUtilizationPct": 2.6445714285714286,
+    "workerErrors": 16,
+    "workerSubrequests": 11352,
+    "workerMaxCpuP50Ms": 5.512,
+    "workerMaxCpuP99Ms": 23.914600593361765,
+    "workerMaxCpuP99UtilizationPct": 239.14600593361763,
+    "doRequests": 68,
+    "doRequestsPerDay": 9.714285714285714,
+    "doRequestsUtilizationPct": 0.009714285714285713,
+    "doErrors": 0,
+    "doActiveGbSeconds": 6.341997500000001,
+    "doActiveGbSecondsPerDay": 0.905999642857143,
+    "doDurationUtilizationPct": 0.006969228021978023,
+    "doSqliteRowsRead": 1050,
+    "doSqliteRowsReadPerDay": 150,
+    "doSqliteRowsReadUtilizationPct": 0.003,
+    "doSqliteRowsWritten": 532,
+    "doSqliteRowsWrittenPerDay": 76,
+    "doSqliteRowsWrittenUtilizationPct": 0.076,
+    "doSqliteRowsReadPerRequest": 15.441176470588236,
+    "doSqliteRowsWrittenPerRequest": 7.823529411764706,
+    "r2ClassAMonthlyOps": 60,
+    "r2ClassAUtilizationPct": 0.006,
+    "r2ClassBMonthlyOps": 42.85714285714286,
+    "r2ClassBUtilizationPct": 0.00042857142857142866,
+    "totalErrors": 16
+  },
+  "issues": [
+    {
+      "resource": "worker:__unknown__",
+      "metric": "cpu_p99_ms",
+      "value": 22.47318819047619,
+      "limit": 10,
+      "utilizationPct": 224.7318819047619,
+      "severity": "critical",
+      "message": "worker:__unknown__ cpu_p99_ms is 22.47 ms (224.73% of 10.00 ms Free cap)"
+    },
+    {
+      "resource": "worker:__unknown__",
+      "metric": "errors",
+      "value": 15,
+      "limit": null,
+      "utilizationPct": null,
+      "severity": "critical",
+      "message": "worker:__unknown__ recorded 15 error(s) in 7d"
+    },
+    {
+      "resource": "worker:kiko-app",
+      "metric": "cpu_p99_ms",
+      "value": 23.914600593361765,
+      "limit": 10,
+      "utilizationPct": 239.14600593361763,
+      "severity": "critical",
+      "message": "worker:kiko-app cpu_p99_ms is 23.91 ms (239.15% of 10.00 ms Free cap)"
+    },
+    {
+      "resource": "worker:kiko-app",
+      "metric": "errors",
+      "value": 1,
+      "limit": null,
+      "utilizationPct": null,
+      "severity": "critical",
+      "message": "worker:kiko-app recorded 1 error(s) in 7d"
+    },
+    {
+      "resource": "worker:stats",
+      "metric": "cpu_p99_ms",
+      "value": 16.544,
+      "limit": 10,
+      "utilizationPct": 165.44,
+      "severity": "critical",
+      "message": "worker:stats cpu_p99_ms is 16.54 ms (165.44% of 10.00 ms Free cap)"
+    }
+  ],
+  "strictPass": false
+}
