@@ -9,6 +9,13 @@ import { isSvgAttachment } from "@kiko/client/shared/image"
 import { videoMimeType } from "@kiko/client/shared/video"
 import { isHeicImageFile, prepareImageForAttachment } from "@kiko/client/timeline/lib/imageCompression"
 import type { FileMeta } from "@kiko/protocol"
+import {
+  MULTIPART_THRESHOLD_BYTES,
+  SMALL_FILE_FAST_PATH_BYTES,
+  computeFileSha256Hex,
+  uploadFileFast,
+  uploadFileMultipart,
+} from "../../lib/fast-upload"
 import { limits } from "~/lib/limits"
 import { PresignedUploadError, uploadFileDirectOrFallback } from "../../lib/presigned-upload"
 import { previewKind } from "./preview-kind"
@@ -137,9 +144,16 @@ function mapUploadError(error: unknown, signal: AbortSignal): Error {
   return new Error("Upload failed. Check your connection, then attach the file again.")
 }
 
-export function defaultUpload(
+function startComposerUpload(
   file: File,
   onProgress: (fraction: number) => void,
+  upload: (
+    file: File,
+    options: {
+      readonly signal: AbortSignal
+      readonly onProgress: (pct: number) => void
+    },
+  ) => Promise<FileMeta>,
 ): { xhr: { abort: () => void }; done: Promise<FileMeta> } {
   const controller = new AbortController()
   let timedOut = false
@@ -151,9 +165,7 @@ export function defaultUpload(
       controller.abort()
     }, UPLOAD_TIMEOUT_MS)
     try {
-      return await uploadFileDirectOrFallback({
-        file,
-        baseUrl: "",
+      return await upload(file, {
         signal: controller.signal,
         onProgress: (pct) => onProgress(Math.max(0, Math.min(1, pct / 100))),
       })
@@ -173,6 +185,36 @@ export function defaultUpload(
     },
     done,
   }
+}
+
+export function defaultUpload(
+  file: File,
+  onProgress: (fraction: number) => void,
+): { xhr: { abort: () => void }; done: Promise<FileMeta> } {
+  return startComposerUpload(file, onProgress, async (candidate, options) => {
+    if (candidate.size >= MULTIPART_THRESHOLD_BYTES) {
+      return uploadFileMultipart(candidate, { baseUrl: "", ...options })
+    }
+    // Keep tiny uploads on the legacy presign shape (existing tests/servers) while medium files get SHA-256 dedup.
+    const sha256 =
+      candidate.size > SMALL_FILE_FAST_PATH_BYTES ? await computeFileSha256Hex(candidate) : undefined
+    return uploadFileDirectOrFallback({
+      file: candidate,
+      baseUrl: "",
+      ...options,
+      ...(sha256 === undefined ? {} : { sha256 }),
+    })
+  })
+}
+
+/** Ultra-fast composer uploader: tiny files take the single-RTT direct path, large files use parallel multipart. */
+export function defaultFastUpload(
+  file: File,
+  onProgress: (fraction: number) => void,
+): { xhr: { abort: () => void }; done: Promise<FileMeta> } {
+  return startComposerUpload(file, onProgress, async (candidate, options) =>
+    uploadFileFast(candidate, { baseUrl: "", ...options }),
+  )
 }
 
 /**
