@@ -42,7 +42,30 @@ import {
   normalizeHeaders,
   verifyEdgeWebhookRequest,
 } from "./security/webhook-auth.js";
+import {
+  WorkflowEntrypoint,
+  type WorkflowEvent,
+  type WorkflowStep,
+} from "cloudflare:workers";
 import type { WorkerEnv as Env } from "./worker-env.js";
+import type { AgentWorkflowParams } from "./workflows/checkpoint.js";
+import type {
+  TockAgentWorkflowEnv,
+  WorkflowRunOutcome,
+} from "./workflows/TockAgentWorkflow.js";
+
+export class TockAgentWorkflow extends WorkflowEntrypoint<
+  TockAgentWorkflowEnv,
+  AgentWorkflowParams
+> {
+  override async run(
+    event: Readonly<WorkflowEvent<AgentWorkflowParams>>,
+    step: WorkflowStep,
+  ): Promise<WorkflowRunOutcome> {
+    const module = await import("./workflows/TockAgentWorkflow.js");
+    return new module.TockAgentWorkflow(this.ctx, this.env).run(event, step);
+  }
+}
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 const MAX_BACKUP_IMPORT_BYTES = 10 * 1024 * 1024;
@@ -276,7 +299,14 @@ const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url
 });
 
 /** Routes behind authentication, for `owner`. */
-const handleAuthed = Effect.fn("Worker.authed")(function* (request: Request, url: URL, env: Env, owner: string) {
+const handleAuthed = Effect.fn("Worker.authed")(function* (
+  request: Request,
+  url: URL,
+  env: Env,
+  owner: string,
+  nowMs: number,
+  ctx?: ExecutionContext,
+) {
   const hint = locationHintFor(request);
   const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(owner), hint ? { locationHint: hint } : undefined);
 
@@ -425,6 +455,11 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (request: Request, url
     );
   }
 
+  if (url.pathname === "/api/chat/stream" && request.method === "POST") {
+    const mod = yield* Effect.promise(() => import("./do/edge-lease.js"));
+    return yield* mod.handleEdgeChatStreamRequest(request, env, owner, stub, nowMs, ctx);
+  }
+
   return Response.json({ ok: false, error: "not_found" }, { status: 404 });
 });
 
@@ -463,6 +498,11 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
   }
   if (Result.isFailure(auth)) return unauthorized(auth.failure.reason);
 
+  if (url.pathname === "/api/edge/io" && request.method === "POST") {
+    const mod = yield* Effect.promise(() => import("./do/edge-lease.js"));
+    return yield* mod.handleEdgeIoRequest(request, env, auth.success, nowMs).pipe(Effect.withSpan("Worker.handler"));
+  }
+
   if ((url.pathname === "/api/link" || url.pathname === "/api/link/icon") && request.method === "GET") {
     const cookieHeader = request.headers.get("cookie");
     const fixture =
@@ -493,7 +533,7 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
       : failure({ ok: false, error: "starting" }, 503, { "retry-after": "1" });
   }
 
-  const response = yield* handleAuthed(authedRequest, url, env, auth.success).pipe(Effect.withSpan("Worker.handler"));
+  const response = yield* handleAuthed(authedRequest, url, env, auth.success, nowMs, ctx).pipe(Effect.withSpan("Worker.handler"));
   if (!safeMode || response.status === 101 || response.headers.get(SAFE_MODE_HEADER) === "1") {
     return response;
   }
@@ -542,5 +582,11 @@ export default {
     const raw = await new Response(message.raw).text();
     const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(owner));
     await stub.handleEmail(message.from, to, subject, raw, messageId);
+  },
+
+  async scheduled(controller: ScheduledController, env: Env, _ctx?: ExecutionContext): Promise<void> {
+    if (!env.EDGE_KV) return;
+    const mod = await import("./do/edge-lease.js");
+    await mod.runScheduledLivingPoll(controller, env);
   },
 };
