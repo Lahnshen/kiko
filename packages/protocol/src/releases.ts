@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.19",
+    releasedAt: "2026-12-15",
+    headline: "Full Package System, durable scripts, self-healing visuals & faster startup",
+    summary: "Shipped Tock's full dsh-inspired Package System across Cloudflare Workers and Durable Objects (swappable agent loops, hooks, tools, isolated TockActorDO workers, UI slots, CSS skins, Safe Mode, and automated CI completeness auditing), alongside durable replayable scripts, .tockapp bundles, self-healing OpenUI visual verification, and a 35% faster edge cold start.",
+    unwrappedTitle: "What’s new in 0.3.19",
+    highlights: [
+      { title: "Everything-is-a-Package runtime & SDK", detail: "Install, toggle, override per channel, or swap built-in capabilities, UI slots, themes, icons, and agent loops via @tock/package-sdk with sandboxed QuickJS execution, TockActorDO workers, circuit breakers, and ?safe=1 recovery", icon: "sparkles" },
+      { title: "Durable scripts, .tockapp bundles & verified visuals", detail: "Added replayable durable djs scripts with interactive interrupts, portable .tockapp artifact bundles, and runtime-verified self-healing OpenUI charts and dashboards", icon: "flash" },
+      { title: "Faster edge cold start & leaner web boot", detail: "Split artifact-bundle limits out of the edge startup graph (-13 ms cold start to 24.7 ms median) and enabled sideEffects:false tree-shaking in @kiko/protocol (-11 KB initial JS)", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.18",
     releasedAt: "2026-12-14",
     headline: "Authenticated Composio toolkit discovery, custom MCP logos, and zero-blink UI stability",
