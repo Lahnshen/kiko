@@ -367,6 +367,7 @@ export class TockDO extends DurableObject<Env> {
         );
         yield* this.stream.restoreSubscribedWatches;
         yield* this.routines.syncBuiltins(yield* this.settingsStore.get());
+        yield* this.scripts.recoverStrandedRuns();
       }).pipe(Effect.catchCause((cause) => Effect.sync(() => this.warn("wake-recovery", "recovery after wake failed", Cause.squash(cause))))),
     );
   }

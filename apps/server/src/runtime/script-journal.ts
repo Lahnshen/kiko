@@ -25,6 +25,7 @@ export const SCRIPT_SCHEMA_STATEMENTS: readonly string[] = [
     pending_interrupt_json TEXT,
     result_json TEXT,
     error TEXT,
+    read_only INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -49,6 +50,11 @@ export function ensureScriptSchema(sql: SqlStorage): void {
   for (const stmt of SCRIPT_SCHEMA_STATEMENTS) {
     sql.exec(stmt);
   }
+  try {
+    sql.exec(`ALTER TABLE tock_script_runs ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists.
+  }
 }
 
 export type ScriptJournalStatus = "in_flight" | "ok" | "error" | "approved" | "denied";
@@ -64,6 +70,7 @@ export interface ScriptRunRecord {
   readonly pendingInterrupt: ScriptInterruptType | null;
   readonly resultJson: string | null;
   readonly error: string | null;
+  readonly readOnly: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -87,6 +94,7 @@ export interface CreateScriptRunInput {
   readonly code: string;
   readonly input?: Record<string, unknown>;
   readonly trustedTools?: readonly string[];
+  readonly readOnly?: boolean;
 }
 
 export interface ScriptRunUpdate {
@@ -206,6 +214,7 @@ interface RawRunRow {
   pending_interrupt_json: string | null;
   result_json: string | null;
   error: string | null;
+  read_only: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -260,6 +269,7 @@ function rowToRun(row: RawRunRow): ScriptRunRecord {
     pendingInterrupt: row.pending_interrupt_json ? decodeInterrupt(row.pending_interrupt_json) : null,
     resultJson: row.result_json,
     error: row.error,
+    readOnly: Boolean(row.read_only),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -319,14 +329,15 @@ const make = Effect.gen(function* () {
     const trustedJson = yield* encodeJson(trustedTools).pipe(Effect.orElseSucceed(() => "[]"));
     sql.exec(
       `INSERT INTO tock_script_runs
-        (id, channel_id, purpose, code, input_json, status, trusted_tools_json, pending_interrupt_json, result_json, error, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, NULL, NULL, ?, ?)`,
+        (id, channel_id, purpose, code, input_json, status, trusted_tools_json, pending_interrupt_json, result_json, error, read_only, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'running', ?, NULL, NULL, NULL, ?, ?, ?)`,
       id,
       input.channelId ?? null,
       input.purpose.trim() || "Durable script",
       input.code,
       inputJson,
       trustedJson,
+      input.readOnly ? 1 : 0,
       now,
       now,
     );

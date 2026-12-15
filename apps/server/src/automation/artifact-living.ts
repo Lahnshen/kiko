@@ -79,6 +79,20 @@ export const applyTriggerToArtifactBindings = Effect.fn("Artifacts.applyTrigger"
         });
         continue;
       }
+      const actionSpec = rev.manifest.actions?.find((a) => a.name === actionName);
+      if (actionSpec?.requiresApproval) {
+        const err = "approval_required_for_trigger";
+        yield* live.recordBindingResult(binding.id, { ok: false, error: err });
+        outcomes.push({
+          bindingId: binding.id,
+          artifactId: binding.artifactId,
+          datasetSlot: binding.datasetSlot,
+          ok: false,
+          applied: false,
+          error: err,
+        });
+        continue;
+      }
       const now = yield* Clock.currentTimeMillis;
       const requestId = `trig_${triggerKind}_${meta.sourceEventId ?? now}_${binding.id}`;
       const spreadInput =

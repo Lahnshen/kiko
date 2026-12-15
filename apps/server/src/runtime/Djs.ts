@@ -457,6 +457,7 @@ const make = Effect.gen(function* () {
       runId: opts.runId,
       trustedTools: new Set(opts.trustedTools ?? []),
       yieldThreshold,
+      isCancelled: async () => (await run(journal.getRun(opts.runId)))?.status === "cancelled",
       peekSubrequests: () => run(guards.recordSubrequest(0)),
       getEntry: (runId, seq) => run(journal.getEntry(runId, seq)),
       recordEntry: (entry) => run(journal.recordEntry(entry)),

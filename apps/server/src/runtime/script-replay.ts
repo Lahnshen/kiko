@@ -41,6 +41,7 @@ export interface ReplayJournalBridge {
   readonly runId: string;
   readonly trustedTools: ReadonlySet<string>;
   readonly yieldThreshold: number;
+  readonly isCancelled?: () => Promise<boolean>;
   readonly peekSubrequests: () => Promise<{ readonly used: number; readonly limit: number }>;
   readonly getEntry: (runId: string, seq: number) => Promise<ScriptJournalEntry | null>;
   readonly recordEntry: (entry: {
@@ -59,6 +60,7 @@ export interface ReplayControlState {
   interrupt: ScriptInterrupt | null;
   yieldError: ScriptYieldError | null;
   inFlightError: ScriptInFlightError | null;
+  cancelled: boolean;
   newCompletedSteps: number;
   replayedSteps: number;
   sliceSubrequests: number;
@@ -68,6 +70,10 @@ const SAFE_HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"
 
 function clipKey(raw: string, max = 240): string {
   return raw.length <= max ? raw : `${raw.slice(0, max - 3)}...`;
+}
+
+export function approvalBindingKey(toolKey: string, args?: Record<string, unknown>): string {
+  return args ? clipKey(`${toolKey}:${canonicalJson(args)}`) : clipKey(toolKey);
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -215,10 +221,81 @@ export function buildDefaultJournaledOpPolicies(deps: {
       isSafeToRepeat: () => false,
       opKey: (args) => clipKey(canonicalJson({ title: args[0], body: args[1], urgency: args[2] })),
     },
+    "kiko.publishDeliverable": {
+      opKind: "publishDeliverable",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson(args[0] ?? {})),
+    },
+    "kiko.markReported": {
+      opKind: "markReported",
+      isSafeToRepeat: () => true,
+      opKey: (args) => clipKey(canonicalJson({ key: args[0], summary: args[1] })),
+    },
+    "kiko.artifactStatePatch": {
+      opKind: "artifactStatePatch",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactDatasetUpdate": {
+      opKind: "artifactDatasetUpdate",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactDbPut": {
+      opKind: "artifactDbPut",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactDbPatch": {
+      opKind: "artifactDbPatch",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactDbDelete": {
+      opKind: "artifactDbDelete",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactSql": {
+      opKind: "artifactSql",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactMigrate": {
+      opKind: "artifactMigrate",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactCacheSet": {
+      opKind: "artifactCacheSet",
+      isSafeToRepeat: () => true,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactCacheDelete": {
+      opKind: "artifactCacheDelete",
+      isSafeToRepeat: () => true,
+      opKey: (args) => clipKey(canonicalJson(args)),
+    },
+    "kiko.artifactBlobPut": {
+      opKind: "artifactBlobPut",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson({ key: args[0] })),
+    },
+    "kiko.artifactBlobDelete": {
+      opKind: "artifactBlobDelete",
+      isSafeToRepeat: () => true,
+      opKey: (args) => clipKey(canonicalJson({ key: args[0] })),
+    },
+    "kiko.artifactMcpCall": {
+      opKind: "artifactMcpCall",
+      isSafeToRepeat: () => false,
+      opKey: (args) => clipKey(canonicalJson({ server: args[0], tool: args[1], args: args[2] })),
+    },
   };
 }
 
 function throwPendingControl(control: ReplayControlState): void {
+  if (control.cancelled) throw new Error("script_cancelled");
   if (control.inFlightError) throw control.inFlightError;
   if (control.interrupt) throw new ScriptInterruptError({ interrupt: control.interrupt });
   if (control.yieldError) throw control.yieldError;
@@ -246,6 +323,7 @@ export function wrapReplayableHostFunctions(
     interrupt: null,
     yieldError: null,
     inFlightError: null,
+    cancelled: false,
     newCompletedSteps: 0,
     replayedSteps: 0,
     sliceSubrequests: 0,
@@ -285,20 +363,32 @@ export function wrapReplayableHostFunctions(
         }
       }
 
-      if (existing?.status !== "approved" && policy.requiresApproval) {
+      if (bridge.isCancelled && (await bridge.isCancelled())) {
+        control.cancelled = true;
+        throw new Error("script_cancelled");
+      }
+
+      if (policy.requiresApproval) {
         const prompt = await policy.requiresApproval(args);
         if (prompt && !bridge.trustedTools.has(prompt.toolKey)) {
-          const interrupt: ScriptInterrupt = {
-            kind: "approval",
-            seq,
-            title: prompt.title,
-            ...(prompt.details !== undefined ? { details: prompt.details } : {}),
-            toolKey: prompt.toolKey,
-            opKind: policy.opKind,
-            ...(prompt.args !== undefined ? { args: prompt.args } : {}),
-          };
-          control.interrupt = interrupt;
-          throw new ScriptInterruptError({ interrupt });
+          const boundKey = approvalBindingKey(prompt.toolKey, prompt.args);
+          const approvalMatches =
+            existing?.status === "approved" &&
+            existing.opKind === policy.opKind &&
+            existing.opKey === boundKey;
+          if (!approvalMatches) {
+            const interrupt: ScriptInterrupt = {
+              kind: "approval",
+              seq,
+              title: prompt.title,
+              ...(prompt.details !== undefined ? { details: prompt.details } : {}),
+              toolKey: prompt.toolKey,
+              opKind: policy.opKind,
+              ...(prompt.args !== undefined ? { args: prompt.args } : {}),
+            };
+            control.interrupt = interrupt;
+            throw new ScriptInterruptError({ interrupt });
+          }
         }
       }
 

@@ -23,6 +23,7 @@ import {
   type ListScriptRunsFilter,
   type ScriptRunRecord,
 } from "./script-journal.js";
+import { approvalBindingKey } from "./script-replay.js";
 
 const RESUME_ALARM_DELAY_MS = 50;
 const MAX_WAKE_PAYLOAD_CHARS = 4_000;
@@ -131,6 +132,7 @@ export class Scripts extends Context.Service<
     ) => Effect.Effect<ScriptRunView, ScriptRunNotFound>;
     readonly getRun: (runId: string) => Effect.Effect<ScriptRunView | null>;
     readonly listRuns: (filter?: ListScriptRunsFilter) => Effect.Effect<ScriptRunView[]>;
+    readonly recoverStrandedRuns: () => Effect.Effect<number>;
   }
 >()("@kiko/server/runtime/Scripts") {}
 
@@ -188,6 +190,7 @@ const make = Effect.gen(function* () {
         : undefined;
     const replayOpts: DjsReplayOptions = {
       ...opts,
+      readOnly: run.readOnly || Boolean(opts?.readOnly),
       runId: run.id,
       channelId: run.channelId,
       trustedTools: run.trustedTools,
@@ -254,6 +257,7 @@ const make = Effect.gen(function* () {
       code: input.code,
       input: input.input,
       trustedTools: input.trustedTools,
+      readOnly: Boolean(input.opts?.readOnly),
     });
     yield* announceRun(created);
     return yield* executeSlice(created, input.opts, false);
@@ -333,7 +337,7 @@ const make = Effect.gen(function* () {
           runId: existing.id,
           seq: interrupt.seq,
           opKind,
-          opKey: toolKey,
+          opKey: approvalBindingKey(toolKey, interrupt.args),
           safeToRepeat: false,
           status: "approved",
         });
@@ -399,6 +403,18 @@ const make = Effect.gen(function* () {
     Effect.map(journal.listRuns(filter), (rows) => rows.map(toScriptRunView)),
   );
 
+  const recoverStrandedRuns = Effect.fn("Scripts.recoverStrandedRuns")(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const stranded = yield* journal.listRuns({ status: ["running", "yielded"], limit: 50 });
+    let recovered = 0;
+    for (const run of stranded) {
+      if (now - run.updatedAt < 5_000) continue;
+      yield* scheduleImmediateResume(run.id);
+      recovered += 1;
+    }
+    return recovered;
+  });
+
   return Scripts.of({
     startRun,
     resumeRun,
@@ -406,6 +422,7 @@ const make = Effect.gen(function* () {
     cancelRun,
     getRun,
     listRuns,
+    recoverStrandedRuns,
   });
 });
 

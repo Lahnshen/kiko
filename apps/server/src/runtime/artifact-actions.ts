@@ -159,6 +159,7 @@ export const executeArtifactServerAction = Effect.fn("Artifact.executeServerActi
   readonly revisionId: string;
   readonly manifest?: ArtifactManifest;
   readonly trusted?: boolean;
+  readonly readOnly?: boolean;
   readonly serverSource: string;
   readonly actionName: string;
   readonly args?: Record<string, unknown>;
@@ -178,6 +179,7 @@ export const executeArtifactServerAction = Effect.fn("Artifact.executeServerActi
       artifactId: input.artifactId,
       artifactManifest: input.manifest,
       artifactTrusted: input.trusted ?? true,
+      ...(input.readOnly ? { readOnly: true } : {}),
       maxFuel: 4_000_000,
       memoryLimit: 32 << 20,
       maxFetches: 15,

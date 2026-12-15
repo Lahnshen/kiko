@@ -357,6 +357,7 @@ export const runArtifactServerAction = Effect.fn("ArtifactToolRegistry.run")(fun
     serverSource: targetApp.serverSource,
     actionName,
     args: input.args,
+    readOnly: Boolean(input.requireReadOnly),
     callBackendRpc: deps.callBackendRpc,
     getAppOrigin: deps.getAppOrigin,
   });
