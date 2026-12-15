@@ -456,7 +456,7 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
   }
 
   if (url.pathname === "/api/chat/stream" && request.method === "POST") {
-    const mod = yield* Effect.promise(() => import("./do/edge-lease.js"));
+    const mod = yield* Effect.promise(() => import("./edge/edge-lease-handlers.js"));
     return yield* mod.handleEdgeChatStreamRequest(request, env, owner, stub, nowMs, ctx);
   }
 
@@ -499,7 +499,7 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
   if (Result.isFailure(auth)) return unauthorized(auth.failure.reason);
 
   if (url.pathname === "/api/edge/io" && request.method === "POST") {
-    const mod = yield* Effect.promise(() => import("./do/edge-lease.js"));
+    const mod = yield* Effect.promise(() => import("./edge/edge-lease-handlers.js"));
     return yield* mod.handleEdgeIoRequest(request, env, auth.success, nowMs).pipe(Effect.withSpan("Worker.handler"));
   }
 
@@ -586,7 +586,7 @@ export default {
 
   async scheduled(controller: ScheduledController, env: Env, _ctx?: ExecutionContext): Promise<void> {
     if (!env.EDGE_KV) return;
-    const mod = await import("./do/edge-lease.js");
+    const mod = await import("./edge/edge-lease-handlers.js");
     await mod.runScheduledLivingPoll(controller, env);
   },
 };
