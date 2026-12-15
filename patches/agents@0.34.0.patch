@@ -1,5 +1,5 @@
 diff --git a/dist/harness/pi/index.d.ts b/dist/harness/pi/index.d.ts
-index 321f17c95aaf8d3fc0e60d79f5831b4390d5a964..70721eeab226eddf82e3bcc7b4bddc96e67e6106 100644
+index 321f17c..70721ee 100644
 --- a/dist/harness/pi/index.d.ts
 +++ b/dist/harness/pi/index.d.ts
 @@ -20,6 +20,7 @@ import {
@@ -37,16 +37,283 @@ index 321f17c95aaf8d3fc0e60d79f5831b4390d5a964..70721eeab226eddf82e3bcc7b4bddc96
    enqueue(
      session: PiSessionId,
 diff --git a/dist/harness/pi/index.js b/dist/harness/pi/index.js
-index 94639f0e03251f4c418298fd22b2103874c41c75..d7365b7cfa3fa76ce3c1827256f9b392936763dc 100644
+index 94639f0..08853f5 100644
 --- a/dist/harness/pi/index.js
 +++ b/dist/harness/pi/index.js
-@@ -542,7 +542,8 @@ async function _open() {
+@@ -104,6 +104,9 @@ var _pollMs = /* @__PURE__ */ new WeakMap();
+ var _opening = /* @__PURE__ */ new WeakMap();
+ var _lastClose = /* @__PURE__ */ new WeakMap();
+ var _closing = /* @__PURE__ */ new WeakMap();
++var _wakeJobArmed = /* @__PURE__ */ new WeakMap();
++var _inOpen = /* @__PURE__ */ new WeakMap();
++var _disposing = /* @__PURE__ */ new WeakMap();
+ var _PiHarness_brand = /* @__PURE__ */ new WeakSet();
+ var _onWake = /* @__PURE__ */ new WeakMap();
+ /**
+@@ -143,11 +146,18 @@ var PiHarness = class extends LifecycleCapability {
+ 		_classPrivateFieldInitSpec(this, _opening, void 0);
+ 		_classPrivateFieldInitSpec(this, _lastClose, Promise.resolve());
+ 		_classPrivateFieldInitSpec(this, _closing, /* @__PURE__ */ new WeakSet());
++		_classPrivateFieldInitSpec(this, _wakeJobArmed, false);
++		_classPrivateFieldInitSpec(this, _inOpen, false);
++		_classPrivateFieldInitSpec(this, _disposing, false);
+ 		_classPrivateFieldInitSpec(this, _onWake, (wake) => {
+ 			_classPrivateFieldSet2(_onWakeWired, this, true);
+ 			_classPrivateFieldGet2(_changed, this)?.call(this);
+-			if (_classPrivateFieldGet2(_waiting, this)) return;
+-			_assertClassBrand(_PiHarness_brand, this, _wakeFor).call(this, wake).catch((error) => _assertClassBrand(_PiHarness_brand, this, _wakeError).call(this, error));
++			if (_classPrivateFieldGet2(_inOpen, this) || _classPrivateFieldGet2(_waiting, this)) return;
++			if (wake.active) {
++				_assertClassBrand(_PiHarness_brand, this, _driveFromOnWake).call(this).catch((error) => _assertClassBrand(_PiHarness_brand, this, _wakeError).call(this, error));
++				return;
++			}
++			if (wake.at !== void 0) _assertClassBrand(_PiHarness_brand, this, _wake).call(this, wake.at).catch((error) => _assertClassBrand(_PiHarness_brand, this, _wakeError).call(this, error));
+ 		});
+ 		_classPrivateFieldSet2(_options, this, options);
+ 		this.sessions = new PiSessions(this);
+@@ -161,7 +171,11 @@ var PiHarness = class extends LifecycleCapability {
+ 		if (context.job.id !== WAKE_JOB_ID) {
+ 			await _assertClassBrand(_PiHarness_brand, this, _wake).call(this);
+ 			outcome = void 0;
+-		} else outcome = await _assertClassBrand(_PiHarness_brand, this, _wakeStep).call(this);
++		} else {
++			_classPrivateFieldSet2(_wakeJobArmed, this, true);
++			outcome = await _assertClassBrand(_PiHarness_brand, this, _wakeStep).call(this);
++			if (outcome === void 0) _classPrivateFieldSet2(_wakeJobArmed, this, false);
++		}
+ 		const kv = this.lifecycle.storage.kv;
+ 		if (kv.get(WAKE_ERRORS_KEY) !== void 0) kv.delete(WAKE_ERRORS_KEY);
+ 		return outcome;
+@@ -184,6 +198,7 @@ var PiHarness = class extends LifecycleCapability {
+ 	}
+ 	/** Close pi's in-memory resources. Durable state is untouched. */
+ 	async dispose() {
++		_classPrivateFieldSet2(_disposing, this, true);
+ 		const opening = _classPrivateFieldGet2(_opening, this);
+ 		_classPrivateFieldSet2(_opening, this, void 0);
+ 		await (await opening?.catch(() => void 0))?.pi.close(BG);
+@@ -423,30 +438,105 @@ async function _admit(hand) {
+ 	_classPrivateFieldSet2(_admitting, this, (_this$admitting = _classPrivateFieldGet2(_admitting, this), _this$admitting++, _this$admitting));
+ 	let result;
+ 	try {
+-		await _assertClassBrand(_PiHarness_brand, this, _wake).call(this);
+ 		result = await hand();
+ 	} finally {
+ 		var _this$admitting3;
+ 		_classPrivateFieldSet2(_admitting, this, (_this$admitting3 = _classPrivateFieldGet2(_admitting, this), _this$admitting3--, _this$admitting3));
+ 	}
+-	await _assertClassBrand(_PiHarness_brand, this, _wake).call(this);
++	const { pi } = await _assertClassBrand(_PiHarness_brand, this, _open).call(this);
++	pi.resume();
++	await _assertClassBrand(_PiHarness_brand, this, _driveInProcess).call(this, pi);
+ 	return result;
+ }
+ /** Schedule the wake job now, or at `time`. */
+ function _wake(time = Date.now()) {
+-	return this.lifecycle.jobs.push({
++	const pushed = this.lifecycle.jobs.push({
+ 		id: WAKE_JOB_ID,
+ 		fn: WAKE_FN,
+ 		time,
+ 		singleflight: true,
+ 		recoveryLoop: true
+ 	});
++	_classPrivateFieldSet2(_wakeJobArmed, this, true);
++	return pushed;
+ }
+ /** Schedule the wake job for what `pi.wake()` says, if pi needs one. */
+ async function _wakeFor(wake) {
+ 	if (wake.active) await _assertClassBrand(_PiHarness_brand, this, _wake).call(this);
+ 	else if (wake.at !== void 0) await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, wake.at);
+ }
++async function _driveFromOnWake() {
++	const opening = _classPrivateFieldGet2(_opening, this);
++	if (!opening) return;
++	const { pi } = await opening;
++	await _assertClassBrand(_PiHarness_brand, this, _driveInProcess).call(this, pi);
++}
++async function _driveInProcess(pi) {
++	let wake;
++	try {
++		wake = pi.wake();
++	} catch {
++		return;
++	}
++	if (wake.active) {
++		if (wake.at !== void 0 && !_classPrivateFieldGet2(_wakeJobArmed, this)) await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, wake.at);
++		_assertClassBrand(_PiHarness_brand, this, _startWaiting).call(this, pi);
++		return;
++	}
++	if (wake.at !== void 0) {
++		await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, wake.at);
++		return;
++	}
++	if (_classPrivateFieldGet2(_wakeJobArmed, this) && !_classPrivateFieldGet2(_waiting, this) && _classPrivateFieldGet2(_admitting, this) === 0) {
++		_classPrivateFieldSet2(_wakeJobArmed, this, false);
++		await this.lifecycle.jobs.cancel(WAKE_JOB_ID);
++	}
++}
++function _startWaiting(pi) {
++	if (_classPrivateFieldGet2(_waiting, this)) {
++		_classPrivateFieldGet2(_changed, this)?.call(this);
++		return;
++	}
++	const wait = _assertClassBrand(_PiHarness_brand, this, _waitWhileActive).call(this, pi).then(async (status) => {
++		_classPrivateFieldSet2(_waiting, this, void 0);
++		if (status === "error") {
++			if (!_classPrivateFieldGet2(_disposing, this) && !_classPrivateFieldGet2(_wakeJobArmed, this)) await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, Date.now() + _classPrivateFieldGet2(_heartbeatMs, this));
++			return;
++		}
++		if (status === "budget") {
++			await _assertClassBrand(_PiHarness_brand, this, _wake).call(this);
++			return;
++		}
++		let wake;
++		try {
++			wake = pi.wake();
++		} catch {
++			if (!_classPrivateFieldGet2(_disposing, this) && !_classPrivateFieldGet2(_wakeJobArmed, this)) await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, Date.now() + _classPrivateFieldGet2(_heartbeatMs, this));
++			return;
++		}
++		if (wake.active) {
++			_assertClassBrand(_PiHarness_brand, this, _startWaiting).call(this, pi);
++			return;
++		}
++		if (_classPrivateFieldGet2(_admitting, this) > 0) return;
++		if (wake.at !== void 0) {
++			await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, wake.at);
++			return;
++		}
++		if (_classPrivateFieldGet2(_wakeJobArmed, this)) {
++			_classPrivateFieldSet2(_wakeJobArmed, this, false);
++			await this.lifecycle.jobs.cancel(WAKE_JOB_ID);
++		}
++	}, (error) => {
++		_classPrivateFieldSet2(_waiting, this, void 0);
++		throw error;
++	});
++	_classPrivateFieldSet2(_waiting, this, wait);
++	if (!this.lifecycle.trackAlarmWork(wait)) {
++		const settled = wait.catch((error) => _assertClassBrand(_PiHarness_brand, this, _wakeError).call(this, error));
++		this.lifecycle.waitUntil?.(settled);
++	}
++}
+ /**
+ * One run of the wake job. It never admits or replays anything: it reads
+ * `pi.wake()`, which is all of pi's sessions at once. Running work is
+@@ -455,20 +545,16 @@ async function _wakeFor(wake) {
+ */
+ async function _wakeStep() {
+ 	const heartbeat = { rescheduleAt: Date.now() + _classPrivateFieldGet2(_heartbeatMs, this) };
+-	if (_classPrivateFieldGet2(_waiting, this)) return heartbeat;
++	const existing = _classPrivateFieldGet2(_waiting, this);
++	if (existing) {
++		this.lifecycle.trackAlarmWork(existing);
++		return heartbeat;
++	}
+ 	const { pi } = await _assertClassBrand(_PiHarness_brand, this, _open).call(this);
+ 	pi.resume();
+ 	const wake = pi.wake();
+ 	if (wake.active) {
+-		const wait = _assertClassBrand(_PiHarness_brand, this, _waitWhileActive).call(this, pi).then((ended) => {
+-			_classPrivateFieldSet2(_waiting, this, void 0);
+-			if (ended) _assertClassBrand(_PiHarness_brand, this, _wake).call(this);
+-		}, (error) => {
+-			_classPrivateFieldSet2(_waiting, this, void 0);
+-			throw error;
+-		});
+-		_classPrivateFieldSet2(_waiting, this, wait);
+-		if (!this.lifecycle.trackAlarmWork(wait)) wait.catch(() => {});
++		_assertClassBrand(_PiHarness_brand, this, _startWaiting).call(this, pi);
+ 		return heartbeat;
+ 	}
+ 	if (_classPrivateFieldGet2(_admitting, this) > 0) return heartbeat;
+@@ -485,15 +571,30 @@ async function _wakeStep() {
+ * with a memory-limit reset.
+ */
+ async function _waitWhileActive(pi) {
+-	const deadline = Date.now() + _classPrivateFieldGet2(_waitBudgetMs, this);
++	const start = Date.now();
++	const deadline = start + _classPrivateFieldGet2(_waitBudgetMs, this);
++	const armAt = start + _classPrivateFieldGet2(_heartbeatMs, this);
+ 	try {
+ 		let wake = pi.wake();
+ 		while (wake.active) {
+ 			const now = Date.now();
+ 			const left = deadline - now;
+-			if (left <= 0) return true;
++			if (left <= 0) return "budget";
++			if (!_classPrivateFieldGet2(_wakeJobArmed, this)) {
++				if (wake.at !== void 0) {
++					await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, wake.at);
++					wake = pi.wake();
++					continue;
++				}
++				if (now >= armAt) {
++					await _assertClassBrand(_PiHarness_brand, this, _wake).call(this, now + _classPrivateFieldGet2(_heartbeatMs, this));
++					wake = pi.wake();
++					continue;
++				}
++			}
+ 			let sleep = _classPrivateFieldGet2(_onWakeWired, this) ? left : Math.min(left, _classPrivateFieldGet2(_pollMs, this));
+-			if (wake.at !== void 0) sleep = Math.min(sleep, wake.at - now);
++			if (wake.at !== void 0) sleep = Math.min(sleep, Math.max(0, wake.at - now));
++			if (!_classPrivateFieldGet2(_wakeJobArmed, this)) sleep = Math.min(sleep, Math.max(0, armAt - now));
+ 			await new Promise((resolve) => {
+ 				const timer = setTimeout(resolve, sleep);
+ 				_classPrivateFieldSet2(_changed, this, () => {
+@@ -505,11 +606,11 @@ async function _waitWhileActive(pi) {
+ 			if (wake.at !== void 0 && Date.now() >= wake.at) pi.resume();
+ 			wake = pi.wake();
+ 		}
+-		return true;
++		return "idle";
+ 	} catch (error) {
+ 		if (!_classPrivateFieldGet2(_closing, this).has(pi)) _assertClassBrand(_PiHarness_brand, this, _wakeError).call(this, error);
+ 		if (isDurableObjectMemoryLimitReset(error)) throw error;
+-		return false;
++		return "error";
+ 	}
+ }
+ function _wakeError(error) {
+@@ -542,7 +643,9 @@ async function _open() {
  }
  async function _doOpen(onClose) {
  	await _classPrivateFieldGet2(_lastClose, this);
 -	const storage = await openPiSessionStore(this.lifecycle.storage);
++	_classPrivateFieldSet2(_disposing, this, false);
 +	const openStorage = _classPrivateFieldGet2(_options, this).storage;
 +	const storage = openStorage ? await openStorage(this.lifecycle.storage) : await openPiSessionStore(this.lifecycle.storage);
  	const pi = await _classPrivateFieldGet2(_options, this).harness({
  		storage,
  		context: BG,
+@@ -551,9 +654,15 @@ async function _doOpen(onClose) {
+ 	try {
+ 		const closed = pi.closed;
+ 		pi.subscribeClose(() => onClose(pi, closed));
+-		pi.resume();
+-		await new Promise((resolve) => setTimeout(resolve, 0));
++		_classPrivateFieldSet2(_inOpen, this, true);
++		try {
++			pi.resume();
++			await new Promise((resolve) => setTimeout(resolve, 0));
++		} finally {
++			_classPrivateFieldSet2(_inOpen, this, false);
++		}
+ 		if (!_classPrivateFieldGet2(_onWakeWired, this)) console.warn("PiHarness: the harness factory did not pass onWake to Harness.open, so pi's timers keep this Durable Object in memory while a task sleeps. Pass it: harness: ({ storage, context, onWake }) => Harness.open(storage, { ...options, onWake }, context)");
++		if (this.lifecycle.jobs.get(WAKE_JOB_ID) !== void 0) _classPrivateFieldSet2(_wakeJobArmed, this, true);
+ 		await _assertClassBrand(_PiHarness_brand, this, _wakeFor).call(this, pi.wake());
+ 	} catch (error) {
+ 		pi.close(BG).catch(() => {});
+diff --git a/dist/lifecycle-CB5Dmtrt.js b/dist/lifecycle-CB5Dmtrt.js
+index 88224ac..75df6f3 100644
+--- a/dist/lifecycle-CB5Dmtrt.js
++++ b/dist/lifecycle-CB5Dmtrt.js
+@@ -1282,6 +1282,7 @@ function _servicesForCapability(capabilityId) {
+ 		status: () => _classPrivateFieldGet2(_status, this),
+ 		jobs: _assertClassBrand(_Lifecycle_brand, this, _jobsForOwner).call(this, capabilityId),
+ 		trackAlarmWork: (work) => _classPrivateFieldGet2(_jobDriver, this).trackAlarmWork(work),
++		waitUntil: (work) => _classPrivateFieldGet2(_ctx, this).waitUntil(work),
+ 		runInHostContext: async (fn, scope) => _assertClassBrand(_Lifecycle_brand, this, _runInHostBoundary).call(this, fn, scope),
+ 		events: Object.freeze({ emit: (type, payload) => _assertClassBrand(_Lifecycle_brand, this, _emitCapabilityEvent).call(this, {
+ 			source: capabilityId,
