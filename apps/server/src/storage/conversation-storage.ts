@@ -71,6 +71,7 @@ import {
 import {
   CONVERSATION_SCHEMA_VERSION,
   createConversationSchema,
+  ensureConversationRecordOwnersSchema,
   readConversationMeta,
 } from "./conversation-schema.js";
 
@@ -82,6 +83,9 @@ const META_BLOCK = 256;
 const SESSION_STATE_ID = 0;
 const EPHEMERAL_DOC_KIND = "pi.live";
 
+type RecordOwnerKind = "task" | "submission" | "document";
+type RecordOwner = { readonly conversationId: number; readonly kind: RecordOwnerKind };
+
 type RollbackSnapshot = {
   readonly nextId: number;
   readonly nextSeq: number;
@@ -91,6 +95,7 @@ type RollbackSnapshot = {
   readonly mintedUnused: Set<number>;
   readonly taskConvIndex: Map<number, number>;
   readonly docConvIndex: Map<number, number>;
+  readonly pendingRecordOwners: Map<number, Map<number, RecordOwnerKind>>;
   readonly convCache: Map<number, CachedConvState>;
   readonly states: Map<CachedConvState, ConvStateSnapshot>;
 };
@@ -108,6 +113,8 @@ export class ConversationSqliteStorage implements Storage {
   readonly #mintedUnused = new Set<number>();
   readonly #taskConvIndex = new Map<number, number>();
   readonly #docConvIndex = new Map<number, number>();
+  /** Owners not yet flushed to `pi_record_owners`, keyed by conversation then record ID. */
+  readonly #pendingRecordOwners = new Map<number, Map<number, RecordOwnerKind>>();
   #sessionState: CachedConvState;
   #nextId = 2;
   #nextSeq = 1;
@@ -542,6 +549,7 @@ export class ConversationSqliteStorage implements Storage {
     if (row === undefined || row.schema_version !== CONVERSATION_SCHEMA_VERSION) {
       throw new Error(`conversation_storage_unknown_schema:${row?.schema_version ?? "none"}`);
     }
+    ensureConversationRecordOwnersSchema(this.#store.sql);
     this.#nextId = row.next_id;
     this.#nextSeq = row.next_seq;
     this.#reservedId = row.next_id;
@@ -644,11 +652,15 @@ export class ConversationSqliteStorage implements Storage {
       if (state.submissions.has(id)) return "submission";
       if (state.documents.has(id)) return "document";
     }
+    if (this.#taskConvIndex.has(id)) return "task";
+    if (this.#docConvIndex.has(id)) return "document";
     for (const cached of this.#convCache.values()) {
       if (cached.tasks.has(id)) return "task";
       if (cached.submissions.has(id)) return "submission";
       if (cached.documents.has(id)) return "document";
     }
+    const owner = this.#lookupRecordOwner(id);
+    if (owner !== undefined) return owner.kind;
     const entryRow = this.#read<{ id: number }>("SELECT id FROM pi_entries WHERE id = ? LIMIT 1", [
       id,
     ])[0];
@@ -657,31 +669,105 @@ export class ConversationSqliteStorage implements Storage {
       id,
     ])[0];
     if (convRow !== undefined) return "conversation";
-    return this.#scanUnloadedConvStatesForId(id);
+    return this.#findLegacyRecordOwner(id)?.kind;
+  }
+
+  #lookupRecordOwner(id: number): RecordOwner | undefined {
+    const row = this.#read<{ conversation_id: number; kind: string }>(
+      "SELECT conversation_id, kind FROM pi_record_owners WHERE id = ? LIMIT 1",
+      [id],
+    )[0];
+    if (row === undefined) return undefined;
+    if (row.kind !== "task" && row.kind !== "submission" && row.kind !== "document") {
+      return undefined;
+    }
+    return { conversationId: row.conversation_id, kind: row.kind };
+  }
+
+  #backfillRecordOwner(id: number, conversationId: number, kind: RecordOwnerKind): void {
+    this.#write(
+      "INSERT INTO pi_record_owners (id, conversation_id, kind) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
+      [id, conversationId, kind],
+    );
+  }
+
+  #recordOwnerTableIsEmpty(): boolean {
+    return this.#read<{ id: number }>("SELECT id FROM pi_record_owners LIMIT 1", []).length === 0;
+  }
+
+  /** Legacy stores created before `pi_record_owners` fall back to this once and backfill what they find. */
+  #findLegacyRecordOwner(id: number): RecordOwner | undefined {
+    const backfillAll = this.#recordOwnerTableIsEmpty();
+    const found = this.#scanUnloadedConvStates(
+      (conversationId, parsed): RecordOwner | undefined => {
+        if (parsed.tasks.some((task) => task.id === id)) {
+          return { conversationId, kind: "task" };
+        }
+        if (parsed.submissions.some((sub) => sub.id === id)) {
+          return { conversationId, kind: "submission" };
+        }
+        if (parsed.documents.some((doc) => doc.record.id === id)) {
+          return { conversationId, kind: "document" };
+        }
+        return undefined;
+      },
+      backfillAll,
+    );
+    if (found !== undefined) {
+      this.#backfillRecordOwner(id, found.conversationId, found.kind);
+    }
+    return found;
   }
 
   #scanUnloadedConvStates<T>(
     match: (conversationId: number, state: SerializedConvState) => T | undefined,
+    backfillAll = false,
   ): T | undefined {
     const rows = this.#read<{ conversation_id: number; state: ArrayBuffer }>(
       "SELECT conversation_id, state FROM pi_conv_state WHERE conversation_id != 0",
       [],
     );
+    const backfill: Array<{
+      readonly conversationId: number;
+      readonly id: number;
+      readonly kind: RecordOwnerKind;
+    }> = [];
+    let result: T | undefined;
     for (const row of rows) {
       if (this.#convCache.has(row.conversation_id)) continue;
-      const found = match(row.conversation_id, decodeBlob<SerializedConvState>(row.state));
-      if (found !== undefined) return found;
+      const parsed = decodeBlob<SerializedConvState>(row.state);
+      if (backfillAll) {
+        for (const task of parsed.tasks) {
+          backfill.push({ conversationId: row.conversation_id, id: task.id, kind: "task" });
+        }
+        for (const submission of parsed.submissions) {
+          backfill.push({
+            conversationId: row.conversation_id,
+            id: submission.id,
+            kind: "submission",
+          });
+        }
+        for (const doc of parsed.documents) {
+          backfill.push({
+            conversationId: row.conversation_id,
+            id: doc.record.id,
+            kind: "document",
+          });
+        }
+      }
+      if (result === undefined) {
+        result = match(row.conversation_id, parsed);
+      }
+      if (!backfillAll && result !== undefined) break;
     }
-    return undefined;
-  }
-
-  #scanUnloadedConvStatesForId(id: number): RecordTable | undefined {
-    return this.#scanUnloadedConvStates((_convId, parsed) => {
-      if (parsed.tasks.some((task) => task.id === id)) return "task";
-      if (parsed.submissions.some((sub) => sub.id === id)) return "submission";
-      if (parsed.documents.some((doc) => doc.record.id === id)) return "document";
-      return undefined;
-    });
+    if (backfill.length > 0) {
+      this.#store.transactionSync(() => {
+        for (const owner of backfill) {
+          this.#backfillRecordOwner(owner.id, owner.conversationId, owner.kind);
+        }
+      });
+    }
+    return result;
   }
 
   #prepareDocumentActions(writes: readonly StorageWrite[]): Map<number, DocumentAction> {
@@ -807,6 +893,7 @@ export class ConversationSqliteStorage implements Storage {
             this.#mintedUnused.delete(write.value.id);
             const state = this.#getConvState(write.value.conversationId);
             state.tasks.set(write.value.id, write.value);
+            this.#markRecordOwner(state.conversationId, write.value.id, "task");
             state.dirty = true;
             dirtyStates.add(state);
             this.#taskConvIndex.set(write.value.id, write.value.conversationId);
@@ -835,6 +922,7 @@ export class ConversationSqliteStorage implements Storage {
             if (write.value.requestId !== undefined) {
               state.submissionsByRequest.set(write.value.requestId, write.value.id);
             }
+            this.#markRecordOwner(state.conversationId, write.value.id, "submission");
             state.dirty = true;
             dirtyStates.add(state);
             flushBoundary = true;
@@ -855,6 +943,7 @@ export class ConversationSqliteStorage implements Storage {
         const docKind = action.create?.kind ?? state.documents.get(id)?.record.kind;
         const isLive = docKind === EPHEMERAL_DOC_KIND;
         this.#applyDocumentActionToStore(id, action, seq, state.documents, state.documentAddresses);
+        this.#markRecordOwner(state.conversationId, id, "document");
         state.dirty = true;
         dirtyStates.add(state);
         // Piggyback pi.live onto `state` on durable flush boundaries (0 extra SQLite writes for streaming deltas)
@@ -922,6 +1011,12 @@ export class ConversationSqliteStorage implements Storage {
       mintedUnused: new Set(this.#mintedUnused),
       taskConvIndex: new Map(this.#taskConvIndex),
       docConvIndex: new Map(this.#docConvIndex),
+      pendingRecordOwners: new Map(
+        Array.from(this.#pendingRecordOwners, ([conversationId, owners]) => [
+          conversationId,
+          new Map(owners),
+        ]),
+      ),
       convCache: new Map(this.#convCache),
       states: new Map(Array.from(states, (state) => [state, snapshotConvState(state)])),
     };
@@ -940,6 +1035,10 @@ export class ConversationSqliteStorage implements Storage {
     for (const [id, convId] of snapshot.taskConvIndex) this.#taskConvIndex.set(id, convId);
     this.#docConvIndex.clear();
     for (const [id, convId] of snapshot.docConvIndex) this.#docConvIndex.set(id, convId);
+    this.#pendingRecordOwners.clear();
+    for (const [conversationId, owners] of snapshot.pendingRecordOwners) {
+      this.#pendingRecordOwners.set(conversationId, new Map(owners));
+    }
     this.#convCache.clear();
     for (const [id, state] of snapshot.convCache) this.#convCache.set(id, state);
     for (const [state, snap] of snapshot.states) restoreConvState(state, snap);
@@ -1010,10 +1109,13 @@ export class ConversationSqliteStorage implements Storage {
     for (const state of this.#convCache.values()) {
       if (state.documents.has(id)) return state;
     }
-    const foundConvId = this.#scanUnloadedConvStates((convId, parsed) =>
-      parsed.documents.some((doc) => doc.record.id === id) ? convId : undefined,
-    );
-    if (foundConvId !== undefined) return this.#getConvState(foundConvId);
+    const owner = this.#lookupRecordOwner(id);
+    if (owner !== undefined) {
+      if (owner.kind === "document") return this.#getConvState(owner.conversationId);
+      throw new Error(`Unknown document: ${id}`);
+    }
+    const legacy = this.#findLegacyRecordOwner(id);
+    if (legacy?.kind === "document") return this.#getConvState(legacy.conversationId);
     throw new Error(`Unknown document: ${id}`);
   }
 
@@ -1046,6 +1148,27 @@ export class ConversationSqliteStorage implements Storage {
     state.persistedActive = active;
   }
 
+  #markRecordOwner(conversationId: number, id: number, kind: RecordOwnerKind): void {
+    let owners = this.#pendingRecordOwners.get(conversationId);
+    if (owners === undefined) {
+      owners = new Map();
+      this.#pendingRecordOwners.set(conversationId, owners);
+    }
+    owners.set(id, kind);
+  }
+
+  #flushPendingRecordOwners(conversationId: number): void {
+    const owners = this.#pendingRecordOwners.get(conversationId);
+    if (owners === undefined || owners.size === 0) return;
+    for (const [id, kind] of owners) {
+      this.#write(
+        "INSERT INTO pi_record_owners (id, conversation_id, kind) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
+        [id, conversationId, kind],
+      );
+    }
+    this.#pendingRecordOwners.delete(conversationId);
+  }
+
   #flushAllDirty(): void {
     const dirty: CachedConvState[] = [];
     const turns: TranscriptTurn[] = [];
@@ -1058,11 +1181,15 @@ export class ConversationSqliteStorage implements Storage {
       if (state.dirty || hasActiveWork(state, "all") !== state.persistedActive) dirty.push(state);
     }
     const needsMeta = this.#nextId > this.#reservedId || this.#nextSeq > this.#reservedSeq;
-    if (dirty.length === 0 && !needsMeta) return;
+    const hasPendingOwners = this.#pendingRecordOwners.size > 0;
+    if (dirty.length === 0 && !needsMeta && !hasPendingOwners) return;
     this.#store.transactionSync(() => {
       if (needsMeta) this.#persistMetaReservation();
       for (const turn of turns) this.#indexTurn(turn);
       for (const state of dirty) this.#persistConvState(state);
+      for (const conversationId of Array.from(this.#pendingRecordOwners.keys())) {
+        this.#flushPendingRecordOwners(conversationId);
+      }
     });
   }
 
@@ -1138,11 +1265,14 @@ export class ConversationSqliteStorage implements Storage {
     }
     if (victimKey === undefined) return;
     const victim = this.#convCache.get(victimKey)!;
-    if (victim.dirty || hasActiveWork(victim, "all") !== victim.persistedActive) {
+    const needsPersist = victim.dirty || hasActiveWork(victim, "all") !== victim.persistedActive;
+    const hasPendingOwners = this.#pendingRecordOwners.has(victimKey);
+    if (needsPersist || hasPendingOwners) {
       const needsMeta = this.#nextId > this.#reservedId || this.#nextSeq > this.#reservedSeq;
       this.#store.transactionSync(() => {
         if (needsMeta) this.#persistMetaReservation();
-        this.#persistConvState(victim);
+        if (needsPersist) this.#persistConvState(victim);
+        this.#flushPendingRecordOwners(victimKey);
       });
     }
     this.#convCache.delete(victimKey);
@@ -1258,14 +1388,14 @@ export class ConversationSqliteStorage implements Storage {
 
   #locateInConvStates<T>(
     id: number,
+    kind: RecordOwnerKind,
     hintIndex: Map<number, number> | null,
     fromCached: (state: CachedConvState) => T | undefined,
     fromSerialized: (convId: number, parsed: SerializedConvState) => T | undefined,
-    scanActive = true,
   ): T | undefined {
     if (hintIndex !== null) {
       const indexed = hintIndex.get(id);
-      if (indexed !== undefined && indexed !== SESSION_STATE_ID) {
+      if (indexed !== undefined) {
         const hit = fromCached(this.#getConvState(indexed));
         if (hit !== undefined) return hit;
       }
@@ -1277,20 +1407,23 @@ export class ConversationSqliteStorage implements Storage {
         return hit;
       }
     }
-    if (scanActive) {
-      for (const state of this.#activeStatesForScan()) {
-        const hit = fromCached(state);
-        if (hit !== undefined) {
-          hintIndex?.set(id, state.conversationId);
-          return hit;
-        }
-      }
+    const owner = this.#lookupRecordOwner(id);
+    if (owner !== undefined) {
+      if (owner.kind !== kind) return undefined;
+      const state = this.#getConvState(owner.conversationId);
+      const hit = fromCached(state);
+      if (hit !== undefined) hintIndex?.set(id, state.conversationId);
+      return hit;
     }
+    const backfillAll = this.#recordOwnerTableIsEmpty();
     return this.#scanUnloadedConvStates((convId, parsed) => {
       const hit = fromSerialized(convId, parsed);
-      if (hit !== undefined) hintIndex?.set(id, convId);
+      if (hit !== undefined) {
+        hintIndex?.set(id, convId);
+        this.#backfillRecordOwner(id, convId, kind);
+      }
       return hit;
-    });
+    }, backfillAll);
   }
 
   #conversationIdForTask(taskId: number): number | undefined {
@@ -1298,6 +1431,7 @@ export class ConversationSqliteStorage implements Storage {
     if (indexed !== undefined) return indexed;
     return this.#locateInConvStates(
       taskId,
+      "task",
       this.#taskConvIndex,
       (state) => (state.tasks.has(taskId) ? state.conversationId : undefined),
       (convId, parsed) => (parsed.tasks.some((task) => task.id === taskId) ? convId : undefined),
@@ -1307,6 +1441,7 @@ export class ConversationSqliteStorage implements Storage {
   #findTask(id: number): TaskRecord<JsonValue, JsonValue, JsonValue> | undefined {
     return this.#locateInConvStates(
       id,
+      "task",
       this.#taskConvIndex,
       (state) => state.tasks.get(id),
       (_convId, parsed) => parsed.tasks.find((task) => task.id === id),
@@ -1316,6 +1451,7 @@ export class ConversationSqliteStorage implements Storage {
   #findSubmission(id: number): SubmissionRecord | undefined {
     return this.#locateInConvStates(
       id,
+      "submission",
       null,
       (state) => state.submissions.get(id),
       (_convId, parsed) => parsed.submissions.find((sub) => sub.id === id),
@@ -1327,10 +1463,10 @@ export class ConversationSqliteStorage implements Storage {
     if (sessionDoc !== undefined) return sessionDoc;
     return this.#locateInConvStates(
       id,
+      "document",
       this.#docConvIndex,
       (state) => state.documents.get(id),
       (_convId, parsed) => parsed.documents.find((doc) => doc.record.id === id),
-      false,
     );
   }
 
