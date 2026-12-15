@@ -102,8 +102,8 @@ describe("versioned HTML visual edge cache", () => {
   });
 });
 
-describe("shared HTML visual edge cache", () => {
-  it("caches a valid shared page for 300 seconds and serves repeat views with 0 DO wakes", async () => {
+describe("shared HTML visual revocation & invalid-token guard", () => {
+  it("keeps shared pages no-store so revocation takes effect immediately", async () => {
     const owner = `visual-share-cache-${crypto.randomUUID()}@test`;
     const kiko = await connect(owner);
     const visualId = await runInDurableObject(kiko.stub, (instance: TockDO) => {
@@ -114,21 +114,19 @@ describe("shared HTML visual edge cache", () => {
       return created.visual.id;
     });
     const shared = (await kiko.call("visual.share", { visualId })) as { urlPath: string };
-    kiko.close();
 
     const url = `https://kiko.local${shared.urlPath}`;
     const first = await worker.fetch(new Request(url), baseEnv);
     expect(first.status).toBe(200);
-    expect(first.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(first.headers.get("cache-control")).toBe("no-store");
     expect(first.headers.get("referrer-policy")).toBe("no-referrer");
     expect(await first.text()).toContain("shared edge body");
 
-    const cachedEnv = noWakeEnv();
-    const cached = await worker.fetch(new Request(url), cachedEnv.environment);
-    expect(cached.status).toBe(200);
-    expect(cached.headers.get("cache-control")).toBe("public, max-age=300");
-    expect(await cached.text()).toContain("shared edge body");
-    expect(cachedEnv.wakes()).toBe(0);
+    await kiko.call("visual.unshare", { visualId });
+    kiko.close();
+
+    const afterRevoke = await worker.fetch(new Request(url), baseEnv);
+    expect(afterRevoke.status).toBe(404);
   });
 
   it("answers invalid shared tokens with 404 without caching or waking the DO", async () => {

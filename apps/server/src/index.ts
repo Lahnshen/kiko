@@ -74,7 +74,6 @@ const MAX_BACKUP_IMPORT_BYTES = 10 * 1024 * 1024;
 const DO_START_BUDGET_MS = 8_000;
 const VISUAL_CACHE_ORIGIN = "https://_tock.internal";
 const VISUAL_IMMUTABLE_CACHE = "private, max-age=31536000, immutable";
-const SHARED_VISUAL_CACHE = "public, max-age=300";
 
 /** Spans that become Server-Timing metrics (contract C6). */
 const SERVER_TIMING_METRICS = {
@@ -254,31 +253,19 @@ const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url
     if (!verified) {
       return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
     }
-    const cache = defaultEdgeCache();
-    const cacheKey = cache
-      ? new Request(`${VISUAL_CACHE_ORIGIN}/share/${encodeURIComponent(token)}?origin=${encodeURIComponent(url.origin)}`)
-      : null;
-    if (cache && cacheKey) {
-      const cached = yield* Effect.promise(() => cache.match(cacheKey).catch(() => undefined));
-      if (cached) return withCacheControl(cached, SHARED_VISUAL_CACHE);
-    }
     const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(verified.owner));
     const rendered = yield* Effect.promise(() => stub.renderSharedHtmlVisual(verified.visualId, verified.nonce, url.origin));
     if (!rendered) {
       return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
     }
-    const response = new Response(rendered.document, {
+    return new Response(rendered.document, {
       headers: {
         "content-type": "text/html; charset=utf-8",
-        "cache-control": SHARED_VISUAL_CACHE,
+        "cache-control": "no-store",
         "referrer-policy": "no-referrer",
         "x-content-type-options": "nosniff",
       },
     });
-    if (cache && cacheKey) {
-      yield* Effect.promise(() => cache.put(cacheKey, response.clone()).catch(() => undefined));
-    }
-    return response;
   }
 
   if (url.pathname === "/api/vitals" && request.method === "POST") {
