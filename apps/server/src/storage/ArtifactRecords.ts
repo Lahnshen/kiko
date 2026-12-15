@@ -10,6 +10,68 @@ import { ensureArtifactTablesOnce } from "./artifact-schema.js";
 const VALID_COLLECTION_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
 const utf8 = new TextEncoder();
 
+export interface ArtifactRecordQueryOptions extends ArtifactDbQueryOptions {
+  /** When explicitly false, skip collection COUNT(*) lookups and derive `total` from returned items. */
+  readonly includeTotal?: boolean;
+}
+
+/**
+ * Per-SqlStorage exact record counts keyed by `${artifactId}\0${collection}`.
+ * Seeded lazily with a single COUNT(*) when a collection is first touched, then maintained
+ * in O(1) on every insert/delete so paginated reads never scan the collection again.
+ */
+const collectionCountsBySql = new WeakMap<SqlStorage, Map<string, number>>();
+
+function collectionCountsFor(sql: SqlStorage): Map<string, number> {
+  let counts = collectionCountsBySql.get(sql);
+  if (!counts) {
+    counts = new Map();
+    collectionCountsBySql.set(sql, counts);
+  }
+  return counts;
+}
+
+function collectionCountKey(artifactId: string, collection: string): string {
+  return `${artifactId}\0${collection}`;
+}
+
+function queryCollectionCount(sql: SqlStorage, artifactId: string, collection: string): number {
+  const row = sql
+    .exec<{ total: number }>(
+      `SELECT COUNT(*) AS total
+       FROM tock_artifact_records
+       WHERE artifact_id = ? AND collection = ?`,
+      artifactId,
+      collection,
+    )
+    .toArray()[0];
+  return Number(row?.total ?? 0);
+}
+
+function cachedCollectionTotal(sql: SqlStorage, artifactId: string, collection: string): number {
+  const counts = collectionCountsFor(sql);
+  const key = collectionCountKey(artifactId, collection);
+  const cached = counts.get(key);
+  if (cached !== undefined) return cached;
+  const total = queryCollectionCount(sql, artifactId, collection);
+  counts.set(key, total);
+  return total;
+}
+
+function recordCollectionCountInserted(sql: SqlStorage, artifactId: string, collection: string): void {
+  const counts = collectionCountsFor(sql);
+  const key = collectionCountKey(artifactId, collection);
+  const cached = counts.get(key);
+  counts.set(key, cached === undefined ? queryCollectionCount(sql, artifactId, collection) : cached + 1);
+}
+
+function recordCollectionCountDeleted(sql: SqlStorage, artifactId: string, collection: string): void {
+  const counts = collectionCountsFor(sql);
+  const key = collectionCountKey(artifactId, collection);
+  const cached = counts.get(key);
+  counts.set(key, cached === undefined ? queryCollectionCount(sql, artifactId, collection) : Math.max(0, cached - 1));
+}
+
 type RawRecordRow = {
   readonly artifact_id: string;
   readonly collection: string;
@@ -164,12 +226,13 @@ function runRecordQuery(
   collection: string,
   columnsSql: string,
   mapItem: (row: RawRecordRow) => ArtifactRecordItem,
-  opts?: ArtifactDbQueryOptions,
+  opts?: ArtifactRecordQueryOptions,
 ): ArtifactDbQueryResult {
   const direction = opts?.order === "asc" ? "ASC" : "DESC";
   const prefix = opts?.prefix?.trim() ?? "";
   const filter = opts?.filter;
   const hasFilter = filter !== undefined && Object.keys(filter).length > 0;
+  const includeTotal = opts?.includeTotal !== false;
   const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
   const limit = Math.max(1, Math.min(ARTIFACT_LIMITS.maxRecordsPerQuery, Math.floor(opts?.limit ?? 100)));
   const prefixClause = prefix
@@ -180,15 +243,6 @@ function runRecordQuery(
   const orderBy = `ORDER BY sort_key ${direction}, updated_at ${direction}, id ${direction}`;
 
   if (!hasFilter) {
-    const countRow = sql
-      .exec<{ total: number }>(
-        `SELECT COUNT(*) AS total
-         FROM tock_artifact_records
-         WHERE artifact_id = ? AND collection = ?${prefixClause}`,
-        ...params,
-      )
-      .toArray()[0];
-    const total = Number(countRow?.total ?? 0);
     const rows = sql
       .exec<RawRecordRow>(
         `SELECT ${columnsSql}
@@ -201,12 +255,25 @@ function runRecordQuery(
         offset,
       )
       .toArray();
+    const items = rows.slice(0, limit).map(mapItem);
     const hasMore = rows.length > limit;
-    return {
-      items: rows.slice(0, limit).map(mapItem),
-      total,
-      hasMore,
-    };
+    let total: number;
+    if (!includeTotal) {
+      total = items.length;
+    } else if (!prefix) {
+      total = cachedCollectionTotal(sql, artifactId, collection);
+    } else {
+      const countRow = sql
+        .exec<{ total: number }>(
+          `SELECT COUNT(*) AS total
+           FROM tock_artifact_records
+           WHERE artifact_id = ? AND collection = ?${prefixClause}`,
+          ...params,
+        )
+        .toArray()[0];
+      total = Number(countRow?.total ?? 0);
+    }
+    return { items, total, hasMore };
   }
 
   const matched: ArtifactRecordItem[] = [];
@@ -231,14 +298,14 @@ function runRecordQuery(
       break;
     }
   }
-  return { items: matched, total: matchedCount, hasMore };
+  return { items: matched, total: includeTotal ? matchedCount : matched.length, hasMore };
 }
 
 export function queryArtifactRecords(
   sql: SqlStorage,
   artifactId: string,
   collection: string,
-  opts?: ArtifactDbQueryOptions,
+  opts?: ArtifactRecordQueryOptions,
 ): ArtifactDbQueryResult {
   ensureArtifactTablesOnce(sql);
   if (!isValidCollection(collection)) return { items: [], total: 0, hasMore: false };
@@ -337,6 +404,7 @@ export function putArtifactRecord(
     createdAt,
     updatedAt: now,
   };
+  if (!existing) recordCollectionCountInserted(sql, artifactId, collection);
   const eventSeq = appendArtifactDbEvent(sql, artifactId, { kind: "db", collection, op: "put", id, record }, now);
   return { ok: true, record, eventSeq };
 }
@@ -412,6 +480,7 @@ export function deleteArtifactRecord(
     collection,
     id,
   );
+  recordCollectionCountDeleted(sql, artifactId, collection);
   const eventSeq = appendArtifactDbEvent(sql, artifactId, { kind: "db", collection, op: "delete", id }, now);
   return { ok: true, deleted: true, eventSeq };
 }
@@ -478,6 +547,7 @@ export function publicCreateArtifactRecord(
     now,
     now,
   );
+  recordCollectionCountInserted(sql, artifactId, collection);
   const baseRecord: ArtifactRecordItem = {
     id,
     collection,
@@ -496,7 +566,7 @@ export function publicListArtifactRecords(
   sql: SqlStorage,
   artifactId: string,
   collection: string,
-  opts?: ArtifactDbQueryOptions,
+  opts?: ArtifactRecordQueryOptions,
   viewerReceiptId?: string | null,
 ): ArtifactDbQueryResult {
   ensureArtifactTablesOnce(sql);

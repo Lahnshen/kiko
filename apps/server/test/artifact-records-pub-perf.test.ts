@@ -8,6 +8,9 @@ import { handlePublicArtifactRequest } from "../src/http/artifacts.js";
 import { ArtifactLiveStore } from "../src/storage/ArtifactLiveStore.js";
 import { Artifacts } from "../src/storage/Artifacts.js";
 import {
+  deleteArtifactRecord,
+  patchArtifactRecord,
+  publicCreateArtifactRecord,
   publicListArtifactRecords,
   putArtifactRecord,
   queryArtifactRecords,
@@ -17,6 +20,33 @@ import type { WorkerEnv } from "../src/worker-env.js";
 import { makeDomainRuntime, manualClock, testSeed } from "./support/domain.js";
 
 const testEnv = env as unknown as WorkerEnv;
+
+type RowsMeter = {
+  readonly reset: () => void;
+  readonly rowsRead: () => number;
+  readonly queries: () => readonly string[];
+  readonly restore: () => void;
+};
+
+function installRowsMeter(sql: SqlStorage): RowsMeter {
+  const original = sql.exec.bind(sql);
+  let held: Array<{ query: string; cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }> = [];
+  sql.exec = ((query: string, ...bindings: unknown[]) => {
+    const cursor = original(query, ...bindings);
+    held.push({ query: String(query), cursor });
+    return cursor;
+  }) as typeof sql.exec;
+  return {
+    reset: () => {
+      held = [];
+    },
+    rowsRead: () => held.reduce((sum, item) => sum + item.cursor.rowsRead, 0),
+    queries: () => held.map((item) => item.query),
+    restore: () => {
+      sql.exec = original;
+    },
+  };
+}
 
 const withState = (
   body: (open: () => ReturnType<typeof makeDomainRuntime>, state: DurableObjectState) => Promise<void>,
@@ -134,6 +164,186 @@ describe("artifact records query pagination, publication access buffering/cachin
       expect(publicPage.items.map((item) => item.id)).toEqual(["r1", "r2"]);
       expect(publicPage.total).toBe(6);
       expect(publicPage.hasMore).toBe(true);
+    });
+  });
+
+  it("serves warm paginated public page-10-of-1000 with <=25 rows read and O(1) maintained counts", async () => {
+    await withState(async (_open, state) => {
+      const sql = state.storage.sql;
+      ensureArtifactTablesOnce(sql);
+      const artifactId = "art_records_warm_1000";
+      const collection = "items";
+      for (let i = 0; i < 1000; i++) {
+        const res = putArtifactRecord(
+          sql,
+          artifactId,
+          collection,
+          {
+            id: `rec-${String(i).padStart(4, "0")}`,
+            sortKey: `k-${String(i).padStart(4, "0")}`,
+            data: { idx: i, title: `Item ${i}`, status: i % 2 === 0 ? "open" : "done" },
+          },
+          10_000 + i,
+        );
+        expect(res.ok).toBe(true);
+      }
+
+      const meter = installRowsMeter(sql);
+      try {
+        meter.reset();
+        const page = publicListArtifactRecords(sql, artifactId, collection, { limit: 10, offset: 0, order: "asc" });
+        const firstRowsRead = meter.rowsRead();
+        expect(page.items.map((item) => item.id)).toEqual(
+          Array.from({ length: 10 }, (_, i) => `rec-${String(i).padStart(4, "0")}`),
+        );
+        expect(page.total).toBe(1000);
+        expect(page.hasMore).toBe(true);
+        expect(firstRowsRead).toBeLessThanOrEqual(25);
+        expect(meter.queries().some((query) => /COUNT\(\*\)/i.test(query))).toBe(false);
+
+        meter.reset();
+        const nextPage = publicListArtifactRecords(sql, artifactId, collection, { limit: 10, offset: 10, order: "asc" });
+        expect(nextPage.items[0]?.id).toBe("rec-0010");
+        expect(nextPage.total).toBe(1000);
+        expect(nextPage.hasMore).toBe(true);
+        expect(meter.queries().some((query) => /COUNT\(\*\)/i.test(query))).toBe(false);
+
+        // includeTotal: false skips even the LIMIT+1 hasMore probe's count lookup and returns items.length.
+        meter.reset();
+        const noTotal = publicListArtifactRecords(sql, artifactId, collection, {
+          limit: 10,
+          offset: 0,
+          order: "asc",
+          includeTotal: false,
+        });
+        expect(noTotal.items).toHaveLength(10);
+        expect(noTotal.total).toBe(10);
+        expect(noTotal.hasMore).toBe(true);
+        expect(meter.rowsRead()).toBeLessThanOrEqual(25);
+        expect(meter.queries().some((query) => /COUNT\(\*\)/i.test(query))).toBe(false);
+      } finally {
+        meter.restore();
+      }
+    });
+  });
+
+  it("keeps cached collection totals exact across inserts, updates, patches, public creates, and deletes", async () => {
+    await withState(async (_open, state) => {
+      const sql = state.storage.sql;
+      ensureArtifactTablesOnce(sql);
+      const artifactId = "art_records_counts_exact";
+      const collection = "counts";
+      const total = () =>
+        publicListArtifactRecords(sql, artifactId, collection, { limit: 10, order: "asc" }).total;
+
+      expect(total()).toBe(0);
+
+      expect(putArtifactRecord(sql, artifactId, collection, { id: "r1", data: { v: 1 }, sortKey: "a" }, 1).ok).toBe(true);
+      expect(putArtifactRecord(sql, artifactId, collection, { id: "r2", data: { v: 2 }, sortKey: "b" }, 2).ok).toBe(true);
+      expect(total()).toBe(2);
+
+      // Updating an existing record must not increment the count.
+      expect(putArtifactRecord(sql, artifactId, collection, { id: "r1", data: { v: 10 }, sortKey: "a" }, 3).ok).toBe(true);
+      expect(total()).toBe(2);
+
+      const patched = patchArtifactRecord(sql, artifactId, collection, "r2", { patch: { v: 20 } }, 4);
+      expect(patched.ok).toBe(true);
+      expect(total()).toBe(2);
+
+      const createdFixed = publicCreateArtifactRecord(
+        sql,
+        artifactId,
+        collection,
+        { id: "r3", data: { v: 3 }, sortKey: "c" },
+        5,
+      );
+      expect(createdFixed.ok).toBe(true);
+      const createdAuto = publicCreateArtifactRecord(sql, artifactId, collection, { data: { v: 4 }, sortKey: "d" }, 6);
+      expect(createdAuto.ok).toBe(true);
+      expect(total()).toBe(4);
+
+      // Failed create-only/delete paths do not disturb the count.
+      const duplicate = publicCreateArtifactRecord(sql, artifactId, collection, { id: "r1", data: { v: 99 } }, 7);
+      expect(duplicate.ok).toBe(false);
+      expect(total()).toBe(4);
+
+      expect(deleteArtifactRecord(sql, artifactId, collection, "r1", 8)).toMatchObject({ ok: true, deleted: true });
+      expect(total()).toBe(3);
+      expect(deleteArtifactRecord(sql, artifactId, collection, "missing", 9)).toMatchObject({ ok: true, deleted: false });
+      expect(total()).toBe(3);
+
+      expect(deleteArtifactRecord(sql, artifactId, collection, "r3", 10)).toMatchObject({ ok: true, deleted: true });
+      expect(total()).toBe(2);
+
+      // Collection keys are isolated per artifact id and collection name.
+      expect(putArtifactRecord(sql, artifactId, "other", { id: "o1", data: { v: 1 } }, 11).ok).toBe(true);
+      expect(total()).toBe(2);
+      expect(
+        publicListArtifactRecords(sql, `${artifactId}_suffix`, collection, { limit: 10 }).total,
+      ).toBe(0);
+
+      // Prefix queries still compute their exact filtered total.
+      const prefixed = queryArtifactRecords(sql, artifactId, collection, { prefix: "b", limit: 10 });
+      expect(prefixed.items.map((item) => item.id)).toEqual(["r2"]);
+      expect(prefixed.total).toBe(1);
+      expect(total()).toBe(2);
+    });
+  });
+
+  it("lazily seeds collection totals on a cold query and skips COUNT entirely when includeTotal is false", async () => {
+    await withState(async (_open, state) => {
+      const sql = state.storage.sql;
+      ensureArtifactTablesOnce(sql);
+      const artifactId = "art_records_cold_seed";
+      const collection = "items";
+      const now = 20_000;
+      for (let i = 0; i < 300; i++) {
+        sql.exec(
+          `INSERT INTO tock_artifact_records (artifact_id, collection, id, data_json, sort_key, version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+          artifactId,
+          collection,
+          `r-${String(i).padStart(4, "0")}`,
+          JSON.stringify({ i }),
+          `k-${String(i).padStart(4, "0")}`,
+          now + i,
+          now + i,
+        );
+      }
+
+      const meter = installRowsMeter(sql);
+      try {
+        // Cold plus includeTotal: false must not run COUNT(*) at all.
+        meter.reset();
+        const coldNoTotal = publicListArtifactRecords(sql, artifactId, collection, {
+          limit: 10,
+          offset: 0,
+          order: "asc",
+          includeTotal: false,
+        });
+        expect(coldNoTotal.items).toHaveLength(10);
+        expect(coldNoTotal.total).toBe(10);
+        expect(coldNoTotal.hasMore).toBe(true);
+        expect(meter.rowsRead()).toBeLessThanOrEqual(25);
+        expect(meter.queries().some((query) => /COUNT\(\*\)/i.test(query))).toBe(false);
+
+        // First cold query needing a total does one seed COUNT(*) scan.
+        meter.reset();
+        const cold = publicListArtifactRecords(sql, artifactId, collection, { limit: 10, order: "asc" });
+        expect(cold.total).toBe(300);
+        expect(cold.items).toHaveLength(10);
+        expect(meter.queries().some((query) => /SELECT COUNT\(\*\)/i.test(query))).toBe(true);
+
+        // Subsequent warmed page loads return the exact total without any COUNT(*) scan.
+        meter.reset();
+        const warm = publicListArtifactRecords(sql, artifactId, collection, { limit: 10, offset: 0, order: "asc" });
+        expect(warm.total).toBe(300);
+        expect(warm.items[0]?.id).toBe("r-0000");
+        expect(meter.rowsRead()).toBeLessThanOrEqual(25);
+        expect(meter.queries().some((query) => /COUNT\(\*\)/i.test(query))).toBe(false);
+      } finally {
+        meter.restore();
+      }
     });
   });
 

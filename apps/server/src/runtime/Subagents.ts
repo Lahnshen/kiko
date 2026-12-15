@@ -2,9 +2,20 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { parseWorkflowModes } from "../env.js";
+import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { Settings } from "../storage/Settings.js";
+import type { AgentWorkflowParams } from "../workflows/checkpoint.js";
+import {
+  makeWorkflowBridgeService,
+  WorkflowBridge,
+  type WorkflowBinding,
+  type WorkflowStartResult,
+} from "../workflows/WorkflowBridge.js";
+import { DoInstance } from "../do/DoInstance.js";
 import {
   newAgentId,
   newChatId,
@@ -34,6 +45,26 @@ function agentHue(launchIndex: number): string {
   const idx =
     ((Math.trunc(launchIndex) % AGENT_HUES.length) + AGENT_HUES.length) % AGENT_HUES.length;
   return AGENT_HUES[idx]!;
+}
+
+/** Keeps workflow checkpoint keys safe (`[A-Za-z0-9._-]`, no `..`, <= 128 chars). */
+function sanitizeWorkflowOwnerHash(raw: string | undefined): string {
+  const cleaned = (raw ?? "")
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, "_")
+    .replace(/\.\.+/g, "_")
+    .slice(0, 128);
+  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "local-owner";
+}
+
+function workflowOwnerFromDoInstance(
+  input: SubagentWorkflowDispatchInput,
+  options: WorkflowSubagentDispatchOptions | undefined,
+  seed: WorkflowSubagentSeed | undefined,
+): string | undefined {
+  const candidate =
+    options?.ownerHash ?? input.ownerHash ?? input.workflow?.ownerHash ?? seed?.ownerHash;
+  return candidate?.trim() ? candidate : undefined;
 }
 
 export interface SubagentSlot {
@@ -66,6 +97,49 @@ export interface SubagentAcquireInput {
 export interface SubagentRecordWithConversation extends SubagentRecord {
   readonly conversationId: string;
 }
+
+/** Optional Cloudflare Workflows seed used by the opt-in subagent offload hook. */
+export type WorkflowSubagentSeed = Partial<AgentWorkflowParams>;
+
+export type WorkflowSubagentLauncher = (
+  params: AgentWorkflowParams,
+) => Effect.Effect<WorkflowStartResult>;
+
+export interface WorkflowSubagentDispatchOptions {
+  /** Seed parameters for `TockAgentWorkflow`; required unless a custom `launcher` is provided. */
+  readonly seed?: WorkflowSubagentSeed;
+  /** Overrides `WorkflowBridge.startRun` for tests or embedding callers. */
+  readonly launcher?: WorkflowSubagentLauncher;
+  /** Optional owner hash; falls back to the seed, DoInstance owner, or a safe local value. */
+  readonly ownerHash?: string;
+}
+
+export interface SubagentWorkflowDispatchInput
+  extends SubagentAcquireInput,
+    WorkflowSubagentDispatchOptions {
+  /** Nested alias for callers that pass workflow options as one object. */
+  readonly workflow?: WorkflowSubagentDispatchOptions;
+}
+
+export type WorkflowSubagentDispatchResult =
+  | {
+      readonly ok: true;
+      readonly dispatched: true;
+      readonly mode: "workflow";
+      readonly taskId: string;
+      readonly runId: string;
+      readonly instanceId: string;
+      readonly record: SubagentRecord;
+    }
+  | {
+      readonly ok: false;
+      readonly dispatched: false;
+      readonly mode: "in_do";
+      readonly taskId: string;
+      readonly reason: "unbound" | "disabled" | "not_provided" | "missing_prompt" | "error";
+      readonly error?: string;
+      readonly record?: SubagentRecord;
+    };
 
 type SubagentRow = {
   task_id: string;
@@ -159,6 +233,16 @@ export class Subagents extends Context.Service<
       taskId: string,
       outcome?: { readonly status?: Exclude<SubagentStatus, "started">; readonly summary?: string },
     ) => Effect.Effect<void>;
+    /**
+     * Opt-in Cloudflare Workflows offload for a subagent run. Acquires the slot row in
+     * `tock_subagents`, launches `AGENT_WORKFLOW.create({ id: taskId, params })` when the
+     * `subagent` workflow mode is enabled (and a seed/launcher is supplied), and otherwise
+     * reports an in-DO fallback without requiring callers to change their existing path.
+     */
+    readonly dispatchWorkflowSubagent: (
+      input: SubagentWorkflowDispatchInput,
+      options?: WorkflowSubagentDispatchOptions,
+    ) => Effect.Effect<WorkflowSubagentDispatchResult>;
   }
 >()("@kiko/server/runtime/Subagents") {}
 
@@ -174,6 +258,26 @@ const make = Effect.gen(function* () {
     { progress: string; lastPersistAt: number; status: string }
   >();
   const liveRecords = new Map<string, SubagentRecord>();
+
+  const resolveWorkflowBridge = Effect.fnUntraced(function* () {
+    const envOpt = yield* Effect.serviceOption(DoEnv);
+    const provided = yield* Effect.serviceOption(WorkflowBridge);
+    if (Option.isSome(provided)) {
+      const bindingBound = Option.isSome(envOpt) ? Boolean(envOpt.value.AGENT_WORKFLOW) : true;
+      return { bridge: provided.value, bindingBound };
+    }
+    if (Option.isNone(envOpt)) return undefined;
+    const env = envOpt.value;
+    const binding = env.AGENT_WORKFLOW
+      ? (env.AGENT_WORKFLOW as unknown as WorkflowBinding)
+      : undefined;
+    const modes = parseWorkflowModes(env);
+    const bridge = makeWorkflowBridgeService({
+      ...(binding ? { AGENT_WORKFLOW: binding } : {}),
+      WORKFLOW_MODES: [...modes].join(",") || "none",
+    });
+    return { bridge, bindingBound: binding !== undefined };
+  });
 
   const normalizeProgress = (progress: string | null | undefined): string | null =>
     progress?.trim() || null;
@@ -628,6 +732,89 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const dispatchWorkflowSubagent = Effect.fn("Subagents.dispatchWorkflowSubagent")(function* (
+    input: SubagentWorkflowDispatchInput,
+    options?: WorkflowSubagentDispatchOptions,
+  ): Effect.fn.Return<WorkflowSubagentDispatchResult> {
+    const taskId =
+      typeof input.taskId === "string" && input.taskId.trim() ? input.taskId : newAgentId();
+    const fallback = (
+      reason: Exclude<WorkflowSubagentDispatchResult, { readonly ok: true }>["reason"],
+      extra?: { readonly error?: string; readonly record?: SubagentRecord },
+    ): WorkflowSubagentDispatchResult => ({
+      ok: false,
+      dispatched: false,
+      mode: "in_do",
+      taskId,
+      reason,
+      ...(extra?.error !== undefined ? { error: extra.error } : {}),
+      ...(extra?.record !== undefined ? { record: extra.record } : {}),
+    });
+
+    const resolved = yield* resolveWorkflowBridge();
+    if (!resolved) return fallback("unbound");
+    const enabled = yield* resolved.bridge.isEnabled("subagent");
+    if (!enabled) return fallback(resolved.bindingBound ? "disabled" : "unbound");
+
+    const seed = options?.seed ?? input.seed ?? input.workflow?.seed;
+    const launcher = options?.launcher ?? input.launcher ?? input.workflow?.launcher;
+    if (seed === undefined && launcher === undefined) return fallback("not_provided");
+
+    const prompt = (seed?.prompt ?? input.prompt ?? "").trim();
+    if (!prompt) return fallback("missing_prompt");
+
+    const doInstance = yield* Effect.serviceOption(DoInstance);
+    const ownerHash = sanitizeWorkflowOwnerHash(
+      workflowOwnerFromDoInstance(input, options, seed) ??
+        (Option.isSome(doInstance) ? doInstance.value.owner() : undefined),
+    );
+    const childThreadId = seed?.threadId ?? input.childThreadId;
+    const parentThreadId = seed?.parentThreadId ?? input.parentThreadId;
+    const conversationId = seed?.conversationId ?? input.conversationId;
+    const model = seed?.model ?? input.model;
+    const params: AgentWorkflowParams = {
+      runId: taskId,
+      ownerHash,
+      kind: "subagent",
+      prompt,
+      taskId,
+      conversationId,
+      ...(seed?.systemPrompt !== undefined ? { systemPrompt: seed.systemPrompt } : {}),
+      ...(childThreadId ? { threadId: childThreadId } : {}),
+      ...(parentThreadId ? { parentThreadId } : {}),
+      ...(typeof model === "string" && model.trim() ? { model } : {}),
+      ...(seed?.maxTurns !== undefined ? { maxTurns: seed.maxTurns } : {}),
+      ...(seed?.maxBursts !== undefined ? { maxBursts: seed.maxBursts } : {}),
+      ...(seed?.trustedTools !== undefined ? { trustedTools: seed.trustedTools } : {}),
+      ...(seed?.metadata !== undefined ? { metadata: seed.metadata } : {}),
+    };
+
+    const record = yield* acquire({ ...input, taskId });
+    const started = launcher ? yield* launcher(params) : yield* resolved.bridge.startRun(params);
+    if (!started.ok) {
+      const detail = started.error ?? `workflow_start_${started.reason}`;
+      yield* release(taskId, {
+        status: "failed",
+        summary: `workflow_start_failed: ${detail}`,
+      });
+      const updated = yield* getByTaskId(taskId);
+      return fallback(started.reason === "unbound" ? "unbound" : started.reason, {
+        error: detail,
+        ...(updated ? { record: updated } : {}),
+      });
+    }
+
+    return {
+      ok: true,
+      dispatched: true,
+      mode: "workflow",
+      taskId,
+      runId: started.runId,
+      instanceId: started.instanceId,
+      record,
+    };
+  });
+
   return Subagents.of({
     runningCount,
     listActive,
@@ -642,6 +829,7 @@ const make = Effect.gen(function* () {
     acquire,
     updateProgress,
     release,
+    dispatchWorkflowSubagent,
   });
 });
 

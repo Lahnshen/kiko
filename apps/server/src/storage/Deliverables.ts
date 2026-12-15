@@ -28,9 +28,15 @@ const COLUMNS =
 
 const VALID_KINDS: ReadonlySet<string> = new Set<DeliverableKind>(["workspace", "file", "surface"]);
 
+const DEFAULT_LIST_LIMIT = 200;
+
 function clampLimit(limit: number | undefined): number {
-  if (limit === undefined || !Number.isFinite(limit)) return 50;
-  return Math.max(1, Math.min(200, Math.floor(limit)));
+  if (limit === undefined || !Number.isFinite(limit)) return DEFAULT_LIST_LIMIT;
+  return Math.max(1, Math.min(DEFAULT_LIST_LIMIT, Math.floor(limit)));
+}
+
+function sameSources(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 export class Deliverables extends Context.Service<
@@ -126,6 +132,18 @@ const make = Effect.gen(function* () {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
+    if (
+      existing &&
+      existing.taskId === record.taskId &&
+      existing.channelId === record.channelId &&
+      existing.kind === record.kind &&
+      existing.refId === record.refId &&
+      existing.title === record.title &&
+      existing.summary === record.summary &&
+      sameSources(existing.sources, record.sources)
+    ) {
+      return existing;
+    }
     sql.exec(
       `INSERT INTO tock_deliverables (id, task_id, channel_id, kind, ref_id, title, summary, sources_json, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

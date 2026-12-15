@@ -1,6 +1,7 @@
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import { sha256Hex } from "../lib/crypto.js";
 import { ensurePackageTablesOnce } from "./schema.js";
 
 const MAX_SQL_ROWS = 500;
@@ -11,6 +12,9 @@ const MAX_CACHE_KEY_LEN = 128;
 const RESERVED_CACHE_KEY_PREFIX = "__tock_sys__:";
 const MAX_BLOB_BYTES = 5 * 1024 * 1024;
 const MAX_BLOB_KEY_LEN = 256;
+const BLOB_R2_THRESHOLD_BYTES = 8 * 1024;
+const BLOB_R2_SENTINEL_PREFIX = "__r2__:";
+const BLOB_R2_KEY_PREFIX = "pkg-blobs/";
 const VALID_MACRO_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,47}$/;
 const VALID_SQL_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const utf8 = new TextEncoder();
@@ -615,6 +619,25 @@ function normalizePackageBlobKey(raw: string): string {
   return cleaned;
 }
 
+function writePackageBlobRow(
+  sql: SqlStorage,
+  packageId: string,
+  cleanKey: string,
+  mime: string,
+  bytes: number,
+  contentText: string,
+  nowMs: number,
+): void {
+  sql.exec(
+    `INSERT INTO tock_package_blobs (package_id, blob_key, content_type, bytes, content_text, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(package_id, blob_key) DO UPDATE SET
+       content_type = excluded.content_type, bytes = excluded.bytes,
+       content_text = excluded.content_text, updated_at = excluded.updated_at`,
+    packageId, cleanKey, mime, bytes, contentText, nowMs,
+  );
+}
+
 export function packageBlobPut(
   sql: SqlStorage,
   packageId: string,
@@ -628,14 +651,7 @@ export function packageBlobPut(
   const bytes = utf8.encode(content).byteLength;
   if (bytes > MAX_BLOB_BYTES) throw new Error("blob_too_large");
   const mime = contentType.trim() || "text/plain;charset=utf-8";
-  sql.exec(
-    `INSERT INTO tock_package_blobs (package_id, blob_key, content_type, bytes, content_text, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(package_id, blob_key) DO UPDATE SET
-       content_type = excluded.content_type, bytes = excluded.bytes,
-       content_text = excluded.content_text, updated_at = excluded.updated_at`,
-    packageId, cleanKey, mime, bytes, content, nowMs,
-  );
+  writePackageBlobRow(sql, packageId, cleanKey, mime, bytes, content, nowMs);
   return { key: cleanKey, bytes };
 }
 
@@ -653,6 +669,94 @@ export function packageBlobGet(
     )
     .toArray()[0];
   return row ? { content: String(row.content_text), contentType: String(row.content_type) } : null;
+}
+
+const r2KeyFromSentinel = (contentText: string): string | null => {
+  if (!contentText.startsWith(BLOB_R2_SENTINEL_PREFIX)) return null;
+  const r2Key = contentText.slice(BLOB_R2_SENTINEL_PREFIX.length);
+  return r2Key.length > 0 ? r2Key : null;
+};
+
+export async function packageBlobPutOffloaded(
+  sql: SqlStorage,
+  r2: R2Bucket | undefined,
+  owner: string,
+  packageId: string,
+  key: string,
+  content: string,
+  contentType = "text/plain;charset=utf-8",
+  nowMs = 0,
+): Promise<{ readonly key: string; readonly bytes: number }> {
+  ensurePackageTablesOnce(sql);
+  const cleanKey = normalizePackageBlobKey(key);
+  const bytes = utf8.encode(content).byteLength;
+  if (bytes > MAX_BLOB_BYTES) throw new Error("blob_too_large");
+  const mime = contentType.trim() || "text/plain;charset=utf-8";
+  const previous = sql
+    .exec<{ content_text: string }>(
+      `SELECT content_text FROM tock_package_blobs WHERE package_id = ? AND blob_key = ?`,
+      packageId, cleanKey,
+    )
+    .toArray()[0];
+  const previousR2Key = previous ? r2KeyFromSentinel(String(previous.content_text)) : null;
+
+  if (!r2 || bytes < BLOB_R2_THRESHOLD_BYTES) {
+    writePackageBlobRow(sql, packageId, cleanKey, mime, bytes, content, nowMs);
+    if (r2 && previousR2Key) await r2.delete(previousR2Key);
+    return { key: cleanKey, bytes };
+  }
+
+  const [ownerHash, contentHash] = await Promise.all([sha256Hex(owner), sha256Hex(content)]);
+  const r2Key = `${BLOB_R2_KEY_PREFIX}${ownerHash}/${packageId}/${contentHash}`;
+  await r2.put(r2Key, content, { httpMetadata: { contentType: mime } });
+  writePackageBlobRow(sql, packageId, cleanKey, mime, bytes, `${BLOB_R2_SENTINEL_PREFIX}${r2Key}`, nowMs);
+  if (previousR2Key && previousR2Key !== r2Key) await r2.delete(previousR2Key);
+  return { key: cleanKey, bytes };
+}
+
+export async function packageBlobGetOffloaded(
+  sql: SqlStorage,
+  r2: R2Bucket | undefined,
+  packageId: string,
+  key: string,
+): Promise<{ readonly content: string; readonly contentType: string } | null> {
+  ensurePackageTablesOnce(sql);
+  const cleanKey = normalizePackageBlobKey(key);
+  const row = sql
+    .exec<{ content_text: string; content_type: string }>(
+      `SELECT content_text, content_type FROM tock_package_blobs WHERE package_id = ? AND blob_key = ?`,
+      packageId, cleanKey,
+    )
+    .toArray()[0];
+  if (!row) return null;
+  const rawContent = String(row.content_text);
+  const contentType = String(row.content_type);
+  const r2Key = r2KeyFromSentinel(rawContent);
+  if (r2Key === null) return { content: rawContent, contentType };
+  if (!r2) return null;
+  const object = await r2.get(r2Key);
+  if (!object) return null;
+  return { content: await object.text(), contentType };
+}
+
+export async function packageBlobDeleteOffloaded(
+  sql: SqlStorage,
+  r2: R2Bucket | undefined,
+  packageId: string,
+  key: string,
+): Promise<boolean> {
+  ensurePackageTablesOnce(sql);
+  const cleanKey = normalizePackageBlobKey(key);
+  const row = sql
+    .exec<{ content_text: string }>(
+      `SELECT content_text FROM tock_package_blobs WHERE package_id = ? AND blob_key = ?`,
+      packageId, cleanKey,
+    )
+    .toArray()[0];
+  if (!row) return false;
+  const r2Key = r2KeyFromSentinel(String(row.content_text));
+  if (r2Key && r2) await r2.delete(r2Key);
+  return sql.exec(`DELETE FROM tock_package_blobs WHERE package_id = ? AND blob_key = ?`, packageId, cleanKey).rowsWritten > 0;
 }
 
 function normalizePackageBlobPrefix(raw: string): string {

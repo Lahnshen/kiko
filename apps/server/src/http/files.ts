@@ -1,14 +1,17 @@
 import { maxUploadBytes } from "@kiko/protocol";
+import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { attachmentDisposition, inlineDisposition, parseByteRange, readCappedOr413 } from "../lib/http.js";
-import { sha256Hex } from "../lib/crypto.js";
+import { createHmacTokenCodec, sha256Bytes, sha256Hex } from "../lib/crypto.js";
 import type { FileMeta } from "../types.js";
 import { attempt } from "./boundary.js";
 import { mimeForWorkspacePath } from "../files/mime.js";
 import { normalizeWorkspacePath } from "../files/workspace-tree.js";
+import { parseR2S3Credentials, presignR2Url, safeDownloadContentType } from "../edge/r2-presign.js";
+import { createArchiveD1, hashOwner } from "../storage/ArchiveD1.js";
 import type { TockDO } from "../do/index.js";
 import type { WorkerEnv as Env } from "../worker-env.js";
 
@@ -29,6 +32,290 @@ const normalizePath = Option.liftThrowable(normalizeWorkspacePath);
 const decodeComponent = Option.liftThrowable(decodeURIComponent);
 
 const decodeHeader = (value: string | null): string => (value ? Option.getOrElse(decodeComponent(value), () => value) : "");
+
+const FILE_PRESIGN_PUT_TTL_SECONDS = 120;
+const FILE_PRESIGN_GET_TTL_SECONDS = 60;
+const FILE_PRESIGN_COMPLETE_TTL_MS = 10 * 60 * 1000;
+const FILE_PRESIGN_JSON_MAX_BYTES = 16 * 1024;
+const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+interface FileCompleteTokenPayload {
+  readonly owner: string;
+  readonly fileId: string;
+  readonly name: string;
+  readonly mime: string;
+  readonly size: number;
+  readonly r2Key: string;
+  readonly sessionId: string | null;
+  readonly exp: number;
+}
+
+function validateCompleteTokenPayload(value: unknown): FileCompleteTokenPayload | null {
+  if (!isRecord(value)) return null;
+  const { owner, fileId, name, mime, size, r2Key, sessionId, exp } = value;
+  if (
+    typeof owner !== "string" ||
+    owner.length === 0 ||
+    typeof fileId !== "string" ||
+    fileId.length === 0 ||
+    typeof name !== "string" ||
+    name.length === 0 ||
+    typeof mime !== "string" ||
+    mime.length === 0 ||
+    typeof size !== "number" ||
+    !Number.isSafeInteger(size) ||
+    size < 0 ||
+    typeof r2Key !== "string" ||
+    r2Key.length === 0 ||
+    (sessionId !== null && typeof sessionId !== "string") ||
+    typeof exp !== "number" ||
+    !Number.isFinite(exp)
+  ) {
+    return null;
+  }
+  return { owner, fileId, name, mime, size, r2Key, sessionId, exp };
+}
+
+const fileCompleteTokenCodec = createHmacTokenCodec<FileCompleteTokenPayload>({
+  domain: "tock-file-complete-v1",
+  tokenPrefix: "fcp1_",
+  signingPrefix: "file-complete:",
+  validate: validateCompleteTokenPayload,
+});
+
+async function deterministicFileId(seed: string): Promise<string> {
+  const digest = await sha256Bytes(seed);
+  let body = "";
+  for (let index = 0; index < 26; index += 1) {
+    body += CROCKFORD_ALPHABET[digest[index]! % CROCKFORD_ALPHABET.length];
+  }
+  return `file_${body}`;
+}
+
+function safeR2FileName(name: string): string {
+  return (name.replace(/[^a-zA-Z0-9._-]/g, "_") || "upload.bin").slice(0, 200);
+}
+
+function wantsPresignedDownload(request: Request, url: URL): boolean {
+  const presign = url.searchParams.get("presign");
+  if (presign === "1" || presign === "true") return true;
+  const accept = (request.headers.get("accept") ?? "").toLowerCase();
+  return accept.includes("presign");
+}
+
+function decodeJsonRecord(
+  bytes: Uint8Array,
+): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly response: Response } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return { ok: false, response: Response.json({ ok: false, error: "invalid_json" }, { status: 400 }) };
+  }
+  if (!isRecord(parsed)) {
+    return { ok: false, response: Response.json({ ok: false, error: "invalid_body" }, { status: 400 }) };
+  }
+  return { ok: true, value: parsed };
+}
+
+function filePresignSeed(
+  owner: string,
+  name: string,
+  mime: string,
+  size: number,
+  sessionId: string | null,
+): string {
+  return JSON.stringify([owner, name, mime, size, sessionId]);
+}
+
+function dateFromMillis(millis: number): Date {
+  return new Date(millis);
+}
+
+function serializeFileLocator(meta: FileMeta, r2Key: string): string {
+  return JSON.stringify({ meta, r2Key });
+}
+
+function parseFileLocatorJson(
+  fileId: string,
+  raw: string,
+): { readonly meta: FileMeta; readonly r2Key: string } | null {
+  try {
+    return parseCachedR2Locator(fileId, JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function requestUrlOf(request: Request): URL | null {
+  try {
+    return new URL(request.url);
+  } catch {
+    return null;
+  }
+}
+
+export const handleFilePresignPut = Effect.fn("Files.presignPut")(function* (
+  request: Request,
+  env: Env,
+  owner: string,
+) {
+  const credentials = parseR2S3Credentials(env.FILES_S3);
+  if (!credentials) {
+    return Response.json({ ok: false, error: "presign_unavailable" }, { status: 501 });
+  }
+  const secret = env.VAULT_MASTER_KEY?.trim() ?? "";
+  if (!secret) {
+    return Response.json({ ok: false, error: "signing_unavailable" }, { status: 500 });
+  }
+  const capped = yield* readCappedOr413(request, FILE_PRESIGN_JSON_MAX_BYTES);
+  if (!capped.ok) return capped.response;
+  const parsed = decodeJsonRecord(capped.bytes);
+  if (!parsed.ok) return parsed.response;
+  const body = parsed.value;
+  const name = body["name"];
+  const mime = body["mime"];
+  const size = body["size"];
+  const rawSessionId = body["sessionId"];
+  if (
+    typeof name !== "string" ||
+    name.trim().length === 0 ||
+    typeof mime !== "string" ||
+    mime.trim().length === 0 ||
+    typeof size !== "number" ||
+    !Number.isSafeInteger(size) ||
+    size < 0 ||
+    (rawSessionId !== undefined && rawSessionId !== null && typeof rawSessionId !== "string")
+  ) {
+    return Response.json({ ok: false, error: "invalid_body" }, { status: 400 });
+  }
+  const limitBytes = maxUploadBytes(true);
+  if (size > limitBytes) {
+    return Response.json({ ok: false, error: "file_too_large", limit: limitBytes }, { status: 413 });
+  }
+  const sessionId = typeof rawSessionId === "string" ? rawSessionId : null;
+  const ownerHash = yield* Effect.promise(() => hashOwner(owner));
+  const fileId = yield* Effect.promise(() =>
+    deterministicFileId(filePresignSeed(owner, name, mime, size, sessionId)),
+  );
+  const r2Key = `files/${ownerHash}/${fileId}/${safeR2FileName(name)}`;
+  const nowMs = yield* Clock.currentTimeMillis;
+  const now = dateFromMillis(nowMs);
+  const presigned = yield* Effect.promise(() =>
+    presignR2Url({
+      credentials,
+      method: "PUT",
+      key: r2Key,
+      expiresSeconds: FILE_PRESIGN_PUT_TTL_SECONDS,
+      contentType: mime,
+      contentLength: size,
+      now,
+    }),
+  );
+  const completeToken = yield* Effect.promise(() =>
+    fileCompleteTokenCodec.sign(
+      {
+        owner,
+        fileId,
+        name,
+        mime,
+        size,
+        r2Key,
+        sessionId,
+        exp: nowMs + FILE_PRESIGN_COMPLETE_TTL_MS,
+      },
+      secret,
+    ),
+  );
+  return Response.json({
+    ok: true,
+    fileId,
+    putUrl: presigned.url,
+    requiredHeaders: presigned.requiredHeaders,
+    expiresAt: presigned.expiresAt,
+    completeToken,
+  });
+});
+
+export const handleFilePresignComplete = Effect.fn("Files.presignComplete")(function* (
+  request: Request,
+  env: Env,
+  owner: string,
+  getStub: (owner: string) => DurableObjectStub<TockDO> | Promise<DurableObjectStub<TockDO>>,
+) {
+  const secret = env.VAULT_MASTER_KEY?.trim() ?? "";
+  if (!secret) {
+    return Response.json({ ok: false, error: "invalid_token" }, { status: 400 });
+  }
+  const capped = yield* readCappedOr413(request, FILE_PRESIGN_JSON_MAX_BYTES);
+  if (!capped.ok) return capped.response;
+  const parsed = decodeJsonRecord(capped.bytes);
+  if (!parsed.ok) return parsed.response;
+  const token = parsed.value["completeToken"];
+  if (typeof token !== "string" || token.length === 0) {
+    return Response.json({ ok: false, error: "invalid_token" }, { status: 400 });
+  }
+  const nowMs = yield* Clock.currentTimeMillis;
+  const payload = yield* Effect.promise(() => fileCompleteTokenCodec.verify(token, secret));
+  if (!payload || payload.owner !== owner || payload.exp <= nowMs) {
+    return Response.json({ ok: false, error: "invalid_token" }, { status: 400 });
+  }
+  const bucket = env.FILES;
+  const head = bucket ? yield* Effect.promise(() => bucket.head(payload.r2Key)) : null;
+  if (!head) {
+    return Response.json({ ok: false, error: "upload_missing" }, { status: 400 });
+  }
+  if (head.size !== payload.size) {
+    return Response.json({ ok: false, error: "size_mismatch" }, { status: 400 });
+  }
+  const now = nowMs;
+  const ownerHash = yield* Effect.promise(() => hashOwner(owner));
+  const meta: FileMeta = {
+    id: payload.fileId,
+    name: payload.name,
+    mime: payload.mime,
+    size: payload.size,
+    storageKind: "r2",
+    r2Key: payload.r2Key,
+    sessionId: payload.sessionId,
+    createdAt: now,
+  };
+  if (env.EDGE_KV) {
+    const kv = env.EDGE_KV;
+    const key = `file:${ownerHash}:${payload.fileId}`;
+    const value = serializeFileLocator(meta, payload.r2Key);
+    yield* Effect.promise(() => kv.put(key, value).catch(() => undefined));
+  }
+  if (env.TOCK_ARCHIVE_DB) {
+    const archive = createArchiveD1(env.TOCK_ARCHIVE_DB);
+    yield* Effect.promise(() =>
+      archive
+        .upsertFileIndex(ownerHash, {
+          fileId: payload.fileId,
+          name: payload.name,
+          mime: payload.mime,
+          size: payload.size,
+          storageKind: "r2",
+          r2Key: payload.r2Key,
+          sessionId: payload.sessionId,
+          createdAt: now,
+        })
+        .catch(() => undefined),
+    );
+  }
+  const stub = yield* Effect.promise(async () => getStub(owner));
+  const registered = yield* Effect.promise(() =>
+    stub.registerR2File({
+      id: payload.fileId,
+      name: payload.name,
+      mime: payload.mime,
+      size: payload.size,
+      r2Key: payload.r2Key,
+      sessionId: payload.sessionId,
+    }),
+  );
+  return Response.json(registered ?? meta, { status: 201 });
+});
 
 export const handleFileUpload = Effect.fn("Files.upload")(function* (
   request: Request,
@@ -122,12 +409,20 @@ export const handleFileDownload = Effect.fn("Files.download")(function* (
   stub: DurableObjectStub<TockDO>,
 ) {
   const edgeCache = defaultEdgeCache();
-  const ownerScope = edgeCache ? ownerScopeOfStub(stub) : null;
+  const ownerScope = ownerScopeOfStub(stub);
+  const ownerHash = ownerScope
+    ? (yield* Effect.promise(() => sha256Hex(ownerScope))).slice(0, 32)
+    : null;
   const metaCacheKey =
-    edgeCache && ownerScope
+    edgeCache && ownerHash
       ? new Request(
-          `${FILE_META_CACHE_ORIGIN}/file-meta/${(yield* Effect.promise(() => sha256Hex(ownerScope))).slice(0, 32)}/${encodeURIComponent(fileId)}`,
+          `${FILE_META_CACHE_ORIGIN}/file-meta/${ownerHash}/${encodeURIComponent(fileId)}`,
         )
+      : null;
+  const requestUrl = requestUrlOf(request);
+  const presignCredentials =
+    requestUrl && wantsPresignedDownload(request, requestUrl)
+      ? parseR2S3Credentials(env.FILES_S3)
       : null;
 
   let found:
@@ -151,6 +446,42 @@ export const handleFileDownload = Effect.fn("Files.download")(function* (
     }
   }
 
+  if (!found && presignCredentials && ownerHash) {
+    if (env.EDGE_KV) {
+      const kv = env.EDGE_KV;
+      const key = `file:${ownerHash}:${fileId}`;
+      const raw = yield* Effect.promise(() => kv.get(key).catch(() => null));
+      if (raw) {
+        const parsedLocator = parseFileLocatorJson(fileId, raw);
+        if (parsedLocator) {
+          found = { kind: "r2", meta: parsedLocator.meta, r2Key: parsedLocator.r2Key };
+        }
+      }
+    }
+    if (!found && env.TOCK_ARCHIVE_DB) {
+      const archive = createArchiveD1(env.TOCK_ARCHIVE_DB);
+      const entry = yield* Effect.promise(() =>
+        archive.getFileIndex(ownerHash, fileId).catch(() => null),
+      );
+      if (entry && entry.storageKind === "r2" && entry.r2Key) {
+        found = {
+          kind: "r2",
+          meta: {
+            id: entry.fileId,
+            name: entry.name,
+            mime: entry.mime,
+            size: entry.size,
+            storageKind: "r2",
+            r2Key: entry.r2Key,
+            sessionId: entry.sessionId,
+            createdAt: entry.createdAt,
+          },
+          r2Key: entry.r2Key,
+        };
+      }
+    }
+  }
+
   if (!found) {
     found = yield* Effect.promise(async () => stub.getFileMetaOrInline(fileId));
     if (found?.kind === "r2" && edgeCache && metaCacheKey) {
@@ -162,6 +493,27 @@ export const handleFileDownload = Effect.fn("Files.download")(function* (
     }
   }
   if (!found) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+
+  if (found.kind === "r2" && presignCredentials) {
+    const presigned = yield* Effect.promise(() =>
+      presignR2Url({
+        credentials: presignCredentials,
+        method: "GET",
+        key: found.r2Key,
+        expiresSeconds: FILE_PRESIGN_GET_TTL_SECONDS,
+        responseContentDisposition: attachmentDisposition(found.meta.name),
+        responseContentType: safeDownloadContentType(found.meta.mime),
+      }),
+    );
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: presigned.url,
+        "cache-control": "private, max-age=45",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
 
   const total = found.kind === "inline" ? found.bytes.byteLength : found.meta.size;
   const active = isActiveMimeType(found.meta.mime);

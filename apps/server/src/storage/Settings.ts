@@ -47,31 +47,32 @@ const make = Effect.gen(function* () {
   const events = yield* DomainEvents;
   let cache: OwnerSettings | null = null;
 
-  const get = Effect.fn("Settings.get")(() =>
-    Effect.sync(() => {
-      if (cache) return cache;
-      const row = sql
-        .exec(
-          `SELECT max_subagents, model, background_model, timezone,
-                proactive_heartbeat, quiet_hours_start, quiet_hours_end, morning_brief_time, memory_paused, updated_at
-         FROM tock_settings WHERE id = 1`,
-        )
-        .one();
-      cache = {
-        maxSubagents: Math.max(1, Math.min(10, Number(row.max_subagents ?? 3))),
-        model: row.model ? String(row.model) : null,
-        backgroundModel: row.background_model ? String(row.background_model) : null,
-        timezone: String(row.timezone ?? "UTC"),
-        proactiveHeartbeat: Number(row.proactive_heartbeat ?? 0) === 1,
-        quietHoursStart: row.quiet_hours_start ? String(row.quiet_hours_start) : null,
-        quietHoursEnd: row.quiet_hours_end ? String(row.quiet_hours_end) : null,
-        morningBriefTime: row.morning_brief_time ? String(row.morning_brief_time) : null,
-        memoryPaused: Number(row.memory_paused ?? 0) === 1,
-        updatedAt: Number(row.updated_at),
-      };
-      return cache;
-    }),
-  );
+  /** Reads the row once per service instance; callers never receive this mutable object directly. */
+  const cached = (): OwnerSettings => {
+    if (cache) return cache;
+    const row = sql
+      .exec(
+        `SELECT max_subagents, model, background_model, timezone,
+              proactive_heartbeat, quiet_hours_start, quiet_hours_end, morning_brief_time, memory_paused, updated_at
+       FROM tock_settings WHERE id = 1`,
+      )
+      .one();
+    cache = {
+      maxSubagents: Math.max(1, Math.min(10, Number(row.max_subagents ?? 3))),
+      model: row.model ? String(row.model) : null,
+      backgroundModel: row.background_model ? String(row.background_model) : null,
+      timezone: String(row.timezone ?? "UTC"),
+      proactiveHeartbeat: Number(row.proactive_heartbeat ?? 0) === 1,
+      quietHoursStart: row.quiet_hours_start ? String(row.quiet_hours_start) : null,
+      quietHoursEnd: row.quiet_hours_end ? String(row.quiet_hours_end) : null,
+      morningBriefTime: row.morning_brief_time ? String(row.morning_brief_time) : null,
+      memoryPaused: Number(row.memory_paused ?? 0) === 1,
+      updatedAt: Number(row.updated_at),
+    };
+    return cache;
+  };
+
+  const get = Effect.fn("Settings.get")(() => Effect.sync((): OwnerSettings => ({ ...cached() })));
 
   const update = Effect.fn("Settings.update")(function* (patch: SettingsPatch) {
     let timezone = patch.timezone;
@@ -81,7 +82,7 @@ const make = Effect.gen(function* () {
         return yield* new InvalidSetting({ field: "timezone", value: String(timezone) });
       timezone = trimmed;
     }
-    const cur = yield* get();
+    const cur = cached();
     const next: OwnerSettings = {
       maxSubagents: Math.max(1, Math.min(10, Math.floor(patch.maxSubagents ?? cur.maxSubagents))),
       model: patch.model !== undefined ? patch.model : cur.model,
@@ -93,8 +94,22 @@ const make = Effect.gen(function* () {
       quietHoursEnd: yield* normalizeClockTime(patch.quietHoursEnd, cur.quietHoursEnd),
       morningBriefTime: yield* normalizeClockTime(patch.morningBriefTime, cur.morningBriefTime),
       memoryPaused: patch.memoryPaused ?? cur.memoryPaused,
-      updatedAt: yield* Clock.currentTimeMillis,
+      updatedAt: cur.updatedAt,
     };
+    if (
+      next.maxSubagents === cur.maxSubagents &&
+      next.model === cur.model &&
+      next.backgroundModel === cur.backgroundModel &&
+      next.timezone === cur.timezone &&
+      next.proactiveHeartbeat === cur.proactiveHeartbeat &&
+      next.quietHoursStart === cur.quietHoursStart &&
+      next.quietHoursEnd === cur.quietHoursEnd &&
+      next.morningBriefTime === cur.morningBriefTime &&
+      next.memoryPaused === cur.memoryPaused
+    ) {
+      return { ...cur };
+    }
+    next.updatedAt = yield* Clock.currentTimeMillis;
     sql.exec(
       `UPDATE tock_settings
        SET max_subagents = ?, model = ?, background_model = ?,
@@ -114,7 +129,7 @@ const make = Effect.gen(function* () {
     );
     cache = next;
     yield* events.changed("settings", { action: "upsert" });
-    return next;
+    return { ...next };
   });
 
   return Settings.of({ get, update });

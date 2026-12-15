@@ -16,6 +16,60 @@ const FORWARDABLE_ORIGIN = /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/;
 /** The sandbox every backend response opens in: scripts and forms run, but never with app.kiko.works' origin. */
 const BACKEND_CONTENT_SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
 
+const GATEWAY_COOKIE = /(?:^|;\s*)__Host-kiko_gw=([^;]+)/;
+
+/** Verified gateway sessions live in a small bounded isolate cache: verifying one costs a SHA-256 + AES-GCM open. */
+const SESSION_CACHE_TTL_MS = 30_000;
+const SESSION_CACHE_MAX_ENTRIES = 256;
+
+interface CachedSession {
+  readonly session: GatewaySession.Session;
+  readonly masterKey: string;
+  readonly expiresAt: number;
+}
+
+const sessionCache = new Map<string, CachedSession>();
+
+const cookieValue = (headers: Headers): string | null => GATEWAY_COOKIE.exec(headers.get("cookie") ?? "")?.[1] ?? null;
+
+const readCachedSession = (cookie: string, masterKey: string, now: number): GatewaySession.Session | null => {
+  const cached = sessionCache.get(cookie);
+  if (!cached) return null;
+  // A rotated master key, an expired entry, or an expired session must all go back through full verification.
+  if (cached.masterKey !== masterKey || cached.expiresAt <= now || cached.session.exp * 1000 <= now) {
+    sessionCache.delete(cookie);
+    return null;
+  }
+  return cached.session;
+};
+
+const cacheSession = (cookie: string, masterKey: string, session: GatewaySession.Session, now: number): void => {
+  sessionCache.delete(cookie);
+  sessionCache.set(cookie, { session, masterKey, expiresAt: now + SESSION_CACHE_TTL_MS });
+  while (sessionCache.size > SESSION_CACHE_MAX_ENTRIES) {
+    const oldest = sessionCache.keys().next().value;
+    if (oldest === undefined) break;
+    sessionCache.delete(oldest);
+  }
+};
+
+/** Drops cached sessions for one Clerk user (disconnect, redeploy, token rotation), or all of them when omitted. */
+export const invalidateSessionCache = (clerkUserId?: string): void => {
+  if (clerkUserId === undefined) {
+    sessionCache.clear();
+    return;
+  }
+  for (const [cookie, cached] of sessionCache) {
+    if (cached.session.sub === clerkUserId) sessionCache.delete(cookie);
+  }
+};
+
+/** Drops the cached session carried by one request's cookie, on sign-out, without flushing other users. */
+export const invalidateRequestSession = (headers: Headers): void => {
+  const cookie = cookieValue(headers);
+  if (cookie !== null) sessionCache.delete(cookie);
+};
+
 class BackendUnreachable extends Schema.TaggedError<BackendUnreachable, { readonly brand: unique symbol }>()("BackendUnreachable", {
   cause: Schema.Defect(),
 }) {}
@@ -46,13 +100,22 @@ const fromOwnPages = (request: Request, url: URL) => {
  * plane sealed it from D1 (never from the request, so this is no open proxy), attaches the backend's access key and
  * passes the request and its answer through untouched, WebSocket upgrades included.
  */
-export const forward = Effect.fn("Gateway.forward")(function* (request: Request, env: ControlPlaneEnv) {
-  const url = new URL(request.url);
+export const forward = Effect.fn("Gateway.forward")(function* (request: Request, env: ControlPlaneEnv, parsedUrl?: URL) {
+  const url = parsedUrl ?? new URL(request.url);
   if (!fromOwnPages(request, url)) return refuse("cross_origin", 403);
-  if (!env.CONTROL_PLANE_MASTER_KEY) return refuse("no_session", 401);
-  const session = yield* GatewaySession.read(request.headers, env.CONTROL_PLANE_MASTER_KEY);
-  if (Option.isNone(session)) return refuse("no_session", 401);
-  const backend = session.value;
+  const masterKey = env.CONTROL_PLANE_MASTER_KEY;
+  if (!masterKey) return refuse("no_session", 401);
+  const cookie = cookieValue(request.headers);
+  if (cookie === null) return refuse("no_session", 401);
+
+  const now = yield* Clock.currentTimeMillis;
+  let backend = readCachedSession(cookie, masterKey, now);
+  if (backend === null) {
+    const session = yield* GatewaySession.read(request.headers, masterKey);
+    if (Option.isNone(session)) return refuse("no_session", 401);
+    backend = session.value;
+    cacheSession(cookie, masterKey, backend, now);
+  }
   if (!FORWARDABLE_ORIGIN.test(backend.origin)) return refuse("no_backend", 404);
 
   const startedAt = yield* Clock.currentTimeMillis;
