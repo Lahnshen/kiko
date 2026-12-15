@@ -9,6 +9,7 @@ import {
 } from "../src/memory/Embeddings.js";
 import {
   deletePackedBlob,
+  getPackedBlob,
   STRIPE_LIMIT_BYTES,
 } from "../src/storage/PackedBlobStore.js";
 import type { ArchivedMemoryItem } from "../src/storage/ArchiveD1.js";
@@ -72,14 +73,34 @@ function randomVector(dim: number, seed: number): Float32Array {
   return vec;
 }
 
-function packedRowCount(sql: SqlStorage): number {
+function packedRowCount(sql: SqlStorage, key = "hot:0"): number {
   return Number(
     sql
       .exec<{ n: number }>(
-        "SELECT COUNT(*) AS n FROM tock_packed_blobs WHERE ns = 'mem_vec' AND k = 'hot:0'",
+        "SELECT COUNT(*) AS n FROM tock_packed_blobs WHERE ns = 'mem_vec' AND k = ?",
+        key,
       )
       .one().n,
   );
+}
+
+function packedKeys(sql: SqlStorage): string[] {
+  return sql
+    .exec<{ k: string }>(
+      "SELECT k FROM tock_packed_blobs WHERE ns = 'mem_vec' ORDER BY k ASC",
+    )
+    .toArray()
+    .map((row) => String(row.k));
+}
+
+async function packedIdsByShard(sql: SqlStorage): Promise<Record<string, string[]>> {
+  const result: Record<string, string[]> = {};
+  for (const key of packedKeys(sql)) {
+    const entry = await getPackedBlob(sql, "mem_vec", key);
+    const shard = entry ? decodeVectorMatrixShard(entry.bytes) : null;
+    if (shard) result[key] = [...shard.ids];
+  }
+  return result;
 }
 
 function packedRowVersion(sql: SqlStorage): number {
@@ -371,5 +392,173 @@ describe("packed hot matrix in Memory.searchHybrid", () => {
         }),
       );
       expect(degraded.map((item) => item.content)).toEqual(["Hot memory about coffee"]);
+    }));
+
+  it("keeps 1,024 vectors in hot:0 and serves a cold search in one packed row read", () =>
+    inDO("memory-packed-single-shard-full@test", async (state) => {
+      const dims = 64;
+      const count = 1024;
+      const queryVec = new Float32Array(dims);
+      queryVec[0] = 1;
+      const embedQuery = async (texts: readonly string[]) => texts.map(() => queryVec);
+      const vectors = Array.from({ length: count }, (_, i) => randomVector(dims, 70_000 + i));
+      for (let i = 0; i < 5; i++) {
+        const aligned = new Float32Array(dims);
+        aligned[0] = 1;
+        aligned[1] = (i + 1) * 0.1;
+        vectors[i] = aligned;
+      }
+      const { runtime, memory } = memoryRuntime(state, embedQuery);
+      const inserted = await runtime.runPromise(
+        memory.applyBatchWithEmbeddings({
+          addItems: vectors.map((embedding, i) => ({
+            kind: "fact" as const,
+            topic: "projects" as const,
+            content: `single shard memory ${i}`,
+            keywords: `single${i}`,
+            embedding,
+          })),
+        }),
+      );
+      expect(inserted.addedIds).toHaveLength(count);
+      expect(packedKeys(state.storage.sql)).toEqual(["hot:0"]);
+      expect((await packedIdsByShard(state.storage.sql))["hot:0"]).toHaveLength(count);
+
+      const cold = memoryRuntime(state, embedQuery);
+      const meter = installSqlMeter(state.storage);
+      meter.reset();
+      const hits = await cold.runtime.runPromise(
+        cold.memory.searchHybrid("pure semantic query with no lexical match", 5),
+      );
+      const detail = meter.detail();
+      const packedReads = detail.filter(
+        (entry) =>
+          entry.query.includes("tock_packed_blobs") && entry.query.startsWith("SELECT ver"),
+      );
+      expect(packedReads).toHaveLength(1);
+      expect(packedReads.reduce((sum, entry) => sum + entry.read, 0)).toBe(1);
+      expect(hits.map((item) => item.content)).toEqual(
+        Array.from({ length: 5 }, (_, i) => `single shard memory ${i}`),
+      );
+    }));
+
+  it("spills beyond 1,024 vectors into hot:1 and recalls/updates across both shards", () =>
+    inDO("memory-packed-multi-shard@test", async (state) => {
+      const dims = 128;
+      const count = 1050;
+      let queryVec = randomVector(dims, 999);
+      const embedQuery = async (texts: readonly string[]) => texts.map(() => queryVec);
+      const vectors = Array.from({ length: count }, (_, i) => randomVector(dims, 90_000 + i));
+      const { runtime, memory } = memoryRuntime(state, embedQuery);
+      const inserted = await runtime.runPromise(
+        memory.applyBatchWithEmbeddings({
+          addItems: vectors.map((embedding, i) => ({
+            kind: "fact" as const,
+            topic: "projects" as const,
+            content: `multi shard memory ${i}`,
+            keywords: `multi${i}`,
+            embedding,
+          })),
+        }),
+      );
+      expect(inserted.addedIds).toHaveLength(count);
+      expect(packedKeys(state.storage.sql)).toEqual(["hot:0", "hot:1"]);
+
+      const before = await packedIdsByShard(state.storage.sql);
+      expect(before["hot:0"]).toHaveLength(1024);
+      expect(before["hot:1"]).toHaveLength(26);
+      const idToIndex = new Map(inserted.addedIds.map((id, i) => [id, i]));
+      const hot0Id = before["hot:0"]![10]!;
+      const hot1Id = before["hot:1"]![5]!;
+      const hot0Index = idToIndex.get(hot0Id)!;
+      const hot1Index = idToIndex.get(hot1Id)!;
+      const unit = (vec: Float32Array): Float32Array => {
+        let normSq = 0;
+        for (let i = 0; i < vec.length; i++) normSq += vec[i]! * vec[i]!;
+        const inv = 1 / Math.sqrt(normSq);
+        return vec.map((value) => value * inv);
+      };
+      const unit0 = unit(vectors[hot0Index]!);
+      const unit1 = unit(vectors[hot1Index]!);
+      queryVec = new Float32Array(dims);
+      for (let i = 0; i < dims; i++) queryVec[i] = unit0[i]! + unit1[i]!;
+
+      const cold = memoryRuntime(state, embedQuery);
+      const meter = installSqlMeter(state.storage);
+      meter.reset();
+      const hits = await cold.runtime.runPromise(
+        cold.memory.searchHybrid("semantic query without lexical overlap", 10),
+      );
+      const packedReads = meter.detail().filter(
+        (entry) =>
+          entry.query.includes("tock_packed_blobs") && entry.query.startsWith("SELECT ver"),
+      );
+      expect(packedReads).toHaveLength(2);
+      expect(packedReads.reduce((sum, entry) => sum + entry.read, 0)).toBe(2);
+      expect(new Set(hits.slice(0, 2).map((item) => item.id))).toEqual(
+        new Set([hot0Id, hot1Id]),
+      );
+
+      const replacedHot1 = await runtime.runPromise(
+        memory.applyBatchWithEmbeddings({
+          addItems: [
+            {
+              kind: "fact",
+              topic: "projects",
+              content: "Replacement memory in hot spill",
+              keywords: "replacement1",
+              embedding: queryVec,
+              supersedesId: hot1Id,
+            },
+          ],
+        }),
+      );
+      expect(replacedHot1.addedIds).toHaveLength(1);
+      const afterHot1 = await packedIdsByShard(state.storage.sql);
+      expect(afterHot1["hot:0"]).toEqual(before["hot:0"]);
+      expect(afterHot1["hot:1"]).not.toContain(hot1Id);
+      expect(afterHot1["hot:1"]).toContain(replacedHot1.addedIds[0]!);
+      const hitsAfterHot1 = await cold.runtime.runPromise(
+        cold.memory.searchHybrid("semantic query without lexical overlap", 10),
+      );
+      const contentsAfterHot1 = hitsAfterHot1.map((item) => item.content);
+      expect(contentsAfterHot1).toContain("Replacement memory in hot spill");
+      expect(contentsAfterHot1).toContain(`multi shard memory ${hot0Index}`);
+      expect(contentsAfterHot1).not.toContain(`multi shard memory ${hot1Index}`);
+
+      const replacedHot0 = await runtime.runPromise(
+        memory.applyBatchWithEmbeddings({
+          addItems: [
+            {
+              kind: "fact",
+              topic: "projects",
+              content: "Replacement memory in hot base",
+              keywords: "replacement0",
+              embedding: queryVec,
+              supersedesId: hot0Id,
+            },
+          ],
+        }),
+      );
+      expect(replacedHot0.addedIds).toHaveLength(1);
+      const afterHot0 = await packedIdsByShard(state.storage.sql);
+      expect(afterHot0["hot:0"]).toHaveLength(1024);
+      expect(afterHot0["hot:1"]).toHaveLength(26);
+      expect(afterHot0["hot:0"]).not.toContain(hot0Id);
+      const hitsAfterHot0 = await cold.runtime.runPromise(
+        cold.memory.searchHybrid("semantic query without lexical overlap", 10),
+      );
+      const contentsAfterHot0 = hitsAfterHot0.map((item) => item.content);
+      expect(contentsAfterHot0).toContain("Replacement memory in hot spill");
+      expect(contentsAfterHot0).toContain("Replacement memory in hot base");
+      expect(contentsAfterHot0).not.toContain(`multi shard memory ${hot0Index}`);
+
+      expect(runtime.runSync(memory.deleteTopic("projects"))).toBe(1050);
+      expect(packedKeys(state.storage.sql)).toEqual([]);
+      expect(
+        await cold.runtime.runPromise(
+          cold.memory.searchHybrid("semantic query without lexical overlap", 10),
+        ),
+      ).toEqual([]);
     }));
 });
