@@ -35,21 +35,59 @@ export class PresignedUploadError extends Error {
   }
 }
 
-export interface UploadFileDirectOrFallbackInput {
+export interface PresignedUploadOptions {
   readonly file: Blob & { readonly name: string }
   readonly baseUrl: string
   readonly authHeaders?: Record<string, string>
   readonly sessionId?: string
   readonly preExtractedText?: string
+  readonly preExtracted?: string
+  readonly sha256?: string
   readonly onProgress?: (pct: number) => void
   readonly signal?: AbortSignal
   readonly fetchImpl?: typeof fetch
 }
 
-interface PresignResult {
-  readonly putUrl: string
-  readonly requiredHeaders: Record<string, string>
-  readonly completeToken: string
+export type UploadFileDirectOrFallbackInput = PresignedUploadOptions
+
+type PresignResult =
+  | {
+      readonly kind: "put"
+      readonly putUrl: string
+      readonly requiredHeaders: Record<string, string>
+      readonly completeToken: string
+    }
+  | { readonly kind: "complete"; readonly completeToken: string }
+  | { readonly kind: "exists"; readonly file: FileMeta }
+
+const PRECONNECT_LINK_SELECTOR = 'link[rel="preconnect"]'
+
+/**
+ * Warms DNS + TLS for the R2 upload origin before the first direct PUT. Inserts a single
+ * `<link rel="preconnect" crossorigin>` per origin in `document.head`; a no-op without a DOM.
+ */
+export function preconnectUploadOrigin(url: string): void {
+  if (typeof document === "undefined" || !document.head) return
+  let origin: string
+  try {
+    origin = new URL(url).origin
+  } catch {
+    return
+  }
+  if (origin === "null") return
+  try {
+    for (const link of Array.from(document.head.querySelectorAll<HTMLLinkElement>(PRECONNECT_LINK_SELECTOR))) {
+      const href = link.getAttribute("href")
+      if (href === origin || link.href === origin || link.href === `${origin}/`) return
+    }
+    const link = document.createElement("link")
+    link.rel = "preconnect"
+    link.href = origin
+    link.crossOrigin = "anonymous"
+    document.head.appendChild(link)
+  } catch {
+    // Preconnect is best-effort; ignore DOM restrictions.
+  }
 }
 
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
@@ -206,6 +244,17 @@ function invalidResponse(stage: PresignedUploadStage, message: string): Presigne
 function parsePresignResponse(value: unknown): PresignResult {
   if (!isRecord(value)) throw invalidResponse("presign", "Presign response must be a JSON object")
 
+  if (value.alreadyExists === true) {
+    if (value.file !== undefined && value.file !== null) {
+      return { kind: "exists", file: parseFileMeta(value.file, "presign") }
+    }
+    const dedupToken = value.completeToken
+    if (typeof dedupToken === "string" && dedupToken.trim().length > 0) {
+      return { kind: "complete", completeToken: dedupToken.trim() }
+    }
+    throw invalidResponse("presign", "Dedup presign response is missing file or completeToken")
+  }
+
   const putUrlValue = value.putUrl
   if (typeof putUrlValue !== "string" || putUrlValue.trim().length === 0) {
     throw invalidResponse("presign", "Presign response is missing putUrl")
@@ -243,6 +292,7 @@ function parsePresignResponse(value: unknown): PresignResult {
   }
 
   return {
+    kind: "put",
     putUrl,
     requiredHeaders: Object.fromEntries(headerEntries),
     completeToken: completeTokenValue,
@@ -288,7 +338,7 @@ function httpFailure(
 }
 
 export async function uploadFileDirectOrFallback(input: UploadFileDirectOrFallbackInput): Promise<FileMeta> {
-  const { file, authHeaders = {}, sessionId, preExtractedText, onProgress, signal } = input
+  const { file, authHeaders = {}, sessionId, preExtractedText, preExtracted, sha256, onProgress, signal } = input
   const baseUrl = input.baseUrl.replace(/\/+$/, "")
   const fetchFn: typeof fetch = input.fetchImpl ?? globalThis.fetch
   const mime = file.type || "application/octet-stream"
@@ -310,6 +360,7 @@ export async function uploadFileDirectOrFallback(input: UploadFileDirectOrFallba
     mime,
     size: file.size,
     ...(sessionId === undefined ? {} : { sessionId }),
+    ...(sha256 === undefined ? {} : { sha256 }),
   }
   const presignResponse = await performFetch(
     fetchFn,
@@ -360,28 +411,36 @@ export async function uploadFileDirectOrFallback(input: UploadFileDirectOrFallba
   }
 
   const presign = parsePresignResponse(await readJson(presignResponse, signal, "presign"))
+  if (presign.kind === "exists") {
+    report(100)
+    return presign.file
+  }
   report(10)
 
-  const putResponse = await performFetch(
-    fetchFn,
-    "put",
-    presign.putUrl,
-    {
-      method: "PUT",
-      headers: { ...presign.requiredHeaders },
-      body: file,
-    },
-    signal,
-  )
-  if (!isOkResponse(putResponse)) {
-    const detail = await errorDetail(putResponse, signal, "put")
-    throw httpFailure("put", "put_failed", "Direct upload failed", responseStatus(putResponse), detail)
+  if (presign.kind === "put") {
+    preconnectUploadOrigin(presign.putUrl)
+    const putResponse = await performFetch(
+      fetchFn,
+      "put",
+      presign.putUrl,
+      {
+        method: "PUT",
+        headers: { ...presign.requiredHeaders },
+        body: file,
+      },
+      signal,
+    )
+    if (!isOkResponse(putResponse)) {
+      const detail = await errorDetail(putResponse, signal, "put")
+      throw httpFailure("put", "put_failed", "Direct upload failed", responseStatus(putResponse), detail)
+    }
+    report(80)
   }
-  report(80)
 
   const completeBody: Record<string, unknown> = {
     completeToken: presign.completeToken,
     ...(preExtractedText === undefined ? {} : { preExtractedText }),
+    ...(preExtracted === undefined ? {} : { preExtracted }),
   }
   const completeResponse = await performFetch(
     fetchFn,
