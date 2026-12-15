@@ -960,4 +960,43 @@ describe("Deterministic OpenUI repair & resilience", () => {
       expect(res.code).toContain("@Round(@Avg(rows.v))")
     }
   })
+
+  it("accepts clickable ListBlock row actions during runtime verification", () => {
+    const res = validateOpenUI(
+      `root = ListBlock([{title: "Review PR", subtitle: "OpenUI fixes", action: @ToAssistant("Review this PR")}], "Tasks")`,
+    )
+    expect(res.ok).toBe(true)
+  })
+
+  it("allows valid empty filter buckets with a warning when another filter option matches rows", () => {
+    const program = [
+      `$region = "all"`,
+      `orders = [{m: "Jan", region: "US", rev: 100}]`,
+      `shown = $region == "all" ? orders : @Filter(orders, "region", "==", $region)`,
+      `seg = SegmentedControl([{value: "all", label: "All"}, {value: "US", label: "US"}, {value: "EU", label: "EU"}], $region)`,
+      `chart = BarChart(shown, "m", [{key: "rev", label: "Revenue"}], "Revenue")`,
+      `root = Stack([seg, chart], "vertical", "md")`,
+    ].join("\n")
+
+    const res = validateOpenUI(program)
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.warnings.some((w) => w.includes('When $region = "EU"'))).toBe(true)
+    }
+  })
+
+  it("still enforces static chart semantic checks on dashboards that also include a live Query", () => {
+    const mixed = [
+      `routines = Query("list_routines", {}, {rows: []})`,
+      `table = DataTable([{key: "name", label: "Name"}], routines.rows)`,
+      `chart = BarChart([{m: "Jan", revenue: 100}], "m", [{key: "rev", label: "Revenue"}], "Sales")`,
+      `root = Card([table, chart], "Mixed")`,
+    ].join("\n")
+
+    const res = validateOpenUI(mixed)
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.problems[0]?.message).toContain('series key "rev"')
+    }
+  })
 })

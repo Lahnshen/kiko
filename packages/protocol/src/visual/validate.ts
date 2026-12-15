@@ -223,6 +223,45 @@ function collectControlStateCandidates(
   }
 }
 
+function isEvaluatedAction(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Array.isArray((value as { readonly steps?: unknown }).steps)
+  )
+}
+
+function exprContainsQueryRef(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false
+  if (isElementNode(value)) return false
+  if (Array.isArray(value)) return value.some((item) => exprContainsQueryRef(item))
+  const rec = value as Record<string, unknown>
+  if (rec.k === "RuntimeRef" && rec.refType === "query") return true
+  for (const v of Object.values(rec)) {
+    if (exprContainsQueryRef(v)) return true
+  }
+  return false
+}
+
+function collectQueryDependentPaths(node: unknown, fallbackPath: string, out: Set<string>): void {
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) collectQueryDependentPaths(node[i], `${fallbackPath}[${i}]`, out)
+    return
+  }
+  if (!isElementNode(node)) return
+  const stmtPath = node.statementId ? `/${node.statementId}` : fallbackPath
+  const rawProps = (node.props ?? {}) as Record<string, unknown>
+  for (const [k, v] of Object.entries(rawProps)) {
+    if (isElementNode(v) || (Array.isArray(v) && v.some((item) => isElementNode(item)))) {
+      collectQueryDependentPaths(v, `${stmtPath}.${k}`, out)
+      continue
+    }
+    if (exprContainsQueryRef(v)) {
+      out.add(stmtPath)
+    }
+  }
+}
+
 function checkSemanticInvariants(
   typeName: VisualComponentName,
   data: Record<string, unknown>,
@@ -230,12 +269,13 @@ function checkSemanticInvariants(
   stmtPath: string,
   prefix: string,
   problems: VisualProblem[],
+  emptyDataProblems: VisualProblem[],
 ): void {
   if (typeName === "FunnelChart") {
     const stages = data.stages as readonly { readonly label: string; readonly value: number }[]
     const first = stages[0]
     if (!first || !(first.value > 0)) {
-      problems.push({
+      emptyDataProblems.push({
         path: `${stmtPath}.stages[0].value`,
         message: `${prefix}FunnelChart first stage "${first?.label ?? ""}" evaluated to ${String(first?.value ?? 0)} (must be > 0 or percentages become NaN%). If computed with @Sum/@Avg, use array pluck like @Sum(rows.field) instead of @Sum(rows, "field").`,
       })
@@ -247,7 +287,7 @@ function checkSemanticInvariants(
     const slices = data.data as readonly { readonly value: number }[]
     const total = slices.reduce((sum, s) => sum + Math.max(0, s.value), 0)
     if (total <= 0) {
-      problems.push({
+      emptyDataProblems.push({
         path: `${stmtPath}.data`,
         message: `${prefix}${typeName} total slice value is ${total} (must be > 0 to draw slices).`,
       })
@@ -260,7 +300,7 @@ function checkSemanticInvariants(
     const xKey = data.xKey as string
     const series = data.series as readonly { readonly key: string }[]
     if (rows.length === 0) {
-      problems.push({
+      emptyDataProblems.push({
         path: `${stmtPath}.data`,
         message: `${prefix}${typeName} received 0 data rows after evaluation; check your data array or @Filter condition.`,
       })
@@ -290,7 +330,7 @@ function checkSemanticInvariants(
   if (typeName === "ScatterChart") {
     const rows = data.data as readonly unknown[]
     if (rows.length === 0) {
-      problems.push({
+      emptyDataProblems.push({
         path: `${stmtPath}.data`,
         message: `${prefix}ScatterChart received 0 data points.`,
       })
@@ -301,7 +341,7 @@ function checkSemanticInvariants(
   if (typeName === "CandlestickChart") {
     const rows = data.data as readonly { readonly high: number; readonly low: number }[]
     if (rows.length === 0) {
-      problems.push({
+      emptyDataProblems.push({
         path: `${stmtPath}.data`,
         message: `${prefix}CandlestickChart received 0 candles.`,
       })
@@ -322,7 +362,7 @@ function checkSemanticInvariants(
   if (typeName === "LiveLineChart") {
     const points = data.points as readonly unknown[]
     if (points.length === 0) {
-      problems.push({
+      emptyDataProblems.push({
         path: `${stmtPath}.points`,
         message: `${prefix}LiveLineChart received 0 points.`,
       })
@@ -503,6 +543,7 @@ function verifyEvaluatedTree(
   initialState?: Readonly<Record<string, unknown>>,
 ): {
   readonly problems: readonly VisualProblem[]
+  readonly warnings: readonly string[]
   readonly summary: VisualVerificationSummary
 } {
   const lib = getKikoProtocolLibrary()
@@ -526,6 +567,10 @@ function verifyEvaluatedTree(
       }
     ).queryStatements ?? []
   const hasQueries = queryStatements.length > 0
+  const queryDependentPaths = new Set<string>()
+  if (hasQueries && parsed.root) {
+    collectQueryDependentPaths(parsed.root, "/root", queryDependentPaths)
+  }
 
   const evaluatePass = (
     overrideState: Readonly<Record<string, unknown>>,
@@ -533,6 +578,7 @@ function verifyEvaluatedTree(
   ): {
     readonly evaluated: ElementNode | null
     readonly problems: VisualProblem[]
+    readonly emptyDataProblems: VisualProblem[]
     readonly components: number
     readonly charts: number
     readonly snapshot: Record<string, unknown>
@@ -575,6 +621,7 @@ function verifyEvaluatedTree(
             message: `${prefix}OpenUI runtime evaluation threw: ${err instanceof Error ? err.message : String(err)}`,
           },
         ],
+        emptyDataProblems: [],
         components: 0,
         charts: 0,
         snapshot: { ...stateDecls, ...initialState, ...overrideState },
@@ -582,6 +629,7 @@ function verifyEvaluatedTree(
     }
 
     const problems: VisualProblem[] = []
+    const emptyDataProblems: VisualProblem[] = []
     for (const err of runtimeErrors) {
       if (err.severity === "warning") continue
       problems.push({
@@ -598,6 +646,7 @@ function verifyEvaluatedTree(
       return {
         evaluated: null,
         problems,
+        emptyDataProblems,
         components: 0,
         charts: 0,
         snapshot: { ...stateDecls, ...initialState, ...overrideState },
@@ -618,6 +667,7 @@ function verifyEvaluatedTree(
       const typeName = node.typeName
       const stmtPath = node.statementId ? `/${node.statementId}` : fallbackPath
       const rawProps = (node.props ?? {}) as Record<string, unknown>
+      const nodeDependsOnQuery = queryDependentPaths.has(stmtPath)
 
       if (CHART_COMPONENT_SET.has(typeName)) charts++
 
@@ -632,22 +682,36 @@ function verifyEvaluatedTree(
             if (resolved !== null && resolved !== undefined) normalized[k] = resolved
             continue
           }
-          // Evaluated action props become `{ steps: [...] }` at runtime; skip Zod's ActionRef check on them.
-          if (k === "action" && typeof v === "object" && "steps" in v) continue
+          if (k === "action" && isEvaluatedAction(v)) continue
+          if (k === "items" && Array.isArray(v)) {
+            normalized[k] = v.map((item) => {
+              if (
+                item &&
+                typeof item === "object" &&
+                "action" in item &&
+                isEvaluatedAction((item as { readonly action?: unknown }).action)
+              ) {
+                const { action: _action, ...rest } = item as Record<string, unknown>
+                return rest
+              }
+              return item
+            })
+            continue
+          }
           normalized[k] = v
         }
 
         const parsedProps = KIKO_COMPONENT_SCHEMAS[typeName].safeParse(normalized)
         if (!parsedProps.success) {
           for (const issue of parsedProps.error.issues) {
-            if (hasQueries && issue.code === "too_small") continue
+            if (nodeDependsOnQuery && issue.code === "too_small") continue
             const fieldPath = issue.path.length ? `.${issue.path.join(".")}` : ""
             problems.push({
               path: `${stmtPath}${fieldPath}`,
               message: `${prefix}${typeName}${fieldPath}: ${issue.message} — expected ${formatSignatureHint(typeName)}`,
             })
           }
-        } else if (!hasQueries) {
+        } else if (!nodeDependsOnQuery) {
           checkSemanticInvariants(
             typeName,
             parsedProps.data as Record<string, unknown>,
@@ -655,6 +719,7 @@ function verifyEvaluatedTree(
             stmtPath,
             prefix,
             problems,
+            emptyDataProblems,
           )
         }
       }
@@ -671,6 +736,7 @@ function verifyEvaluatedTree(
     return {
       evaluated,
       problems,
+      emptyDataProblems,
       components,
       charts,
       snapshot: { ...stateDecls, ...initialState, ...overrideState },
@@ -679,26 +745,51 @@ function verifyEvaluatedTree(
 
   // Pass 1: Initial state
   const initialPass = evaluatePass({}, "")
-  const allProblems = [...initialPass.problems]
+  const allProblems = [...initialPass.problems, ...initialPass.emptyDataProblems]
+  const evalWarnings: string[] = []
   let testedStates = 1
 
   // Pass 2: Simulate interactive control state transitions (SegmentedControl, Select, RadioGroup, Tabs, Switch)
   if (allProblems.length === 0 && initialPass.evaluated && !hasQueries) {
     const candidates: StateCandidate[] = []
     collectControlStateCandidates(initialPass.evaluated, initialPass.snapshot, candidates, new Set())
+    const grouped = new Map<string, StateCandidate[]>()
     for (const candidate of candidates) {
-      testedStates++
-      const pass = evaluatePass(
-        { [candidate.key]: candidate.value },
-        `When ${candidate.key} = ${JSON.stringify(candidate.value)}: `,
-      )
-      allProblems.push(...pass.problems)
+      const list = grouped.get(candidate.key) ?? []
+      list.push(candidate)
+      grouped.set(candidate.key, list)
+    }
+
+    for (const group of grouped.values()) {
+      const groupResults = group.map((candidate) => {
+        testedStates++
+        return evaluatePass(
+          { [candidate.key]: candidate.value },
+          `When ${candidate.key} = ${JSON.stringify(candidate.value)}: `,
+        )
+      })
+      for (const pass of groupResults) {
+        allProblems.push(...pass.problems)
+      }
+      const anyNonEmpty = groupResults.some((pass) => pass.emptyDataProblems.length === 0)
+      if (anyNonEmpty) {
+        for (const pass of groupResults) {
+          for (const emptyProb of pass.emptyDataProblems) {
+            evalWarnings.push(emptyProb.message)
+          }
+        }
+      } else {
+        for (const pass of groupResults) {
+          allProblems.push(...pass.emptyDataProblems)
+        }
+      }
       if (allProblems.length >= 6) break
     }
   }
 
   return {
     problems: allProblems,
+    warnings: evalWarnings,
     summary: {
       components: initialPass.components,
       charts: initialPass.charts,
@@ -818,7 +909,13 @@ export function validateOpenUI(
     }
   }
 
-  return { ok: true, code, parsed, warnings, summary: verification.summary }
+  return {
+    ok: true,
+    code,
+    parsed,
+    warnings: [...warnings, ...verification.warnings],
+    summary: verification.summary,
+  }
 }
 
 export interface InlineVisualParseResult {

@@ -301,9 +301,6 @@ const make = Effect.gen(function* () {
         readonly problems: readonly { readonly path: string; readonly message: string }[];
       }
   > {
-    const checked = (yield* visual).validateOpenUI(input.code, { initialState: input.state });
-    if (!checked.ok) return { ok: false, problems: checked.problems };
-
     const id = (
       input.id?.trim().replace(/[^a-zA-Z0-9._-]/g, "-") || (yield* random.uuidV4())
     ).slice(0, 64);
@@ -325,12 +322,15 @@ const make = Effect.gen(function* () {
       };
     }
 
+    const data = input.state ?? existing?.data ?? {};
+    const checked = (yield* visual).validateOpenUI(input.code, { initialState: data });
+    if (!checked.ok) return { ok: false, problems: checked.problems };
+
     const title = (input.title ?? existing?.title ?? "").trim().slice(0, 120);
     const now = yield* Clock.currentTimeMillis;
     const version = (existing?.version ?? 0) + 1;
     const channelId =
       input.channelId !== undefined ? input.channelId : (existing?.channelId ?? null);
-    const data = input.state ?? existing?.data ?? {};
     const specJson = yield* encodeJson({
       layout: [],
       data,
