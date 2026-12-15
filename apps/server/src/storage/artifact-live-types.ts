@@ -28,32 +28,76 @@ import type {
   PublicSubmitRecordResult,
 } from "./ArtifactRecords.js";
 
+export interface ArtifactDatasetSnapshotInput {
+  readonly artifactId: string
+  readonly slot: string
+  readonly snapshot: unknown
+  readonly cursor?: string | null
+  readonly sourceEventId?: string | null
+  readonly sourceTimestamp?: number | null
+  readonly freshnessMs?: number | null
+  readonly causeId?: string | null
+}
+
+export interface ArtifactBindingInput {
+  readonly id?: string
+  readonly artifactId: string
+  readonly datasetSlot: string
+  readonly trigger: ArtifactBindingTrigger
+  readonly selectedFields?: readonly string[]
+  readonly transformScript?: string | null
+  readonly enabled?: boolean
+}
+
+export type ArtifactBindingResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: string };
+
+export interface ArtifactActionReceiptInput {
+  readonly artifactId: string
+  readonly actionName: string
+  readonly requestId: string
+  readonly status: ArtifactActionReceipt["status"]
+  readonly result?: unknown
+  readonly error?: string | null
+  readonly durationMs?: number
+  readonly logs?: readonly string[]
+}
+
+export interface ArtifactDbPutInput {
+  readonly id?: string
+  readonly data: unknown
+  readonly sortKey?: string
+  readonly expectedVersion?: number
+}
+
+export interface ArtifactDbPatchInput {
+  readonly patch: Readonly<Record<string, unknown>>
+  readonly sortKey?: string
+  readonly expectedVersion?: number
+}
+
+export interface PublicArtifactDbCreateInput {
+  readonly id?: string
+  readonly data: unknown
+  readonly sortKey?: string
+}
+
+export interface ArtifactBroadcastReloadInput {
+  readonly revisionId: string
+  readonly revisionNumber: number
+  readonly reason?: string
+}
+
 export interface ArtifactLiveStoreService {
   readonly getDataset: (artifactId: string, slot: string) => Effect.Effect<ArtifactDatasetRecord | undefined>;
   readonly listDatasets: (artifactId: string) => Effect.Effect<readonly ArtifactDatasetRecord[]>;
-  readonly upsertDatasetSnapshot: (input: {
-    readonly artifactId: string
-    readonly slot: string
-    readonly snapshot: unknown
-    readonly cursor?: string | null
-    readonly sourceEventId?: string | null
-    readonly sourceTimestamp?: number | null
-    readonly freshnessMs?: number | null
-    readonly causeId?: string | null
-  }) => Effect.Effect<
+  readonly upsertDatasetSnapshot: (input: ArtifactDatasetSnapshotInput) => Effect.Effect<
     | { readonly ok: true; readonly applied: boolean; readonly dataset: ArtifactDatasetRecord; readonly eventSeq?: number }
     | { readonly ok: false; readonly error: string }
   >;
   readonly recordDatasetFailure: (artifactId: string, slot: string, error: string) => Effect.Effect<void>;
-  readonly upsertBinding: (input: {
-    readonly id?: string
-    readonly artifactId: string
-    readonly datasetSlot: string
-    readonly trigger: ArtifactBindingTrigger
-    readonly selectedFields?: readonly string[]
-    readonly transformScript?: string | null
-    readonly enabled?: boolean
-  }) => Effect.Effect<ArtifactBindingRecord>;
+  readonly upsertBinding: (input: ArtifactBindingInput) => Effect.Effect<ArtifactBindingRecord>;
   readonly listBindings: (artifactId: string) => Effect.Effect<readonly ArtifactBindingRecord[]>;
   readonly listBindingsForTrigger: (
     triggerKind: "routine" | "webhook",
@@ -68,7 +112,7 @@ export interface ArtifactLiveStoreService {
   readonly deleteBinding: (bindingId: string) => Effect.Effect<boolean>;
   readonly recordBindingResult: (
     bindingId: string,
-    outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },
+    outcome: ArtifactBindingResult,
   ) => Effect.Effect<void>;
   readonly getPublication: (publicationId: string) => Effect.Effect<ArtifactPublicationRecord | undefined>;
   readonly createPublication: (input: {
@@ -106,25 +150,16 @@ export interface ArtifactLiveStoreService {
     publicationId: string,
     secret: string,
   ) => Effect.Effect<ArtifactPublicPayload | null>;
-  readonly recordActionReceipt: (input: {
-    readonly artifactId: string
-    readonly actionName: string
-    readonly requestId: string
-    readonly status: ArtifactActionReceipt["status"]
-    readonly result?: unknown
-    readonly error?: string | null
-    readonly durationMs?: number
-    readonly logs?: readonly string[]
-  }) => Effect.Effect<ArtifactActionReceipt>;
+  readonly recordActionReceipt: (input: ArtifactActionReceiptInput) => Effect.Effect<ArtifactActionReceipt>;
   readonly getActionReceipt: (artifactId: string, requestId: string) => Effect.Effect<ArtifactActionReceipt | undefined>;
   readonly listActionReceipts: (artifactId: string, limit?: number) => Effect.Effect<readonly ArtifactActionReceipt[]>;
   readonly dbQuery: (artifactId: string, collection: string, opts?: ArtifactDbQueryOptions) => Effect.Effect<ArtifactDbQueryResult>;
   readonly dbGet: (artifactId: string, collection: string, id: string) => Effect.Effect<ArtifactRecordItem | null>;
-  readonly dbPut: (artifactId: string, collection: string, input: { readonly id?: string; readonly data: unknown; readonly sortKey?: string; readonly expectedVersion?: number }) => Effect.Effect<ArtifactDbPutResult>;
-  readonly dbPatch: (artifactId: string, collection: string, id: string, input: { readonly patch: Readonly<Record<string, unknown>>; readonly sortKey?: string; readonly expectedVersion?: number }) => Effect.Effect<ArtifactDbPatchResult>;
+  readonly dbPut: (artifactId: string, collection: string, input: ArtifactDbPutInput) => Effect.Effect<ArtifactDbPutResult>;
+  readonly dbPatch: (artifactId: string, collection: string, id: string, input: ArtifactDbPatchInput) => Effect.Effect<ArtifactDbPatchResult>;
   readonly dbDelete: (artifactId: string, collection: string, id: string) => Effect.Effect<ArtifactDbDeleteResult>;
   readonly dbListCollections: (artifactId: string) => Effect.Effect<readonly ArtifactCollectionSummary[]>;
-  readonly publicDbCreate: (artifactId: string, collection: string, input: { readonly id?: string; readonly data: unknown; readonly sortKey?: string }) => Effect.Effect<PublicSubmitRecordResult>;
+  readonly publicDbCreate: (artifactId: string, collection: string, input: PublicArtifactDbCreateInput) => Effect.Effect<PublicSubmitRecordResult>;
   readonly publicDbList: (artifactId: string, collection: string, opts?: ArtifactDbQueryOptions, viewerReceiptId?: string | null) => Effect.Effect<ArtifactDbQueryResult>;
   readonly publicDbGetByReceipt: (artifactId: string, collection: string, receiptId: string) => Effect.Effect<ArtifactRecordItem | null>;
   readonly recordError: (input: ArtifactErrorReportInput) => Effect.Effect<ArtifactErrorReportResult>;
@@ -144,7 +179,7 @@ export interface ArtifactLiveStoreService {
   readonly listMcpGrants: (artifactId: string, includeRevoked?: boolean) => Effect.Effect<readonly ArtifactMcpGrantRecord[]>;
   readonly broadcastReload: (
     artifactId: string,
-    input: { readonly revisionId: string; readonly revisionNumber: number; readonly reason?: string },
+    input: ArtifactBroadcastReloadInput,
   ) => Effect.Effect<ArtifactStreamEvent>;
   readonly appendEvent: (
     artifactId: string,

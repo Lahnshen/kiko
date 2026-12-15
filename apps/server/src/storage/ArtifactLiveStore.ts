@@ -2,7 +2,6 @@ import {
   ARTIFACT_LIMITS,
   type ArtifactActionReceipt,
   type ArtifactBindingRecord,
-  type ArtifactBindingTrigger,
   type ArtifactDatasetRecord,
   type ArtifactDbQueryOptions,
   type ArtifactEventKind,
@@ -21,7 +20,17 @@ import { DoStorage } from "../platform/DoStorage.js";
 import { encodeJson } from "../platform/Json.js";
 import { Artifacts } from "./Artifacts.js";
 import { makeArtifactErrorOps } from "./artifact-errors.js";
-import type { ArtifactLiveStoreService } from "./artifact-live-types.js";
+import type {
+  ArtifactActionReceiptInput,
+  ArtifactBindingInput,
+  ArtifactBindingResult,
+  ArtifactBroadcastReloadInput,
+  ArtifactDatasetSnapshotInput,
+  ArtifactDbPatchInput,
+  ArtifactDbPutInput,
+  ArtifactLiveStoreService,
+  PublicArtifactDbCreateInput,
+} from "./artifact-live-types.js";
 import { mapBindingRow, mapDatasetRow, parseJsonSafe } from "./artifact-mappers.js";
 import { makeArtifactMcpGrantOps } from "./artifact-mcp-grants.js";
 import { makePublicationOps } from "./artifact-publications.js";
@@ -76,11 +85,7 @@ const make = Effect.gen(function* () {
   const nextSecret = () => random.randomBytes(24).pipe(Effect.map((bytes) => bytesToBase64Url(bytes)));
 
   const appendEvent = Effect.fn("ArtifactLiveStore.appendEvent")(function* (
-    artifactId: string,
-    kind: ArtifactEventKind,
-    payload: ArtifactEventPayload,
-    causeId: string | null,
-    now: number,
+    artifactId: string, kind: ArtifactEventKind, payload: ArtifactEventPayload, causeId: string | null, now: number,
   ) {
     ensure();
     const payloadJson = yield* encodeJson(payload);
@@ -128,16 +133,7 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const upsertDatasetSnapshot = Effect.fn("ArtifactLiveStore.upsertDatasetSnapshot")(function* (input: {
-    readonly artifactId: string
-    readonly slot: string
-    readonly snapshot: unknown
-    readonly cursor?: string | null
-    readonly sourceEventId?: string | null
-    readonly sourceTimestamp?: number | null
-    readonly freshnessMs?: number | null
-    readonly causeId?: string | null
-  }) {
+  const upsertDatasetSnapshot = Effect.fn("ArtifactLiveStore.upsertDatasetSnapshot")(function* (input: ArtifactDatasetSnapshotInput) {
     ensure();
     const encoded = yield* encodeJson(input.snapshot ?? null);
     const encodedBytes = toBytes(encoded).byteLength;
@@ -287,11 +283,7 @@ const make = Effect.gen(function* () {
     return { ok: true as const, applied: true, dataset: created!, eventSeq };
   });
 
-  const recordDatasetFailure = Effect.fn("ArtifactLiveStore.recordDatasetFailure")(function* (
-    artifactId: string,
-    slot: string,
-    error: string,
-  ) {
+  const recordDatasetFailure = Effect.fn("ArtifactLiveStore.recordDatasetFailure")(function* (artifactId: string, slot: string, error: string) {
     ensure();
     const now = yield* Clock.currentTimeMillis;
     const existing = sql
@@ -322,15 +314,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const upsertBinding = Effect.fn("ArtifactLiveStore.upsertBinding")(function* (input: {
-    readonly id?: string
-    readonly artifactId: string
-    readonly datasetSlot: string
-    readonly trigger: ArtifactBindingTrigger
-    readonly selectedFields?: readonly string[]
-    readonly transformScript?: string | null
-    readonly enabled?: boolean
-  }) {
+  const upsertBinding = Effect.fn("ArtifactLiveStore.upsertBinding")(function* (input: ArtifactBindingInput) {
     ensure();
     const now = yield* Clock.currentTimeMillis;
     const id = input.id?.trim() || (yield* nextId("bnd"));
@@ -409,11 +393,7 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const setBindingEnabled = Effect.fn("ArtifactLiveStore.setBindingEnabled")(function* (
-    bindingId: string,
-    enabled: boolean,
-    pausedReason?: string | null,
-  ) {
+  const setBindingEnabled = Effect.fn("ArtifactLiveStore.setBindingEnabled")(function* (bindingId: string, enabled: boolean, pausedReason?: string | null) {
     ensure();
     const now = yield* Clock.currentTimeMillis;
     sql.exec(
@@ -436,10 +416,7 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const recordBindingResult = Effect.fn("ArtifactLiveStore.recordBindingResult")(function* (
-    bindingId: string,
-    outcome: { readonly ok: true } | { readonly ok: false; readonly error: string },
-  ) {
+  const recordBindingResult = Effect.fn("ArtifactLiveStore.recordBindingResult")(function* (bindingId: string, outcome: ArtifactBindingResult) {
     ensure();
     const now = yield* Clock.currentTimeMillis;
     if (outcome.ok) {
@@ -453,11 +430,7 @@ const make = Effect.gen(function* () {
       const failureCount = Number(existing.failure_count ?? 0);
       const lastRunAt = existing.last_run_at !== null && existing.last_run_at !== undefined ? Number(existing.last_run_at) : null;
       const alreadyHealthy = failureCount === 0 && (existing.last_error === null || existing.last_error === undefined);
-      if (
-        alreadyHealthy &&
-        lastRunAt !== null &&
-        now - lastRunAt < BINDING_RUN_WRITE_INTERVAL_MS
-      ) {
+      if (alreadyHealthy && lastRunAt !== null && now - lastRunAt < BINDING_RUN_WRITE_INTERVAL_MS) {
         // Healthy run within the persistence window: update reads in memory, zero SQLite writes.
         bindingRunOverrides.set(bindingId, { lastRunAt: now, lastSuccessAt: now });
         return;
@@ -530,16 +503,7 @@ const make = Effect.gen(function* () {
   const listActionReceipts = (artifactId: string, limit?: number) =>
     Effect.sync(() => listArtifactActionReceipts(sql, artifactId, limit));
 
-  const recordActionReceipt = Effect.fn("ArtifactLiveStore.recordActionReceipt")(function* (input: {
-    readonly artifactId: string
-    readonly actionName: string
-    readonly requestId: string
-    readonly status: ArtifactActionReceipt["status"]
-    readonly result?: unknown
-    readonly error?: string | null
-    readonly durationMs?: number
-    readonly logs?: readonly string[]
-  }) {
+  const recordActionReceipt = Effect.fn("ArtifactLiveStore.recordActionReceipt")(function* (input: ArtifactActionReceiptInput) {
     const existing = yield* getActionReceipt(input.artifactId, input.requestId);
     if (existing) return existing;
     const id = yield* nextId("rcpt");
@@ -612,45 +576,27 @@ const make = Effect.gen(function* () {
     Effect.sync(() => queryArtifactRecords(sql, artifactId, collection, opts));
   const dbGet = (artifactId: string, collection: string, id: string) =>
     Effect.sync(() => getArtifactRecord(sql, artifactId, collection, id));
-  const dbPut = (
-    artifactId: string,
-    collection: string,
-    input: { readonly id?: string; readonly data: unknown; readonly sortKey?: string; readonly expectedVersion?: number },
-  ) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => putArtifactRecord(sql, artifactId, collection, input, now)));
-  const dbPatch = (
-    artifactId: string,
-    collection: string,
-    id: string,
-    input: { readonly patch: Readonly<Record<string, unknown>>; readonly sortKey?: string; readonly expectedVersion?: number },
-  ) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => patchArtifactRecord(sql, artifactId, collection, id, input, now)));
+  const dbPut = (artifactId: string, collection: string, input: ArtifactDbPutInput) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => putArtifactRecord(sql, artifactId, collection, input, now)));
+  const dbPatch = (artifactId: string, collection: string, id: string, input: ArtifactDbPatchInput) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => patchArtifactRecord(sql, artifactId, collection, id, input, now)));
   const dbDelete = (artifactId: string, collection: string, id: string) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => deleteArtifactRecord(sql, artifactId, collection, id, now)));
   const dbListCollections = (artifactId: string) =>
     Effect.sync(() => listArtifactCollections(sql, artifactId));
-  const publicDbCreate = (
-    artifactId: string,
-    collection: string,
-    input: { readonly id?: string; readonly data: unknown; readonly sortKey?: string },
-  ) =>
+  const publicDbCreate = (artifactId: string, collection: string, input: PublicArtifactDbCreateInput) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
       Effect.sync(() => publicCreateArtifactRecord(sql, artifactId, collection, input, now)),
     );
-  const publicDbList = (
-    artifactId: string,
-    collection: string,
-    opts?: ArtifactDbQueryOptions,
-    viewerReceiptId?: string | null,
-  ) => Effect.sync(() => publicListArtifactRecords(sql, artifactId, collection, opts, viewerReceiptId));
+  const publicDbList = (artifactId: string, collection: string, opts?: ArtifactDbQueryOptions, viewerReceiptId?: string | null) =>
+    Effect.sync(() => publicListArtifactRecords(sql, artifactId, collection, opts, viewerReceiptId));
   const publicDbGetByReceipt = (artifactId: string, collection: string, receiptId: string) =>
     Effect.sync(() => publicGetArtifactRecordByReceipt(sql, artifactId, collection, receiptId));
 
   const errorOps = makeArtifactErrorOps({ sql, artifacts, nextId });
   const mcpGrantOps = makeArtifactMcpGrantOps({ sql, artifacts, nextId });
 
-  const broadcastReload = Effect.fn("ArtifactLiveStore.broadcastReload")(function* (
-    artifactId: string,
-    input: { readonly revisionId: string; readonly revisionNumber: number; readonly reason?: string },
-  ) {
+  const broadcastReload = Effect.fn("ArtifactLiveStore.broadcastReload")(function* (artifactId: string, input: ArtifactBroadcastReloadInput) {
     const now = yield* Clock.currentTimeMillis;
     const payload: ArtifactEventPayload = {
       kind: "reload",
