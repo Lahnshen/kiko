@@ -257,6 +257,8 @@ export const Requests = {
   "package.rollback": PkgIdOnly,
   "package.uninstall": PkgIdOnly,
   "package.actors": PkgIdOnly,
+  "package.diagnostics": PkgIdOnly,
+  "package.resetCircuit": PkgIdOnly,
 } as const satisfies Record<string, Schema.Struct.Fields>
 export type RequestTag = keyof typeof Requests
 

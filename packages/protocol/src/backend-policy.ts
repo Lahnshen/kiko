@@ -27,7 +27,7 @@ const DESTRUCTIVE_SEGMENT_RE =
 
 /** Suffixes or action segments that classify an RPC as strictly read-only (safe in background turns). */
 const READ_ONLY_SEGMENT_RE =
-  /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test)$/
+  /(?:^|\.)(?:list|get|read|search|explore|history|messages|runs|tools|topics|settled|status|oauthStatus|inspectPlugin|readFile|readRepoFile|registrySearch|toolOutput|test|resolve|stateGet|actors|checkUpdates|diagnostics)$/
 
 /** RPCs whose names end in `.read` but actually mutate unread state on the server. */
 const MUTATING_READ_NAMED_RPCS: ReadonlySet<string> = new Set([
@@ -88,6 +88,12 @@ export function isDestructiveRpc(method: string, payload?: Readonly<Record<strin
     // Changing channel MCP/skill allowlists can relax owner-configured security boundaries, so require approval.
     return patch !== undefined && (patch.allowedMcp !== undefined || patch.allowedSkills !== undefined)
   }
+  if (method === "package.install" || method === "package.upload") {
+    return true
+  }
+  if (method === "package.update") {
+    return payload?.approveEscalation === true
+  }
   return DESTRUCTIVE_SEGMENT_RE.test(method)
 }
 
@@ -127,6 +133,46 @@ export function describeDestructiveRpc(
   method: string,
   payload?: Readonly<Record<string, unknown>>,
 ): { readonly question: string; readonly summary: string } {
+  if (method === "package.install") {
+    const ref = typeof payload?.ref === "string" && payload.ref.trim() ? payload.ref.trim() : undefined
+    const permsNote = payload?.approvePermissions === true ? " (approving permissions)" : ""
+    return {
+      question: ref ? `Install package ${ref}?` : "Allow package.install?",
+      summary: ref
+        ? `Install external package from ${ref}${permsNote}`
+        : `Install external package${permsNote}`,
+    }
+  }
+  if (method === "package.upload") {
+    const filename =
+      typeof payload?.filename === "string" && payload.filename.trim() ? payload.filename.trim() : undefined
+    const permsNote = payload?.approvePermissions === true ? " (approving permissions)" : ""
+    return {
+      question: filename ? `Upload and install package (${filename})?` : "Allow package.upload?",
+      summary: filename
+        ? `Upload and install package archive ${filename}${permsNote}`
+        : `Upload and install package archive${permsNote}`,
+    }
+  }
+  if (method === "package.update") {
+    const id = typeof payload?.id === "string" && payload.id.trim() ? payload.id.trim() : undefined
+    return {
+      question: id ? `Update package ${id} with escalated permissions?` : "Allow package.update?",
+      summary: id
+        ? `Update package ${id} and approve escalated permissions`
+        : "Update package and approve escalated permissions",
+    }
+  }
+  if (method === "package.uninstall") {
+    const id = typeof payload?.id === "string" && payload.id.trim() ? payload.id.trim() : undefined
+    return {
+      question: id ? `Uninstall package ${id}?` : "Allow package.uninstall?",
+      summary: id
+        ? `Uninstall package ${id} and remove its tables, actors, and state`
+        : "Uninstall package and remove its tables, actors, and state",
+    }
+  }
+
   const target =
     typeof payload?.idOrName === "string"
       ? payload.idOrName
@@ -156,7 +202,11 @@ export function describeDestructiveRpc(
                               ? payload.topic
                               : typeof payload?.id === "string"
                                 ? payload.id
-                                : undefined
+                                : typeof payload?.ref === "string"
+                                  ? payload.ref
+                                  : typeof payload?.filename === "string"
+                                    ? payload.filename
+                                    : undefined
 
   const question = target ? `Allow ${method} (${target})?` : `Allow ${method}?`
   const keys = payload ? Object.keys(payload).filter((k) => payload[k] !== undefined) : []

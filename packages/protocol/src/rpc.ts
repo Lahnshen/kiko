@@ -447,6 +447,8 @@ export const RpcProtocol = RpcGroup.make(
   unary("package.rollback", Schema.Unknown),
   unary("package.uninstall", Schema.Unknown),
   unary("package.actors", Schema.Unknown),
+  unary("package.diagnostics", Schema.Unknown),
+  unary("package.resetCircuit", Schema.Unknown),
 )
 
 export type RpcProtocol = typeof RpcProtocol

@@ -1,7 +1,10 @@
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
+import { PackageActors } from "../../packages/Actors.js";
+import { PackageNotFound } from "../../packages/errors.js";
 import { PackageManager } from "../../packages/Manager.js";
 import { PackageRegistry } from "../../packages/Registry.js";
+import { PackageRuntime } from "../../packages/Runtime.js";
 import { DoInstance } from "../DoInstance.js";
 import { asRpcFailure } from "./failure.js";
 import type { Payload } from "./types.js";
@@ -123,5 +126,42 @@ export const packageHandlers = {
   "package.actors": Effect.fn("Rpc.package.actors")(function* (payload: Payload<"package.actors">) {
     const manager = yield* PackageManager;
     return yield* manager.listActors(payload.id);
+  }),
+  "package.diagnostics": Effect.fn("Rpc.package.diagnostics")(function* (payload: Payload<"package.diagnostics">) {
+    const registry = yield* PackageRegistry;
+    const runtime = yield* PackageRuntime;
+    const actors = yield* PackageActors;
+    const record = yield* registry.get(payload.id);
+    if (!record) {
+      return yield* Effect.fail(new PackageNotFound({ packageId: payload.id })).pipe(asRpcFailure);
+    }
+    const [circuit, actorList] = yield* Effect.all([
+      runtime.getCircuitState(payload.id),
+      actors.list(payload.id),
+    ]);
+    return {
+      packageId: record.id,
+      activeVersion: record.activeVersion,
+      previousVersion: record.previousVersion,
+      enabled: record.enabled,
+      trust: record.trust,
+      failureCount: record.failureCount,
+      lastError: record.lastError,
+      circuit,
+      actors: actorList,
+      grantedPermissions: record.grantedPermissions,
+    };
+  }),
+  "package.resetCircuit": Effect.fn("Rpc.package.resetCircuit")(function* (payload: Payload<"package.resetCircuit">) {
+    const registry = yield* PackageRegistry;
+    const runtime = yield* PackageRuntime;
+    yield* registry.resetFailures(payload.id).pipe(asRpcFailure);
+    yield* runtime.resetCircuit(payload.id);
+    const circuit = yield* runtime.getCircuitState(payload.id);
+    return {
+      ok: true as const,
+      packageId: payload.id,
+      circuit,
+    };
   }),
 };

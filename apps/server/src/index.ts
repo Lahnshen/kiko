@@ -31,6 +31,13 @@ import { verifyShareToken } from "./storage/Visuals.js";
 import { handleAuthenticatedArtifactRequest, handlePublicArtifactRequest } from "./http/artifacts.js";
 import { handleFileDownload, handleFileUpload, handleWorkspaceFileDownload } from "./http/files.js";
 import {
+  handleAuthenticatedPackageRequest,
+  handlePublicPackageWebhook,
+  isSafeModeRequest,
+  SAFE_MODE_HEADER,
+  withSafeModeHeader,
+} from "./packages/edge.js";
+import {
   extractDeliveryId,
   normalizeHeaders,
   verifyEdgeWebhookRequest,
@@ -120,10 +127,13 @@ function protocolMismatch(request: Request): Response | null {
  * Forwards an authenticated upgrade to the owner's DO. A client that offered `kiko.v4` gets it selected on the 101
  * (contract C2); the auth subprotocol never reaches the DO.
  */
-const upgradeWebSocket = Effect.fnUntraced(function* (request: Request, stub: TockStub, owner: string) {
+const upgradeWebSocket = Effect.fnUntraced(function* (request: Request, url: URL, stub: TockStub, owner: string) {
   const headers = new Headers(request.headers);
   headers.delete("sec-websocket-protocol");
   headers.set("x-kiko-owner", owner);
+  if (isSafeModeRequest(request, url)) {
+    headers.set(SAFE_MODE_HEADER, "1");
+  }
   const upgraded = yield* Effect.promise(() => stub.fetch(new Request(request.url, { method: request.method, headers })));
   if (upgraded.status !== 101 || !offeredWsProtocols(request.headers.get("sec-websocket-protocol")).includes(KIKO_WS_PROTOCOL)) {
     return upgraded;
@@ -214,6 +224,11 @@ const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url
     yield* Effect.logInfo("vitals", new TextDecoder().decode(capped.bytes).slice(0, 512));
     return new Response(null, { status: 204 });
   }
+
+  const publicPkgWebhook = yield* handlePublicPackageWebhook(request, url, env, (owner) =>
+    env.TOCK_DO.get(env.TOCK_DO.idFromName(owner)),
+  );
+  if (publicPkgWebhook) return publicPkgWebhook;
 
   if (url.pathname.startsWith("/api/hooks/") && request.method === "POST") {
     const hookId = url.pathname.slice("/api/hooks/".length);
@@ -351,68 +366,8 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (request: Request, url
   const artifactApi = yield* handleAuthenticatedArtifactRequest(request, url, stub);
   if (artifactApi) return artifactApi;
 
-  const pkgAssetMatch = url.pathname.match(/^\/api\/packages\/pkg\/([^/]+)\/([^/]+)\/(.+)$/);
-  if (pkgAssetMatch && (request.method === "GET" || request.method === "HEAD")) {
-    const pkgIdOpt = decodeSegment(pkgAssetMatch[1]!);
-    const verOpt = decodeSegment(pkgAssetMatch[2]!);
-    const relPathOpt = decodeSegment(pkgAssetMatch[3]!);
-    if (Option.isNone(pkgIdOpt) || Option.isNone(verOpt) || Option.isNone(relPathOpt)) {
-      return Response.json({ ok: false, error: "invalid_package_asset_path" }, { status: 400 });
-    }
-    const fileContent = yield* Effect.promise(() =>
-      stub.getPackageFile(pkgIdOpt.value, relPathOpt.value, verOpt.value),
-    );
-    if (fileContent === null) {
-      return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-    }
-    const lower = relPathOpt.value.toLowerCase();
-    const contentType = lower.endsWith(".js") || lower.endsWith(".mjs")
-      ? "application/javascript; charset=utf-8"
-      : lower.endsWith(".css")
-        ? "text/css; charset=utf-8"
-        : lower.endsWith(".json")
-          ? "application/json; charset=utf-8"
-          : lower.endsWith(".svg")
-            ? "image/svg+xml"
-            : "text/plain; charset=utf-8";
-    return new Response(request.method === "HEAD" ? null : fileContent, {
-      status: 200,
-      headers: {
-        "content-type": contentType,
-        "cache-control": "private, max-age=31536000, immutable",
-        "x-content-type-options": "nosniff",
-      },
-    });
-  }
-
-  const pkgWebhookMatch = url.pathname.match(/^\/api\/webhooks\/pkg\/([^/]+)\/([^/]+)$/);
-  if (pkgWebhookMatch && request.method === "POST") {
-    const pkgIdOpt = decodeSegment(pkgWebhookMatch[1]!);
-    const hookOpt = decodeSegment(pkgWebhookMatch[2]!);
-    if (Option.isNone(pkgIdOpt) || Option.isNone(hookOpt)) {
-      return Response.json({ ok: false, error: "invalid_package_webhook_path" }, { status: 400 });
-    }
-    const capped = yield* readCappedOr413(request, MAX_WEBHOOK_BYTES);
-    if (!capped.ok) return capped.response;
-    const rawText = new TextDecoder().decode(capped.bytes);
-    const parsedBody = Option.getOrElse(decodeJsonBody(rawText), () => rawText);
-    const outcome = yield* Effect.result(
-      attempt(() =>
-        stub.dispatchPackageWebhook({
-          packageId: pkgIdOpt.value,
-          hookName: hookOpt.value,
-          method: request.method,
-          headers: normalizeHeaders(request.headers),
-          body: parsedBody,
-        }),
-      ),
-    );
-    if (Result.isSuccess(outcome)) {
-      const res = outcome.success as { readonly value: unknown; readonly durationMs: number };
-      return Response.json({ ok: true, value: res.value, durationMs: res.durationMs });
-    }
-    return Response.json({ ok: false, error: String(outcome.failure.cause) }, { status: 400 });
-  }
+  const packageApi = yield* handleAuthenticatedPackageRequest(request, url, stub);
+  if (packageApi) return packageApi;
 
   if (url.pathname.startsWith("/api/visuals/") && request.method === "GET") {
     const decoded = decodePathId(url.pathname, "/api/visuals/");
@@ -517,11 +472,14 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
     });
   }
 
-  if (url.pathname === "/ws" && isWebSocketUpgrade(request)) {
-    const hint = locationHintFor(request);
+  const safeMode = isSafeModeRequest(request, url);
+  const authedRequest = safeMode ? withSafeModeHeader(request, url) : request;
+
+  if (url.pathname === "/ws" && isWebSocketUpgrade(authedRequest)) {
+    const hint = locationHintFor(authedRequest);
     const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(auth.success), hint ? { locationHint: hint } : undefined);
     // A Durable Object still starting up holds the upgrade; past the budget the client gets a typed 503 and retries.
-    const upgraded = yield* upgradeWebSocket(request, stub, auth.success).pipe(
+    const upgraded = yield* upgradeWebSocket(authedRequest, url, stub, auth.success).pipe(
       Effect.withSpan("Worker.handler"),
       Effect.timeoutOption(Number(env.DO_START_BUDGET_MS ?? DO_START_BUDGET_MS)),
     );
@@ -530,7 +488,13 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
       : failure({ ok: false, error: "starting" }, 503, { "retry-after": "1" });
   }
 
-  return yield* handleAuthed(request, url, env, auth.success).pipe(Effect.withSpan("Worker.handler"));
+  const response = yield* handleAuthed(authedRequest, url, env, auth.success).pipe(Effect.withSpan("Worker.handler"));
+  if (!safeMode || response.status === 101 || response.headers.get(SAFE_MODE_HEADER) === "1") {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set(SAFE_MODE_HEADER, "1");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 });
 
 /** One request: CORS on every answer (errors included), Server-Timing from the request's spans. */
