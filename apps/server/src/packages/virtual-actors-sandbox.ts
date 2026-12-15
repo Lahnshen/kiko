@@ -6,7 +6,7 @@ import {
   SandboxGovernor,
   type DisposableSandbox,
   type SandboxGovernorService,
-  type TierLimits,
+  type SandboxLease,
 } from "../runtime/SandboxGovernor.js";
 
 let isolateGovernorRuntime: ReturnType<typeof makeIsolateGovernorRuntime> | undefined;
@@ -556,11 +556,11 @@ type SettledActorOutcome =
   | { readonly ok: true; readonly outcome: SandboxActionOutcome }
   | { readonly ok: false; readonly cause: unknown };
 
-async function createGovernedActorSandbox(limits: TierLimits, options: Omit<SandboxOptions, "module">) {
+async function createGovernedActorSandbox(limits: SandboxLease, options: Omit<SandboxOptions, "module">) {
   const { createDjsSandbox } = await import("../runtime/djs-wasm.js");
   return createDjsSandbox({
     ...options,
-    memoryLimit: limits.memoryBytes,
+    memoryLimit: limits.memoryLimitBytes,
     maxFuel: limits.maxFuel,
   });
 }

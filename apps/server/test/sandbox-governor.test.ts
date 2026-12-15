@@ -41,29 +41,31 @@ const makeSandboxFactory = () => {
 };
 
 describe("SandboxGovernor", () => {
-  it("defaults to Free-tier-safe single-sandbox concurrency with zero pooling", () => {
+  it("defaults to a 32 MiB shared isolate memory budget with two-sandbox concurrency and zero pooling", () => {
     expect(DEFAULT_SANDBOX_GOVERNOR_CONFIG).toEqual({
-      maxConcurrentSandboxes: 1,
+      maxConcurrentSandboxes: 2,
       maxPoolSize: 0,
       waitTimeoutMs: 10_000,
+      totalMemoryBudgetBytes: 32 << 20,
       tierLimits: {
-        hook: { memoryBytes: 8 << 20, maxFuel: 200_000, timeoutMs: 1_500 },
-        action: { memoryBytes: 16 << 20, maxFuel: 1_000_000, timeoutMs: 5_000 },
-        script: { memoryBytes: 16 << 20, maxFuel: 2_000_000, timeoutMs: 8_000 },
+        hook: { memoryBytes: 16 << 20, maxFuel: 200_000, timeoutMs: 1_500 },
+        action: { memoryBytes: 32 << 20, maxFuel: 1_000_000, timeoutMs: 5_000 },
+        script: { memoryBytes: 32 << 20, maxFuel: 2_000_000, timeoutMs: 8_000 },
       },
     });
     expect(resolveSandboxGovernorConfig({ maxPoolSize: 99 }).maxPoolSize).toBe(2);
     expect(resolveSandboxGovernorConfig({ maxPoolSize: -1 }).maxPoolSize).toBe(0);
     expect(resolveSandboxGovernorConfig({ maxConcurrentSandboxes: 0 }).maxConcurrentSandboxes).toBe(1);
+    expect(resolveSandboxGovernorConfig({ totalMemoryBudgetBytes: 0 }).totalMemoryBudgetBytes).toBe(1);
   });
 
-  it("serializes 10 concurrent fibers so peakConcurrent never exceeds 1", async () => {
+  it("serializes 10 concurrent fibers when maxConcurrentSandboxes is 1", async () => {
     let live = 0;
     let maxLive = 0;
     const factory = makeSandboxFactory();
 
     const outcome = await runWith(
-      {},
+      { maxConcurrentSandboxes: 1 },
       Effect.gen(function* () {
         const governor = yield* SandboxGovernor;
         const values = yield* Effect.forEach(
@@ -75,7 +77,8 @@ describe("SandboxGovernor", () => {
               acquire: (limits) =>
                 Effect.sync(() => {
                   expect(limits).toEqual({
-                    memoryBytes: 16 << 20,
+                    memoryBytes: 32 << 20,
+                    memoryLimitBytes: 32 << 20,
                     maxFuel: 1_000_000,
                     timeoutMs: 5_000,
                   });
@@ -129,7 +132,12 @@ describe("SandboxGovernor", () => {
           tier: "hook",
           acquire: (limits) =>
             Effect.sync(() => {
-              expect(limits).toEqual({ memoryBytes: 8 << 20, maxFuel: 200_000, timeoutMs: 1_500 });
+              expect(limits).toEqual({
+                memoryBytes: 16 << 20,
+                memoryLimitBytes: 16 << 20,
+                maxFuel: 200_000,
+                timeoutMs: 1_500,
+              });
               return successFactory.make();
             }),
           run: (sandbox) => Effect.succeed(successFactory.idOf(sandbox)),
@@ -402,5 +410,173 @@ describe("SandboxGovernor", () => {
       peakConcurrent: 1,
     });
     expect(factory.disposed).toEqual([0, 1]);
+  });
+
+  it("grants a solo action the full 32 MiB isolate budget", async () => {
+    const factory = makeSandboxFactory();
+    const outcome = await runWith(
+      {},
+      Effect.gen(function* () {
+        const governor = yield* SandboxGovernor;
+        return yield* governor.withLease({
+          key: "solo-heavy",
+          tier: "action",
+          acquire: (lease) =>
+            Effect.sync(() => {
+              expect(lease.memoryBytes).toBe(32 << 20);
+              expect(lease.memoryLimitBytes).toBe(32 << 20);
+              return factory.make();
+            }),
+          run: (_sandbox, lease) =>
+            Effect.succeed({
+              memoryBytes: lease.memoryBytes,
+              memoryLimitBytes: lease.memoryLimitBytes,
+            }),
+        });
+      }),
+    );
+    expect(outcome).toEqual({ memoryBytes: 32 << 20, memoryLimitBytes: 32 << 20 });
+  });
+
+  it("grants two concurrent 16 MiB actions 16 MiB each simultaneously", async () => {
+    const factory = makeSandboxFactory();
+    const outcome = await runWith(
+      { tierLimits: { action: { memoryBytes: 16 << 20 } } },
+      Effect.gen(function* () {
+        const governor = yield* SandboxGovernor;
+        const started = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+        const release = yield* Deferred.make<void>();
+        const grants: number[] = [];
+        const fiberFor = (index: number) =>
+          Effect.forkChild(
+            governor.withLease({
+              key: `concurrent-${index}`,
+              tier: "action",
+              acquire: (lease) =>
+                Effect.sync(() => {
+                  grants[index] = lease.memoryLimitBytes;
+                  return factory.make();
+                }),
+              run: () =>
+                Deferred.succeed(started[index]!, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                ),
+            }),
+          );
+        const fibers = [yield* fiberFor(0), yield* fiberFor(1)];
+        yield* Deferred.await(started[0]!);
+        yield* Deferred.await(started[1]!);
+        const whileActive = yield* governor.stats();
+        yield* Deferred.succeed(release, undefined);
+        yield* Effect.forEach(fibers, Fiber.join, { discard: true });
+        const after = yield* governor.stats();
+        return { grants, whileActive, after };
+      }),
+    );
+    expect(outcome.grants).toEqual([16 << 20, 16 << 20]);
+    expect(outcome.grants.reduce((total, grant) => total + grant, 0)).toBe(32 << 20);
+    expect(outcome.whileActive).toMatchObject({ active: 2, peakConcurrent: 2 });
+    expect(outcome.after).toMatchObject({ active: 0, peakConcurrent: 2 });
+  });
+
+  it("caps a 32 MiB action to remaining headroom and queues a 3rd caller FIFO until release", async () => {
+    const factory = makeSandboxFactory();
+    const outcome = await runWith(
+      {},
+      Effect.gen(function* () {
+        const governor = yield* SandboxGovernor;
+        const startedA = yield* Deferred.make<void>();
+        const startedB = yield* Deferred.make<void>();
+        const releaseA = yield* Deferred.make<void>();
+        const releaseB = yield* Deferred.make<void>();
+        const grants: Record<string, number> = {};
+        const order: string[] = [];
+        let thirdAcquires = 0;
+
+        const first = yield* Effect.forkChild(
+          governor.withLease({
+            key: "first-16",
+            tier: "hook",
+            acquire: (lease) =>
+              Effect.sync(() => {
+                grants.first = lease.memoryLimitBytes;
+                order.push("first");
+                return factory.make();
+              }),
+            run: () =>
+              Deferred.succeed(startedA, undefined).pipe(Effect.andThen(Deferred.await(releaseA))),
+          }),
+        );
+        yield* Deferred.await(startedA);
+
+        const second = yield* Effect.forkChild(
+          governor.withLease({
+            key: "second-32",
+            tier: "action",
+            acquire: (lease) =>
+              Effect.sync(() => {
+                grants.second = lease.memoryLimitBytes;
+                order.push("second");
+                return factory.make();
+              }),
+            run: () =>
+              Deferred.succeed(startedB, undefined).pipe(Effect.andThen(Deferred.await(releaseB))),
+          }),
+        );
+        yield* Deferred.await(startedB);
+        const bothActive = yield* governor.stats();
+
+        const third = yield* Effect.forkChild(
+          governor.withLease({
+            key: "third-32",
+            tier: "action",
+            acquire: (lease) =>
+              Effect.sync(() => {
+                thirdAcquires += 1;
+                grants.third = lease.memoryLimitBytes;
+                order.push("third");
+                return factory.make();
+              }),
+            run: () => Effect.succeed("third-done"),
+          }),
+        );
+        yield* Effect.sleep("20 millis");
+        const whileQueued = yield* governor.stats();
+        const thirdAcquiredBeforeRelease = thirdAcquires;
+
+        yield* Deferred.succeed(releaseA, undefined);
+        const thirdResult = yield* Fiber.join(third);
+        const thirdGrant = grants.third;
+        const afterThird = yield* governor.stats();
+
+        yield* Deferred.succeed(releaseB, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        const finalStats = yield* governor.stats();
+
+        return {
+          grants,
+          order,
+          bothActive,
+          whileQueued,
+          thirdAcquiredBeforeRelease,
+          thirdResult,
+          thirdGrant,
+          afterThird,
+          finalStats,
+        };
+      }),
+    );
+
+    expect(outcome.grants.first).toBe(16 << 20);
+    expect(outcome.grants.second).toBe(16 << 20);
+    expect(outcome.thirdGrant).toBe(16 << 20);
+    expect(outcome.thirdAcquiredBeforeRelease).toBe(0);
+    expect(outcome.order).toEqual(["first", "second", "third"]);
+    expect(outcome.thirdResult).toBe("third-done");
+    expect(outcome.bothActive).toMatchObject({ active: 2, peakConcurrent: 2 });
+    expect(outcome.whileQueued.active).toBe(2);
+    expect(outcome.afterThird).toMatchObject({ active: 1 });
+    expect(outcome.finalStats).toMatchObject({ active: 0, peakConcurrent: 2 });
   });
 });

@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as CircuitBreaker from "effect/persistence/CircuitBreaker";
 import * as Predicate from "effect/Predicate";
 import * as Semaphore from "effect/Semaphore";
-import { SandboxGovernor, type DisposableSandbox, type SandboxTier, type TierLimits } from "../runtime/SandboxGovernor.js";
+import { SandboxGovernor, type DisposableSandbox, type SandboxLease, type SandboxTier } from "../runtime/SandboxGovernor.js";
 import { PackageCircuitOpen, PackageSandboxError } from "./errors.js";
 import { getIsolateSandboxGovernor } from "./virtual-actors-sandbox.js";
 import { compileGlobAllowlist, getCompiledHookMatcher, matchesHook } from "./HookMatcher.js";
@@ -153,18 +153,17 @@ const make = Effect.gen(function* () {
     packageId: string,
     tier: ExecutionTier,
     caps: CapabilityFlags,
-    leaseLimits?: TierLimits,
+    leaseLimits?: SandboxLease,
   ): Effect.fn.Return<ManagedSandbox, PackageSandboxError> {
-    const poolKey = `${packageId}|${tier}|${caps.key}`;
+    const baseLimits = tierLimits(tier);
+    const limits = leaseLimits
+      ? { maxFuel: leaseLimits.maxFuel, memoryLimit: leaseLimits.memoryLimitBytes }
+      : baseLimits;
+    const poolKey = `${packageId}|${tier}|${caps.key}|${limits.memoryLimit}`;
     const existing = sandboxPool.get(poolKey);
     if (existing && !existing.disposed && !existing.evicted) {
       return existing;
     }
-
-    const baseLimits = tierLimits(tier);
-    const limits = leaseLimits
-      ? { maxFuel: leaseLimits.maxFuel, memoryLimit: leaseLimits.memoryBytes }
-      : baseLimits;
     const holder: { entry: ManagedSandbox | null } = { entry: null };
     const pushLog = (...args: unknown[]) => {
       const active = holder.entry?.active;
@@ -295,7 +294,7 @@ const make = Effect.gen(function* () {
     readonly channelId: string | null;
     readonly host: PackageHostCapabilities;
     readonly allowStream: boolean;
-  }, leaseLimits: TierLimits): Effect.fn.Return<PackageExecutionResult, PackageSandboxError> {
+  }, leaseLimits: SandboxLease): Effect.fn.Return<PackageExecutionResult, PackageSandboxError> {
     const startedAt = yield* Clock.currentTimeMillis;
     const caps = resolveCapabilities(params.pkg.grantedPermissions, params.host, params.allowStream);
     const wrapped = getWrappedSource(params.pkg, params.serverSource);

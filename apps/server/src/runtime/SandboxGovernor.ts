@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -15,11 +16,17 @@ export interface TierLimits {
   readonly timeoutMs: number;
 }
 
+/** Per-tier budget plus the dynamically granted isolate headroom for one lease. */
+export interface SandboxLease extends TierLimits {
+  readonly memoryLimitBytes: number;
+}
+
 export interface SandboxGovernorConfig {
   readonly maxConcurrentSandboxes: number;
   readonly maxPoolSize: number;
   readonly tierLimits: Readonly<Record<SandboxTier, TierLimits>>;
   readonly waitTimeoutMs: number;
+  readonly totalMemoryBudgetBytes: number;
 }
 
 export type SandboxGovernorConfigInput = {
@@ -29,6 +36,7 @@ export type SandboxGovernorConfigInput = {
     readonly [K in SandboxTier]?: Partial<TierLimits>;
   };
   readonly waitTimeoutMs?: number;
+  readonly totalMemoryBudgetBytes?: number;
 };
 
 /** Minimal QuickJS sandbox surface managed by the governor. */
@@ -49,24 +57,28 @@ export interface SandboxGovernorStats {
 export interface WithLeaseOptions<A, E> {
   readonly key: string;
   readonly tier: SandboxTier;
-  readonly acquire: (limits: TierLimits) => Effect.Effect<DisposableSandbox, E>;
-  readonly run: (sandbox: DisposableSandbox, limits: TierLimits) => Effect.Effect<A, E>;
+  readonly acquire: (lease: SandboxLease) => Effect.Effect<DisposableSandbox, E>;
+  readonly run: (sandbox: DisposableSandbox, lease: SandboxLease) => Effect.Effect<A, E>;
 }
 
+export const DEFAULT_MAX_CONCURRENT_SANDBOXES = 2;
+export const DEFAULT_TOTAL_MEMORY_BUDGET_BYTES = 32 << 20;
+export const MIN_SANDBOX_MEMORY_BYTES = 8 << 20;
+
 const DEFAULT_HOOK_LIMITS: TierLimits = {
-  memoryBytes: 8 << 20,
+  memoryBytes: 16 << 20,
   maxFuel: 200_000,
   timeoutMs: 1_500,
 };
 
 const DEFAULT_ACTION_LIMITS: TierLimits = {
-  memoryBytes: 16 << 20,
+  memoryBytes: 32 << 20,
   maxFuel: 1_000_000,
   timeoutMs: 5_000,
 };
 
 const DEFAULT_SCRIPT_LIMITS: TierLimits = {
-  memoryBytes: 16 << 20,
+  memoryBytes: 32 << 20,
   maxFuel: 2_000_000,
   timeoutMs: 8_000,
 };
@@ -78,10 +90,11 @@ export const DEFAULT_TIER_LIMITS: Readonly<Record<SandboxTier, TierLimits>> = {
 };
 
 export const DEFAULT_SANDBOX_GOVERNOR_CONFIG: SandboxGovernorConfig = {
-  maxConcurrentSandboxes: 1,
+  maxConcurrentSandboxes: DEFAULT_MAX_CONCURRENT_SANDBOXES,
   maxPoolSize: 0,
   tierLimits: DEFAULT_TIER_LIMITS,
   waitTimeoutMs: 10_000,
+  totalMemoryBudgetBytes: DEFAULT_TOTAL_MEMORY_BUDGET_BYTES,
 };
 
 const MAX_POOL_SIZE = 2;
@@ -102,12 +115,16 @@ export const resolveSandboxGovernorConfig = (
     0,
     overrides.waitTimeoutMs ?? DEFAULT_SANDBOX_GOVERNOR_CONFIG.waitTimeoutMs,
   );
+  const totalMemoryBudgetBytes = Math.max(
+    1,
+    Math.floor(overrides.totalMemoryBudgetBytes ?? DEFAULT_SANDBOX_GOVERNOR_CONFIG.totalMemoryBudgetBytes),
+  );
   const tierLimits: Record<SandboxTier, TierLimits> = {
     hook: { ...DEFAULT_TIER_LIMITS.hook, ...overrides.tierLimits?.hook },
     action: { ...DEFAULT_TIER_LIMITS.action, ...overrides.tierLimits?.action },
     script: { ...DEFAULT_TIER_LIMITS.script, ...overrides.tierLimits?.script },
   };
-  return { maxConcurrentSandboxes, maxPoolSize, tierLimits, waitTimeoutMs };
+  return { maxConcurrentSandboxes, maxPoolSize, tierLimits, waitTimeoutMs, totalMemoryBudgetBytes };
 };
 
 /** The isolate-wide sandbox lease pool is saturated past `waitTimeoutMs`. */
@@ -144,14 +161,16 @@ export class SandboxGovernor extends Context.Service<SandboxGovernor, SandboxGov
 interface AcquiredLease {
   readonly poolKey: string;
   readonly sandbox: DisposableSandbox;
-  readonly limits: TierLimits;
+  readonly lease: SandboxLease;
 }
 
 const make = Effect.fn("SandboxGovernor.make")(function* (config: SandboxGovernorConfig) {
     const semaphore = yield* Semaphore.make(config.maxConcurrentSandboxes);
     const pool = new Map<string, DisposableSandbox>();
+    const releaseWaiters = new Set<Deferred.Deferred<void>>();
 
     let active = 0;
+    let activeMemoryBytes = 0;
     let totalAcquired = 0;
     let totalDisposed = 0;
     let totalEvicted = 0;
@@ -203,13 +222,67 @@ const make = Effect.fn("SandboxGovernor.make")(function* (config: SandboxGoverno
 
     yield* Effect.addFinalizer(() => drainPool());
 
+    // A solo sandbox may claim the whole isolate budget; concurrent leases share
+    // the remainder, and pause on FIFO backpressure when less than 8 MiB is free.
+    const computeMemoryGrant = (requestedBytes: number): number | undefined => {
+      const budget = config.totalMemoryBudgetBytes;
+      if (active === 0) return Math.min(requestedBytes, budget);
+      const remaining = budget - activeMemoryBytes;
+      if (remaining < MIN_SANDBOX_MEMORY_BYTES) return undefined;
+      return Math.min(requestedBytes, remaining);
+    };
+
+    const tryReserve = (requestedBytes: number): number | undefined => {
+      const grant = computeMemoryGrant(requestedBytes);
+      if (grant === undefined) return undefined;
+      active += 1;
+      activeMemoryBytes += grant;
+      if (active > peakConcurrent) peakConcurrent = active;
+      return grant;
+    };
+
+    const waitForGrant = (requestedBytes: number): Effect.Effect<number> =>
+      Effect.gen(function* () {
+        while (true) {
+          const signal = Deferred.makeUnsafe<void>();
+          const grant = yield* Effect.sync(() => {
+            const reserved = tryReserve(requestedBytes);
+            if (reserved === undefined) releaseWaiters.add(signal);
+            return reserved;
+          });
+          if (grant !== undefined) return grant;
+          yield* Deferred.await(signal).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                releaseWaiters.delete(signal);
+              }),
+            ),
+          );
+        }
+      });
+
+    const releaseReservation = (memoryLimitBytes: number): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const waiters = yield* Effect.sync(() => {
+          active -= 1;
+          activeMemoryBytes -= memoryLimitBytes;
+          const pending = [...releaseWaiters];
+          releaseWaiters.clear();
+          return pending;
+        });
+        yield* Effect.forEach(waiters, (waiter) => Deferred.succeed(waiter, undefined), {
+          discard: true,
+        });
+      });
+
     const acquireLease = <E>(
       poolKey: string,
       tier: SandboxTier,
-      acquire: (limits: TierLimits) => Effect.Effect<DisposableSandbox, E>,
+      memoryLimitBytes: number,
+      acquire: (lease: SandboxLease) => Effect.Effect<DisposableSandbox, E>,
     ): Effect.Effect<AcquiredLease, E> =>
       Effect.gen(function* () {
-        const limits = config.tierLimits[tier];
+        const lease: SandboxLease = { ...config.tierLimits[tier], memoryLimitBytes };
         const reused = yield* Effect.sync(() => takePooled(poolKey));
         let sandbox: DisposableSandbox;
         if (reused !== undefined) {
@@ -222,32 +295,24 @@ const make = Effect.fn("SandboxGovernor.make")(function* (config: SandboxGoverno
               }
             }
           });
-          sandbox = yield* acquire(limits);
+          sandbox = yield* acquire(lease);
           totalAcquired += 1;
         }
-        active += 1;
-        if (active > peakConcurrent) peakConcurrent = active;
-        return { poolKey, sandbox, limits };
+        return { poolKey, sandbox, lease };
       });
 
     const withLease = <A, E>(
       opts: WithLeaseOptions<A, E>,
     ): Effect.Effect<A, E | SandboxGovernorBusyError> => {
-      const poolKey = `${opts.tier}\u0000${opts.key}`;
-
-      const lease = Effect.acquireUseRelease(
-        acquireLease(poolKey, opts.tier, opts.acquire),
-        (acquired) => opts.run(acquired.sandbox, acquired.limits),
-        (acquired, exit) =>
-          Effect.sync(() => {
-            active -= 1;
-            if (config.maxPoolSize > 0 && Exit.isSuccess(exit)) {
-              returnToPool(acquired.poolKey, acquired.sandbox);
-            } else {
-              disposeSandbox(acquired.sandbox);
-            }
-          }),
-      );
+      const requestedBytes = config.tierLimits[opts.tier].memoryBytes;
+      const busy = (): SandboxGovernorBusyError =>
+        new SandboxGovernorBusyError({
+          key: opts.key,
+          tier: opts.tier,
+          waitTimeoutMs: config.waitTimeoutMs,
+          active,
+          maxConcurrentSandboxes: config.maxConcurrentSandboxes,
+        });
 
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -264,16 +329,36 @@ const make = Effect.fn("SandboxGovernor.make")(function* (config: SandboxGoverno
               }),
             ),
           );
-          if (!acquiredPermit) {
-            return yield* new SandboxGovernorBusyError({
-              key: opts.key,
-              tier: opts.tier,
-              waitTimeoutMs: config.waitTimeoutMs,
-              active,
-              maxConcurrentSandboxes: config.maxConcurrentSandboxes,
-            });
-          }
-          return yield* restore(lease).pipe(Effect.ensuring(semaphore.release(1)));
+          if (!acquiredPermit) return yield* busy();
+
+          return yield* restore(
+            Effect.gen(function* () {
+              const granted = yield* waitForGrant(requestedBytes).pipe(
+                Effect.timeoutOrElse({
+                  duration: Duration.millis(config.waitTimeoutMs),
+                  orElse: () =>
+                    Effect.sync(() => {
+                      totalTimeouts += 1;
+                      return undefined;
+                    }),
+                }),
+              );
+              if (granted === undefined) return yield* busy();
+              const poolKey = `${opts.tier}\u0000${opts.key}\u0000${granted}`;
+              return yield* Effect.acquireUseRelease(
+                acquireLease(poolKey, opts.tier, granted, opts.acquire),
+                (acquired) => opts.run(acquired.sandbox, acquired.lease),
+                (acquired, exit) =>
+                  Effect.sync(() => {
+                    if (config.maxPoolSize > 0 && Exit.isSuccess(exit)) {
+                      returnToPool(acquired.poolKey, acquired.sandbox);
+                    } else {
+                      disposeSandbox(acquired.sandbox);
+                    }
+                  }),
+              ).pipe(Effect.ensuring(releaseReservation(granted)));
+            }),
+          ).pipe(Effect.ensuring(semaphore.release(1)));
         }),
       );
     };

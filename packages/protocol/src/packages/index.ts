@@ -22,8 +22,8 @@ export const PACKAGE_LIMITS = {
   maxHookFuel: 300_000,
   maxActionFuel: 2_000_000,
   maxLoopFuel: 4_000_000,
-  maxHookMemoryBytes: 8 << 20,
-  maxActionMemoryBytes: 16 << 20,
+  maxHookMemoryBytes: 16 << 20,
+  maxActionMemoryBytes: 32 << 20,
   circuitBreakerConsecutiveFailures: 3,
   circuitBreakerOpenMs: 5 * 60_000,
 } as const
