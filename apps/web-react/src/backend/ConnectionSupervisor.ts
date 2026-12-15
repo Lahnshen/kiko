@@ -168,10 +168,13 @@ export const layer = Layer.effect(
 
     // ---- endpoint and checks ----------------------------------------------------------------------------------------
 
-    const sameOrigin = (): Endpoint => ({
-      origin: location.origin,
-      wsUrl: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${KIKO_API.ws()}`,
-    })
+    const sameOrigin = (): Endpoint => {
+      const safe = typeof location !== "undefined" && new URLSearchParams(location.search).get("safe") === "1"
+      return {
+        origin: location.origin,
+        wsUrl: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${KIKO_API.ws()}${safe ? "?safe=1" : ""}`,
+      }
+    }
 
     const prepare = Effect.fn("Connection.prepare")(function* () {
       if (!auth.enabled) return { endpoint: sameOrigin(), invalidated: Effect.never }

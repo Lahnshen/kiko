@@ -16,10 +16,15 @@ export interface DomainChangeEvent {
 
 export type DomainListener = (event: DomainChangeEvent) => void
 export type ReconnectListener = () => void
+export type AppEventListener = (payload: unknown, event: AppEvent) => void
 
 
 const readString = (record: Record<string, unknown>, key: string): string | null =>
   typeof record[key] === "string" ? record[key] : null
+
+export function appEventName(ev: AppEvent): string {
+  return ev.event === "unknown" ? ev.name : ev.event
+}
 
 export function normalizeAppEvent(ev: AppEvent): DomainChangeEvent | null {
   switch (ev.event) {
@@ -118,6 +123,19 @@ export function normalizeAppEvent(ev: AppEvent): DomainChangeEvent | null {
         payload: ev.payload,
       }
     }
+    case "unknown": {
+      if (ev.name !== "package.state.changed") return null
+      const rec = Predicate.isObject(ev.payload) ? ev.payload : null
+      const scope = rec ? readString(rec, "scope") : null
+      return {
+        domain: "packages",
+        action: "upsert",
+        id: rec ? readString(rec, "packageId") : null,
+        channelId: scope?.startsWith("channel:") ? scope.slice("channel:".length) : null,
+        sourceEvent: ev.event,
+        payload: ev.payload,
+      }
+    }
     default:
       return null
   }
@@ -130,6 +148,7 @@ export interface LiveSyncHub {
     domains: DomainSubscription | readonly DomainSubscription[],
     listener: DomainListener,
   ) => () => void
+  readonly onAppEvent: (eventName: string, listener: AppEventListener) => () => void
   readonly onReconnect: (listener: ReconnectListener) => () => void
   readonly dispatchEvent: (event: AppEvent) => void
   readonly dispatchDomain: (change: DomainChangeEvent) => void
@@ -157,8 +176,24 @@ export interface QueryInvalidation {
 
 export function createLiveSyncHub(queries: QueryInvalidation): LiveSyncHub {
   const domainListeners = new Map<DomainSubscription, Set<DomainListener>>()
+  const appEventListeners = new Map<string, Set<AppEventListener>>()
   const reconnectListeners = new Set<ReconnectListener>()
   const lastMcpFailureToastAt = new Map<string, number>()
+
+  const onAppEvent = (eventName: string, listener: AppEventListener): (() => void) => {
+    let bucket = appEventListeners.get(eventName)
+    if (!bucket) {
+      bucket = new Set()
+      appEventListeners.set(eventName, bucket)
+    }
+    bucket.add(listener)
+    return () => {
+      const current = appEventListeners.get(eventName)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) appEventListeners.delete(eventName)
+    }
+  }
 
   const onDomainChange = (
     domains: DomainSubscription | readonly DomainSubscription[],
@@ -261,6 +296,21 @@ export function createLiveSyncHub(queries: QueryInvalidation): LiveSyncHub {
     if (event.event === "mcp.failure") {
       maybeToastMcpFailure(event.payload)
     }
+    const name = appEventName(event)
+    const exact = appEventListeners.get(name)
+    const wild = appEventListeners.get("*")
+    if (exact || wild) {
+      const targets = new Set<AppEventListener>()
+      if (exact) for (const listener of exact) targets.add(listener)
+      if (wild) for (const listener of wild) targets.add(listener)
+      for (const listener of targets) {
+        try {
+          listener(event.payload, event)
+        } catch (error) {
+          reportError(error)
+        }
+      }
+    }
     const normalized = normalizeAppEvent(event)
     if (normalized) dispatchDomain(normalized)
   }
@@ -278,6 +328,7 @@ export function createLiveSyncHub(queries: QueryInvalidation): LiveSyncHub {
 
   return {
     onDomainChange,
+    onAppEvent,
     onReconnect,
     dispatchEvent,
     dispatchDomain,
@@ -300,3 +351,4 @@ if (typeof window !== "undefined") {
 }
 
 export const onDomainChange = liveSyncHub.onDomainChange
+export const subscribeAppEvent = liveSyncHub.onAppEvent
