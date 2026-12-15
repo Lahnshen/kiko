@@ -20,6 +20,7 @@ export interface ScheduledCallbacks {
   readonly runPipeline: { readonly pipelineId: string; readonly input?: string };
   readonly runFollowup: { readonly sessionId: string; readonly note: string };
   readonly processWebhook: WebhookDeliveryPayload;
+  readonly resumeScript: { readonly runId: string };
   readonly sweepStuck: Record<string, never>;
   readonly sweepAnswered: Record<string, never>;
 }

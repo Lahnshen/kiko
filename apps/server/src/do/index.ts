@@ -35,6 +35,7 @@ import { Reports } from "../memory/Reports.js";
 import { Skills } from "../memory/Skills.js";
 import { Memory } from "../memory/Memory.js";
 import { Djs } from "../runtime/Djs.js";
+import { Scripts } from "../runtime/Scripts.js";
 import { OPENCODE_PROVIDER } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
 import { Subagents } from "../runtime/Subagents.js";
@@ -56,7 +57,11 @@ import type {
   ThinkingLevelOption,
 } from "../types.js";
 import { createArtifactsExtension } from "../runtime/tools/artifacts.js";
-import { createBackendAccessExtension, createKikoExtension } from "../runtime/tools/index.js";
+import {
+  createBackendAccessExtension,
+  createKikoExtension,
+  createScriptsExtension,
+} from "../runtime/tools/index.js";
 import { createWebFetchExtension } from "../runtime/tools/webfetch.js";
 import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
 import { kikoToolsDeps, type KikoContext } from "./context.js";
@@ -121,6 +126,7 @@ export class TockDO extends DurableObject<Env> {
   private readonly tasks: Tasks["Service"];
   private readonly deliverables: Deliverables["Service"];
   private readonly djs: Djs["Service"];
+  private readonly scripts: Scripts["Service"];
   private readonly routines: Routines.Routines["Service"];
   private readonly push: Push.Push["Service"];
   private readonly followups: Followups.Followups["Service"];
@@ -157,6 +163,19 @@ export class TockDO extends DurableObject<Env> {
       sweepAnswered: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, RunState.use((runs) => runs.sweepStuck))); },
       runFollowup: async (p: { sessionId: string; note: string }) => { await this.domain.runPromise(SessionOps.use((ops) => ops.followup(p.sessionId, p.note))); },
       processWebhook: async (payload: WebhookDeliveryPayload) => { await this.domain.runPromise(Effect.andThen(resetSlice, Webhooks.Webhooks.use((webhooks) => webhooks.processQueued(payload)))); },
+      resumeScript: async (p: { runId: string }) => {
+        await this.domain.runPromise(
+          Effect.andThen(
+            resetSlice,
+            Scripts.use((scripts) =>
+              scripts.resumeRun(p.runId, {
+                callBackendRpc: (tag, payload) => this.rpc.call(tag, payload),
+                getAppOrigin: () => this.getAppOrigin(),
+              }),
+            ),
+          ),
+        );
+      },
     },
   });
 
@@ -167,6 +186,7 @@ export class TockDO extends DurableObject<Env> {
       const deps = kikoToolsDeps(this.kikoCtx);
       registry.install(createKikoExtension(deps));
       registry.install(createBackendAccessExtension(deps));
+      registry.install(createScriptsExtension(deps));
       registry.install(createArtifactsExtension(deps));
       registry.install(createFitImagesExtension(photonImages));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
@@ -233,6 +253,7 @@ export class TockDO extends DurableObject<Env> {
           push: yield* Push.Push,
           followups: yield* Followups.Followups,
           djs: yield* Djs,
+          scripts: yield* Scripts,
           rpc: yield* DoRpc,
         };
       }),
@@ -271,6 +292,7 @@ export class TockDO extends DurableObject<Env> {
     this.push = services.push;
     this.followups = services.followups;
     this.djs = services.djs;
+    this.scripts = services.scripts;
     this.rpc = services.rpc;
     this.models = this.modelService.registry;
     this.credentials = this.modelService.credentials;
@@ -281,7 +303,7 @@ export class TockDO extends DurableObject<Env> {
       workspace: this.workspace, routines: this.routines, pipelines: this.pipelines, reports: this.reports,
       surfaces: this.surfaces, artifacts: this.artifacts, artifactLive: this.artifactLive, visuals: this.visuals, emails: this.emails, webhooks: this.webhooks,
       tasks: this.tasks, deliverables: this.deliverables, push: this.push, followups: this.followups, notes: this.notes,
-      djs: this.djs, models: this.models, credentials: this.credentials, threads: this.threads,
+      djs: this.djs, scripts: this.scripts, models: this.models, credentials: this.credentials, threads: this.threads,
       stream: this.stream, runState: this.runState, runningSessions: this.runningSessions,
       backgroundSessions: this.backgroundSessions, syncedModels: this.syncedModels, naming: this.naming,
       getOwner: () => this.owner,

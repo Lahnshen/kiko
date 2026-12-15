@@ -19,6 +19,7 @@ export const AGENT_BLOCKED_RPCS: ReadonlySet<string> = new Set<string>([
   "chat.abort",
   "ask.answer",
   "surface.action",
+  "script.resolve",
 ])
 
 /** Suffixes or action segments that classify an RPC as destructive (requires owner approval). */

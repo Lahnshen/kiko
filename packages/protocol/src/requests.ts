@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { CatalogSourceKind, ChannelIcon, ChannelTone, ThinkingLevel } from "./schema"
+import { CatalogSourceKind, ChannelIcon, ChannelTone, ScriptRunStatus, ThinkingLevel } from "./schema"
 
 const NonEmpty = Schema.String.check(Schema.isMinLength(1))
 const Text = (max: number) => Schema.String.check(Schema.isMaxLength(max))
@@ -71,6 +71,9 @@ const NoteInput = Schema.Struct({
   at: optional(Schema.Int),
 })
 export type NoteInput = typeof NoteInput.Type
+
+export const ScriptInterruptDecision = Schema.Literals(["approve", "approve_all", "deny", "submit"])
+export type ScriptInterruptDecision = typeof ScriptInterruptDecision.Type
 
 /** Every request a client sends, by tag: its payload. */
 export const Requests = {
@@ -233,6 +236,14 @@ export const Requests = {
   "memory.topics": { channelId: optional(NonEmpty) },
   "memory.deleteTopic": { topic: MemoryTopic, channelId: optional(NonEmpty) },
   "memory.reset": { channelId: optional(NonEmpty) },
+  "script.list": { channelId: optional(NonEmpty), status: optional(ScriptRunStatus), limit: optional(IntIn(1, 50)) },
+  "script.get": { runId: NonEmpty },
+  "script.resolve": {
+    runId: NonEmpty,
+    decision: ScriptInterruptDecision,
+    values: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  },
+  "script.cancel": { runId: NonEmpty, reason: optional(Text(500)) },
 } as const satisfies Record<string, Schema.Struct.Fields>
 export type RequestTag = keyof typeof Requests
 
