@@ -29,8 +29,30 @@ interface FakeRequest {
   readonly mode?: string
 }
 
-function createHarness(fetchImpl: (input: FakeRequest | string) => Promise<Response>) {
+function shellResponse(
+  body: string,
+  init: { readonly status?: number; readonly contentType?: string; readonly type?: ResponseType } = {},
+) {
+  const response = new Response(body, {
+    status: init.status ?? 200,
+    headers: { "content-type": init.contentType ?? "text/html; charset=utf-8" },
+  })
+  Object.defineProperty(response, "type", { value: init.type ?? "basic", configurable: true })
+  return response
+}
+
+function createHarness(fetchImpl: (input: FakeRequest | string, init?: RequestInit) => Promise<Response>) {
   const stores = new Map<string, Map<string, Response>>()
+  const timers = new Map<number, () => void>()
+  let nextTimerId = 1
+  const setTimeoutMock = (callback: () => void) => {
+    const id = nextTimerId++
+    timers.set(id, callback)
+    return id
+  }
+  const clearTimeoutMock = (id: number) => {
+    timers.delete(id)
+  }
   const cacheFor = (name: string) => {
     let entries = stores.get(name)
     if (!entries) {
@@ -92,11 +114,15 @@ function createHarness(fetchImpl: (input: FakeRequest | string) => Promise<Respo
     fetch: fetchImpl,
     URL,
     Response,
+    AbortController,
+    setTimeout: setTimeoutMock,
+    clearTimeout: clearTimeoutMock,
   })
   runInContext(buildServiceWorkerSource("build-1", ["/", "/assets/index-abc.js"]), context)
   const dispatch = async (
     type: string,
     event: Record<string, unknown>,
+    options: { readonly awaitWaits?: boolean } = {},
   ): Promise<{ readonly response?: Promise<Response>; readonly waits: readonly Promise<unknown>[] }> => {
     const waits: Promise<unknown>[] = []
     let response: Promise<Response> | undefined
@@ -110,10 +136,13 @@ function createHarness(fetchImpl: (input: FakeRequest | string) => Promise<Respo
       },
     }
     for (const listener of listeners.get(type) ?? []) listener(payload)
-    await Promise.all(waits)
+    if (options.awaitWaits !== false) {
+      if (response) await Promise.resolve(response).catch(() => {})
+      await Promise.all(waits)
+    }
     return { response, waits }
   }
-  return { stores, self, dispatch, cacheFor }
+  return { stores, self, dispatch, cacheFor, timers }
 }
 
 const request = (pathname: string, method = "GET", mode = "cors"): FakeRequest => ({
@@ -123,6 +152,133 @@ const request = (pathname: string, method = "GET", mode = "cors"): FakeRequest =
 })
 
 describe("generated service worker caches", () => {
+  it("serves a warm cached shell immediately without waiting for the network and revalidates in the background", async () => {
+    const neverResolvingFetch = vi.fn(() => new Promise<Response>(() => {}))
+    const harness = createHarness(neverResolvingFetch)
+    await harness.cacheFor("yuki-shell-build-1").put("/", shellResponse("<html>cached-shell</html>"))
+
+    const started = performance.now()
+    const result = await harness.dispatch(
+      "fetch",
+      { request: request("/c/thread/123", "GET", "navigate") },
+      { awaitWaits: false },
+    )
+    expect(result.response).toBeDefined()
+    let timeoutId: ReturnType<typeof setTimeout> | undefined
+    const response = await Promise.race([
+      result.response!,
+      new Promise<"timeout">((resolve) => {
+        timeoutId = setTimeout(() => resolve("timeout"), 100)
+      }),
+    ])
+    if (timeoutId !== undefined) clearTimeout(timeoutId)
+    expect(response).not.toBe("timeout")
+    expect(await (response as Response).text()).toBe("<html>cached-shell</html>")
+    expect(performance.now() - started).toBeLessThan(100)
+
+    expect(result.waits).toHaveLength(1)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(neverResolvingFetch).toHaveBeenCalledTimes(1)
+    expect(neverResolvingFetch).toHaveBeenCalledWith(
+      "/",
+      expect.objectContaining({ cache: "no-cache", signal: expect.anything() }),
+    )
+  })
+
+  it("updates the cached shell in the background when revalidation succeeds", async () => {
+    const fetchMock = vi.fn(async (input: FakeRequest | string, _init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.url
+      return shellResponse(`<html>fresh:${url}</html>`)
+    })
+    const harness = createHarness(fetchMock)
+    const cache = harness.cacheFor("yuki-shell-build-1")
+    await cache.put("/", shellResponse("<html>old-shell</html>"))
+
+    const first = await harness.dispatch("fetch", { request: request("/c/thread/123", "GET", "navigate") })
+    expect(await (await first.response!).text()).toBe("<html>old-shell</html>")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0]![0]).toBe("/")
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({ cache: "no-cache" })
+    expect(harness.timers.size).toBe(0)
+    expect(await (await cache.match("/"))!.text()).toBe("<html>fresh:/</html>")
+
+    const second = await harness.dispatch("fetch", { request: request("/c/thread/456", "GET", "navigate") })
+    expect(await (await second.response!).text()).toBe("<html>fresh:/</html>")
+  })
+
+  it("uses navigation preload for background shell revalidation when available", async () => {
+    const fetchMock = vi.fn(async () => shellResponse("<html>network</html>"))
+    const harness = createHarness(fetchMock)
+    const cache = harness.cacheFor("yuki-shell-build-1")
+    await cache.put("/", shellResponse("<html>old-shell</html>"))
+
+    await harness.dispatch("fetch", {
+      request: request("/", "GET", "navigate"),
+      preloadResponse: Promise.resolve(shellResponse("<html>preloaded-shell</html>")),
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await (await cache.match("/"))!.text()).toBe("<html>preloaded-shell</html>")
+  })
+
+  it("silently ignores failed, non-HTML and non-basic background revalidations", async () => {
+    for (const fetchImpl of [
+      vi.fn(async () => {
+        throw new Error("offline")
+      }),
+      vi.fn(async () => shellResponse("<html>plain</html>", { contentType: "text/plain" })),
+      vi.fn(async () => shellResponse("<html>cors</html>", { type: "cors" })),
+      vi.fn(async () => shellResponse("<html>error</html>", { status: 500 })),
+    ]) {
+      const harness = createHarness(fetchImpl)
+      const cache = harness.cacheFor("yuki-shell-build-1")
+      await cache.put("/", shellResponse("<html>old-shell</html>"))
+
+      const result = await harness.dispatch("fetch", { request: request("/c/thread/123", "GET", "navigate") })
+      expect(await (await result.response!).text()).toBe("<html>old-shell</html>")
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      expect(await (await cache.match("/"))!.text()).toBe("<html>old-shell</html>")
+    }
+  })
+
+  it("falls back to the network on a cold cache miss and caches the HTML shell under /", async () => {
+    const fetchMock = vi.fn(async (input: FakeRequest | string) => {
+      const url = typeof input === "string" ? input : input.url
+      return shellResponse(`<html>cold:${url}</html>`)
+    })
+    const harness = createHarness(fetchMock)
+    const nav = request("/c/thread/123", "GET", "navigate")
+
+    const result = await harness.dispatch("fetch", { request: nav })
+    expect(await (await result.response!).text()).toBe(`<html>cold:${ORIGIN}/c/thread/123</html>`)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0]![0]).toEqual(nav)
+    expect(await (await harness.cacheFor("yuki-shell-build-1").match("/"))!.text()).toBe(
+      `<html>cold:${ORIGIN}/c/thread/123</html>`,
+    )
+
+    const offlineHarness = createHarness(
+      vi.fn(async () => {
+        throw new Error("offline")
+      }),
+    )
+    const offline = await offlineHarness.dispatch("fetch", { request: nav })
+    expect((await offline.response!).type).toBe("error")
+  })
+
+  it("does not intercept navigations to /sw.js or /api/ routes", async () => {
+    const fetchMock = vi.fn(async () => shellResponse("<html>network</html>"))
+    const harness = createHarness(fetchMock)
+    await harness.cacheFor("yuki-shell-build-1").put("/", shellResponse("<html>cached-shell</html>"))
+
+    for (const pathname of ["/sw.js", "/api/sessions"]) {
+      const result = await harness.dispatch("fetch", { request: request(pathname, "GET", "navigate") })
+      expect(result.response).toBeUndefined()
+      expect(result.waits).toHaveLength(0)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it("serves brand, font and vendor assets cache-first keyed by full URL", async () => {
     const fetchMock = vi.fn(async (input: FakeRequest | string) => {
       const url = typeof input === "string" ? input : input.url
