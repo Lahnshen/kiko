@@ -29,6 +29,9 @@ export class Steps extends Context.Service<
 >()("@kiko/server/runtime/Steps") {}
 
 const decodeStepRecords = decodeJsonOr(Schema.Array(StepRecord), []);
+const MAX_STORED_TURNS = 100;
+// `tock_turn_steps` has no timestamp/rowid (WITHOUT ROWID), so order turns by the first step's start time.
+const TURN_ORDER = `COALESCE(CAST(json_extract(CASE WHEN json_valid(steps_json) THEN steps_json ELSE '[]' END, '$[0].startedAt') AS INTEGER), 0)`;
 
 const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
@@ -123,6 +126,19 @@ const make = Effect.gen(function* () {
           turnId,
           yield* encodeJson(pending),
         );
+        sql.exec(
+          `DELETE FROM tock_turn_steps
+           WHERE session = ?
+             AND turn_id NOT IN (
+               SELECT turn_id FROM tock_turn_steps
+               WHERE session = ?
+               ORDER BY ${TURN_ORDER} DESC, turn_id DESC
+               LIMIT ?
+             )`,
+          session,
+          session,
+          MAX_STORED_TURNS,
+        );
       }
       closed.clear();
       pendingTurn.delete(session);
@@ -135,11 +151,18 @@ const make = Effect.gen(function* () {
   const list = Effect.fn("Steps.list")((session: string) =>
     Effect.sync((): StepsById => {
       const out: Record<string, StepRecord> = {};
-      for (const row of sql.exec<{ steps_json: string }>(
-        "SELECT steps_json FROM tock_turn_steps WHERE session = ?",
-        session,
-      )) {
-        const records = decodeStepRecords(row.steps_json);
+      const rows = sql
+        .exec<{ steps_json: string }>(
+          `SELECT steps_json FROM tock_turn_steps
+           WHERE session = ?
+           ORDER BY ${TURN_ORDER} DESC, turn_id DESC
+           LIMIT ?`,
+          session,
+          MAX_STORED_TURNS,
+        )
+        .toArray();
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        const records = decodeStepRecords(rows[i]!.steps_json);
         for (const record of records) out[record.id] = record;
       }
       for (const record of pendingTurn.get(session) ?? []) out[record.id] = record;

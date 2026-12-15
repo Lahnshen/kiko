@@ -15,6 +15,7 @@ import {
 
 const STALE_SLOT_MS = 15 * 60_000;
 const PROGRESS_THROTTLE_MS = 400;
+const PROGRESS_PERSIST_MS = 5_000;
 const BADGE_RECENCY_MS = 30 * 60_000;
 const MAX_BADGES_PER_THREAD = 5;
 
@@ -168,6 +169,29 @@ const make = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   const waiters: Array<() => void> = [];
   const lastProgressAt = new Map<string, { at: number; kind: string }>();
+  const liveProgress = new Map<
+    string,
+    { progress: string; lastPersistAt: number; status: string }
+  >();
+  const liveRecords = new Map<string, SubagentRecord>();
+
+  const normalizeProgress = (progress: string | null | undefined): string | null =>
+    progress?.trim() || null;
+
+  const mergeLive = <T extends SubagentRecord>(record: T): T => {
+    const live = liveProgress.get(record.taskId);
+    if (!live) return record;
+    return { ...record, progress: normalizeProgress(live.progress) };
+  };
+
+  const rememberLive = (record: SubagentRecord, status: string, lastPersistAt: number): void => {
+    liveProgress.set(record.taskId, {
+      progress: normalizeProgress(record.progress) ?? "",
+      lastPersistAt,
+      status,
+    });
+    liveRecords.set(record.taskId, record);
+  };
 
   const limit = () => Effect.map(settings.get(), (s) => s.maxSubagents);
 
@@ -240,7 +264,7 @@ const make = Effect.gen(function* () {
           parentThreadId,
         )
         .toArray()
-        .map(rowToRecord);
+        .map((row) => mergeLive(rowToRecord(row)));
     }),
   );
 
@@ -256,7 +280,7 @@ const make = Effect.gen(function* () {
           parentThreadId,
         )
         .toArray()
-        .map(rowToRecordWithConversation);
+        .map((row) => mergeLive(rowToRecordWithConversation(row)));
     }),
   );
 
@@ -269,7 +293,7 @@ const make = Effect.gen(function* () {
           taskId,
         )
         .toArray()[0];
-      return row ? rowToRecordWithConversation(row) : undefined;
+      return row ? mergeLive(rowToRecordWithConversation(row)) : undefined;
     }),
   );
 
@@ -282,7 +306,7 @@ const make = Effect.gen(function* () {
           childThreadId,
         )
         .toArray()[0];
-      return row ? rowToRecordWithConversation(row) : undefined;
+      return row ? mergeLive(rowToRecordWithConversation(row)) : undefined;
     }),
   );
 
@@ -294,7 +318,7 @@ const make = Effect.gen(function* () {
           conversationId,
         )
         .toArray()[0];
-      return row ? rowToRecordWithConversation(row) : undefined;
+      return row ? mergeLive(rowToRecordWithConversation(row)) : undefined;
     }),
   );
 
@@ -398,7 +422,12 @@ const make = Effect.gen(function* () {
       )
       .toArray()[0];
     if (existing && (existing.status === "queued" || existing.status === "running")) {
-      return rowToRecord(existing);
+      const record = rowToRecord(existing);
+      if (!liveProgress.has(taskId)) {
+        const now = yield* Clock.currentTimeMillis;
+        rememberLive(record, String(existing.status), now - PROGRESS_PERSIST_MS);
+      }
+      return mergeLive(record);
     }
 
     while (countActive() >= (yield* limit())) {
@@ -471,6 +500,7 @@ const make = Effect.gen(function* () {
       updatedAt: now,
     };
 
+    rememberLive(record, "running", now - PROGRESS_PERSIST_MS);
     yield* events.announce("subagent.status", {
       taskId,
       conversationId: input.conversationId,
@@ -486,18 +516,28 @@ const make = Effect.gen(function* () {
     kind = "text",
   ) {
     const now = yield* Clock.currentTimeMillis;
-    const existing = sql
-      .exec<SubagentRow>(
-        `SELECT ${SELECT_COLUMNS}
-         FROM tock_subagents
-         WHERE task_id = ? AND status IN ('queued', 'running')
-         LIMIT 1`,
-        taskId,
-      )
-      .toArray()[0];
-    if (!existing) return undefined;
-    const nextProgress = progress?.trim() || null;
-    if (existing.progress === nextProgress) return undefined;
+    let live = liveProgress.get(taskId);
+    let record = liveRecords.get(taskId);
+    if (!live || !record) {
+      // Only a subagent that predates this instance (e.g. after a restart) reads the row once.
+      const existing = sql
+        .exec<SubagentRow>(
+          `SELECT ${SELECT_COLUMNS}
+           FROM tock_subagents
+           WHERE task_id = ? AND status IN ('queued', 'running')
+           LIMIT 1`,
+          taskId,
+        )
+        .toArray()[0];
+      if (!existing) return undefined;
+      record = rowToRecord(existing);
+      rememberLive(record, String(existing.status), now - PROGRESS_PERSIST_MS);
+      live = liveProgress.get(taskId)!;
+    }
+    if (live.status !== "queued" && live.status !== "running") return undefined;
+
+    const nextProgress = normalizeProgress(progress);
+    if (normalizeProgress(live.progress) === nextProgress) return undefined;
 
     const prev = lastProgressAt.get(taskId);
     if (prev && prev.kind === kind && now - prev.at < PROGRESS_THROTTLE_MS) {
@@ -505,17 +545,22 @@ const make = Effect.gen(function* () {
     }
     lastProgressAt.set(taskId, { at: now, kind });
 
-    sql.exec(
-      `UPDATE tock_subagents SET progress = ?, updated_at = ? WHERE task_id = ?`,
-      nextProgress,
-      now,
-      taskId,
-    );
+    live.progress = nextProgress ?? "";
     const updated: SubagentRecord = {
-      ...rowToRecord(existing),
+      ...record,
       progress: nextProgress,
       updatedAt: now,
     };
+    liveRecords.set(taskId, updated);
+    if (now - live.lastPersistAt >= PROGRESS_PERSIST_MS) {
+      sql.exec(
+        `UPDATE tock_subagents SET progress = ?, updated_at = ? WHERE task_id = ?`,
+        nextProgress,
+        now,
+        taskId,
+      );
+      live.lastPersistAt = now;
+    }
     yield* events.announce("subagent.updated", updated);
     return updated;
   });
@@ -537,17 +582,26 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const status = outcome?.status ?? "completed";
     const result = outcome?.summary ?? null;
+    const live = liveProgress.get(taskId);
+    const progress = live
+      ? normalizeProgress(live.progress)
+      : existing.progress === null || existing.progress === undefined
+        ? null
+        : String(existing.progress);
     sql.exec(
       `UPDATE tock_subagents
-       SET status = ?, result = ?, ended_at = ?, updated_at = ?
+       SET status = ?, result = ?, progress = ?, ended_at = ?, updated_at = ?
        WHERE task_id = ?`,
       status,
       result,
+      progress,
       now,
       now,
       taskId,
     );
     lastProgressAt.delete(taskId);
+    liveProgress.delete(taskId);
+    liveRecords.delete(taskId);
 
     yield* events.announce("subagent.status", {
       taskId,
@@ -559,6 +613,7 @@ const make = Effect.gen(function* () {
       ...rowToRecord(existing),
       status,
       result,
+      progress,
       endedAt: now,
       updatedAt: now,
     };

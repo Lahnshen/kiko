@@ -97,6 +97,9 @@ const make = Effect.gen(function* () {
   ) {
     const row = yield* stream(sessionId);
     const update = { type: "update", seq: row.seq + 1, ...patch } as ChatUpdate;
+    const patchSentEntry =
+      patch.entries && patch.entries.length > 0 ? patch.entries.at(-1)?.id : undefined;
+    const nextSentEntry = sentEntry ?? patchSentEntry ?? row.sentEntry;
     sql.exec(
       `INSERT INTO tock_chat_events (session_id, seq, payload_json, created_at) VALUES (?, ?, ?, ?)`,
       sessionId,
@@ -104,7 +107,7 @@ const make = Effect.gen(function* () {
       yield* encodeJson(update),
       yield* Clock.currentTimeMillis,
     );
-    rows.set(sessionId, { ...row, seq: update.seq, sentEntry: sentEntry ?? row.sentEntry });
+    rows.set(sessionId, { ...row, seq: update.seq, sentEntry: nextSentEntry });
     if (update.seq % PRUNE_EVERY === 0) prune(sessionId, update.seq);
     return update;
   });
@@ -154,15 +157,21 @@ const make = Effect.gen(function* () {
   }
 
   function lastEntry(sessionId: string): string | null {
-    const row = sql
+    // Bounded by the retained journal size and walked through the (session_id, seq) primary key,
+    // avoiding a full-table LIKE scan over every JSON payload.
+    const candidates = sql
       .exec<{ payload_json: string }>(
-        `SELECT payload_json FROM tock_chat_events WHERE session_id = ? AND payload_json LIKE '%"entries":%' ORDER BY seq DESC LIMIT 1`,
+        `SELECT payload_json FROM tock_chat_events WHERE session_id = ? ORDER BY seq DESC LIMIT ?`,
         sessionId,
+        KEEP,
       )
-      .toArray()[0];
-    if (!row) return null;
-    const stored = decodeStoredUpdate(row.payload_json);
-    return stored?.entries?.at(-1)?.id ?? null;
+      .toArray();
+    for (const row of candidates) {
+      const stored = decodeStoredUpdate(row.payload_json);
+      const id = stored?.entries?.at(-1)?.id;
+      if (id !== undefined) return id;
+    }
+    return null;
   }
 
   const markSent = Effect.fnUntraced(function* (sessionId: string, entryId: string | undefined) {
