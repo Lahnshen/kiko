@@ -2,15 +2,9 @@ import { buildSandboxDocumentHtml } from "@kiko/artifact-runtime/sandbox-html"
 import {
   ARTIFACT_BRIDGE_PROTOCOL,
   parseSandboxMessage,
-  type ArtifactContextPayload,
-  type ArtifactDatasetRecord,
   type ArtifactHandshakeEnvelope,
-  type ArtifactRevisionDetail,
-  type ArtifactStateEntry,
-  type ArtifactStatePatchResult,
   type ArtifactStateScope,
   type ArtifactStreamEvent,
-  type ArtifactSurfaceMode,
   type ArtifactThemeMode,
   type BridgeRpcRequest,
   type BridgeRpcResponse,
@@ -19,37 +13,35 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { liveSyncHub } from "~/lib/live-sync"
 import { artifactApi } from "./artifact-api"
+import {
+  ArtifactStateCache,
+  ArtifactStatePatchCoalescer,
+  dispatchArtifactRpc,
+  LazyLocalDbHandler,
+  parseLocalRpcRequest,
+  type ArtifactFrameProps,
+} from "./artifact-local-compute"
 
-export interface ArtifactLiveStatePush {
-  readonly scope: ArtifactStateScope
-  readonly version: number
-  readonly value: unknown
-  readonly seq: number
-}
-
-export interface ArtifactPublicationFrameInfo {
-  readonly owner: string
-  readonly publicationId: string
-  readonly secret: string
-  readonly mode: "view" | "submit"
-  readonly submitCollections: readonly string[]
-  readonly readCollections: readonly string[]
-}
-
-export interface ArtifactFrameProps {
-  readonly artifactId: string
-  readonly revision: ArtifactRevisionDetail
-  readonly datasets?: readonly ArtifactDatasetRecord[]
-  readonly initialState?: Readonly<Record<string, Pick<ArtifactStateEntry, "version" | "value">>>
-  readonly liveStatePush?: ArtifactLiveStatePush | null
-  readonly surface?: ArtifactSurfaceMode
-  readonly mode?: "private" | "publication"
-  readonly publication?: ArtifactPublicationFrameInfo
-  readonly minHeight?: number
-  readonly onRestorePrevious?: () => void
-  readonly onAskAgent?: (prompt: string, selection?: { readonly elementId?: string; readonly recordId?: string; readonly snippet?: string }) => void
-  readonly onNavigateView?: (view: string) => void
-}
+export {
+  ArtifactStateCache,
+  ArtifactStatePatchCoalescer,
+  handleLocalComputeRpc,
+  handleLocalDbRpc,
+  isLocalComputeMethod,
+  isLocalDbMethod,
+  LazyLocalDbHandler,
+  mergeStatePatchValues,
+  parseLocalRpcRequest,
+  STATE_PATCH_DEBOUNCE_MS,
+} from "./artifact-local-compute"
+export type {
+  ArtifactFrameProps,
+  ArtifactLiveStatePush,
+  ArtifactPublicationFrameInfo,
+  ArtifactStateSnapshot,
+  LocalComputeMethod,
+  StatePatchFn,
+} from "./artifact-local-compute"
 
 function currentDocumentTheme(): ArtifactThemeMode {
   if (typeof document === "undefined") return "lighter"
@@ -60,215 +52,7 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
 }
 
-function sanitizeFilename(raw: string): string {
-  const cleaned = raw.replace(/[/\\]/g, "_").replace(/[\u0000-\u001f\u007f]/g, "").replace(/^\.+/, "")
-  return cleaned || "export.txt"
-}
-
 const READY_TIMEOUT_MS = 12_000
-
-export const STATE_PATCH_DEBOUNCE_MS = 350
-
-export interface ArtifactStateSnapshot {
-  readonly version: number
-  readonly value: unknown
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-/** Coalesces rapid object patches in-order while allowing scalar/non-object values to replace. */
-export function mergeStatePatchValues(previous: unknown, next: unknown): unknown {
-  if (isPlainRecord(previous) && isPlainRecord(next)) {
-    return { ...previous, ...next }
-  }
-  return next
-}
-
-interface PendingStatePatchBatch {
-  value: unknown
-  expectedVersion: number | undefined
-  readonly waiters: Array<{
-    readonly resolve: (result: ArtifactStatePatchResult) => void
-    readonly reject: (error: unknown) => void
-  }>
-}
-
-interface StatePatchQueueEntry {
-  readonly artifactId: string
-  readonly scope: ArtifactStateScope
-  pending: PendingStatePatchBatch | null
-  timer: ReturnType<typeof setTimeout> | undefined
-  inFlight: Promise<void> | null
-}
-
-export type StatePatchFn = (
-  artifactId: string,
-  scope: ArtifactStateScope,
-  value: unknown,
-  expectedVersion?: number,
-) => Promise<ArtifactStatePatchResult>
-
-/**
- * Trailing-debounces `state.patch` RPCs per (artifactId, scope) so rapid sandbox edits become
- * one HTTP PATCH + one DO wake, while merging queued object patches in-order and resolving
- * every queued waiter when the coalesced request settles.
- */
-export class ArtifactStatePatchCoalescer {
-  private readonly debounceMs: number
-  private readonly patch: StatePatchFn
-  private readonly queues = new Map<string, StatePatchQueueEntry>()
-
-  constructor(options: { readonly debounceMs?: number; readonly patch?: StatePatchFn } = {}) {
-    this.debounceMs = options.debounceMs ?? STATE_PATCH_DEBOUNCE_MS
-    this.patch =
-      options.patch ??
-      ((artifactId, scope, value, expectedVersion) => artifactApi.patchState(artifactId, scope, value, expectedVersion))
-  }
-
-  enqueue(
-    artifactId: string,
-    scope: ArtifactStateScope,
-    value: unknown,
-    expectedVersion?: number,
-  ): Promise<ArtifactStatePatchResult> {
-    const key = `${artifactId}\u0000${scope}`
-    let entry = this.queues.get(key)
-    if (!entry) {
-      entry = {
-        artifactId,
-        scope,
-        pending: null,
-        timer: undefined,
-        inFlight: null,
-      }
-      this.queues.set(key, entry)
-    }
-    let pending = entry.pending
-    if (!pending) {
-      pending = { value, expectedVersion, waiters: [] }
-      entry.pending = pending
-    } else {
-      pending.value = mergeStatePatchValues(pending.value, value)
-      if (pending.expectedVersion === undefined) pending.expectedVersion = expectedVersion
-    }
-    const batch = pending
-    const promise = new Promise<ArtifactStatePatchResult>((resolve, reject) => {
-      batch.waiters.push({ resolve, reject })
-    })
-    if (entry.timer !== undefined) clearTimeout(entry.timer)
-    entry.timer = setTimeout(() => {
-      entry.timer = undefined
-      void this.flushEntry(entry)
-    }, this.debounceMs)
-    return promise
-  }
-
-  flush(artifactId: string, scope: ArtifactStateScope): Promise<void> {
-    const entry = this.queues.get(`${artifactId}\u0000${scope}`)
-    return entry ? this.flushEntry(entry) : Promise.resolve()
-  }
-
-  flushAll(): Promise<void> {
-    return Promise.all([...this.queues.values()].map((entry) => this.flushEntry(entry))).then(() => undefined)
-  }
-
-  private async flushEntry(entry: StatePatchQueueEntry): Promise<void> {
-    if (entry.timer !== undefined) {
-      clearTimeout(entry.timer)
-      entry.timer = undefined
-    }
-    const batch = entry.pending
-    if (!batch) {
-      if (entry.inFlight) await entry.inFlight
-      return
-    }
-    entry.pending = null
-    const previous = entry.inFlight
-    const task = (async () => {
-      if (previous) await previous
-      let result: ArtifactStatePatchResult
-      try {
-        result = await this.patch(entry.artifactId, entry.scope, batch.value, batch.expectedVersion)
-      } catch (error) {
-        for (const waiter of batch.waiters) waiter.reject(error)
-        return
-      }
-      if (
-        result.ok &&
-        batch.expectedVersion !== undefined &&
-        entry.pending !== null &&
-        entry.pending.expectedVersion === batch.expectedVersion
-      ) {
-        entry.pending.expectedVersion = result.version
-      }
-      for (const waiter of batch.waiters) waiter.resolve(result)
-    })()
-    entry.inFlight = task
-    try {
-      await task
-    } finally {
-      if (entry.inFlight === task) entry.inFlight = null
-    }
-  }
-}
-
-/**
- * In-memory state snapshot cache seeded from the initial artifact detail and kept warm by live
- * state pushes and patch responses, so warm `state.get` bridge calls never re-fetch over HTTP.
- */
-export class ArtifactStateCache {
-  private readonly entries = new Map<string, ArtifactStateSnapshot>()
-  private readonly inFlight = new Map<string, Promise<ArtifactStateSnapshot>>()
-  private readonly fetchState: (artifactId: string, scope: ArtifactStateScope) => Promise<ArtifactStateEntry>
-
-  constructor(
-    fetchState: (artifactId: string, scope: ArtifactStateScope) => Promise<ArtifactStateEntry> = artifactApi.getState,
-  ) {
-    this.fetchState = fetchState
-  }
-
-  get(artifactId: string, scope: ArtifactStateScope): ArtifactStateSnapshot | undefined {
-    return this.entries.get(`${artifactId}\u0000${scope}`)
-  }
-
-  upsert(artifactId: string, scope: ArtifactStateScope, snapshot: ArtifactStateSnapshot): void {
-    const key = `${artifactId}\u0000${scope}`
-    const existing = this.entries.get(key)
-    if (!existing || snapshot.version >= existing.version) {
-      this.entries.set(key, { version: snapshot.version, value: snapshot.value })
-    }
-  }
-
-  recordPatchResult(artifactId: string, scope: ArtifactStateScope, result: ArtifactStatePatchResult): void {
-    if (result.ok) {
-      this.upsert(artifactId, scope, { version: result.version, value: result.value })
-    } else if ("conflict" in result && result.conflict === true) {
-      this.upsert(artifactId, scope, { version: result.currentVersion, value: result.currentValue })
-    }
-  }
-
-  async load(artifactId: string, scope: ArtifactStateScope): Promise<ArtifactStateSnapshot> {
-    const key = `${artifactId}\u0000${scope}`
-    const cached = this.entries.get(key)
-    if (cached) return cached
-    const existing = this.inFlight.get(key)
-    if (existing) return existing
-    const promise = (async () => {
-      const entry = await this.fetchState(artifactId, scope)
-      const snapshot: ArtifactStateSnapshot = { version: entry.version, value: entry.value }
-      this.upsert(artifactId, scope, snapshot)
-      return snapshot
-    })()
-    this.inFlight.set(key, promise)
-    try {
-      return await promise
-    } finally {
-      if (this.inFlight.get(key) === promise) this.inFlight.delete(key)
-    }
-  }
-}
 
 export function ArtifactFrame({
   artifactId,
@@ -295,6 +79,9 @@ export function ArtifactFrame({
   const statePatchCoalescerRef = useRef<ArtifactStatePatchCoalescer | null>(null)
   if (!statePatchCoalescerRef.current) statePatchCoalescerRef.current = new ArtifactStatePatchCoalescer()
   const statePatchCoalescer = statePatchCoalescerRef.current
+  const localDbRef = useRef<LazyLocalDbHandler | null>(null)
+  if (!localDbRef.current) localDbRef.current = new LazyLocalDbHandler()
+  const localDb = localDbRef.current
 
   const [height, setHeight] = useState<number>(minHeight)
   const [stopped, setStopped] = useState(false)
@@ -356,217 +143,33 @@ export function ArtifactFrame({
   }, [artifactId, initialState, mode, stateCache])
 
   const handleRpc = useCallback(
-    async (req: BridgeRpcRequest): Promise<BridgeRpcResponse> => {
-      const perms = revision.manifest.permissions
-      try {
-        switch (req.method) {
-          case "context":
-            return {
-              id: req.id,
-              ok: true,
-              result: {
-                artifactId,
-                revisionId: revision.id,
-                revisionNumber: revision.revisionNumber,
-                mode,
-                theme: currentDocumentTheme(),
-                accent: "dusk",
-                surface,
-                reducedMotion: prefersReducedMotion(),
-                locale: navigator.language || "en-US",
-                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-                permissions: {
-                  stateScopes: perms.stateScopes,
-                  datasets: perms.datasets,
-                  actions: perms.actions,
-                  filesPick: Boolean(perms.filesPick),
-                  export: Boolean(perms.export),
-                  navigate: Boolean(perms.navigate),
-                },
-              } satisfies ArtifactContextPayload,
-            }
-          case "data.read": {
-            if (!perms.datasets.includes(req.params.slot)) {
-              return { id: req.id, ok: false, code: "permission_denied", message: `Dataset "${req.params.slot}" not permitted.` }
-            }
-            const cached = datasetMap[req.params.slot]
-            if (cached) return { id: req.id, ok: true, result: { slot: req.params.slot, ...cached } }
-            if (mode !== "private") {
-              return { id: req.id, ok: true, result: { slot: req.params.slot, sequence: 0, snapshot: null, updatedAt: 0 } }
-            }
-            const { datasets: fresh } = await artifactApi.listDatasets(artifactId)
-            const found = fresh.find((d) => d.slot === req.params.slot)
-            return {
-              id: req.id,
-              ok: true,
-              result: found
-                ? { slot: found.slot, sequence: found.sequence, snapshot: found.snapshot, updatedAt: found.updatedAt }
-                : { slot: req.params.slot, sequence: 0, snapshot: null, updatedAt: 0 },
-            }
-          }
-          case "data.subscribe":
-          case "data.unsubscribe":
-            if (!perms.datasets.includes(req.params.slot)) {
-              return { id: req.id, ok: false, code: "permission_denied", message: `Dataset "${req.params.slot}" not permitted.` }
-            }
-            return { id: req.id, ok: true, result: { subscribed: req.method === "data.subscribe" } }
-          case "state.get": {
-            if (mode !== "private" || !perms.stateScopes.includes(req.params.scope)) {
-              return { id: req.id, ok: false, code: "permission_denied", message: `State scope "${req.params.scope}" not permitted.` }
-            }
-            const cached = stateCache.get(artifactId, req.params.scope)
-            if (cached) {
-              return { id: req.id, ok: true, result: { version: cached.version, value: cached.value } }
-            }
-            const entry = await stateCache.load(artifactId, req.params.scope)
-            return { id: req.id, ok: true, result: { version: entry.version, value: entry.value } }
-          }
-          case "state.patch": {
-            if (mode !== "private" || !perms.stateScopes.includes(req.params.scope)) {
-              return { id: req.id, ok: false, code: "permission_denied", message: `State scope "${req.params.scope}" not permitted.` }
-            }
-            const patched = await statePatchCoalescer.enqueue(
-              artifactId,
-              req.params.scope,
-              req.params.value,
-              req.params.expectedVersion,
-            )
-            stateCache.recordPatchResult(artifactId, req.params.scope, patched)
-            return { id: req.id, ok: true, result: patched }
-          }
-          case "actions.invoke": {
-            const hasServerEntry = Boolean(revision.files[revision.manifest.serverEntry ?? "server.js"])
-            if (mode !== "private" || (!perms.actions.includes(req.params.name) && !hasServerEntry)) {
-              return { id: req.id, ok: false, code: "permission_denied", message: `Action "${req.params.name}" not permitted.` }
-            }
-            const res = await artifactApi.invokeAction(artifactId, req.params.name, req.params.requestId, req.params.args)
-            if (!res.ok) {
-              return {
-                id: req.id,
-                ok: false,
-                code: res.error ?? "action_failed",
-                message: res.error ?? "Action rejected by host.",
-              }
-            }
-            return {
-              id: req.id,
-              ok: true,
-              result: "result" in res && res.result !== undefined ? res.result : res.receipt,
-            }
-          }
-          case "db.query": {
-            if (mode !== "private") {
-              if (!publication || !publication.readCollections.includes(req.params.collection)) {
-                return { id: req.id, ok: false, code: "permission_denied", message: "Collection read not permitted." }
-              }
-              const res = await artifactApi.publicDbList(publication.owner, publication.publicationId, publication.secret, req.params.collection, req.params)
-              return { id: req.id, ok: true, result: res }
-            }
-            const res = await artifactApi.dbQuery(artifactId, req.params.collection, {
-              limit: req.params.limit,
-              offset: req.params.offset,
-              order: req.params.order,
-              prefix: req.params.prefix,
-              filter: req.params.filter,
-            })
-            return { id: req.id, ok: true, result: res }
-          }
-          case "db.get": {
-            if (mode !== "private") {
-              const allowed = Boolean(publication && (publication.submitCollections.includes(req.params.collection) || publication.readCollections.includes(req.params.collection)))
-              if (!allowed || !req.params.id.startsWith("rcpt_")) {
-                return { id: req.id, ok: false, code: "permission_denied", message: "Receipt lookup not permitted." }
-              }
-              const res = await artifactApi.publicDbGetByReceipt(publication!.owner, publication!.publicationId, publication!.secret, req.params.collection, req.params.id)
-              return { id: req.id, ok: true, result: res }
-            }
-            const res = await artifactApi.dbGet(artifactId, req.params.collection, req.params.id)
-            return { id: req.id, ok: true, result: res }
-          }
-          case "db.put": {
-            if (mode !== "private") {
-              if (!publication || publication.mode !== "submit" || !publication.submitCollections.includes(req.params.collection)) {
-                return { id: req.id, ok: false, code: "permission_denied", message: "Collection submission not permitted." }
-              }
-              const res = await artifactApi.publicDbCreate(publication.owner, publication.publicationId, publication.secret, req.params.collection, {
-                id: req.params.id,
-                data: req.params.data,
-                sortKey: req.params.sortKey,
-              })
-              return res.ok ? { id: req.id, ok: true, result: res } : { id: req.id, ok: false, code: res.error, message: res.error }
-            }
-            const res = await artifactApi.dbPut(artifactId, req.params.collection, {
-              id: req.params.id,
-              data: req.params.data,
-              sortKey: req.params.sortKey,
-              expectedVersion: req.params.expectedVersion,
-            })
-            return { id: req.id, ok: true, result: res }
-          }
-          case "db.patch": {
-            if (mode !== "private") {
-              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
-            }
-            const res = await artifactApi.dbPatch(artifactId, req.params.collection, req.params.id, {
-              patch: req.params.patch,
-              sortKey: req.params.sortKey,
-              expectedVersion: req.params.expectedVersion,
-            })
-            return { id: req.id, ok: true, result: res }
-          }
-          case "db.delete": {
-            if (mode !== "private") {
-              return { id: req.id, ok: false, code: "permission_denied", message: "Database access is only available in private mode." }
-            }
-            const res = await artifactApi.dbDelete(artifactId, req.params.collection, req.params.id)
-            return { id: req.id, ok: true, result: res }
-          }
-          case "export": {
-            if (!perms.export) {
-              return { id: req.id, ok: false, code: "permission_denied", message: "Export permission not granted." }
-            }
-            const blob = new Blob([req.params.content], { type: req.params.mime })
-            const url = URL.createObjectURL(blob)
-            const a = document.createElement("a")
-            a.href = url
-            a.download = sanitizeFilename(req.params.filename)
-            a.style.display = "none"
-            document.body.appendChild(a)
-            a.click()
-            a.remove()
-            window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
-            return { id: req.id, ok: true, result: { exported: true } }
-          }
-          case "navigate": {
-            if (!perms.navigate) {
-              return { id: req.id, ok: false, code: "permission_denied", message: "Navigation permission not granted." }
-            }
-            if (!onNavigateView) {
-              return { id: req.id, ok: false, code: "unsupported", message: "Host navigation is unavailable in this view." }
-            }
-            onNavigateView(req.params.view)
-            return { id: req.id, ok: true, result: { ok: true } }
-          }
-          case "ask_agent": {
-            if (!onAskAgent) {
-              return { id: req.id, ok: false, code: "unsupported", message: "Ask-agent bridge is unavailable in standalone view." }
-            }
-            onAskAgent(req.params.prompt, req.params.selection)
-            return { id: req.id, ok: true, result: { queued: true } }
-          }
-          case "files.pick":
-            return { id: req.id, ok: false, code: "unsupported", message: "File picker requires explicit user activation." }
-        }
-      } catch (err) {
-        return {
-          id: req.id,
-          ok: false,
-          code: "host_error",
-          message: err instanceof Error ? err.message : String(err),
-        }
-      }
-    },
-    [artifactId, datasetMap, mode, onAskAgent, onNavigateView, publication, revision, stateCache, statePatchCoalescer, surface],
+    (req: BridgeRpcRequest): Promise<BridgeRpcResponse> =>
+      dispatchArtifactRpc(req, {
+        artifactId,
+        revision,
+        datasetMap,
+        mode,
+        publication,
+        surface,
+        stateCache,
+        statePatchCoalescer,
+        localDb,
+        onAskAgent,
+        onNavigateView,
+      }),
+    [
+      artifactId,
+      datasetMap,
+      localDb,
+      mode,
+      onAskAgent,
+      onNavigateView,
+      publication,
+      revision,
+      stateCache,
+      statePatchCoalescer,
+      surface,
+    ],
   )
 
   // Keep latest RPC handler & minHeight in refs so MessagePort never closes over stale datasets/callbacks.
@@ -610,9 +213,25 @@ export function ArtifactFrame({
       }
     }, READY_TIMEOUT_MS)
 
+    const respond = (response: BridgeRpcResponse) => {
+      if (portRef.current !== channel.port1) return
+      const reply: HostToSandboxMessage = {
+        protocol: ARTIFACT_BRIDGE_PROTOCOL,
+        kind: "rpc_response",
+        response,
+      }
+      channel.port1.postMessage(reply)
+    }
+
     channel.port1.onmessage = (event: MessageEvent<unknown>) => {
       const parsed = parseSandboxMessage(event.data)
-      if (!parsed) return
+      if (!parsed) {
+        const localRequest = parseLocalRpcRequest(event.data)
+        if (localRequest) {
+          void handleRpcRef.current(localRequest as unknown as BridgeRpcRequest).then(respond)
+        }
+        return
+      }
       switch (parsed.kind) {
         case "ready":
           window.clearTimeout(readyTimerRef.current)
@@ -642,20 +261,14 @@ export function ArtifactFrame({
           if (mode === "private") {
             void artifactApi.reportError(artifactId, errBody).catch(() => {})
           } else if (publication) {
-            void artifactApi.reportPublicError(publication.owner, publication.publicationId, publication.secret, errBody).catch(() => {})
+            void artifactApi
+              .reportPublicError(publication.owner, publication.publicationId, publication.secret, errBody)
+              .catch(() => {})
           }
           break
         }
         case "rpc_request":
-          void handleRpcRef.current(parsed.request).then((response) => {
-            if (portRef.current !== channel.port1) return
-            const reply: HostToSandboxMessage = {
-              protocol: ARTIFACT_BRIDGE_PROTOCOL,
-              kind: "rpc_response",
-              response,
-            }
-            channel.port1.postMessage(reply)
-          })
+          void handleRpcRef.current(parsed.request).then(respond)
           break
       }
     }
@@ -857,6 +470,13 @@ export function ArtifactFrame({
       void statePatchCoalescer.flushAll()
     }
   }, [closeActivePort, revision.id, statePatchCoalescer, surface, reloadNonce])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- disposes the lazily created OPFS SQLite client when the frame unmounts
+  useEffect(() => {
+    return () => {
+      localDb.dispose()
+    }
+  }, [localDb])
 
   const handleStop = () => {
     closeActivePort()
