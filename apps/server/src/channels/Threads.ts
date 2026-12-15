@@ -43,6 +43,9 @@ export type ThreadPatch = Partial<
 
 export const NEWEST_SETTLED_KEPT = 25;
 
+/** Bounded bidirectional session <-> thread mapping cache, evicting the least recently used pair. */
+export const MAX_SESSION_THREAD_MAP_ENTRIES = 512;
+
 export type SettledCursor = { readonly settledAt: number; readonly threadId?: string };
 
 type PendingSummary = Pick<
@@ -115,6 +118,64 @@ const make = Effect.gen(function* () {
   const pendingSent = new Map<string, PendingSummary>();
 
   const sessionToThread = new Map<string, string>();
+  const threadToSession = new Map<string, string>();
+
+  const touchPair = (session: string, threadId: string) => {
+    sessionToThread.delete(session);
+    sessionToThread.set(session, threadId);
+    threadToSession.delete(threadId);
+    threadToSession.set(threadId, session);
+  };
+
+  const rememberPair = (session: string, threadId: string) => {
+    const previousThread = sessionToThread.get(session);
+    if (previousThread !== undefined && previousThread !== threadId) {
+      if (threadToSession.get(previousThread) === session) threadToSession.delete(previousThread);
+    }
+    const previousSession = threadToSession.get(threadId);
+    if (previousSession !== undefined && previousSession !== session) {
+      if (sessionToThread.get(previousSession) === threadId) sessionToThread.delete(previousSession);
+    }
+    touchPair(session, threadId);
+    while (
+      sessionToThread.size > MAX_SESSION_THREAD_MAP_ENTRIES ||
+      threadToSession.size > MAX_SESSION_THREAD_MAP_ENTRIES
+    ) {
+      const oldest = sessionToThread.keys().next().value;
+      if (oldest !== undefined) {
+        const mappedThread = sessionToThread.get(oldest);
+        sessionToThread.delete(oldest);
+        if (mappedThread !== undefined && threadToSession.get(mappedThread) === oldest) {
+          threadToSession.delete(mappedThread);
+        }
+        continue;
+      }
+      const oldestThread = threadToSession.keys().next().value;
+      if (oldestThread === undefined) break;
+      threadToSession.delete(oldestThread);
+    }
+  };
+
+  const forgetPair = (session: string, threadId: string) => {
+    if (sessionToThread.get(session) === threadId) sessionToThread.delete(session);
+    if (threadToSession.get(threadId) === session) threadToSession.delete(threadId);
+  };
+
+  const forgetSession = (session: string) => {
+    const threadId = sessionToThread.get(session);
+    sessionToThread.delete(session);
+    if (threadId !== undefined && threadToSession.get(threadId) === session) {
+      threadToSession.delete(threadId);
+    }
+  };
+
+  const forgetThread = (threadId: string) => {
+    const session = threadToSession.get(threadId);
+    threadToSession.delete(threadId);
+    if (session !== undefined && sessionToThread.get(session) === threadId) {
+      sessionToThread.delete(session);
+    }
+  };
 
   function byId(threadId: string): Row | undefined {
     const row = sql
@@ -132,6 +193,11 @@ const make = Effect.gen(function* () {
 
   const sessionOfThread = Effect.fn("Threads.session")((threadId: string) =>
     Effect.sync((): string | undefined => {
+      const cached = threadToSession.get(threadId);
+      if (cached !== undefined) {
+        touchPair(cached, threadId);
+        return cached;
+      }
       const row = sql
         .exec<{ session: string; deleted: number }>(
           "SELECT session, deleted FROM tock_threads WHERE id = ?",
@@ -139,10 +205,11 @@ const make = Effect.gen(function* () {
         )
         .toArray()[0];
       if (!row || row.deleted) {
-        if (row) sessionToThread.delete(row.session);
+        if (row) forgetSession(row.session);
+        forgetThread(threadId);
         return undefined;
       }
-      sessionToThread.set(row.session, threadId);
+      rememberPair(row.session, threadId);
       return row.session;
     }),
   );
@@ -150,14 +217,17 @@ const make = Effect.gen(function* () {
   const threadOfSession = Effect.fn("Threads.threadOfSession")((session: string) =>
     Effect.sync((): string | undefined => {
       const cached = sessionToThread.get(session);
-      if (cached !== undefined) return cached;
+      if (cached !== undefined) {
+        touchPair(session, cached);
+        return cached;
+      }
       const row = sql
         .exec<{ id: string }>(
           "SELECT id FROM tock_threads WHERE session = ? AND deleted = 0",
           session,
         )
         .toArray()[0];
-      if (row) sessionToThread.set(session, row.id);
+      if (row) rememberPair(session, row.id);
       return row?.id;
     }),
   );
@@ -192,7 +262,7 @@ const make = Effect.gen(function* () {
       now,
     );
     if (res.rowsWritten > 0) {
-      sessionToThread.set(session, threadId);
+      rememberPair(session, threadId);
       if (!isTriageSession(session))
         yield* events.changed("threads", { action: "upsert", id: threadId });
     }
@@ -217,7 +287,7 @@ const make = Effect.gen(function* () {
       parentThreadId || null,
     );
     if (res.rowsWritten > 0) {
-      sessionToThread.set(session, childThreadId);
+      rememberPair(session, childThreadId);
     }
   });
 
@@ -250,9 +320,11 @@ const make = Effect.gen(function* () {
     session: string,
   ): Effect.fn.Return<void> {
     const prev = yield* sessionOfThread(threadId);
-    if (prev && prev !== session) sessionToThread.delete(prev);
-    sql.exec("UPDATE tock_threads SET session = ? WHERE id = ?", session, threadId);
-    sessionToThread.set(session, threadId);
+    const res = sql.exec("UPDATE tock_threads SET session = ? WHERE id = ?", session, threadId);
+    if (res.rowsWritten > 0) {
+      if (prev && prev !== session) forgetPair(prev, threadId);
+      rememberPair(session, threadId);
+    }
   });
 
   const meta = Effect.fn("Threads.meta")((threadId: string) =>
@@ -267,7 +339,7 @@ const make = Effect.gen(function* () {
       const rows = sql
         .exec<Row>(LIST_THREADS, MAIN_THREAD_ID, settledSince ?? null)
         .toArray();
-      for (const row of rows) sessionToThread.set(row.session, row.id);
+      for (const row of rows) rememberPair(row.session, row.id);
       return rows
         .filter((row) => !isTriageSession(row.session))
         .map((row) => toListed(applyPending(row)));
@@ -546,7 +618,8 @@ const make = Effect.gen(function* () {
     const row = byId(threadId);
     if (!row || row.deleted) return false;
     pendingSent.delete(threadId);
-    sessionToThread.delete(row.session);
+    forgetSession(row.session);
+    forgetThread(threadId);
     sql.exec("UPDATE tock_threads SET deleted = 1 WHERE id = ?", threadId);
     if (!isTriageSession(row.session))
       yield* events.changed("threads", { action: "delete", id: threadId });
@@ -578,6 +651,7 @@ const make = Effect.gen(function* () {
       next.summary_at,
       next.id,
     );
+    rememberPair(next.session, next.id);
     if (!isTriageSession(next.session) && next.thread_kind === "channel") {
       yield* events.changed("threads", { action: "upsert", id: next.id });
     }
