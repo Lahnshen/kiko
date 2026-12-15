@@ -190,22 +190,73 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(Embeddings, make);
 
-export function encodeEmbedding(vec: Float32Array | readonly number[]): Uint8Array {
-  const f32 = vec instanceof Float32Array ? vec : new Float32Array(vec);
-  return new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength).slice();
-}
+const Q8_MAGIC_0 = 0x51; // "Q"
+const Q8_MAGIC_1 = 0x38; // "8"
+const Q8_VERSION_0 = 0x00;
+const Q8_VERSION_1 = 0x01;
+const Q8_HEADER_BYTES = 8;
 
-function decodeEmbedding(blob: unknown): Float32Array | null {
-  if (blob instanceof ArrayBuffer) {
-    if (blob.byteLength === 0 || blob.byteLength % 4 !== 0) return null;
-    return new Float32Array(blob);
-  }
-  if (blob instanceof Uint8Array) {
-    if (blob.byteLength === 0 || blob.byteLength % 4 !== 0) return null;
-    const copy = blob.slice();
-    return new Float32Array(copy.buffer, copy.byteOffset, copy.byteLength / 4);
+function bytesOf(blob: unknown): Uint8Array | null {
+  if (blob instanceof Uint8Array) return blob;
+  if (blob instanceof ArrayBuffer) return new Uint8Array(blob);
+  if (ArrayBuffer.isView(blob)) {
+    return new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength);
   }
   return null;
+}
+
+function isQ8Blob(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= Q8_HEADER_BYTES &&
+    bytes[0] === Q8_MAGIC_0 &&
+    bytes[1] === Q8_MAGIC_1 &&
+    bytes[2] === Q8_VERSION_0 &&
+    bytes[3] === Q8_VERSION_1
+  );
+}
+
+/** Symmetric Int8 encoding: 8-byte header ("Q8", version 1, float32 scale) + one signed byte per dimension. */
+export function encodeEmbedding(vec: Float32Array | readonly number[]): Uint8Array {
+  const length = vec.length;
+  let maxAbs = 0;
+  for (let i = 0; i < length; i++) {
+    const abs = Math.abs(vec[i]!);
+    if (abs > maxAbs) maxAbs = abs;
+  }
+  const rawScale = maxAbs > 0 && Number.isFinite(maxAbs) ? maxAbs / 127 : 1;
+  const roundedScale = Math.fround(rawScale);
+  const scale = Number.isFinite(roundedScale) && roundedScale > 0 ? roundedScale : 1;
+  const out = new Uint8Array(Q8_HEADER_BYTES + length);
+  out[0] = Q8_MAGIC_0;
+  out[1] = Q8_MAGIC_1;
+  out[2] = Q8_VERSION_0;
+  out[3] = Q8_VERSION_1;
+  new DataView(out.buffer, out.byteOffset, out.byteLength).setFloat32(4, scale, true);
+  const inverse = 1 / scale;
+  for (let i = 0; i < length; i++) {
+    const quantized = Math.max(-127, Math.min(127, Math.round(vec[i]! * inverse)));
+    out[Q8_HEADER_BYTES + i] = quantized & 0xff;
+  }
+  return out;
+}
+
+/** Dual-read: decode both Q8 blobs and legacy raw Float32Array bytes. */
+export function decodeEmbedding(blob: unknown): Float32Array | null {
+  const bytes = bytesOf(blob);
+  if (!bytes) return null;
+  if (isQ8Blob(bytes)) {
+    const length = bytes.byteLength - Q8_HEADER_BYTES;
+    const scale = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat32(4, true);
+    const out = new Float32Array(length);
+    for (let i = 0; i < length; i++) {
+      const quantized = (bytes[Q8_HEADER_BYTES + i]! << 24) >> 24;
+      out[i] = quantized * scale;
+    }
+    return out;
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength % 4 !== 0) return null;
+  const copy = bytes.slice();
+  return new Float32Array(copy.buffer, copy.byteOffset, copy.byteLength / 4);
 }
 
 export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
@@ -222,6 +273,66 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
   }
   if (normA === 0 || normB === 0) return 0;
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+/** Cosine similarity between a float query and a dequantized Int8 vector, without materializing a Float32Array. */
+export function cosineSimilarityQ8(
+  query: Float32Array,
+  quantized: Int8Array,
+  scale: number,
+): number {
+  if (query.length === 0 || query.length !== quantized.length) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < query.length; i++) {
+    const x = query[i]!;
+    const y = quantized[i]! * scale;
+    dot += x * y;
+    normA += x * x;
+    normB += y * y;
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+interface EncodedScore {
+  readonly score: number;
+  readonly dimension: number;
+}
+
+function scoreEncodedEmbedding(queryVec: Float32Array, blob: unknown): EncodedScore | null {
+  const bytes = bytesOf(blob);
+  if (!bytes) return null;
+  if (isQ8Blob(bytes)) {
+    const dimension = bytes.byteLength - Q8_HEADER_BYTES;
+    if (dimension !== queryVec.length) return { score: 0, dimension };
+    const scale = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat32(4, true);
+    const quantized = new Int8Array(
+      bytes.buffer,
+      bytes.byteOffset + Q8_HEADER_BYTES,
+      dimension,
+    );
+    return { score: cosineSimilarityQ8(queryVec, quantized, scale), dimension };
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength % 4 !== 0) return null;
+  const dimension = bytes.byteLength / 4;
+  if (dimension !== queryVec.length) return { score: 0, dimension };
+  let vec: Float32Array;
+  if (bytes.byteOffset % 4 === 0) {
+    vec = new Float32Array(bytes.buffer, bytes.byteOffset, dimension);
+  } else {
+    const copy = bytes.slice();
+    vec = new Float32Array(copy.buffer, copy.byteOffset, dimension);
+  }
+  return { score: cosineSimilarity(queryVec, vec), dimension };
+}
+
+/** Scores a Q8 or legacy Float32 BLOB without decoding Q8 into a temporary Float32Array. */
+export function cosineSimilarityEncoded(queryVec: Float32Array, blob: unknown): number {
+  const result = scoreEncodedEmbedding(queryVec, blob);
+  if (!result || result.dimension !== queryVec.length) return 0;
+  return result.score;
 }
 
 export function reciprocalRankFusion<T>(
@@ -256,17 +367,16 @@ export function rankEmbeddedRows<
 ): Array<{ readonly id: string; readonly item: Item }> {
   const scored: Array<{ row: Row; score: number }> = [];
   for (const row of rows) {
-    const vec = decodeEmbedding(row.embedding);
-    if (!vec) continue;
-    if (vec.length !== queryVec.length) {
+    const result = scoreEncodedEmbedding(queryVec, row.embedding);
+    if (!result) continue;
+    if (result.dimension !== queryVec.length) {
       console.warn("embedding_dimension_mismatch", {
         queryDimension: queryVec.length,
-        storedDimension: vec.length,
+        storedDimension: result.dimension,
       });
       continue;
     }
-    const score = cosineSimilarity(queryVec, vec);
-    if (score > 0) scored.push({ row, score });
+    if (result.score > 0) scored.push({ row, score: result.score });
   }
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, limit).map(({ row }) => {

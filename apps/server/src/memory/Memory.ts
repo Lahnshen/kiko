@@ -32,6 +32,8 @@ import {
 } from "./Embeddings.js";
 
 const MAX_RECALL_CACHE_ENTRIES = 64;
+const VECTOR_CANDIDATE_LIMIT = 150;
+const MAX_VECTOR_CACHE_ENTRIES = 150;
 const MEMORY_TOPIC_SET: ReadonlySet<string> = new Set(MEMORY_TOPICS);
 const ITEM_COLS =
   "id, kind, topic, content, keywords, source_session_id, channel_id, superseded_by, created_at";
@@ -174,10 +176,32 @@ const make = Effect.gen(function* () {
   let recallEpoch = 0;
 
   const recallCache = new Map<string, string>();
+  /** Bounded LRU of encoded embedding BLOBs keyed by item id so warm searches skip vector reads. */
+  const vectorCache = new Map<string, SqlStorageValue>();
 
   function bumpRecallEpoch(): void {
     recallEpoch += 1;
     recallCache.clear();
+    vectorCache.clear();
+  }
+
+  function readCachedVector(id: string): SqlStorageValue | undefined {
+    const blob = vectorCache.get(id);
+    if (blob === undefined) return undefined;
+    vectorCache.delete(id);
+    vectorCache.set(id, blob);
+    return blob;
+  }
+
+  function writeCachedVector(id: string, blob: SqlStorageValue): void {
+    if (blob === null) return;
+    if (vectorCache.has(id)) vectorCache.delete(id);
+    while (vectorCache.size >= MAX_VECTOR_CACHE_ENTRIES) {
+      const oldest = vectorCache.keys().next().value;
+      if (oldest === undefined) break;
+      vectorCache.delete(oldest);
+    }
+    vectorCache.set(id, blob);
   }
 
   /** @mutants-skip A cache: recall returns the same text with or without it. */
@@ -279,21 +303,65 @@ const make = Effect.gen(function* () {
   ) {
     const trimmed = query.trim();
     if (!trimmed) return yield* recent(limit, channelId);
-    const candidateLimit = Math.max(limit * 3, 20);
+    const candidateLimit = Math.min(Math.max(limit * 3, 20), VECTOR_CANDIDATE_LIMIT);
     const ftsHits = yield* search(trimmed, candidateLimit, channelId);
     if (!embeddings.configured) return ftsHits.slice(0, limit);
 
     const cf = channelFilter(channelId);
+    // FTS-matched rows win ties so older lexical hits are not crowded out by recency alone.
+    const ftsPriority =
+      ftsHits.length > 0
+        ? `CASE WHEN id IN (${ftsHits.map(() => "?").join(", ")}) THEN 0 ELSE 1 END, `
+        : "";
     const rows = sql
       .exec(
-        `SELECT ${ITEM_COLS}, embedding FROM tock_memory_items
-         WHERE superseded_by IS NULL AND embedding IS NOT NULL${cf.clause} ORDER BY created_at DESC LIMIT 500`,
+        `SELECT ${ITEM_COLS} FROM tock_memory_items
+         WHERE superseded_by IS NULL AND embedding IS NOT NULL${cf.clause}
+         ORDER BY ${ftsPriority}created_at DESC LIMIT ?`,
         ...cf.whereParams,
+        ...ftsHits.map((item) => item.id),
+        VECTOR_CANDIDATE_LIMIT,
       )
       .toArray();
     if (rows.length === 0) return ftsHits.slice(0, limit);
+
+    const blobsById = new Map<string, SqlStorageValue>();
+    const missingIds: string[] = [];
+    for (const row of rows) {
+      const id = String(row.id);
+      const cached = readCachedVector(id);
+      if (cached !== undefined && cached !== null) {
+        blobsById.set(id, cached);
+      } else {
+        missingIds.push(id);
+      }
+    }
+    if (missingIds.length > 0) {
+      const placeholders = missingIds.map(() => "?").join(", ");
+      const fetched = sql
+        .exec(
+          `SELECT id, embedding FROM tock_memory_items WHERE embedding IS NOT NULL AND id IN (${placeholders})`,
+          ...missingIds,
+        )
+        .toArray();
+      for (const row of fetched) {
+        if (row.embedding === null || row.embedding === undefined) continue;
+        const id = String(row.id);
+        writeCachedVector(id, row.embedding);
+        blobsById.set(id, row.embedding);
+      }
+    }
+    const rowsWithEmbeddings = rows.flatMap((row) => {
+      const embedding = blobsById.get(String(row.id));
+      return embedding === undefined
+        ? []
+        : [{ ...row, embedding } satisfies Record<string, SqlStorageValue>];
+    });
+    if (rowsWithEmbeddings.length === 0) return ftsHits.slice(0, limit);
     const queryVec = yield* Cache.get(queryVectors, trimmed);
-    const vectorRanking = rankEmbeddedRows(rows, queryVec, candidateLimit, (r) => mapMemoryItem(r));
+    const vectorRanking = rankEmbeddedRows(rowsWithEmbeddings, queryVec, candidateLimit, (r) =>
+      mapMemoryItem(r),
+    );
     if (vectorRanking.length === 0) return ftsHits.slice(0, limit);
     return reciprocalRankFusion([
       ftsHits.map((item) => ({ id: item.id, item })),
