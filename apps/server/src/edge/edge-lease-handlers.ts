@@ -2,7 +2,15 @@ import { ThinkingLevel } from "@kiko/protocol";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { runStatelessMultiStepLoop, type EdgeLoopStub } from "./edge-loop.js";
+import {
+  runStatelessMultiStepLoop,
+  type EdgeLlmStallOptions,
+  type EdgeLoopStub,
+} from "./edge-loop.js";
+import {
+  CLOUDFLARE_MAX_CONCURRENT_FETCHES,
+  createFetchLimiter,
+} from "./fetch-limiter.js";
 import {
   MAX_PROXY_RESPONSE_BYTES,
   callStatelessMcpTool,
@@ -160,6 +168,7 @@ async function executeEdgeIoPayload(
     payload.maxResponseBytes !== undefined && Number.isFinite(payload.maxResponseBytes)
       ? Math.max(1, Math.min(Math.floor(payload.maxResponseBytes), MAX_PROXY_RESPONSE_BYTES))
       : undefined;
+  const fetchLimiter = createFetchLimiter(CLOUDFLARE_MAX_CONCURRENT_FETCHES);
 
   if (payload.kind === "http") {
     const result = await proxyHttpRequest({
@@ -170,6 +179,7 @@ async function executeEdgeIoPayload(
       ...(payload.body !== undefined ? { body: payload.body } : {}),
       ...(payload.followRedirects !== undefined ? { followRedirects: payload.followRedirects } : {}),
       ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
+      fetchLimiter,
       signal,
     });
     if (!result.ok) {
@@ -197,6 +207,7 @@ async function executeEdgeIoPayload(
     ...(payload.protocolVersion !== undefined ? { protocolVersion: payload.protocolVersion } : {}),
     ...(payload.requestId !== undefined ? { requestId: payload.requestId } : {}),
     ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
+    fetchLimiter,
     signal,
   });
   if (!result.ok) {
@@ -272,6 +283,7 @@ export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(fu
   stub: DurableObjectStub<import("../do/index.js").TockDO>,
   nowMs: number,
   ctx?: ExecutionContext,
+  options?: EdgeLlmStallOptions,
 ) {
   const parsed = yield* parseJsonBody(request, ChatStreamBody);
   if (!parsed.ok) return parsed.response;
@@ -304,6 +316,13 @@ export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(fu
         nowMs,
         signal: request.signal,
         ...(ctx !== undefined ? { ctx } : {}),
+        ...(options?.fetchLimiter !== undefined ? { fetchLimiter: options.fetchLimiter } : {}),
+        ...(options?.firstByteTimeoutMs !== undefined
+          ? { firstByteTimeoutMs: options.firstByteTimeoutMs }
+          : {}),
+        ...(options?.streamIdleTimeoutMs !== undefined
+          ? { streamIdleTimeoutMs: options.streamIdleTimeoutMs }
+          : {}),
         enableMultiStep: multiStep,
       });
     });
