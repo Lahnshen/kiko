@@ -1,13 +1,15 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, EntryId } from "@earendil-works/pi-durable";
-import { RpcFailure } from "@kiko/protocol";
+import { RpcFailure, type EntryRecord } from "@kiko/protocol";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import { summarizeSend } from "../../channels/summary.js";
 import { Threads } from "../../channels/Threads.js";
+import { DoEnv } from "../../platform/DoEnv.js";
 import { DomainEvents } from "../../platform/DomainEvents.js";
+import { createCasR2Store, isCasPointer, type CasPointer, type CasR2Bucket, type CasR2Store } from "../../storage/CasR2.js";
 import { DoInstance } from "../DoInstance.js";
 import { DoState } from "../DoState.js";
 import { DoWork } from "../DoWork.js";
@@ -117,6 +119,56 @@ const earlierReceipt = Effect.fnUntraced(function* (session: string, operationId
   return known ? Option.some({ operationId, session, accepted: false }) : Option.none();
 });
 
+const CAS_TEXT_PREFIX = "__cas1__:";
+
+const casFallback = (pointer: CasPointer): string => pointer.preview ?? "[external blob unavailable]";
+
+const resolveCasText = async (pointer: CasPointer, cas: CasR2Store | undefined): Promise<string> => {
+  try {
+    return (cas && (await cas.hydrateString(pointer))) ?? casFallback(pointer);
+  } catch {
+    return casFallback(pointer);
+  }
+};
+
+const isToolResultNode = (record: Record<string, unknown>): boolean =>
+  record.role === "toolResult" || record.type === "toolResult" || record.type === "result";
+
+async function mapCas(value: unknown, cas: CasR2Store | undefined, inTool: boolean): Promise<unknown> {
+  if (typeof value === "string") {
+    if (!inTool || !value.startsWith(CAS_TEXT_PREFIX)) return value;
+    let pointer: unknown;
+    try {
+      pointer = JSON.parse(value.slice(CAS_TEXT_PREFIX.length));
+    } catch {
+      return value;
+    }
+    return isCasPointer(pointer) ? resolveCasText(pointer, cas) : value;
+  }
+  if (isCasPointer(value)) return inTool ? resolveCasText(value, cas) : value;
+  if (Array.isArray(value)) {
+    const items = await Promise.all(value.map((item) => mapCas(item, cas, inTool)));
+    return items.some((item, index) => item !== value[index]) ? items : value;
+  }
+  if (value === null || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  const hydrate = inTool || isToolResultNode(record);
+  const entries = await Promise.all(
+    Object.keys(record).map(async (key) => [key, await mapCas(record[key], cas, hydrate)] as const),
+  );
+  return entries.some(([key, item]) => item !== record[key]) ? Object.fromEntries(entries) : value;
+}
+
+/** Replaces CAS string/object pointers in `value` with hydrated text, sharing unchanged arrays and objects. */
+export async function hydrateCasTextValue(value: unknown, cas: CasR2Store | undefined): Promise<unknown> {
+  return mapCas(value, cas, true);
+}
+
+/** Hydrates CAS-backed tool-result bodies lazily; entries with no CAS pointers pass through untouched. */
+export async function hydrateEntryCasOutputs(entry: EntryRecord, cas: CasR2Store | undefined): Promise<EntryRecord> {
+  return (await mapCas(entry, cas, entry.kind.toLowerCase().includes("tool"))) as EntryRecord;
+}
+
 export const chatHandlers = {
   "chat.send": Effect.fn("Rpc.chat.send")(function* (payload: Payload<"chat.send">) {
     const state = yield* DoState;
@@ -224,8 +276,12 @@ export const chatHandlers = {
       ? direct.entry
       : publicEntryById(yield* transcript(session), payload.entryId);
     if (!entry) return yield* new RpcFailure({ code: "request_failed", message: "tool_output_not_found" });
-    const result = entry.model?.find((message) => message.role === "toolResult");
-    return { body: result?.role === "toolResult" ? result.content : [], entry };
+    const env = yield* Effect.serviceOption(DoEnv);
+    const files = Option.isSome(env) ? env.value.FILES : undefined;
+    const cas = files ? createCasR2Store(files as unknown as CasR2Bucket) : undefined;
+    const hydrated = yield* promised(() => hydrateEntryCasOutputs(entry, cas));
+    const result = hydrated.model?.find((message) => message.role === "toolResult");
+    return { body: result?.role === "toolResult" ? result.content : [], entry: hydrated };
   }),
   "ask.answer": Effect.fn("Rpc.ask.answer")(function* (payload: Payload<"ask.answer">) {
     const session = yield* boundSession(payload.sessionId);
