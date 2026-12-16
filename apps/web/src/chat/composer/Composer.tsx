@@ -845,7 +845,8 @@ export function Composer({
     [navigate],
   )
   const activeQuestion = pendingQuestions[0]
-  const activeApproval = activeQuestion ? undefined : pendingApprovals[0]
+  const activeApprovals = activeQuestion ? [] : pendingApprovals
+  const activeApproval = activeApprovals[0]
   const questionController = usePendingQuestionController(sessionId, activeQuestion, {
     disabled: !online,
   })
@@ -2656,8 +2657,8 @@ export function Composer({
 
       {questionController.panelProps ? (
         <ComposerPendingUserInputPanel {...questionController.panelProps} />
-      ) : activeApproval ? (
-        <ApprovalDock sessionId={sessionId} approval={activeApproval} disabled={!online} />
+      ) : activeApprovals.length > 0 ? (
+        <ApprovalDock sessionId={sessionId} approvals={activeApprovals} disabled={!online} />
       ) : null}
 
       {stashed.length > 0 ? (

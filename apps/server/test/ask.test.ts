@@ -33,7 +33,19 @@ describe("ask_owner", () => {
       () => kiko.events.find((event) => event.event === "session.needs" && (event.payload as { needs?: unknown }).needs),
       "session.needs",
     );
-    expect(needs.payload).toEqual({ sessionId, needs: "Deploy?", needsKind: "approval" });
+    expect(needs.payload).toMatchObject({
+      sessionId,
+      needs: "Deploy?",
+      needsKind: "approval",
+      pendingAsks: [
+        expect.objectContaining({
+          kind: "approval",
+          question: "Deploy?",
+          summary: "Ships the fix",
+          answered: false,
+        }),
+      ],
+    });
     const listed = (await kiko.call("session.list")).threads;
     expect(listed.find((row) => row.id === sessionId)?.needs).toBe("Deploy?");
 

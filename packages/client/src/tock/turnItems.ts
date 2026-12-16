@@ -8,6 +8,7 @@ import {
   type LiveState,
   type Message,
   type OAuthNeedsData,
+  type PendingAskItem,
   type StepsById,
   type SubagentRecord,
   type ToolResultMessage,
@@ -64,6 +65,8 @@ export interface KikoTimelineSource {
   readonly subagentsByCallId?: ReadonlyMap<string, SubagentRecord>;
   /** Live OAuth / MCP connect card metadata when this session is paused on an inline `connect_mcp` ask. */
   readonly pendingOAuth?: OAuthNeedsData | null;
+  /** Server-authoritative unanswered asks (approvals/questions) from ChatSnapshot or session.needs. */
+  readonly pendingAsks?: ReadonlyArray<PendingAskItem>;
   readonly now: number;
 }
 
@@ -599,18 +602,37 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
       return [{ type: "image", id, name: `image-${index + 1}`, mimeType: block.mimeType, sizeBytes: Math.max(0, Math.floor((block.data.length * 3) / 4) - padding) }];
     });
     const routine = routineName(entry);
+    const handoff = handoffInfo(entry);
     let displayText = routine !== undefined && text.startsWith(ROUTINE_TAG(routine)) ? text.slice(ROUTINE_TAG(routine).length) : text;
+    if (handoff) {
+      const stripped = displayText
+        .replace(/^\[channel-(?:handoff|reply|failure|mention|update)[^\]]*\]\s*/i, "")
+        .trim();
+      const label =
+        handoff.pushKind === "reply"
+          ? "Reply from"
+          : handoff.pushKind === "failure"
+            ? "Error in"
+            : handoff.pushKind === "mention"
+              ? "Mentioned in"
+              : handoff.pushKind === "subscription"
+                ? "Update from"
+                : "From";
+      const ref = handoff.fromThreadId ? `#channel:${handoff.fromThreadId}` : handoff.fromTitle;
+      displayText = stripped ? `${label} ${ref}\n\n${stripped}` : `${label} ${ref}`;
+    }
     if (displayText.startsWith("[surface-action] ")) {
       displayText = formatSurfaceActionMessage(displayText);
     }
+    const isSystemTrigger = routine !== undefined || handoff !== undefined;
     push(canonicalKey, message.timestamp, message.timestamp ?? null, "completed", {
       type: "user_message",
       messageId: MessageId.make(canonicalKey),
       text: displayText,
       attachments,
       inputIntent: isSteer ? "steer" : "turn_start",
-      createdBy: routine === undefined ? "user" : "system",
-      creationSource: routine === undefined ? "web" : "server",
+      createdBy: isSystemTrigger ? "system" : "user",
+      creationSource: isSystemTrigger ? "server" : "web",
       ...(routine === undefined ? {} : { scheduledTaskId: ScheduledTaskId.make(routine) }),
     });
   };
@@ -792,22 +814,32 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
             const record = stepFor(block.id, at);
             const startedAt = record?.startedAt ?? at;
             const requestId = RuntimeRequestId.make(block.id);
-            const { question, summary } = describeDestructiveRpc(rpcMethod, rpcPayload);
+            const { question, summary, targetLabel } = describeDestructiveRpc(rpcMethod, rpcPayload);
+            const serverAsk = source.pendingAsks?.find(
+              (ask) => !ask.answered && ask.kind === "approval" && ask.callId === block.id,
+            );
+            const displayQuestion = serverAsk?.question ?? question;
+            const displaySummary = serverAsk?.summary ?? summary;
+            const displayTarget = serverAsk?.targetLabel ?? targetLabel;
             push(block.id, startedAt, null, "waiting", {
               type: "approval_request",
-              title: question,
+              title: displayQuestion,
               requestId,
               requestKind: "permission",
-              prompt: question,
-              reason: summary,
+              prompt: displayQuestion,
+              reason: displaySummary,
               options: ASK_APPROVAL_OPTIONS,
             });
             pushPendingApproval({
               requestId,
+              ...(serverAsk ? { askId: serverAsk.askId } : {}),
               requestKind: "permission",
               createdAt: new Date(startedAt ?? lastAt).toISOString(),
-              detail: question,
-              reason: summary,
+              detail: displayQuestion,
+              reason: displaySummary,
+              method: serverAsk?.method ?? rpcMethod,
+              groupKey: serverAsk?.groupKey ?? rpcMethod,
+              ...(displayTarget ? { targetLabel: displayTarget } : {}),
               options: ASK_APPROVAL_OPTIONS,
               responseCapability: "live",
             });
@@ -1626,6 +1658,48 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
           startedAt,
           completedAt: running ? null : new Date(lastAt).toISOString(),
         };
+  // Merge server-authoritative pending approval asks: enrich unmatched asks by order and append asks whose
+  // tool call does not have a dedicated transcript branch (e.g., artifact mcp_grant_approve).
+  const serverApprovals = source.pendingAsks?.filter((ask) => !ask.answered && ask.kind === "approval") ?? [];
+  if (serverApprovals.length > 0) {
+    const matchedAskIds = new Set<string>();
+    const enriched: ThreadPendingApproval[] = pendingApprovals.map((approval, index) => {
+      const byCallId = serverApprovals.find(
+        (ask) => !matchedAskIds.has(ask.askId) && (ask.callId === approval.requestId || ask.askId === approval.askId),
+      );
+      const fallback = byCallId ?? (pendingApprovals.length === serverApprovals.length ? serverApprovals[index] : undefined);
+      if (!fallback || matchedAskIds.has(fallback.askId)) return approval;
+      matchedAskIds.add(fallback.askId);
+      return {
+        ...approval,
+        askId: fallback.askId,
+        detail: fallback.question || approval.detail,
+        reason: fallback.summary ?? approval.reason,
+        ...(fallback.method ? { method: fallback.method } : {}),
+        ...(fallback.groupKey ? { groupKey: fallback.groupKey } : {}),
+        ...(fallback.targetLabel ? { targetLabel: fallback.targetLabel } : {}),
+      };
+    });
+    for (const ask of serverApprovals) {
+      if (matchedAskIds.has(ask.askId)) continue;
+      enriched.push({
+        requestId: RuntimeRequestId.make(ask.callId ?? ask.askId),
+        askId: ask.askId,
+        requestKind: "permission",
+        createdAt: new Date(ask.createdAt || lastAt).toISOString(),
+        detail: ask.question,
+        ...(ask.summary ? { reason: ask.summary } : {}),
+        ...(ask.method ? { method: ask.method } : {}),
+        ...(ask.groupKey ? { groupKey: ask.groupKey } : {}),
+        ...(ask.targetLabel ? { targetLabel: ask.targetLabel } : {}),
+        options: ASK_APPROVAL_OPTIONS,
+        responseCapability: "live",
+      });
+    }
+    pendingApprovals = enriched;
+    pendingApprovalsOwned = true;
+  }
+
   const waitingOnOwner = pendingQuestions.length > 0 || pendingApprovals.length > 0 || secretWaiting;
   return {
     visibleTurnItems,
@@ -1665,6 +1739,19 @@ const routineName = (entry: EntryRecord) => {
   if (entry.kind !== "kiko.routine" && entry.kind !== "tock.routine") return undefined;
   const data = entry.data;
   return typeof data === "object" && data !== null && "name" in data && typeof data.name === "string" ? data.name : undefined;
+};
+
+const handoffInfo = (
+  entry: EntryRecord,
+): { readonly fromThreadId: string; readonly fromTitle: string; readonly pushKind?: string } | undefined => {
+  if (entry.kind !== "kiko.handoff") return undefined;
+  const data = entry.data;
+  if (typeof data !== "object" || data === null) return undefined;
+  const rec = data as Record<string, unknown>;
+  const fromThreadId = typeof rec.fromThreadId === "string" ? rec.fromThreadId.trim() : "";
+  const fromTitle = typeof rec.fromTitle === "string" && rec.fromTitle.trim() ? rec.fromTitle.trim() : "another chat";
+  const pushKind = typeof rec.pushKind === "string" ? rec.pushKind : undefined;
+  return { fromThreadId, fromTitle, ...(pushKind ? { pushKind } : {}) };
 };
 
 const abortedResult = (data: unknown) =>

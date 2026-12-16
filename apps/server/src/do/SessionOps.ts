@@ -37,7 +37,7 @@ import type { WorkflowRunKind } from "../workflows/checkpoint.js";
 import { makeWorkflowBridgeService, WorkflowBridge, type WorkflowBinding } from "../workflows/WorkflowBridge.js";
 import type { ModelSpec, NotificationUrgency, NotifyResult, OwnerSettings, ThinkingLevelOption, WakeSessionOptions } from "../types.js";
 import { DoSessions } from "../platform/DoSessions.js";
-import { DoInstance, pi, type PiError } from "./DoInstance.js";
+import { DoInstance, pi, PiError } from "./DoInstance.js";
 import { DoState } from "./DoState.js";
 import { McpIdle } from "./McpIdle.js";
 import { ensureLiveSession } from "./live-session.js";
@@ -90,7 +90,16 @@ export class SessionOps extends Context.Service<
     readonly prompt: (
       text: string,
       sessionId: string,
-      opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null; readonly safeMode?: boolean },
+      opts?: {
+        readonly model?: ModelSpec;
+        readonly thinkingLevel?: ThinkingLevelOption;
+        readonly threadId?: string | null;
+        readonly safeMode?: boolean;
+        readonly background?: boolean;
+        readonly handoff?: WakeSessionOptions["handoff"];
+        readonly runContextQuery?: string;
+        readonly entry?: WakeSessionOptions["entry"];
+      },
     ) => Effect.Effect<{ status: string; text?: string; reason?: string }, PiError>;
     /** A scheduled follow-up wakes its session in the background with the note. */
     readonly followup: (sessionId: string, note: string) => Effect.Effect<void, PiError>;
@@ -100,7 +109,7 @@ export class SessionOps extends Context.Service<
     readonly configure: (
       sessionId: string,
       opts: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption },
-    ) => Effect.Effect<{ sessionId: string; model?: ModelSpec; thinkingLevel?: ThinkingLevelOption }, PiError>;
+    ) => Effect.Effect<{ sessionId: string; model?: ModelSpec; thinkingLevel?: ThinkingLevelOption }, InvalidModelSpec | PiError>;
     readonly updateSettings: (
       patch: Partial<Omit<OwnerSettings, "updatedAt">>,
     ) => Effect.Effect<OwnerSettings, InvalidModelSpec | InvalidSetting | PiError>;
@@ -205,8 +214,23 @@ export const layer = Layer.effect(
         opts: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption },
       ) {
         yield* pi(() => lifecycle.start());
-        const conv = yield* pi(() => harness.conversation(sessionId));
         const model = opts.model && `${opts.model.provider}/${opts.model.id}`;
+        if (opts.model && model && !usesDemo(model)) {
+          yield* ready;
+          const allProviders = models.registry.getProviders();
+          if (allProviders.length > 0 && !resolveModel(models.registry, model, env)) {
+            const providerModels = models.registry.getModels(opts.model.provider);
+            const sample = providerModels
+              .slice(0, 6)
+              .map((m) => `${m.provider}/${m.id}`)
+              .join(", ");
+            const hint = sample
+              ? ` (available for ${opts.model.provider}: ${sample})`
+              : ` (unknown provider or no models registered for ${opts.model.provider})`;
+            return yield* new InvalidModelSpec({ message: `unknown_model:${model}${hint}` });
+          }
+        }
+        const conv = yield* pi(() => harness.conversation(sessionId));
         yield* pi(() =>
           conv.configure(
             {
@@ -236,16 +260,31 @@ export const layer = Layer.effect(
         return { sessionId, model: opts.model, thinkingLevel: opts.thinkingLevel };
       });
 
-      const prepareWake = Effect.fn("SessionOps.prepareWake")(function* (opts: WakeSessionOptions, watch: boolean) {
+      const prepareWake = Effect.fn("SessionOps.prepareWake")(function* (
+        opts: WakeSessionOptions,
+        watch: boolean,
+        alreadyBusy = false,
+      ) {
         // A new turn is starting: its eventual !busy view must settle again even
         // if this instance already reconciled the previous idle view.
         state.reconciledSessions.delete(opts.sessionId);
         yield* mcpIdle.cancel;
-        if (opts.background) state.backgroundSessions.add(opts.sessionId);
-        else state.backgroundSessions.delete(opts.sessionId);
-        yield* runs.writeRunContext(opts.sessionId, opts.runContextQuery ?? opts.text, opts.visualContext ?? "");
+        // When a turn is already running in this session, harness.submit will queue this input in pi.inbox.
+        // Do NOT overwrite the running turn's background flag or verified handoff/query context.
+        if (!alreadyBusy) {
+          if (opts.background) state.backgroundSessions.add(opts.sessionId);
+          else state.backgroundSessions.delete(opts.sessionId);
+          yield* runs.writeRunContext(
+            opts.sessionId,
+            opts.runContextQuery ?? opts.text,
+            opts.visualContext ?? "",
+            opts.handoff ?? null,
+          );
+        }
         if (opts.model || opts.thinkingLevel) {
-          yield* configure(opts.sessionId, { model: opts.model, thinkingLevel: opts.thinkingLevel });
+          yield* configure(opts.sessionId, { model: opts.model, thinkingLevel: opts.thinkingLevel }).pipe(
+            Effect.catchTag("InvalidModelSpec", (err) => Effect.fail(new PiError({ message: err.message }))),
+          );
         } else if (opts.useBackgroundModel) {
           const cfg = yield* settings.get();
           const bg = parseModelSpec(chatModelSpec(env, cfg.backgroundModel || env.BACKGROUND_MODEL || cfg.model));
@@ -264,7 +303,7 @@ export const layer = Layer.effect(
         );
         state.wakingSessions.add(live);
         return yield* Effect.gen(function* () {
-          if (opts.background) {
+          if (opts.background && !opts.handoff) {
             const kind: WorkflowRunKind =
               opts.entry?.kind === "kiko.routine"
                 ? "routine"
@@ -317,7 +356,8 @@ export const layer = Layer.effect(
               }
             }
           }
-          yield* prepareWake({ ...opts, sessionId: live }, true);
+          const alreadyBusy = state.runningSessions.has(live);
+          yield* prepareWake({ ...opts, sessionId: live }, true, alreadyBusy);
           if (!opts.background) {
             const channelId = opts.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
             const threadId = channelId ?? live;
@@ -357,38 +397,65 @@ export const layer = Layer.effect(
       const prompt = Effect.fn("SessionOps.prompt")(function* (
         text: string,
         sessionId: string,
-        opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null; readonly safeMode?: boolean },
+        opts?: {
+          readonly model?: ModelSpec;
+          readonly thinkingLevel?: ThinkingLevelOption;
+          readonly threadId?: string | null;
+          readonly safeMode?: boolean;
+          readonly background?: boolean;
+          readonly handoff?: WakeSessionOptions["handoff"];
+          readonly runContextQuery?: string;
+          readonly entry?: WakeSessionOptions["entry"];
+        },
       ) {
         yield* pi(() => lifecycle.start());
         const live = yield* ensureLiveSession(sessionId, opts?.threadId ?? (yield* threads.threadOfSession(sessionId))).pipe(
           Effect.provideContext(turnContext),
         );
+        const alreadyBusy = state.runningSessions.has(live);
         yield* prepareWake(
-          { sessionId: live, threadId: opts?.threadId ?? null, text, model: opts?.model, thinkingLevel: opts?.thinkingLevel },
+          {
+            sessionId: live,
+            threadId: opts?.threadId ?? null,
+            text,
+            model: opts?.model,
+            thinkingLevel: opts?.thinkingLevel,
+            ...(opts?.background !== undefined ? { background: opts.background } : {}),
+            ...(opts?.handoff !== undefined ? { handoff: opts.handoff } : {}),
+            ...(opts?.runContextQuery !== undefined ? { runContextQuery: opts.runContextQuery } : {}),
+            ...(opts?.entry !== undefined ? { entry: opts.entry } : {}),
+          },
           yield* hub.viewed(live),
+          alreadyBusy,
         );
-        const channelId = opts?.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
-        const threadId = channelId ?? live;
-        const loopOutcome = yield* runSessionPackageLoop({
-          sessionId: live,
-          threadId,
-          channelId,
-          text,
-          model: opts?.model,
-          safeMode: opts?.safeMode ?? hasSafeModeSocket(ctx),
-        }).pipe(Effect.provideContext(loopContext));
-        if (loopOutcome.kind === "handled") {
-          return { status: "completed", text: loopOutcome.text };
+        if (!opts?.background) {
+          const channelId = opts?.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
+          const threadId = channelId ?? live;
+          const loopOutcome = yield* runSessionPackageLoop({
+            sessionId: live,
+            threadId,
+            channelId,
+            text,
+            model: opts?.model,
+            safeMode: opts?.safeMode ?? hasSafeModeSocket(ctx),
+          }).pipe(Effect.provideContext(loopContext));
+          if (loopOutcome.kind === "handled") {
+            return { status: "completed", text: loopOutcome.text };
+          }
         }
-        const res = yield* pi(() => harness.prompt(text, { session: live }));
+        const res = yield* pi(() =>
+          harness.prompt(text, {
+            session: live,
+            ...(opts?.entry ? { entry: opts.entry } : {}),
+          }),
+        );
         if (res.text) yield* guards.noteSpoke(live);
         return { status: res.status, text: res.text, reason: res.reason };
       });
 
       const endRun = Effect.fn("SessionOps.endRun")(function* (sessionId: string) {
         yield* pi(() => harness.abort({ session: sessionId }));
-        const ask = yield* runs.getPendingAsk(sessionId);
-        if (ask) yield* runs.trackAsk(sessionId, ask.taskId, null);
+        yield* runs.clearSessionAsks(sessionId);
         if (state.runningSessions.delete(sessionId)) yield* hub.announce("session.status", { sessionId, busy: false });
       });
 

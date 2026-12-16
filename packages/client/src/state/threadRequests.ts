@@ -6,10 +6,14 @@ export type ProviderApprovalFullAccessOverride = "ask_rule" | "provider_check";
 
 export interface ThreadPendingApproval {
   readonly requestId: RuntimeRequestId;
+  readonly askId?: string;
   readonly requestKind: ProviderRequestKind;
   readonly createdAt: string;
   readonly detail?: string;
   readonly reason?: string;
+  readonly method?: string;
+  readonly groupKey?: string;
+  readonly targetLabel?: string;
   readonly fullAccessOverride?: ProviderApprovalFullAccessOverride;
   readonly appName?: string;
   /** Set when T3 Code itself asks to run a repository's push hooks; `detail` is the same in one sentence. */

@@ -535,7 +535,15 @@ describe("Workstream 5: Memory, Proactivity, MIME Email, Live Surfaces, Pipeline
         getChannelForSession: (cid) => Effect.sync(() => cid === ch1Session ? { threadId: ch1, config: doInst.domain.runSync(doInst.threads.channelConfig(ch1))! } : undefined),
         listChannels: () => Effect.sync(() => doInst.domain.runSync(doInst.threads.list())),
         createChannel: () => Effect.sync(() => ({ channelId: ch1, title: "t" })),
-        postToChannel: () => Effect.sync(() => ({ ok: true, channelId: ch1 })),
+        postToChannel: () =>
+          Effect.sync(() => ({
+            ok: true,
+            channelId: ch1,
+            handoffId: "handoff_stub",
+            fromThreadId: "main",
+            depth: 1,
+            expectReply: false,
+          })),
         readChannelHistory: () => Effect.succeed([]),
         searchHistory: () => Effect.succeed([]),
         sendEmail: () => Effect.sync(() => ({ ok: true })),

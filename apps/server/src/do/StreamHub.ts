@@ -24,7 +24,7 @@ import { encodeJson } from "../platform/Json.js";
 import { DoState } from "./DoState.js";
 import {
   blockLengthsOf, inputText, liveMarker, loggedLive,
-  omitOversizedLiveToolResults, pendingOAuthForSession, publicEntries, publicWindow,
+  omitOversizedLiveToolResults, pendingAsksForSession, pendingOAuthForSession, publicEntries, publicWindow,
 } from "./stream-diff.js";
 import { subscribeAppEvents, unsubscribe } from "./socket-subscriptions.js";
 import {
@@ -505,6 +505,7 @@ export const layer = Layer.effect(
         cacheSet(streamingEmitted, threadId, { message: streaming, blockLengths: streaming ? blockLengthsOf(streaming) : [] });
       }
       const pendingOAuth = session === undefined ? null : pendingOAuthForSession(sql, session);
+      const pendingAsks = session === undefined ? [] : pendingAsksForSession(sql, session);
       const snapshot: ChatSnapshot = {
         type: "snapshot",
         streamId: stream.streamId,
@@ -518,6 +519,7 @@ export const layer = Layer.effect(
         queued,
         placed: [],
         ...(pendingOAuth ? { pendingOAuth } : {}),
+        ...(pendingAsks.length > 0 ? { pendingAsks } : {}),
       };
       return snapshot;
     });
@@ -556,11 +558,17 @@ export const layer = Layer.effect(
         const activeStreaming = resumed ? (cacheGet(streamingEmitted, threadId)?.message ?? null) : null;
         const currentRev = cacheGet(revisions, threadId) ?? 0;
         const seenRev = snapshot !== undefined ? snapshot.rev : activeStreaming !== null ? currentRev : 0;
+        const resumedAsks = resumed && session !== undefined ? pendingAsksForSession(sql, session) : [];
         const initial: ChatEvent[] = [
           ...(snapshot === undefined ? [] : [snapshot]),
           ...updates,
           ...(activeStreaming !== null ? [{ type: "streaming" as const, seq: lastSeq, rev: currentRev, message: activeStreaming }] : []),
-          { type: "synced", seq: lastSeq, ...(resumed && session !== undefined ? { pendingOAuth: pendingOAuthForSession(sql, session) } : {}) },
+          {
+            type: "synced",
+            seq: lastSeq,
+            ...(resumed && session !== undefined ? { pendingOAuth: pendingOAuthForSession(sql, session) } : {}),
+            ...(resumedAsks.length > 0 ? { pendingAsks: resumedAsks } : {}),
+          },
         ];
         // Only advance seen cursors and persist the attachment once the initial
         // snapshot frame actually went out; a failed send must not make the

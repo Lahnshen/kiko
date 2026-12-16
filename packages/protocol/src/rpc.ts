@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema"
 import * as SchemaGetter from "effect/SchemaGetter"
 import * as SchemaTransformation from "effect/SchemaTransformation"
 import { ChatEvent } from "./chat"
-import { Fallback, Open } from "./lenient"
+import { Fallback, LenientArray, Open } from "./lenient"
 import { Requests, type RequestTag } from "./requests"
 import {
   CatalogExploreResponse,
@@ -18,6 +18,7 @@ import {
   McpServerViews,
   NeedsKind,
   OAuthNeedsData,
+  PendingAskItem,
   PluginRecord,
   PluginRecords,
   QueuedSend,
@@ -66,7 +67,7 @@ const ResponseSchemas = {
   "chat.send": ChatSendResponse,
   "chat.steer": ChatSendResponse,
   "chat.abort": Schema.Struct({ aborted: Schema.Boolean, queued: Schema.optional(Schema.Array(QueuedSend)) }),
-  "ask.answer": Schema.Struct({ answered: Schema.Boolean }),
+  "ask.answer": Schema.Struct({ answered: Schema.Boolean, count: Schema.optional(Schema.Int) }),
   "session.list": SessionList,
   "session.settled": ThreadPage,
   "session.search": ThreadPage,
@@ -84,6 +85,7 @@ const ResponseSchemas = {
   "file.list": FileRows,
   "session.messages": Entries,
   "thread.delete": Schema.Struct({ deleted: Schema.Boolean }),
+  "thread.deleteMany": Schema.Struct({ deleted: Schema.Array(Schema.String), missing: Schema.Array(Schema.String) }),
   "thread.read": Schema.Struct({ threadId: Schema.String, meta: Schema.NullOr(ThreadMeta) }),
   "file.delete": Schema.Struct({ deleted: Schema.Boolean }),
   "workspace.list": Schema.Struct({
@@ -193,6 +195,7 @@ const SurfaceDocumentPayload = Schema.declare<SurfaceDocument>(
 
 const OtherServerEvent = Schema.Literals([
   "thread.created",
+  "thread.deleted",
   "thread.configured",
   "threads.settled",
   "deliverable.published",
@@ -204,6 +207,7 @@ const OtherServerEvent = Schema.Literals([
   "subagent.status",
   "notes.sync",
   "script.updated",
+  "channel.inbox",
 ])
 
 const UnknownAppEvent = Schema.Struct({
@@ -275,7 +279,9 @@ export const AppEvent = Schema.Union([
       sessionId: Schema.String,
       needs: Fallback(Schema.NullOr(Schema.String), null),
       needsKind: Fallback(Schema.NullOr(NeedsKind), null),
+      needsCount: Schema.optional(Schema.Int),
       needsData: LenientOptional(Schema.NullOr(OAuthNeedsData)),
+      pendingAsks: LenientOptional(LenientArray(PendingAskItem)),
     }),
   }),
   Schema.Struct({
@@ -344,7 +350,12 @@ export const RpcProtocol = RpcGroup.make(
   unary("thread.update", ResponseSchemas["thread.update"]),
   unary("thread.configure", ResponseSchemas["thread.configure"]),
   unary("thread.delete", ResponseSchemas["thread.delete"]),
+  unary("thread.deleteMany", ResponseSchemas["thread.deleteMany"]),
   unary("thread.read", ResponseSchemas["thread.read"]),
+  unary("channel.subscriptions.list", Schema.Unknown),
+  unary("channel.subscriptions.set", Schema.Unknown),
+  unary("channel.subscriptions.delete", Schema.Unknown),
+  unary("channel.inbox.list", Schema.Unknown),
   unary("session.messages", ResponseSchemas["session.messages"]),
   unary("settings.get", Schema.Unknown),
   unary("settings.update", Schema.Unknown),

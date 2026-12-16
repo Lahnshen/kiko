@@ -56,13 +56,18 @@ const PipelineParams = obj({
   note: opt(str()),
 });
 const ChannelParams = obj({
-  action: strEnum(["list", "create", "post"]),
+  action: strEnum(["list", "create", "post", "subscribe", "unsubscribe", "subscriptions"]),
   title: opt(str({ minLength: 1 })),
   folder: opt(str()),
   brief: opt(str()),
   emailAlias: opt(str()),
   channelId: opt(str({ minLength: 1 })),
   text: opt(str({ minLength: 1 })),
+  expectReply: opt(bool()),
+  replyMode: opt(strEnum(["none", "callback", "wait"])),
+  replyToHandoffId: opt(str({ minLength: 1 })),
+  mode: opt(strEnum(["all", "mentions", "replies", "errors"])),
+  delivery: opt(strEnum(["wake", "inbox_only"])),
 });
 const SendEmailParams = obj({
   body: str({ minLength: 1 }),
@@ -314,9 +319,9 @@ export function createAutomationTools(deps: KikoToolsDeps): ToolRegistration[] {
     defineTool({
       name: "channel",
       description:
-        "Manage channels: action 'list' lists channels, 'create' creates a topic channel (title, optional folder/brief/emailAlias), and 'post' sends a handoff message to a channelId.",
+        "Manage channels and cross-chat messaging: action 'list' lists channels (including Yuki main chat), 'create' creates a topic channel, 'post' sends a server-authenticated handoff to channelId (or 'yuki'/'main'; replyMode='callback' pushes the reply/error back automatically when target finishes, replyMode='wait' waits inline for the reply, expectReply=true asks target to reply manually), 'subscribe'/'unsubscribe'/'subscriptions' manage real-time push notifications from other channels.",
       parameters: ChannelParams,
-      async execute(args) {
+      async execute(args, api) {
         switch (args.action) {
           case "list":
             return okJson({
@@ -327,6 +332,7 @@ export function createAutomationTools(deps: KikoToolsDeps): ToolRegistration[] {
                 folder: c.meta.folder,
                 unread: c.meta.unread,
                 archived: c.meta.archived,
+                ...(c.id === "00000000-0000-4000-8000-000000000001" ? { isMain: true } : {}),
               })),
             });
           case "create":
@@ -339,9 +345,58 @@ export function createAutomationTools(deps: KikoToolsDeps): ToolRegistration[] {
                 emailAlias: args.emailAlias,
               })),
             );
-          case "post":
+          case "post": {
             if (!args.channelId || !args.text) return errJson("channel_id_and_text_required");
-            return okJson(await runEffect(deps, deps.postToChannel(args.channelId, args.text)));
+            const res = await runEffect(
+              deps,
+              deps.postToChannel({
+                fromConversationId: String(api.conversationId),
+                channelId: args.channelId,
+                text: args.text,
+                ...(args.expectReply !== undefined ? { expectReply: args.expectReply } : {}),
+                ...(args.replyMode !== undefined ? { replyMode: args.replyMode } : {}),
+                ...(args.replyToHandoffId !== undefined ? { replyToHandoffId: args.replyToHandoffId } : {}),
+              }),
+            );
+            return res.ok ? okJson(res) : { ...okJson(res), isError: true as const };
+          }
+          case "subscribe": {
+            if (!args.channelId) return errJson("channel_id_required");
+            if (!deps.subscribeChannel) return errJson("channel_subscriptions_unavailable");
+            return okJson(
+              await runEffect(
+                deps,
+                deps.subscribeChannel({
+                  subscriberConversationId: String(api.conversationId),
+                  sourceChannelId: args.channelId,
+                  ...(args.mode ? { mode: args.mode } : {}),
+                  ...(args.delivery ? { delivery: args.delivery } : {}),
+                }),
+              ),
+            );
+          }
+          case "unsubscribe": {
+            if (!args.channelId) return errJson("channel_id_required");
+            if (!deps.unsubscribeChannel) return errJson("channel_subscriptions_unavailable");
+            return okJson(
+              await runEffect(
+                deps,
+                deps.unsubscribeChannel({
+                  subscriberConversationId: String(api.conversationId),
+                  sourceChannelId: args.channelId,
+                }),
+              ),
+            );
+          }
+          case "subscriptions": {
+            if (!deps.listChannelSubscriptions) return okJson({ subscriptions: [] });
+            return okJson({
+              subscriptions: await runEffect(
+                deps,
+                deps.listChannelSubscriptions(String(api.conversationId)),
+              ),
+            });
+          }
           default: {
             const _exhaustive: never = args.action;
             throw new Error(`unsupported_channel_action:${String(_exhaustive)}`);

@@ -35,6 +35,15 @@ import type { SlateStore } from "../slate/store.js";
 import type { TaskRecord, Tasks } from "../storage/Tasks.js";
 import type { Visuals } from "../storage/Visuals.js";
 import type { ThinkingLevelOption } from "../types.js";
+import {
+  listChannelSubscriptionsForContext,
+  listChannelsWithMain,
+  postToChannel,
+  resolveActiveHandoff,
+  resolveDestructiveLabels,
+  subscribeChannelForContext,
+  unsubscribeChannelForContext,
+} from "./context-channels.js";
 import type { RunState } from "./RunState.js";
 import type { DoRpc } from "./rpc-server.js";
 import { inputText } from "./stream-diff.js";
@@ -106,20 +115,6 @@ const createChannelByAgent = Effect.fnUntraced(function* (
   }
   yield* ctx.stream.announce("thread.created", { threadId: channelId, title: input.title, folder: input.folder ?? null });
   return { channelId, title: input.title };
-}, Effect.orDie);
-
-const postToChannel = Effect.fnUntraced(function* (ctx: KikoContext, channelId: string, text: string) {
-  const targetSession = yield* ctx.threads.session(channelId);
-  if (!targetSession) return yield* Effect.die(new Error(`unknown_channel:${channelId}`));
-  yield* ctx.ops.wake({
-    sessionId: targetSession,
-    threadId: channelId,
-    text: `[channel-handoff] ${text}`,
-    runContextQuery: text,
-    background: true,
-    entry: { kind: "kiko.handoff", data: { channelId } },
-  });
-  return { ok: true, channelId };
 }, Effect.orDie);
 
 const readChannelHistory = Effect.fnUntraced(function* (ctx: KikoContext, channelId: string, limit = 15) {
@@ -325,11 +320,12 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     scripts: ctx.scripts,
     getLastUserQuery: (cid) => Effect.map(ctx.runState.readRunContext(cid), (run) => run.lastUserQuery),
     getVisualContext: (cid) => Effect.map(ctx.runState.readRunContext(cid), (run) => run.lastVisualContext),
+    getHandoffContext: (cid) => resolveActiveHandoff(ctx, cid),
     isBackgroundSession: (cid) => ctx.backgroundSessions.has(cid),
     getChannelForSession: (cid) => ctx.threads.channelConfigBySession(cid),
-    listChannels: () => ctx.threads.list(),
+    listChannels: () => listChannelsWithMain(ctx),
     createChannel: (input) => createChannelByAgent(ctx, input),
-    postToChannel: (ch, text) => postToChannel(ctx, ch, text),
+    postToChannel: (input) => postToChannel(ctx, input),
     readChannelHistory: (ch, limit) => readChannelHistory(ctx, ch, limit),
     searchHistory: (q, ch, limit) => Effect.andThen(lifecycle, searchHistory(ctx, q, ch, limit)),
     sendEmail: (input) => ctx.emails.send(input),
@@ -362,6 +358,11 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     deleteWebhook: (id) => Effect.andThen(lifecycle, ctx.webhooks.deleteHook(id)),
     listWebhookErrors: (id, limit) => Effect.andThen(lifecycle, ctx.webhooks.listErrors(id, limit)),
     onAsk: (sid, tid, ask) => ctx.runState.trackAsk(sid, tid, ask),
+    resolveDestructiveLabels: (method, payload) => resolveDestructiveLabels(ctx, method, payload),
+    subscribeChannel: (input) => subscribeChannelForContext(ctx, input),
+    unsubscribeChannel: (input) => unsubscribeChannelForContext(ctx, input),
+    listChannelSubscriptions: (subscriberConversationId) =>
+      listChannelSubscriptionsForContext(ctx, subscriberConversationId),
     describeMention: (m) => describeMention(ctx, m),
     onBeforeCompact: (sid) =>
       ctx.ops

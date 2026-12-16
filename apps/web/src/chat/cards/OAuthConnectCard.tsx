@@ -164,13 +164,13 @@ function PendingOAuthCard({
     inFlightRef.current = true
     setSubmitting(true)
     setError(null)
-    void answerAsk(sessionId, "declined")
+    void answerAsk(sessionId, "declined", { askId: item.id })
       .catch(() => setError("Couldn’t cancel the connection. Try again."))
       .finally(() => {
         inFlightRef.current = false
         setSubmitting(false)
       })
-  }, [sessionId])
+  }, [item.id, sessionId])
 
   const confirmConnected = useCallback(async () => {
     if (inFlightRef.current) return
@@ -200,14 +200,14 @@ function PendingOAuthCard({
           return
         }
       }
-      await answerAsk(sessionId, "connected")
+      await answerAsk(sessionId, "connected", { askId: item.id })
     } catch {
       setError("Couldn’t verify connection yet. Try again.")
     } finally {
       inFlightRef.current = false
       setSubmitting(false)
     }
-  }, [item.serverId, item.serverName, item.serverUrl, item.toolkitSlug, mode, sessionId])
+  }, [item.id, item.serverId, item.serverName, item.serverUrl, item.toolkitSlug, mode, sessionId])
 
   // Auto-detect OAuth completion when the user returns to this tab or the callback tab broadcasts completion.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to external window focus & BroadcastChannel events so authorization auto-completes on return
@@ -221,7 +221,7 @@ function PendingOAuthCard({
           .then((res) => {
             if (res.connected && !inFlightRef.current) {
               inFlightRef.current = true
-              return answerAsk(sessionId, "connected").finally(() => {
+              return answerAsk(sessionId, "connected", { askId: item.id }).finally(() => {
                 inFlightRef.current = false
               })
             }
@@ -245,7 +245,7 @@ function PendingOAuthCard({
           )
           if (isMcpServerConnected(matched) && !inFlightRef.current) {
             inFlightRef.current = true
-            return answerAsk(sessionId, "connected").finally(() => {
+            return answerAsk(sessionId, "connected", { askId: item.id }).finally(() => {
               inFlightRef.current = false
             })
           }
@@ -272,7 +272,7 @@ function PendingOAuthCard({
       window.removeEventListener("storage", onStorage)
       channel?.close()
     }
-  }, [item.serverId, item.serverName, item.serverUrl, item.toolkitSlug, launched, mode, sessionId])
+  }, [item.id, item.serverId, item.serverName, item.serverUrl, item.toolkitSlug, launched, mode, sessionId])
 
   const startOAuth = async () => {
     if (inFlightRef.current) return
@@ -295,7 +295,7 @@ function PendingOAuthCard({
           action: "connect",
         })
         if (res.connected) {
-          await answerAsk(sessionId, "connected")
+          await answerAsk(sessionId, "connected", { askId: item.id })
           return
         }
         const link = parseSafeHttpUrl(res.redirectUrl ?? res.manageUrl)
@@ -332,7 +332,7 @@ function PendingOAuthCard({
         window.open(url.href, "_blank", "noopener,noreferrer")
         setLaunched(true)
       } else if (res?.state === "connected") {
-        await answerAsk(sessionId, "connected")
+        await answerAsk(sessionId, "connected", { askId: item.id })
       } else {
         setError("Server did not return an OAuth sign-in URL. Try pasting an API key instead.")
         setModeOverride("key")
@@ -369,7 +369,7 @@ function PendingOAuthCard({
         authMode: "headers",
         headers: { [keyHeader]: `${headerPrefix}{{secret:${vaultName}}}` },
       })
-      await answerAsk(sessionId, "connected")
+      await answerAsk(sessionId, "connected", { askId: item.id })
     } catch {
       setApiKey(typed)
       setError("Couldn’t save API key and connect. Try again.")

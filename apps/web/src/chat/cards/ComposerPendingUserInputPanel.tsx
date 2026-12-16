@@ -180,7 +180,9 @@ export function usePendingQuestionController(
     const built = buildPendingUserInputAnswers(cur.pendingQuestion.questions, cur.answers)
     if (built === null) return
     setIsResponding(true)
-    void answerAsk(cur.sessionId, askAnswerText(cur.pendingQuestion, built))
+    void answerAsk(cur.sessionId, askAnswerText(cur.pendingQuestion, built), {
+      askId: cur.pendingQuestion.requestId,
+    })
       .catch(unless(isRequestError))
       .finally(() => setIsResponding(false))
   }, [])
@@ -219,7 +221,7 @@ export function usePendingQuestionController(
     const cur = stateRef.current
     if (!cur.pendingQuestion || cur.isResponding || cur.disabled) return
     setIsResponding(true)
-    void answerAsk(cur.sessionId, "declined")
+    void answerAsk(cur.sessionId, "declined", { askId: cur.pendingQuestion.requestId })
       .catch(unless(isRequestError))
       .finally(() => setIsResponding(false))
   }, [])
@@ -260,7 +262,9 @@ export function usePendingQuestionController(
         }),
       )
       setIsResponding(true)
-      void answerAsk(cur.sessionId, askAnswerText(cur.pendingQuestion, partial))
+      void answerAsk(cur.sessionId, askAnswerText(cur.pendingQuestion, partial), {
+        askId: cur.pendingQuestion.requestId,
+      })
         .catch(unless(isRequestError))
         .finally(() => setIsResponding(false))
       return false

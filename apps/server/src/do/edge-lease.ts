@@ -1,3 +1,4 @@
+import { MAIN_THREAD_ID } from "@kiko/protocol";
 import { ROOT_SESSION } from "agents/harness/pi";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -24,6 +25,7 @@ import {
 } from "../storage/Vault.js";
 import type { ThinkingLevelOption } from "../types.js";
 import { DoInstance } from "./DoInstance.js";
+import { RunSettlement } from "./RunSettlement.js";
 import { buildEdgeProviderPayload, buildEdgeSystemPrompt, commitEdgeSliceEntries, compactEdgeTranscriptBlocks, edgeHistoryMessages, edgeTranscriptEntryCount, foldEdgeThreadMeta, signCommitToken, verifyCommitToken, type TurnSliceCommit } from "./edge-lease-tools.js";
 import type {
   EdgeToolBatchRequest, EdgeToolBatchResult, EdgeToolSchemaInput, ExecuteEdgeToolBatchDeps,
@@ -586,12 +588,41 @@ export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(fu
     newlyPersisted = !result.deduplicated;
     return result.deduplicated ? { count: result.count, deduplicated: true } : result.count;
   });
-  return yield* commitTurnSlice(commit, {
+  const settlement = yield* Effect.serviceOption(RunSettlement);
+  const res = yield* commitTurnSlice(commit, {
     owner,
     masterKey,
     persistEntries,
     foldThreadMeta: (c) => (newlyPersisted ? foldEdgeThreadMeta(threads, c, now) : Effect.void),
   });
+  const isTerminalEdgeTurn =
+    newlyPersisted &&
+    !commit.aborted &&
+    (!commit.pendingDoTools || commit.pendingDoTools.length === 0);
+  if (isTerminalEdgeTurn && Option.isSome(settlement)) {
+    const pushKey = `edge_push:${commit.leaseId}:${commit.turnId}`;
+    const alreadyPushed =
+      sql.exec<{ key: string }>("SELECT key FROM tock_meta WHERE key = ?", pushKey).toArray().length > 0;
+    if (!alreadyPushed) {
+      const assistantReply = [...commit.entries]
+        .reverse()
+        .find((e) => e.role === "assistant" && typeof e.content === "string" && e.content.trim().length > 0)
+        ?.content?.trim() ?? "";
+      if (assistantReply) {
+        setMetaValue(sql, pushKey, String(now));
+        const sessionId = !commit.sessionId.trim() || commit.sessionId === "root" ? ROOT_SESSION : commit.sessionId;
+        const threadId =
+          (yield* threads.threadOfSession(sessionId)) ??
+          (sessionId === ROOT_SESSION ? MAIN_THREAD_ID : sessionId);
+        const meta = yield* threads.meta(threadId);
+        const sourceTitle = meta?.title?.trim() || (threadId === MAIN_THREAD_ID ? "Yuki" : "Untitled");
+        yield* settlement.value
+          .routePush({ sessionId, threadId, sourceTitle, replyText: assistantReply })
+          .pipe(Effect.ignore);
+      }
+    }
+  }
+  return res;
 });
 
 /** Idempotently records a living-source delta without advancing the routine's last hash, so execute() still sees the change. */
