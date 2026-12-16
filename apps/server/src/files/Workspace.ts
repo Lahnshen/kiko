@@ -3,10 +3,13 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Glob from "effect/Glob";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { deleteReturningChanged } from "../lib/sql.js";
+import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
+import { createCasR2Store } from "../storage/CasR2.js";
 import {
   applyRevisionPatch,
   applySpans,
@@ -31,12 +34,9 @@ import {
   type WorkspaceTreeOptions,
 } from "./workspace-tree.js";
 import {
-  makeWorkspaceReadCache,
-  MAX_REVISIONS_PER_FILE,
-  pruneScratchRows,
-  recordWorkspaceRevision,
-  REVISION_PRUNE_SLACK,
-  type WorkspaceReadEntry,
+  evictWorkspaceCasCache, hydrateWorkspaceContent, hydrateWorkspaceContents, makeWorkspaceReadCache,
+  MAX_REVISIONS_PER_FILE, offloadWorkspaceContent, pruneScratchRows, recordWorkspaceRevision,
+  REVISION_PRUNE_SLACK, type WorkspaceReadEntry, WORKSPACE_CAS_THRESHOLD_BYTES,
 } from "./workspace-revisions.js";
 
 export type { WorkspaceReadEntry } from "./workspace-revisions.js";
@@ -216,6 +216,10 @@ const now = (given: number | undefined) => (given === undefined ? Clock.currentT
 const make = Effect.gen(function* () {
   const { sql, storage } = yield* DoStorage;
   const events = yield* DomainEvents;
+  const envOpt = yield* Effect.serviceOption(DoEnv);
+  const cas = Option.isSome(envOpt) && envOpt.value.FILES
+    ? createCasR2Store(envOpt.value.FILES, { prefix: "cas/workspace/", thresholdBytes: WORKSPACE_CAS_THRESHOLD_BYTES })
+    : null;
   let scratchWrites = 0;
 
   const count = (query: string, ...params: unknown[]) =>
@@ -240,34 +244,29 @@ const make = Effect.gen(function* () {
     Effect.sync(
       (): WorkspaceCacheStats => ({
         entries: cacheEntries(),
-        bytes: cacheBytes(),
+        bytes: cacheBytes() + (cas?.cacheBytes() ?? 0),
       }),
     ),
   );
-  const evictCache = Effect.fn("Workspace.evictCache")((targetBytes: number) =>
-    Effect.sync(() => cacheEvict(targetBytes)),
-  );
-  const loadEntry = (norm: string): WorkspaceReadEntry | null => {
+  const evictCache = Effect.fn("Workspace.evictCache")((targetBytes: number) => Effect.sync(() => {
+    const freed = cacheEvict(targetBytes);
+    return freed + evictWorkspaceCasCache(cas, Math.max(0, targetBytes - freed));
+  }));
+  const loadEntry = (norm: string): Effect.Effect<WorkspaceReadEntry | null> => {
     const cached = cacheGet(norm);
-    if (cached.hit) return cached.value;
-    const row = sql
-      .exec<{ path: string; content: string; size: number; updated_at: number }>(
-        `SELECT path, content, size, updated_at FROM tock_workspace_files WHERE path = ?`,
-        norm,
-      )
-      .toArray()[0];
+    if (cached.hit) return Effect.succeed(cached.value);
+    const row = sql.exec<{ path: string; content: string; size: number; updated_at: number }>(
+      `SELECT path, content, size, updated_at FROM tock_workspace_files WHERE path = ?`, norm,
+    ).toArray()[0];
     if (!row) {
       cacheSet(norm, null);
-      return null;
+      return Effect.succeed(null);
     }
-    const entry: WorkspaceReadEntry = {
-      path: String(row.path),
-      content: String(row.content),
-      size: Number(row.size),
-      updatedAt: Number(row.updated_at),
-    };
-    cacheSet(norm, entry);
-    return entry;
+    return Effect.map(Effect.promise(() => hydrateWorkspaceContent(cas, String(row.content))), (content) => {
+      const entry: WorkspaceReadEntry = { path: String(row.path), content, size: Number(row.size), updatedAt: Number(row.updated_at) };
+      cacheSet(norm, entry);
+      return entry;
+    });
   };
 
   const changed = (action: "upsert" | "delete" | "refresh", id: string, channelId: string | null) =>
@@ -301,6 +300,7 @@ const make = Effect.gen(function* () {
       }
     }
     const recordRevision = opts?.recordRevision ?? !norm.startsWith(SCRATCH_PREFIX);
+    const stored = yield* Effect.promise(() => offloadWorkspaceContent(cas, content, size));
     if (previous !== null) {
       recordWorkspaceRevision(sql, norm, content, previous.content, recordRevision, at);
     }
@@ -312,7 +312,7 @@ const make = Effect.gen(function* () {
          size = excluded.size,
          updated_at = excluded.updated_at`,
       norm,
-      content,
+      stored,
       size,
       at,
     );
@@ -322,17 +322,17 @@ const make = Effect.gen(function* () {
   });
 
   const read = Effect.fn("Workspace.read")(function* (path: string) {
-    const entry = loadEntry(yield* normalizePath(path));
+    const entry = yield* loadEntry(yield* normalizePath(path));
     return entry === null ? null : entry.content;
   });
 
   const readEntry = Effect.fn("Workspace.readEntry")(function* (path: string) {
-    return loadEntry(yield* normalizePath(path));
+    return yield* loadEntry(yield* normalizePath(path));
   });
 
   const write = Effect.fn("Workspace.write")(function* (path: string, content: string, opts?: WorkspaceWriteOptions) {
     const norm = yield* normalizePath(path);
-    return yield* writeKnown(norm, content, loadEntry(norm), opts);
+    return yield* writeKnown(norm, content, yield* loadEntry(norm), opts);
   });
 
   const edit = Effect.fn("Workspace.edit")(function* (
@@ -342,7 +342,7 @@ const make = Effect.gen(function* () {
     replaceAll = false,
   ) {
     const norm = yield* normalizePath(path);
-    const currentEntry = loadEntry(norm);
+    const currentEntry = yield* loadEntry(norm);
     if (currentEntry === null) return yield* new WorkspaceNotFound({ reason: "file", path: norm });
     const current = currentEntry.content;
     if (!oldString) return yield* new WorkspaceInvalid({ reason: "edit_empty_match", detail: norm });
@@ -548,7 +548,7 @@ const make = Effect.gen(function* () {
   });
 
   const search = Effect.fn("Workspace.search")((query: string, limit = 20) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
       const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
       if (tokens.length === 0) return [];
       const safeLimit = Math.min(50, Math.max(1, Math.trunc(limit)));
@@ -558,8 +558,8 @@ const make = Effect.gen(function* () {
           ? `SELECT path, content, size, updated_at FROM tock_workspace_files`
           : `SELECT path, content, size, updated_at FROM tock_workspace_files
              WHERE NOT (path >= '/workspace/.scratch/' AND path < '/workspace/.scratch0')`,
-      );
-      return searchWorkspaceRows(rows, tokens, safeLimit);
+      ).toArray();
+      return searchWorkspaceRows(await hydrateWorkspaceContents(cas, rows), tokens, safeLimit);
     }),
   );
 
@@ -596,8 +596,8 @@ const make = Effect.gen(function* () {
       normPrefix,
       `${normPrefix}/`,
       `${normPrefix}0`,
-    );
-    return grepRows(rows, re, maxMatches);
+    ).toArray();
+    return grepRows(yield* Effect.promise(() => hydrateWorkspaceContents(cas, rows)), re, maxMatches);
   });
 
   const history = Effect.fn("Workspace.history")(function* (path: string, limit = MAX_REVISIONS_PER_FILE) {
@@ -620,7 +620,7 @@ const make = Effect.gen(function* () {
 
   const rollback = Effect.fn("Workspace.rollback")(function* (path: string, revisionId: number) {
     const norm = yield* normalizePath(path);
-    const currentEntry = loadEntry(norm);
+    const currentEntry = yield* loadEntry(norm);
     if (currentEntry === null) return yield* new WorkspaceNotFound({ reason: "file", path: norm });
     const current = currentEntry.content;
     const target = sql

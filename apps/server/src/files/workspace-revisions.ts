@@ -1,4 +1,5 @@
 import { pruneByCutoff } from "../lib/sql.js";
+import { isCasPointer, type CasPointer, type CasR2Store } from "../storage/CasR2.js";
 import { reversePatch } from "./workspace-text.js";
 import { SCRATCH_PREFIX, type WorkspaceFileEntry } from "./workspace-tree.js";
 
@@ -7,6 +8,8 @@ export const REVISION_PRUNE_SLACK = 4;
 const MAX_REVISION_DIFF_CHARS = 128 * 1024;
 export const MAX_READ_CACHE_PATHS = 32;
 const MAX_READ_CACHE_BYTES = 512 * 1024;
+export const WORKSPACE_CAS_PREFIX = "__cas1__:";
+export const WORKSPACE_CAS_THRESHOLD_BYTES = 16 * 1024;
 
 const utf8Encoder = new TextEncoder();
 
@@ -145,4 +148,61 @@ export function pruneScratchRows(
   ).rowsWritten;
   if (written > 0) invalidateRange(SCRATCH_PREFIX, "/workspace/.scratch0");
   return written;
+}
+
+function parseWorkspaceCasPointer(stored: string): CasPointer | null {
+  if (!stored.startsWith(WORKSPACE_CAS_PREFIX)) return null;
+  try {
+    const parsed: unknown = JSON.parse(stored.slice(WORKSPACE_CAS_PREFIX.length));
+    return isCasPointer(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Offloads large workspace text into CasR2, returning the inline/persisted SQLite value. */
+export async function offloadWorkspaceContent(
+  cas: CasR2Store | null,
+  content: string,
+  byteLength = utf8Encoder.encode(content).byteLength,
+): Promise<string> {
+  if (!cas || byteLength < WORKSPACE_CAS_THRESHOLD_BYTES) return content;
+  try {
+    const result = await cas.offloadString(content, { previewChars: 0 });
+    if (!result.offloaded) return content;
+    return `${WORKSPACE_CAS_PREFIX}${JSON.stringify(result.pointer)}`;
+  } catch {
+    return content;
+  }
+}
+
+/** Resolves a stored workspace value back to plaintext text (inline values pass through unchanged). */
+export async function hydrateWorkspaceContent(cas: CasR2Store | null, stored: string): Promise<string> {
+  if (!stored.startsWith(WORKSPACE_CAS_PREFIX)) return stored;
+  const pointer = parseWorkspaceCasPointer(stored);
+  if (!cas || pointer === null) return stored;
+  try {
+    return (await cas.hydrateString(pointer)) ?? stored;
+  } catch {
+    return stored;
+  }
+}
+
+/** Hydrates every CAS-backed content field in a set of workspace rows. */
+export async function hydrateWorkspaceContents<T extends { readonly content: string }>(
+  cas: CasR2Store | null,
+  rows: Iterable<T>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (const row of rows) {
+    const content = await hydrateWorkspaceContent(cas, row.content);
+    out.push(content === row.content ? row : ({ ...row, content } as T));
+  }
+  return out;
+}
+
+/** Evicts up to `remainingBytes` from the CAS cache while preserving the store's target-cap API. */
+export function evictWorkspaceCasCache(cas: CasR2Store | null, remainingBytes: number): number {
+  if (!cas || !(remainingBytes > 0)) return 0;
+  return cas.evictCache(Math.max(0, cas.cacheBytes() - remainingBytes));
 }
