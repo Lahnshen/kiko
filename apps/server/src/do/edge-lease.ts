@@ -8,6 +8,7 @@ import {
   EDGE_IO_TICKET_VERSION, EdgeIoTicketError, MAX_EDGE_IO_SUBREQUESTS, MAX_EDGE_IO_TICKET_TTL_MS,
   createSealedSecretGrant, sealEdgeIoTicket, type EdgeIoTicketPayload, type SealedSecretGrant,
 } from "../edge/io-ticket.js";
+import { extractNotifiableMentions, listSubscriptionsForSource } from "../channels/ChannelMessaging.js";
 import { Conversations } from "../channels/Conversations.js";
 import { Threads } from "../channels/Threads.js";
 import { Memory } from "../memory/Memory.js";
@@ -600,25 +601,30 @@ export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(fu
     !commit.aborted &&
     (!commit.pendingDoTools || commit.pendingDoTools.length === 0);
   if (isTerminalEdgeTurn && Option.isSome(settlement)) {
-    const pushKey = `edge_push:${commit.leaseId}:${commit.turnId}`;
-    const alreadyPushed =
-      sql.exec<{ key: string }>("SELECT key FROM tock_meta WHERE key = ?", pushKey).toArray().length > 0;
-    if (!alreadyPushed) {
-      const assistantReply = [...commit.entries]
-        .reverse()
-        .find((e) => e.role === "assistant" && typeof e.content === "string" && e.content.trim().length > 0)
-        ?.content?.trim() ?? "";
-      if (assistantReply) {
-        setMetaValue(sql, pushKey, String(now));
-        const sessionId = !commit.sessionId.trim() || commit.sessionId === "root" ? ROOT_SESSION : commit.sessionId;
-        const threadId =
-          (yield* threads.threadOfSession(sessionId)) ??
-          (sessionId === ROOT_SESSION ? MAIN_THREAD_ID : sessionId);
-        const meta = yield* threads.meta(threadId);
-        const sourceTitle = meta?.title?.trim() || (threadId === MAIN_THREAD_ID ? "Yuki" : "Untitled");
-        yield* settlement.value
-          .routePush({ sessionId, threadId, sourceTitle, replyText: assistantReply })
-          .pipe(Effect.ignore);
+    const assistantReply = [...commit.entries]
+      .reverse()
+      .find((e) => e.role === "assistant" && typeof e.content === "string" && e.content.trim().length > 0)
+      ?.content?.trim() ?? "";
+    if (assistantReply) {
+      const sessionId = !commit.sessionId.trim() || commit.sessionId === "root" ? ROOT_SESSION : commit.sessionId;
+      const threadId =
+        (yield* threads.threadOfSession(sessionId)) ??
+        (sessionId === ROOT_SESSION ? MAIN_THREAD_ID : sessionId);
+      const hasTargets =
+        extractNotifiableMentions(assistantReply, threadId).length > 0 ||
+        listSubscriptionsForSource(sql, threadId).length > 0;
+      if (hasTargets) {
+        const pushKey = `edge_push:${commit.leaseId}:${commit.turnId}`;
+        const alreadyPushed =
+          sql.exec<{ key: string }>("SELECT key FROM tock_meta WHERE key = ?", pushKey).toArray().length > 0;
+        if (!alreadyPushed) {
+          setMetaValue(sql, pushKey, String(now));
+          const meta = yield* threads.meta(threadId);
+          const sourceTitle = meta?.title?.trim() || (threadId === MAIN_THREAD_ID ? "Yuki" : "Untitled");
+          yield* settlement.value
+            .routePush({ sessionId, threadId, sourceTitle, replyText: assistantReply })
+            .pipe(Effect.ignore);
+        }
       }
     }
   }
