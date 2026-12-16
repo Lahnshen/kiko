@@ -1,5 +1,6 @@
 import { applyImmutableBatches, type Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import {
   type ConversationId,
   type Cursor,
@@ -23,6 +24,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { extractMessageText } from "../lib/text.js";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
@@ -188,17 +190,63 @@ const StoredJson = Schema.fromJsonString(Schema.Unknown);
 const encodeStoredJson = Schema.encodeSync(StoredJson);
 const decodeStoredJson = Schema.decodeUnknownSync(StoredJson);
 
-export function encodeBlob(value: unknown): ArrayBuffer {
-  const bytes = encoder.encode(encodeStoredJson(value));
+export const BLOB_COMPRESS_THRESHOLD_BYTES = 512;
+export const BLOB_COMPRESSED_MAGIC = 0x01;
+
+type BlobInput = ArrayBuffer | ArrayBufferView | Uint8Array | string;
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
     return bytes.buffer as ArrayBuffer;
   }
   return bytes.slice().buffer as ArrayBuffer;
 }
 
+function corruptBlobError(): Schema.SchemaError {
+  return new Schema.SchemaError(
+    new SchemaIssue.InvalidValue({ message: "Invalid compressed conversation state blob" }),
+  );
+}
+
+export function encodeBlob(value: unknown): ArrayBuffer {
+  const raw = encoder.encode(encodeStoredJson(value));
+  if (raw.byteLength >= BLOB_COMPRESS_THRESHOLD_BYTES) {
+    const compressed = deflateRawSync(raw, { level: 6 });
+    if (compressed.byteLength + 1 < raw.byteLength) {
+      const framed = new Uint8Array(compressed.byteLength + 1);
+      framed[0] = BLOB_COMPRESSED_MAGIC;
+      framed.set(compressed, 1);
+      return framed.buffer as ArrayBuffer;
+    }
+  }
+  return toArrayBuffer(raw);
+}
+
+function blobBytes(blob: Exclude<BlobInput, string>): Uint8Array {
+  if (blob instanceof Uint8Array) return blob;
+  if (ArrayBuffer.isView(blob)) {
+    return new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength);
+  }
+  return new Uint8Array(blob);
+}
+
 /** A record this store wrote with encodeBlob; pi-durable owns its shape, so the type is the caller's. */
-export function decodeBlob<T>(buffer: ArrayBuffer): T {
-  const value: unknown = decodeStoredJson(decoder.decode(new Uint8Array(buffer)));
+export function decodeBlob<T>(blob: BlobInput): T {
+  if (typeof blob === "string") {
+    const value: unknown = decodeStoredJson(blob);
+    return value as T;
+  }
+  const bytes = blobBytes(blob);
+  if (bytes.byteLength > 0 && bytes[0] === BLOB_COMPRESSED_MAGIC) {
+    try {
+      const inflated = inflateRawSync(bytes.subarray(1));
+      const value: unknown = decodeStoredJson(decoder.decode(inflated));
+      return value as T;
+    } catch {
+      throw corruptBlobError();
+    }
+  }
+  const value: unknown = decodeStoredJson(decoder.decode(bytes));
   return value as T;
 }
 

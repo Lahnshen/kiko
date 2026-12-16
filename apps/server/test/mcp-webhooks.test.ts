@@ -384,6 +384,21 @@ describe("Workstream 4: Generic MCP Engine + Edge-Verified Push Webhooks", () =>
     expect(channelsAfter.length).toBe(channelsBefore.length);
   });
 
+  it("caps inbound MCP request bodies at 1 MiB with 413", async () => {
+    const owner = "mcp-body-cap@test";
+    const token = await createWriteMcpToken(owner);
+    const res = await SELF.fetch("https://kiko.local/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: new Uint8Array(1024 * 1024 + 1).fill(0x20),
+    });
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ ok: false, error: "payload_too_large", limit: 1024 * 1024 });
+  });
+
   it("verifies HMAC-SHA256 webhook signatures at the edge with 0 DO calls on rejection", async () => {
     const secret = "edge-hmac-secret-999";
     const bodyStr = JSON.stringify({ event: "push", ref: "refs/heads/main" });
@@ -399,7 +414,7 @@ describe("Workstream 4: Generic MCP Engine + Edge-Verified Push Webhooks", () =>
 
     // Composio / Standard Webhooks (webhook-id + webhook-timestamp + webhook-signature v1,<base64>)
     const whId = "msg_123";
-    const whTs = "1700000000";
+    const whTs = String(Math.floor(Date.now() / 1000));
     const swSig = `v1,${await signHmacSha256(secret, `${whId}.${whTs}.${bodyStr}`, "base64")}`;
     expect(
       (
@@ -435,11 +450,17 @@ describe("Workstream 4: Generic MCP Engine + Edge-Verified Push Webhooks", () =>
       ).ok,
     ).toBe(false);
 
-    // Stripe stripe-signature (t=<ts>,v1=<hex>)
-    const stripeSig = `t=1700000000,v1=${await signHmacSha256(secret, `1700000000.${bodyStr}`, "hex")}`;
+    // Stripe stripe-signature (t=<ts>,v1=<hex>), within the replay tolerance window
+    const stripeTs = Math.floor(Date.now() / 1000);
+    const stripeSig = `t=${stripeTs},v1=${await signHmacSha256(secret, `${stripeTs}.${bodyStr}`, "hex")}`;
     expect(
       (await verifyWebhookAuth({ secret, rawBody: bodyBytes, headers: { "stripe-signature": stripeSig } })).ok,
     ).toBe(true);
+    const staleTs = stripeTs - 301;
+    const staleSig = `t=${staleTs},v1=${await signHmacSha256(secret, `${staleTs}.${bodyStr}`, "hex")}`;
+    expect(
+      (await verifyWebhookAuth({ secret, rawBody: bodyBytes, headers: { "stripe-signature": staleSig } })).ok,
+    ).toBe(false);
 
     // Linear linear-signature (<hex>)
     const linearSig = await signHmacSha256(secret, bodyBytes, "hex");

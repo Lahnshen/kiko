@@ -34,6 +34,13 @@ const VapidClaims = Schema.Struct({
 });
 
 const DELIVERY_CONCURRENCY = 6;
+const LAST_SEEN_THROTTLE_MS = 3_600_000;
+const VAPID_JWT_TTL_MS = 10 * 3_600_000;
+const MAX_VAPID_JWT_ORIGINS = 32;
+const MAX_QUEUED_NOTIFICATIONS = 100;
+
+/** Imported P-256 VAPID keys keyed by their private key scalar, safely reusable across service instances. */
+const vapidPrivateKeyCache = new Map<string, Jwk.PrivateKey>();
 
 type Delivery = "ok" | "gone" | "failed" | "skip";
 
@@ -87,6 +94,9 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const signature = yield* Signature.Signature;
   const vapid = { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT };
+  const vapidJwtCache = new Map<string, { readonly jwt: string; readonly signedAt: number }>();
+  /** In-memory presence timestamps updated on throttled read RPCs without extra SQLite writes. */
+  const lastSeenOverrides = new Map<string, number>();
 
   const subscribe = Effect.fn("Push.subscribe")(function* (
     endpoint: string,
@@ -110,12 +120,23 @@ const make = Effect.gen(function* () {
       label,
       now,
     );
+    lastSeenOverrides.delete(endpoint);
     return { endpoint, p256dh, auth, createdAt: now };
   });
 
   const listDevices = Effect.fn("Push.listDevices")(function* (seen?: string) {
+    let seenNow: number | undefined;
     if (seen !== undefined) {
-      sql.exec(`UPDATE tock_push_subs SET last_seen_at = ? WHERE endpoint = ?`, yield* Clock.currentTimeMillis, seen);
+      const now = yield* Clock.currentTimeMillis;
+      seenNow = now;
+      // Throttle presence writes to once per hour so repeated UI opens never write on a read RPC.
+      sql.exec(
+        `UPDATE tock_push_subs SET last_seen_at = ?
+         WHERE endpoint = ? AND (last_seen_at IS NULL OR last_seen_at < ?)`,
+        now,
+        seen,
+        now - LAST_SEEN_THROTTLE_MS,
+      );
     }
     return sql
       .exec(
@@ -123,19 +144,29 @@ const make = Effect.gen(function* () {
          FROM tock_push_subs ORDER BY created_at DESC`,
       )
       .toArray()
-      .map(
-        (r): PushDevice => ({
-          endpoint: String(r.endpoint),
+      .map((r): PushDevice => {
+        const endpoint = String(r.endpoint);
+        const persistedLastSeen = Number(r.last_seen_at ?? r.created_at);
+        if (seen !== undefined && endpoint === seen && seenNow !== undefined) {
+          const prev = Math.max(persistedLastSeen, lastSeenOverrides.get(endpoint) ?? 0);
+          lastSeenOverrides.set(endpoint, Math.max(seenNow, prev));
+        }
+        const lastSeenAt = Math.max(persistedLastSeen, lastSeenOverrides.get(endpoint) ?? 0);
+        return {
+          endpoint,
           label: String(r.label),
-          lastSeenAt: Number(r.last_seen_at ?? r.created_at),
+          lastSeenAt,
           lastDeliveredAt: r.last_delivered_at === null ? null : Number(r.last_delivered_at),
           failedAt: r.failed_at === null ? null : Number(r.failed_at),
-        }),
-      );
+        };
+      });
   });
 
   const unsubscribe = Effect.fn("Push.unsubscribe")((endpoint: string) =>
-    Effect.sync(() => deleteReturningChanged(sql, `DELETE FROM tock_push_subs WHERE endpoint = ?`, endpoint)),
+    Effect.sync(() => {
+      lastSeenOverrides.delete(endpoint);
+      return deleteReturningChanged(sql, `DELETE FROM tock_push_subs WHERE endpoint = ?`, endpoint);
+    }),
   );
 
   const listSubscriptions = (): PushSubscriptionRecord[] =>
@@ -163,6 +194,13 @@ const make = Effect.gen(function* () {
       body,
       urgency,
       now,
+    );
+    // Keep the queue strictly bounded regardless of hibernation or drain cadence.
+    sql.exec(
+      `DELETE FROM tock_notification_queue
+       WHERE id NOT IN (
+         SELECT id FROM tock_notification_queue ORDER BY created_at DESC, id DESC LIMIT ${MAX_QUEUED_NOTIFICATIONS}
+       )`,
     );
     return { id, title, body, urgency, createdAt: now };
   });
@@ -195,22 +233,36 @@ const make = Effect.gen(function* () {
     if (!publicKey || !privateKey) return null;
     const pubBytes = base64UrlToBytes(publicKey);
     if (pubBytes.length !== 65 || pubBytes[0] !== 4) return null;
-    const x = bytesToBase64Url(pubBytes.slice(1, 33));
-    const y = bytesToBase64Url(pubBytes.slice(33, 65));
     const nowMs = yield* Clock.currentTimeMillis;
-    const key = yield* Effect.option(
-      Jwk.importPrivate(Redacted.make({ kty: "EC", crv: "P-256", x, y, d: privateKey } as const), "ES256"),
-    );
-    if (Option.isNone(key)) return null;
+    const cachedJwt = vapidJwtCache.get(audience);
+    if (cachedJwt && nowMs - cachedJwt.signedAt < VAPID_JWT_TTL_MS) return cachedJwt.jwt;
+    let key = vapidPrivateKeyCache.get(privateKey);
+    if (!key) {
+      const x = bytesToBase64Url(pubBytes.slice(1, 33));
+      const y = bytesToBase64Url(pubBytes.slice(33, 65));
+      const imported = yield* Effect.option(
+        Jwk.importPrivate(Redacted.make({ kty: "EC", crv: "P-256", x, y, d: privateKey } as const), "ES256"),
+      );
+      if (Option.isNone(imported)) return null;
+      key = imported.value;
+      vapidPrivateKeyCache.set(privateKey, key);
+    }
     const token = yield* Effect.option(
       Jwt.sign(
         VapidClaims,
         { aud: audience, exp: Math.floor(nowMs / 1000) + 12 * 3600, sub: vapid.subject || "mailto:kiko@local" },
-        key.value,
+        key,
         { typ: "JWT" },
       ),
     );
-    return Option.isSome(token) ? Redacted.value(token.value) : null;
+    if (Option.isNone(token)) return null;
+    const jwt = Redacted.value(token.value);
+    if (!vapidJwtCache.has(audience) && vapidJwtCache.size >= MAX_VAPID_JWT_ORIGINS) {
+      const oldest = vapidJwtCache.keys().next().value;
+      if (oldest !== undefined) vapidJwtCache.delete(oldest);
+    }
+    vapidJwtCache.set(audience, { jwt, signedAt: nowMs });
+    return jwt;
   }, Effect.provideService(Signature.Signature, signature));
 
   const send = Effect.fnUntraced(function* (

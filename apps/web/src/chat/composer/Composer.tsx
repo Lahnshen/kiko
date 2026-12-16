@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -39,7 +40,6 @@ import {
 import { getTimelinePageScrollKey } from "@kiko/client/timeline/pageScrollController"
 import {
   KIKO_API,
-  KIKO_ROUTES,
   fileParts,
   MAIN_THREAD_ID,
   parseMentions,
@@ -106,6 +106,7 @@ import { reconnectNow } from "~/backend/calls"
 import { openSignIn, refreshBackend } from "~/backend/actions"
 import { reportAndNull } from "~/lib/expected"
 import { isConnected, phaseCopy } from "~/backend/connection-model"
+import { createEdgeChatWarmer } from "~/backend/edge-chat-warm"
 import { toast } from "~/components/ui/toast"
 import { updateBackend } from "~/lib/cloudflare-onboarding"
 import { updateApp } from "~/lib/update-app"
@@ -211,8 +212,7 @@ function isPasteAsTextKey(event: KeyboardEvent): boolean {
 const isMacPlatform = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform)
 
 const C = behavior.composer
-const plural = new Intl.PluralRules("en")
-const messageCount = (n: number) => `${n} ${plural.select(n) === "one" ? "message" : "messages"}`
+const messageCount = (n: number) => `${n} ${n === 1 ? "message" : "messages"}`
 
 const OVERLAY_SELECTORS = [
   '[role="dialog"]',
@@ -749,7 +749,9 @@ export function Composer({
   const [inlineFileIds, setInlineFileIds] = useState<ReadonlySet<string>>(() => new Set())
   const [stashed, setStashed] = useState<readonly PromptStashEntry[]>(() => loadStash())
   const [stashOpen, setStashOpen] = useState(false)
+  const [editorRequested, setEditorRequested] = useState(() => drafts.has(sessionId))
   const [editorReady, setEditorReady] = useState(false)
+  const [plainText, setPlainText] = useState("")
   const [pendingRemoveImage, setPendingRemoveImage] = useState<{
     readonly key: string
     readonly name: string
@@ -757,6 +759,12 @@ export function Composer({
 
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const editorHostRef = useRef<HTMLDivElement | null>(null)
+  const plainTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const plainTextRef = useRef("")
+  const pendingFocusAfterBootRef = useRef(false)
+  const pendingFocusAfterMountRef = useRef(false)
+  const pendingInsertAtRef = useRef(false)
+  const pendingSlashCmdRef = useRef<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const editorRef = useRef<Editor | null>(null)
   const kitRef = useRef<Kit | null>(null)
@@ -813,6 +821,15 @@ export function Composer({
   const activeQuote = useQuote(sessionId)
   const connection = useConnection()
   const online = isConnected(connection)
+  const onlineRef = useRef(online)
+  onlineRef.current = online
+  const edgeWarmer = useMemo(() => createEdgeChatWarmer({ baseUrl: "" }), [])
+  const maybeWarmEvent = useEffectEvent((text: string) => {
+    if (!onlineRef.current) return
+    void edgeWarmer.maybeWarm({ text, sessionId: sessionIdRef.current })
+  })
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- disposes in-flight edge pre-warm abort controller on unmount
+  useEffect(() => () => edgeWarmer.dispose(), [edgeWarmer])
   const pendingQuestions = useThreadPendingQuestions(sessionId)
   const pendingApprovals = useThreadPendingApprovals(sessionId)
   const threadSubagents = useThreadSubagents(sessionId)
@@ -822,7 +839,7 @@ export function Composer({
       if (threadId === MAIN_THREAD_ID) {
         void navigate({ to: "/" })
       } else {
-        void navigate({ href: KIKO_ROUTES.chat(threadId) })
+        void navigate({ to: "/c/$id", params: { id: threadId } })
       }
     },
     [navigate],
@@ -915,9 +932,23 @@ export function Composer({
     [refuse],
   )
 
+  const activateEditor = useCallback((focusAfter = false) => {
+    if (focusAfter) pendingFocusAfterBootRef.current = true
+    setEditorRequested(true)
+  }, [])
+
+  const updatePlainDraft = useCallback((nextValue: string) => {
+    plainTextRef.current = nextValue
+    setPlainText(nextValue)
+    setEmpty(nextValue.length === 0)
+    setChars(nextValue.length)
+    setTooLong(getComposerPromptLengthValidationMessage(nextValue, limits["prompt-chars"]))
+  }, [])
+
   const readMarkdown = useCallback(() => {
     const ed = editorRef.current
-    if (!ed || ed.isEmpty) return ""
+    if (!ed) return plainTextRef.current.trim()
+    if (ed.isEmpty) return ""
     return ed.getMarkdown().replace(/&nbsp;|\u00a0/g, " ").trim()
   }, [])
 
@@ -1145,17 +1176,24 @@ export function Composer({
     [adoptInlineAttachments, syncEditorMetrics],
   )
 
-  const setText = useCallback((value: string) => {
-    const ed = editorRef.current
-    if (!ed) return
-    programmaticAttachmentSyncRef.current = true
-    ed.chain()
-      .setMeta(PROGRAM_EDIT, true)
-      .setContent({ type: "doc", content: sourceContent(value) }, { emitUpdate: true })
-      .focus("end")
-      .run()
-    programmaticAttachmentSyncRef.current = false
-  }, [])
+  const setText = useCallback(
+    (value: string) => {
+      const ed = editorRef.current
+      if (!ed) {
+        updatePlainDraft(value)
+        activateEditor(true)
+        return
+      }
+      programmaticAttachmentSyncRef.current = true
+      ed.chain()
+        .setMeta(PROGRAM_EDIT, true)
+        .setContent({ type: "doc", content: sourceContent(value) }, { emitUpdate: true })
+        .focus("end")
+        .run()
+      programmaticAttachmentSyncRef.current = false
+    },
+    [activateEditor, updatePlainDraft],
+  )
 
   const removeInlineFileChip = useCallback(
     (fileId: string | null | undefined, pendingKey?: string) => {
@@ -1314,7 +1352,42 @@ export function Composer({
 
   const submit = useCallback(() => {
     const ed = editorRef.current
-    if (!ed) return
+    if (!ed) {
+      const body = plainTextRef.current.trim()
+      if (questionControllerRef.current.onComposerSubmit(body)) {
+        return
+      }
+      const currentAttachments = attachmentsRef.current
+      const items = currentAttachments.items()
+      const lengthErr = getComposerPromptLengthValidationMessage(plainTextRef.current, limits["prompt-chars"])
+      if ((!body && items.length === 0) || lengthErr) {
+        return
+      }
+      const broken = items.filter((item) => item.status === "failed")
+      for (const item of broken) currentAttachments.retry(item.key)
+      const waiting = currentAttachments
+        .items()
+        .filter((item) => item.status === "preparing" || item.status === "uploading")
+      if (waiting.length > 0) {
+        setHeld(true)
+        return
+      }
+      setHeld(false)
+      const uploadedFiles = currentAttachments.files()
+      const expandedBody = expandPluginSlashCommand(body, pluginsData)
+      const bodyText = withFiles(expandedBody, uploadedFiles)
+      const quote = quoteFor(sessionIdRef.current)
+      const outgoing = withQuote(quote, bodyText)
+      edgeWarmer.noteActivity(sessionIdRef.current)
+      void sendMessage(sessionIdRef.current, outgoing)
+      if (quote) clearQuote(sessionIdRef.current)
+      for (const item of items) submittedAttachmentKeysRef.current.add(item.key)
+      currentAttachments.clear()
+      updatePlainDraft("")
+      if (sheetRef.current) setSheet(false)
+      plainTextareaRef.current?.focus()
+      return
+    }
     // Resolve ready `pending:` chips to their uploaded file ids synchronously,
     // before reading the body: the attachment-sync effect may not have swapped
     // them yet, and a missed swap would send the literal `pending:<key>` ref.
@@ -1351,6 +1424,7 @@ export function Composer({
     const quote = quoteFor(sessionIdRef.current)
     const outgoing = withQuote(quote, bodyText)
 
+    edgeWarmer.noteActivity(sessionIdRef.current)
     void sendMessage(sessionIdRef.current, outgoing)
 
     if (quote) clearQuote(sessionIdRef.current)
@@ -1370,7 +1444,7 @@ export function Composer({
     saveDraft(sessionIdRef.current)
     if (sheetRef.current) setSheet(false)
     ed.view.focus()
-  }, [loadDraftDoc, pluginsData, readMarkdown, resolveInlineAttachment, saveDraft, scanInlineFiles])
+  }, [edgeWarmer, loadDraftDoc, pluginsData, readMarkdown, resolveInlineAttachment, saveDraft, scanInlineFiles, updatePlainDraft])
   const submitLatest = useStableCallback(submit)
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- sends the held message once the uploads it waits on settle in the attachment store
@@ -1580,17 +1654,24 @@ export function Composer({
     [pasteSource],
   )
 
-  const insertPluginSlashCommand = useCallback((commandName: string) => {
-    const ed = editorRef.current
-    if (!ed) return
-    const normalized = commandName.replace(/^\/+/, "")
-    if (!normalized) return
-    ed.chain()
-      .setMeta(PROGRAM_EDIT, true)
-      .focus()
-      .insertContent({ type: "text", text: `/${normalized} ` })
-      .run()
-  }, [])
+  const insertPluginSlashCommand = useCallback(
+    (commandName: string) => {
+      const ed = editorRef.current
+      const normalized = commandName.replace(/^\/+/, "")
+      if (!normalized) return
+      if (!ed) {
+        pendingSlashCmdRef.current = normalized
+        activateEditor(true)
+        return
+      }
+      ed.chain()
+        .setMeta(PROGRAM_EDIT, true)
+        .focus()
+        .insertContent({ type: "text", text: `/${normalized} ` })
+        .run()
+    },
+    [activateEditor],
+  )
 
   // Mount TipTap v3 editor once using the lazy editor-kit chunk.
   const syncEditorMetricsEvent = useEffectEvent(syncEditorMetrics)
@@ -1605,8 +1686,9 @@ export function Composer({
   const onFocusEvent = useEffectEvent(() => onFocus?.())
   const submitEvent = useEffectEvent(() => submitLatest())
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- creates the TipTap editor on its host node and destroys it on unmount
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- creates the TipTap editor on its host node once requested and destroys it on unmount
   useEffect(() => {
+    if (!editorRequested) return
     const host = editorHostRef.current
     if (!host) return
     let cancelled = false
@@ -1898,6 +1980,9 @@ export function Composer({
           if (transaction.docChanged) {
             const isProgram = Boolean(transaction.getMeta(PROGRAM_EDIT))
             scanInlineFilesEvent(!isProgram)
+            if (!isProgrammaticEdit) {
+              maybeWarmEvent(next.getText())
+            }
           }
           syncEditorMetricsEvent()
           clearTimeout(saveTimerRef.current)
@@ -1910,6 +1995,33 @@ export function Composer({
       const nextAdapter = editorAdapter(ed.view)
       adapterRef.current = nextAdapter
       setAdapter(nextAdapter)
+      const typedBeforeBoot = plainTextRef.current
+      const hadPlainFocus =
+        pendingFocusAfterBootRef.current ||
+        (plainTextareaRef.current !== null && document.activeElement === plainTextareaRef.current)
+      pendingFocusAfterBootRef.current = false
+      if (typedBeforeBoot) {
+        plainTextRef.current = ""
+        setPlainText("")
+        programmaticAttachmentSyncRef.current = true
+        ed.chain()
+          .setMeta(PROGRAM_EDIT, true)
+          .setContent({ type: "doc", content: sourceContent(typedBeforeBoot) }, { emitUpdate: true })
+          .run()
+        programmaticAttachmentSyncRef.current = false
+      }
+      if (pendingInsertAtRef.current) {
+        pendingInsertAtRef.current = false
+        ed.chain().insertContent({ type: "text", text: ed.isEmpty ? "@" : " @" }).run()
+        pendingFocusAfterMountRef.current = true
+      } else if (pendingSlashCmdRef.current) {
+        const cmd = pendingSlashCmdRef.current
+        pendingSlashCmdRef.current = null
+        ed.chain().setMeta(PROGRAM_EDIT, true).insertContent({ type: "text", text: `/${cmd} ` }).run()
+        pendingFocusAfterMountRef.current = true
+      } else if (hadPlainFocus) {
+        pendingFocusAfterMountRef.current = true
+      }
       setEditorReady(true)
     }).catch((err) => {
       if (isChunkLoadError(err)) reloadOnceForChunkLoadError()
@@ -1930,7 +2042,29 @@ export function Composer({
       setAdapter(undefined)
       setEditorReady(false)
     }
-  }, [])
+  }, [editorRequested])
+
+  // Hand off focus synchronously on the exact commit that unmounts the deferred
+  // textarea and reveals TipTap's host so rapid click -> type -> Enter never loses focus.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- imperative focus handoff to the mounted TipTap host
+  useLayoutEffect(() => {
+    if (!editorReady || !pendingFocusAfterMountRef.current) return
+    pendingFocusAfterMountRef.current = false
+    const ed = editorRef.current
+    if (!ed) return
+    const trailing = plainTextRef.current
+    if (trailing) {
+      plainTextRef.current = ""
+      setPlainText("")
+      programmaticAttachmentSyncRef.current = true
+      ed.chain()
+        .setMeta(PROGRAM_EDIT, true)
+        .insertContent({ type: "text", text: trailing })
+        .run()
+      programmaticAttachmentSyncRef.current = false
+    }
+    ed.commands.focus("end")
+  }, [editorReady])
 
   // Update TipTap placeholder when channel name changes.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- pushes the placeholder and aria-label into the TipTap view
@@ -1944,7 +2078,11 @@ export function Composer({
   // Switch drafts cleanly when sessionId changes or when the editor finishes booting.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- swaps the TipTap document to the new session draft and saves the old one
   useEffect(() => {
-    if (!editorReady || !editorRef.current) return
+    if (!editorReady || !editorRef.current) {
+      if (plainTextRef.current) updatePlainDraft("")
+      if (drafts.has(sessionId)) activateEditor(false)
+      return
+    }
     const prevKey = shownKeyRef.current
     if (prevKey && prevKey !== sessionId) {
       saveDraft(prevKey)
@@ -1958,7 +2096,9 @@ export function Composer({
     pastedTextNamesRef.current = { targetKey: sessionId, names: new Set() }
     shownKeyRef.current = sessionId
     const cached = drafts.get(sessionId)
-    loadDraftDoc(cached)
+    if (editorRef.current.isEmpty || prevKey !== sessionId) {
+      loadDraftDoc(cached)
+    }
     if (!cached) {
       void idb.get<JSONContent>("drafts", sessionId).then((stored) => {
         if (!stored || sessionIdRef.current !== sessionId || !editorRef.current) return
@@ -1967,7 +2107,7 @@ export function Composer({
         loadDraftDoc(stored)
       })
     }
-  }, [sessionId, editorReady, loadDraftDoc, saveDraft])
+  }, [sessionId, editorReady, loadDraftDoc, saveDraft, activateEditor, updatePlainDraft])
 
   // Global composer interactions: type-to-focus, paste-to-focus, Paste-as-Text shortcut, PageUp/PageDown, Mod+S stash, custom fill event.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- document-level keyboard, paste and fill listeners for the composer while mounted
@@ -1987,7 +2127,13 @@ export function Composer({
       if (hasPendingQuestionRef.current && /^[1-9]$/.test(event.key)) return
       if (event.key === " " && pressable(document.activeElement)) return
       const ed = editorRef.current
-      if (!ed) return
+      if (!ed) {
+        event.preventDefault()
+        updatePlainDraft(plainTextRef.current + event.key)
+        plainTextareaRef.current?.focus()
+        activateEditor(true)
+        return
+      }
       event.preventDefault()
       ed.chain().focus("end").insertContent({ type: "text", text: event.key }).run()
     }
@@ -2004,7 +2150,16 @@ export function Composer({
         shouldRedirectInputToComposer(event)
       if (text === null && !fileOnly) return
       const ed = editorRef.current
-      if (!ed) return
+      if (!ed) {
+        event.preventDefault()
+        event.stopPropagation()
+        const files = [...event.clipboardData.files]
+        if (files.length > 0) addFiles(files)
+        if (text) updatePlainDraft(plainTextRef.current + text)
+        plainTextareaRef.current?.focus()
+        activateEditor(true)
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       ed.commands.focus("end")
@@ -2075,7 +2230,7 @@ export function Composer({
       window.removeEventListener("keydown", onStashHotkey)
       window.removeEventListener("kiko:composer-fill", onFill)
     }
-  }, [blank, setText, stashDraft, stashOpen, stashed.length])
+  }, [activateEditor, addFiles, blank, setText, stashDraft, stashOpen, stashed.length, updatePlainDraft])
 
   const handleMatchChange = useCallback((match: ComposerTriggerMatch | null) => {
     setTrigger(match)
@@ -2335,7 +2490,11 @@ export function Composer({
 
   handleChipClickRef.current = (attrs, element) => {
     if (attrs.kind === "channel" && attrs.value) {
-      void navigate({ href: KIKO_ROUTES.chat(attrs.value) })
+      if (attrs.value === MAIN_THREAD_ID) {
+        void navigate({ to: "/" })
+      } else {
+        void navigate({ to: "/c/$id", params: { id: attrs.value } })
+      }
       return
     }
     if (attrs.kind === "link" && /^https?:\/\//i.test(attrs.value)) {
@@ -2411,7 +2570,11 @@ export function Composer({
 
   const handleInsertAt = () => {
     const ed = editorRef.current
-    if (!ed) return
+    if (!ed) {
+      pendingInsertAtRef.current = true
+      activateEditor(true)
+      return
+    }
     requestAnimationFrame(() => {
       ed.chain().focus().insertContent({ type: "text", text: ed.isEmpty ? "@" : " @" }).run()
     })
@@ -2620,17 +2783,67 @@ export function Composer({
           ) : null}
 
           <div className="flex min-w-0 flex-1 items-end ps-4 pe-1.5 pt-0 group-data-sheet/field:min-h-0 group-data-sheet/field:items-stretch">
+            {!editorReady && (
+              <textarea
+                ref={plainTextareaRef}
+                role="textbox"
+                aria-multiline="true"
+                rows={1}
+                value={plainText}
+                placeholder={placeholderText}
+                aria-label={placeholderText}
+                enterKeyHint="send"
+                onFocus={() => {
+                  onFocus?.()
+                  activateEditor(true)
+                }}
+                onPointerDown={() => activateEditor(true)}
+                onChange={(event) => {
+                  const nextValue = event.currentTarget.value
+                  updatePlainDraft(nextValue)
+                  if (online) {
+                    void edgeWarmer.maybeWarm({ text: nextValue, sessionId: sessionIdRef.current })
+                  }
+                  activateEditor(true)
+                }}
+                onPaste={(event) => {
+                  const files = [...(event.clipboardData?.files ?? [])]
+                  if (files.length > 0) {
+                    event.preventDefault()
+                    addFiles(files)
+                  }
+                  activateEditor(true)
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault()
+                    submitLatest()
+                  }
+                }}
+                className={cn(
+                  "tk-scroll [scrollbar-gutter:stable] block h-7 min-h-7 min-w-0 flex-1 resize-none border-0 bg-transparent ps-0 pe-2 py-[calc((--spacing(7)-1lh)/2)] text-base pointer-fine:text-body leading-(--text-body--line-height) text-primary placeholder:text-muted caret-[var(--yk-caret)] outline-none",
+                  sheet ? "h-[min(28rem,56dvh)] max-h-none" : "max-h-[min(14rem,40dvh)]",
+                )}
+              />
+            )}
             <div
               ref={editorHostRef}
               onMouseDown={(event) => {
                 if (event.target === event.currentTarget) {
                   event.preventDefault()
-                  editorRef.current?.commands.focus("end")
+                  if (editorRef.current) {
+                    editorRef.current.commands.focus("end")
+                  } else {
+                    plainTextareaRef.current?.focus()
+                    activateEditor(true)
+                  }
                 }
               }}
               className={cn(
                 "tk-scroll [scrollbar-gutter:stable] min-w-0 flex-1 cursor-text overflow-y-auto pe-2",
                 sheet ? "h-[min(28rem,56dvh)] max-h-none" : "max-h-[min(14rem,40dvh)]",
+                !editorReady && "hidden",
               )}
               data-edge-fade="y"
             />

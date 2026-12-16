@@ -1,4 +1,4 @@
-import { useReducedMotion } from "motion/react"
+import { prefersReducedMotion } from "~/lib/motion"
 import { AreaSparkline, LineSparkline } from "../../../vendor/bklit/charts/sparkline"
 import type { ChartProps } from "./chart-utils"
 import { resolveChartColor } from "./colors"
@@ -22,7 +22,7 @@ export function Sparkline({
   showArea,
   showEndDot = true,
 }: SparklineProps) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const Chart = showArea ? AreaSparkline : LineSparkline
   const sparkline = (
     <Chart

@@ -1,4 +1,4 @@
-import { useReducedMotion } from "motion/react"
+import { prefersReducedMotion } from "~/lib/motion"
 import { useState } from "react"
 import { ParentSize } from "../../../vendor/bklit/charts/chart-parent-size"
 import { Gauge as BklitGauge } from "../../../vendor/bklit/charts/gauge"
@@ -26,7 +26,7 @@ import { resolveChartColor, seriesColors } from "./colors"
 
 function usePolarChart() {
   const [hoveredIndex, onHoverChange] = useState<number | null>(null)
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   return {
     hover: { hoveredIndex, onHoverChange },
     motion: { enterTransition: { duration: reduced ? 0 : 0.5 }, enterStaggerScale: reduced ? 0 : 0.5 },
@@ -152,7 +152,7 @@ export function RadarChart({ axes, series, title, subtitle, max, height = 270 }:
 
 export function RadialChart({ data, title, subtitle, height = 230, unit }: ChartProps<"RadialChart">) {
   const { hover } = usePolarChart()
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const maximum = Math.max(100, ...data.map((d) => d.value))
   const colors = seriesColors(data)
   const items = data.map((d, i) => ({ ...d, color: colors[i]! }))
@@ -215,7 +215,7 @@ export function RingChart({ rings, title, subtitle, size = 208 }: ChartProps<"Ri
 }
 
 export function Gauge({ value, title, label, min = 0, max = 100, unit = "%", thresholds = [] }: ChartProps<"Gauge">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const percent = (v: number) => (max > min ? Math.max(0, Math.min(100, ((v - min) * 100) / (max - min))) : 0)
   const sorted = thresholds.toSorted((a, b) => a.value - b.value)
   const zones = sorted.map((d, i) => ({
@@ -246,7 +246,7 @@ export function Gauge({ value, title, label, min = 0, max = 100, unit = "%", thr
 }
 
 export function SunburstChart({ title, subtitle, data, height = 270 }: ChartProps<"SunburstChart">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const { arcs } = buildArcs(data)
   return (
     <ChartFrame title={title} subtitle={subtitle} summary={data.name}>

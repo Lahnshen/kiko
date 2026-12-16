@@ -71,8 +71,6 @@ vi.mock("~/lib/route-chunks", () => ({
   prefetchWhenIdle: () => {},
 }))
 
-vi.mock("~/lib/screen-memory", () => ({ installScreenMemory: () => {} }))
-
 import { Composer } from "~/chat/composer/Composer"
 import { LeadOnly, viewOf } from "~/chat/composer/mention"
 import type { SuggestEditor, SuggestEditorChange } from "~/chat/composer/mention-input"

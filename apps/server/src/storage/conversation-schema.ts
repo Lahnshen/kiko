@@ -1,6 +1,14 @@
 /** The one conversation schema version; a store at any other version is refused. */
 export const CONVERSATION_SCHEMA_VERSION = 1;
 
+const RECORD_OWNERS_TABLE = `CREATE TABLE pi_record_owners (
+  id              INTEGER PRIMARY KEY,
+  conversation_id INTEGER NOT NULL,
+  kind            TEXT NOT NULL
+) WITHOUT ROWID, STRICT`;
+const RECORD_OWNERS_INDEX =
+  "CREATE INDEX idx_pi_record_owners_conversation ON pi_record_owners(conversation_id)";
+
 const SCHEMA = [
   `CREATE TABLE pi_meta (
     singleton      INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -29,7 +37,11 @@ const SCHEMA = [
     active          INTEGER NOT NULL,
     state           BLOB NOT NULL
   ) WITHOUT ROWID, STRICT`,
-  `CREATE INDEX idx_pi_conv_state_active ON pi_conv_state(conversation_id) WHERE active = 1`,
+  `CREATE TABLE pi_conv_active (
+    conversation_id INTEGER PRIMARY KEY
+  ) WITHOUT ROWID, STRICT`,
+  RECORD_OWNERS_TABLE,
+  RECORD_OWNERS_INDEX,
   `CREATE VIRTUAL TABLE tock_transcript_fts USING fts5(
     conversation_id UNINDEXED,
     entry_id UNINDEXED,
@@ -64,4 +76,35 @@ export function createConversationSchema(sql: SqlStorage, nextId: number, nextSe
     nextSeq,
     CONVERSATION_SCHEMA_VERSION,
   );
+}
+
+/**
+ * Adds the record-owner lookup table to a store created before it existed. Probing with
+ * LIMIT 0 bills no rows, while a legacy store pays one idempotent schema creation.
+ */
+export function ensureConversationRecordOwnersSchema(sql: SqlStorage): void {
+  try {
+    sql.exec("SELECT id FROM pi_record_owners LIMIT 0").toArray();
+    return;
+  } catch (error) {
+    if (!(error instanceof Error && error.message.includes("no such table"))) throw error;
+  }
+  sql.exec(RECORD_OWNERS_TABLE);
+  sql.exec(RECORD_OWNERS_INDEX);
+}
+
+/**
+ * Adds the active-conversation lookup table to a store created before it existed. It is a hint set
+ * written only when a conversation first becomes active, so scanning it on cold boot avoids both
+ * a per-turn index update and a full `pi_conv_state` scan.
+ */
+export function ensureConversationActiveSchema(sql: SqlStorage): void {
+  try {
+    sql.exec("SELECT conversation_id FROM pi_conv_active LIMIT 0").toArray();
+    return;
+  } catch (error) {
+    if (!(error instanceof Error && error.message.includes("no such table"))) throw error;
+  }
+  sql.exec("CREATE TABLE pi_conv_active (conversation_id INTEGER PRIMARY KEY) WITHOUT ROWID, STRICT");
+  sql.exec("INSERT OR IGNORE INTO pi_conv_active (conversation_id) SELECT conversation_id FROM pi_conv_state WHERE active = 1");
 }

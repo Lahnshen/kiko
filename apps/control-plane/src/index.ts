@@ -20,6 +20,8 @@ import * as ServerBundle from "./ServerBundle.js";
 export { ConnectJob } from "./ConnectJob.js";
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
+const MAX_RUM_BODY_BYTES = 16 * 1024;
+const HEALTH_CACHE_TTL_MS = 30_000;
 const ALLOWED_ORIGINS = "https://app.kiko.works";
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -28,8 +30,13 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "x-frame-options": "DENY",
 };
 
+const JSON_HEADERS: Readonly<Record<string, string>> = { "cache-control": "no-store", ...SECURITY_HEADERS };
+const JSON_RESPONSE_INIT = { headers: JSON_HEADERS };
+
 const json = (data: unknown, status = 200): Response =>
-  Response.json(data, { status, headers: { "cache-control": "no-store", ...SECURITY_HEADERS } });
+  Response.json(data, status === 200 ? JSON_RESPONSE_INIT : { status, headers: JSON_HEADERS });
+
+const stringifyJson = (value: unknown): string => JSON.stringify(value);
 
 const withCookie = (response: Response, cookie: string): Response => {
   response.headers.append("set-cookie", cookie);
@@ -63,6 +70,17 @@ const DeployBody = Schema.Struct({
   preferR2: Schema.optionalKey(Schema.Boolean),
 });
 
+// Decoders are built once per isolate instead of rebuilding the JSON schema pipeline on every request.
+const decodeConnectBody = Schema.decodeEffect(Schema.fromJsonString(ConnectBody));
+const decodeAccountBody = Schema.decodeEffect(Schema.fromJsonString(AccountBody));
+const decodeRegisterPublicationBody = Schema.decodeEffect(Schema.fromJsonString(RegisterPublicationBody));
+const decodeProbeTokenBody = Schema.decodeEffect(Schema.fromJsonString(ProbeTokenBody));
+const decodeDeployBody = Schema.decodeEffect(Schema.fromJsonString(DeployBody));
+const decodeRumBatch = Schema.decodeEffect(Schema.fromJsonString(RumBatch));
+
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
 const ownerTimezone = (requested: string | undefined) => {
   const zone = requested?.trim();
   if (!zone) return Effect.succeed("UTC");
@@ -78,14 +96,18 @@ const ownerTimezone = (requested: string | undefined) => {
 };
 
 /** Reads a JSON body of at most 64 KiB and decodes it; a missing, oversized or malformed body is a 4xx, never a throw. */
-const readBody = Effect.fn("ControlPlane.readBody")(function* <S extends Schema.Top>(request: Request, schema: S) {
+const readBody = Effect.fn("ControlPlane.readBody")(function* <A, E>(
+  request: Request,
+  decode: (text: string) => Effect.Effect<A, E>,
+  maxBytes = MAX_JSON_BODY_BYTES,
+) {
   const declared = Number(request.headers.get("content-length") ?? "");
-  if (declared > MAX_JSON_BODY_BYTES) return yield* new BadRequest({ error: "request_body_too_large", status: 413 });
-  const bytes = yield* readCapped(request.body, MAX_JSON_BODY_BYTES).pipe(
+  if (declared > maxBytes) return yield* new BadRequest({ error: "request_body_too_large", status: 413 });
+  const bytes = yield* readCapped(request.body, maxBytes).pipe(
     Effect.mapError(() => new BadRequest({ error: "invalid_body", status: 400 })),
   );
   if (bytes === null) return yield* new BadRequest({ error: "request_body_too_large", status: 413 });
-  return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(new TextDecoder().decode(bytes)).pipe(
+  return yield* decode(UTF8_DECODER.decode(bytes)).pipe(
     Effect.mapError(() => new BadRequest({ error: "invalid_body", status: 400 })),
   );
 });
@@ -95,27 +117,75 @@ const randomHex = (bytes = 32) =>
 
 const sha256Hex = (text: string) =>
   Effect.promise(async () =>
-    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), (b) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", UTF8_ENCODER.encode(text))), (b) =>
       b.toString(16).padStart(2, "0"),
     ).join(""),
   );
 
 const BuildMeta = Schema.Struct({ buildId: Schema.String });
+const decodeBuildMeta = Schema.decodeOption(Schema.fromJsonString(BuildMeta));
+const BUILD_META_TTL_MS = 30_000;
+const buildMetaCache = new WeakMap<Fetcher, { readonly buildId: string | null; readonly expiresAt: number }>();
 
 /** The id of the web build these assets were deployed with; null when the build left no build-meta.json. */
-const webBuildId = (assets: Fetcher) =>
-  Effect.promise(() => assets.fetch("https://assets.local/build-meta.json").then((res) => (res.ok ? res.text() : ""))).pipe(
-    Effect.map((text) => Option.getOrNull(Option.map(Schema.decodeOption(Schema.fromJsonString(BuildMeta))(text), (meta) => meta.buildId))),
-  );
+const webBuildId = Effect.fnUntraced(function* (assets: Fetcher) {
+  const now = yield* Clock.currentTimeMillis;
+  const cached = buildMetaCache.get(assets);
+  if (cached && cached.expiresAt > now) return cached.buildId;
+  const text = yield* Effect.promise(() => assets.fetch("https://assets.local/build-meta.json").then((res) => (res.ok ? res.text() : "")));
+  const buildId = Option.getOrNull(Option.map(decodeBuildMeta(text), (meta) => meta.buildId));
+  buildMetaCache.set(assets, { buildId, expiresAt: now + BUILD_META_TTL_MS });
+  return buildId;
+});
+
+interface CachedHealth {
+  readonly version: string;
+  readonly clientId: string;
+  readonly redirectUri: string;
+  readonly payload: string;
+  readonly expiresAt: number;
+}
+const healthCache = new WeakMap<Fetcher, CachedHealth>();
+
+const healthPayload = Effect.fnUntraced(function* (env: ControlPlaneEnv) {
+  const now = yield* Clock.currentTimeMillis;
+  const cached = healthCache.get(env.ASSETS);
+  if (
+    cached &&
+    cached.expiresAt > now &&
+    cached.version === env.KIKO_SERVER_VERSION &&
+    cached.clientId === env.CF_OAUTH_CLIENT_ID &&
+    cached.redirectUri === env.CF_OAUTH_REDIRECT_URI
+  ) {
+    return cached.payload;
+  }
+  const health: ControlPlaneHealth = {
+    webBuildId: yield* webBuildId(env.ASSETS),
+    latestServerVersion: env.KIKO_SERVER_VERSION,
+    cfOAuthClientId: env.CF_OAUTH_CLIENT_ID,
+    cfOAuthRedirectUri: env.CF_OAUTH_REDIRECT_URI,
+  };
+  const payload = stringifyJson({ ok: true, service: "kiko-control-plane", releaseVersion: CURRENT_RELEASE.version, ...health });
+  healthCache.set(env.ASSETS, {
+    version: env.KIKO_SERVER_VERSION,
+    clientId: env.CF_OAUTH_CLIENT_ID,
+    redirectUri: env.CF_OAUTH_REDIRECT_URI,
+    payload,
+    expiresAt: now + HEALTH_CACHE_TTL_MS,
+  });
+  return payload;
+});
 
 const JOB_ROUTE = /^\/api\/control\/jobs\/([0-9a-f]{32})(\/account|\/retry)?$/;
+const PUBLIC_ERROR_ROUTE = /^\/p\/([^/]+)\/_error$/;
+const PUBLIC_DB_ROUTE = /^\/p\/([^/]+)(\/db\/.+)$/;
 
 /**
  * Upgrades (or, with a pasted API token, first-deploys) the user's backend in one request. New OAuth connects go
  * through the resumable connect job instead.
  */
 const deploy = Effect.fn("Deploy.upgrade")(function* (request: Request, env: ControlPlaneEnv, user: ClerkVerifier.ClerkUser) {
-  const body = yield* readBody(request, DeployBody);
+  const body = yield* readBody(request, decodeDeployBody);
   const timezone = yield* ownerTimezone(body.timezone);
   const backends = yield* Backends.Backends;
   const cloudflare = yield* Cloudflare.CloudflareApi;
@@ -138,6 +208,7 @@ const deploy = Effect.fn("Deploy.upgrade")(function* (request: Request, env: Con
     // Refresh tokens rotate on use: store the new one before deploying, so a failed deploy cannot strand the grant.
     if (existing && refreshed.success.refreshToken !== refreshToken) {
       yield* backends.put(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, { ...existing, cfRefreshToken: refreshed.success.refreshToken });
+      Gateway.invalidateSessionCache(user.userId);
     }
     refreshToken = refreshed.success.refreshToken;
   }
@@ -196,6 +267,7 @@ const deploy = Effect.fn("Deploy.upgrade")(function* (request: Request, env: Con
     yield* backends.put(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, record).pipe(
       Effect.mapError((e) => new Cloudflare.CloudflareError({ fault: "platform", message: "Could not save your backend. Retry.", detail: e.message })),
     );
+    Gateway.invalidateSessionCache(user.userId);
     return { record, healthy: (yield* reachability.check(backendOrigin)) === "ready" };
   }).pipe(Effect.result);
   const action = body.cfAccessToken ? "deploy" : "upgrade";
@@ -215,15 +287,26 @@ const deploy = Effect.fn("Deploy.upgrade")(function* (request: Request, env: Con
   return json({ ok: true, backend: { ...Backends.toConnected(record, env.KIKO_SERVER_VERSION), healthy } });
 });
 
-const isArtifactsHost = (url: URL, env: ControlPlaneEnv): boolean => {
-  const configured = env.ARTIFACTS_ORIGIN?.trim();
-  if (!configured) return false;
+let artifactsHostCache: { readonly source: string; readonly host: string | null } | null = null;
+
+const artifactsHostFor = (configured: string | undefined): string | null => {
+  const source = configured?.trim() ?? "";
+  if (!source) return null;
+  if (artifactsHostCache?.source === source) return artifactsHostCache.host;
+  let host: string | null = null;
   try {
-    const artifactsHost = new URL(configured).hostname.toLowerCase();
-    return url.hostname.toLowerCase() === artifactsHost && artifactsHost !== "app.kiko.works";
+    const parsed = new URL(source).hostname;
+    if (parsed && parsed !== "app.kiko.works") host = parsed;
   } catch {
-    return false;
+    host = null;
   }
+  artifactsHostCache = { source, host };
+  return host;
+};
+
+const isArtifactsHost = (url: URL, env: ControlPlaneEnv): boolean => {
+  const host = artifactsHostFor(env.ARTIFACTS_ORIGIN);
+  return host !== null && url.hostname === host;
 };
 
 const route = Effect.fn("ControlPlane.fetch")(function* (
@@ -250,11 +333,11 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
       return yield* Publications.forwardSubpath(request, env.AUTH_DB, handle, subpath, url.search);
     }
   }
-  const publicErrorMatch = request.method === "POST" ? url.pathname.match(/^\/p\/([^/]+)\/_error$/) : null;
+  const publicErrorMatch = request.method === "POST" ? PUBLIC_ERROR_ROUTE.exec(url.pathname) : null;
   if (publicErrorMatch) {
     return yield* Publications.forwardSubpath(request, env.AUTH_DB, publicErrorMatch[1]!, "/_error");
   }
-  const publicDbMatch = (isReadMethod || request.method === "POST") ? url.pathname.match(/^\/p\/([^/]+)(\/db\/.+)$/) : null;
+  const publicDbMatch = (isReadMethod || request.method === "POST") ? PUBLIC_DB_ROUTE.exec(url.pathname) : null;
   if (publicDbMatch) {
     return yield* Publications.forwardSubpath(request, env.AUTH_DB, publicDbMatch[1]!, publicDbMatch[2]!, url.search);
   }
@@ -280,7 +363,7 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
     });
   }
 
-  if (Gateway.isGatewayPath(url.pathname)) return yield* Gateway.forward(request, env);
+  if (Gateway.isGatewayPath(url.pathname)) return yield* Gateway.forward(request, env, url);
   // Packaged backend bundles are read through the ASSETS binding by the deploy code and never served publicly.
   if (url.pathname.startsWith("/_bundles/")) {
     return json({ ok: false, error: "not_found" }, 404);
@@ -298,13 +381,9 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   }
 
   if (url.pathname === "/api/control/health" && request.method === "GET") {
-    const health: ControlPlaneHealth = {
-      webBuildId: yield* webBuildId(env.ASSETS),
-      latestServerVersion: env.KIKO_SERVER_VERSION,
-      cfOAuthClientId: env.CF_OAUTH_CLIENT_ID,
-      cfOAuthRedirectUri: env.CF_OAUTH_REDIRECT_URI,
-    };
-    return json({ ok: true, service: "kiko-control-plane", releaseVersion: CURRENT_RELEASE.version, ...health });
+    return new Response(yield* healthPayload(env), {
+      headers: { "content-type": "application/json", "cache-control": "public, max-age=30", ...SECURITY_HEADERS },
+    });
   }
 
   // Whether this deploy can deploy: the packed backend reads and unpacks (once per isolate). The production walk asks.
@@ -331,7 +410,7 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   // Real-user monitoring is anonymous and unauthenticated (it is sent with sendBeacon during unload), so it carries
   // no user id: one data point per event, indexed by build.
   if (url.pathname === "/api/control/rum" && request.method === "POST") {
-    const batch = yield* readBody(request, RumBatch);
+    const batch = yield* readBody(request, decodeRumBatch, MAX_RUM_BODY_BYTES);
     const country = (request as Request & { cf?: { country?: string } }).cf?.country ?? "XX";
     for (const event of batch.events) {
       env.RUM?.writeDataPoint(
@@ -345,6 +424,7 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
 
   // Signing out ends the gateway session even when Clerk's own session is already gone.
   if (url.pathname === "/api/control/signout" && request.method === "POST") {
+    Gateway.invalidateRequestSession(request.headers);
     return withCookie(json({ ok: true }), GatewaySession.cleared);
   }
 
@@ -366,11 +446,12 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   }
   if (url.pathname === "/api/control/backend" && request.method === "DELETE") {
     yield* backends.remove(env.AUTH_DB, user.userId);
+    Gateway.invalidateSessionCache(user.userId);
     return withCookie(json({ ok: true }), GatewaySession.cleared);
   }
 
   if (url.pathname === "/api/control/cloudflare/connect" && request.method === "POST") {
-    const body = yield* readBody(request, ConnectBody);
+    const body = yield* readBody(request, decodeConnectBody);
     const timezone = yield* ownerTimezone(body.timezone);
     const jobId = (yield* sha256Hex(`connect\0${user.userId}\0${body.code}`)).slice(0, 32);
     const stub = env.CONNECT_JOBS.get(env.CONNECT_JOBS.idFromName(jobId));
@@ -397,7 +478,7 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
     if (action === undefined && request.method === "GET") {
       answer = yield* Effect.promise(() => stub.read(user.userId));
     } else if (action === "/account" && request.method === "POST") {
-      const body = yield* readBody(request, AccountBody);
+      const body = yield* readBody(request, decodeAccountBody);
       answer = yield* Effect.promise(() => stub.chooseAccount(user.userId, body.accountId));
     } else if (action === "/retry" && request.method === "POST") {
       answer = yield* Effect.promise(() => stub.retry(user.userId));
@@ -409,7 +490,7 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   }
 
   if (url.pathname === "/api/control/cloudflare/probe-token" && request.method === "POST") {
-    const body = yield* readBody(request, ProbeTokenBody);
+    const body = yield* readBody(request, decodeProbeTokenBody);
     const cloudflare = yield* Cloudflare.CloudflareApi;
     const accounts = yield* cloudflare.listAccounts(body.cfApiToken.trim(), backendWorkerName(env)).pipe(Effect.result);
     return accounts._tag === "Success"
@@ -420,7 +501,7 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   if (url.pathname === "/api/control/publications" && request.method === "POST") {
     const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
     if (!record) return json({ ok: false, error: "no_backend" }, 404);
-    const body = yield* readBody(request, RegisterPublicationBody);
+    const body = yield* readBody(request, decodeRegisterPublicationBody);
     const registered = yield* Publications.register(env.AUTH_DB, {
       clerkUserId: user.userId,
       ownerKey: body.ownerKey?.trim() || user.email || "owner",

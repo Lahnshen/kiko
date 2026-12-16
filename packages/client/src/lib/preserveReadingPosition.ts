@@ -82,11 +82,16 @@ export function preserveReadingPosition(
     if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
   };
 
+  const content = scroller.firstElementChild;
   const stop = observeResize(scroller, () => {
     const nextWidth = scroller.clientWidth;
     if (width === null) width = nextWidth;
     if (nextWidth === width) {
-      capture();
+      if (performance.now() < settleUntil) {
+        restore();
+      } else {
+        capture();
+      }
       return;
     }
     width = nextWidth;
@@ -98,6 +103,11 @@ export function preserveReadingPosition(
       frame = null;
     });
   });
+  const stopContent = content
+    ? observeResize(content, () => {
+        if (performance.now() < settleUntil) restore();
+      })
+    : null;
 
   const onScrollFallback = () => {
     if (idleTimer !== null) clearTimeout(idleTimer);
@@ -132,6 +142,7 @@ export function preserveReadingPosition(
 
   const dispose = () => {
     stop();
+    stopContent?.();
     if (frame !== null) cancelAnimationFrame(frame);
     if (idleTimer !== null) clearTimeout(idleTimer);
     if (supportsScrollEnd) scroller.removeEventListener("scrollend", capture);

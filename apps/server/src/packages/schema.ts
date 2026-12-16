@@ -29,21 +29,21 @@ export const PACKAGE_TABLE_STATEMENTS: readonly string[] = [
     files_json TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL,
     PRIMARY KEY(package_id, version)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_package_deps (
     parent_id TEXT NOT NULL,
     child_id TEXT NOT NULL,
     version_range TEXT NOT NULL DEFAULT '*',
     pinned_by_user INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(parent_id, child_id)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_package_patches (
     scope TEXT NOT NULL,
     target_id TEXT NOT NULL,
     patch_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(scope, target_id)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_package_state (
     package_id TEXT NOT NULL,
     scope TEXT NOT NULL DEFAULT 'global',
@@ -51,7 +51,7 @@ export const PACKAGE_TABLE_STATEMENTS: readonly string[] = [
     value_json TEXT NOT NULL DEFAULT 'null',
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(package_id, scope)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_package_actors (
     actor_id TEXT PRIMARY KEY,
     package_id TEXT NOT NULL,
@@ -66,7 +66,7 @@ export const PACKAGE_TABLE_STATEMENTS: readonly string[] = [
     expires_at INTEGER,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(package_id, cache_key)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_package_blobs (
     package_id TEXT NOT NULL,
     blob_key TEXT NOT NULL,
@@ -75,35 +75,43 @@ export const PACKAGE_TABLE_STATEMENTS: readonly string[] = [
     content_text TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(package_id, blob_key)
-  )`,
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS tock_package_migrations (
     package_id TEXT NOT NULL,
     migration_id TEXT NOT NULL,
     applied_at INTEGER NOT NULL,
     PRIMARY KEY(package_id, migration_id)
-  )`,
+  ) WITHOUT ROWID`,
 ];
 
 export const PACKAGE_INDEX_STATEMENTS: readonly string[] = [
-  `CREATE INDEX IF NOT EXISTS idx_tock_packages_enabled ON tock_packages(enabled, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_tock_package_deps_child ON tock_package_deps(child_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_tock_package_patches_scope ON tock_package_patches(scope)`,
   `CREATE INDEX IF NOT EXISTS idx_tock_package_actors_pkg ON tock_package_actors(package_id, status)`,
-  `CREATE INDEX IF NOT EXISTS idx_tock_package_cache_expires ON tock_package_cache(expires_at)`,
 ];
+
+const ensuredPackageSql = new WeakSet<SqlStorage>();
+
+/** Forces the next `ensurePackageTablesOnce(sql)` call to re-probe/recreate tables (e.g. after `deleteAll()` or import). */
+export function resetPackageTablesCache(sql: SqlStorage): void {
+  ensuredPackageSql.delete(sql);
+}
 
 /**
  * Ensures all package tables and indexes exist idempotently.
- * Uses a 1-row `tock_packages` probe instead of a `sqlite_master` scan or stale `WeakSet`
- * so `storage.deleteAll()` never breaks and existing DOs pay at most 1 row read.
+ * Warm calls are a zero-query `WeakSet` fast path; the first call per `SqlStorage` uses a 1-row
+ * `tock_packages` probe (not a `sqlite_master` scan). Call `resetPackageTablesCache(sql)` after a
+ * storage wipe/import that drops tables.
  */
 export function ensurePackageTablesOnce(sql: SqlStorage): void {
+  if (ensuredPackageSql.has(sql)) return;
   try {
     sql.exec(`SELECT 1 FROM tock_packages LIMIT 1`).toArray();
+    ensuredPackageSql.add(sql);
     return;
   } catch {
     // Table missing on fresh DO, legacy upgrade, or post-deleteAll reset.
   }
   for (const stmt of PACKAGE_TABLE_STATEMENTS) sql.exec(stmt);
   for (const stmt of PACKAGE_INDEX_STATEMENTS) sql.exec(stmt);
+  ensuredPackageSql.add(sql);
 }

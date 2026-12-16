@@ -237,16 +237,19 @@ export function applyBackupRestore(
     coreMemoryCount = 1;
   }
 
-  // Preserve last-write-wins on duplicate IDs. FTS5 id is UNINDEXED, so scan once
-  // and finish reading before deleting by rowid, even for a large import.
+  // Preserve last-write-wins on duplicate IDs. FTS5 id is UNINDEXED, so small
+  // imports delete matching ids directly; large ones scan once and finish reading
+  // before deleting by rowid.
   const incoming = new Map<string, MemoryItemBackup>();
   for (const item of payload.memoryItems) {
     incoming.delete(item.id);
     incoming.set(item.id, item);
   }
-  if (incoming.size === 1) {
-    sql.exec("DELETE FROM tock_memory_fts WHERE id = ?", payload.memoryItems[0]!.id);
-  } else if (incoming.size > 1) {
+  if (incoming.size <= 32) {
+    for (const id of incoming.keys()) {
+      sql.exec("DELETE FROM tock_memory_fts WHERE id = ?", id);
+    }
+  } else {
     const replaced: number[] = [];
     for (const row of sql.exec<{ rowid: number; id: string }>("SELECT rowid, id FROM tock_memory_fts")) {
       if (incoming.has(row.id)) replaced.push(row.rowid);
@@ -602,6 +605,12 @@ export function applyBackupRestore(
         );
       }
     }
+  }
+
+  try {
+    sql.exec("DELETE FROM tock_packed_blobs WHERE ns = 'mem_vec'");
+  } catch {
+    // Older schemas create the packed blob table lazily.
   }
 
   return {

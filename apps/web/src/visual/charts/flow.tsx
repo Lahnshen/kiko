@@ -1,4 +1,4 @@
-import { useReducedMotion } from "motion/react"
+import { prefersReducedMotion } from "~/lib/motion"
 import { FunnelChart as BklitFunnel } from "../../../vendor/bklit/charts/funnel-chart"
 import { GanttChart as BklitGantt } from "../../../vendor/bklit/charts/gantt/gantt-chart"
 import { GanttBars } from "../../../vendor/bklit/charts/gantt/gantt-bars"
@@ -19,7 +19,7 @@ import { ChartEmpty, ChartFrame, formatChartValue, type ChartProps } from "./cha
 import { seriesColors } from "./colors"
 
 export function FunnelChart({ stages, title, subtitle, unit }: ChartProps<"FunnelChart">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const safeStages = stages.map((s) => ({
     ...s,
     value: Number.isFinite(s.value) ? Math.max(0, s.value) : 0,
@@ -57,7 +57,7 @@ export function FunnelChart({ stages, title, subtitle, unit }: ChartProps<"Funne
 }
 
 export function HeatmapChart({ rows, cols, values, title, subtitle, unit }: ChartProps<"HeatmapChart">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const cells = new Map(values.map((d) => [`${d.row}/${d.col}`, d.value]))
   const data = cols.map((_, col) => ({
     bin: col,
@@ -107,7 +107,7 @@ export function HeatmapChart({ rows, cols, values, title, subtitle, unit }: Char
 }
 
 export function SankeyChart({ nodes, links, title, subtitle, height = 222, unit }: ChartProps<"SankeyChart">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   const indices = new Map(nodes.map((node, i) => [node.id, i]))
   // Drop unknown endpoints, self-loops, and cycle-forming edges so d3-sankey never throws.
   const reachable = new Map<number, Set<number>>()
@@ -175,7 +175,7 @@ export function SankeyChart({ nodes, links, title, subtitle, height = 222, unit 
 }
 
 export function GanttChart({ tasks, title, subtitle, unit }: ChartProps<"GanttChart">) {
-  const reduced = useReducedMotion()
+  const reduced = prefersReducedMotion()
   // OpenUI schedules have arbitrary numeric units. Fit them to Bklit's
   // two-week viewport, retaining exact offsets in the labels and tooltip.
   const start = Math.min(...tasks.map((t) => t.start))

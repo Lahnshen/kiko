@@ -23,9 +23,7 @@ import {
   validateMcpUrl,
   type McpToolDef,
   type McpToolPolicy,
-  type McpToolSummary,
 } from "./policy.js";
-import { makeToolIndex } from "./tool-index.js";
 import { isComposioEndpoint } from "./composio-parse.js";
 import { COMPOSIO_CONNECTED_TOOLKITS_META_KEY, makeComposioToolkits } from "./mcp-composio.js";
 import { type McpConnectFailure, type McpFailure, McpServerError } from "./mcp-errors.js";
@@ -40,6 +38,11 @@ import {
 } from "./mcp-row.js";
 import { makeConnectionHousekeeping } from "./mcp-connections.js";
 import { redactMcpResult } from "./mcp-result.js";
+import {
+  makeIndexMcpTools,
+  makeToolCatalogIndex,
+  type McpToolingContract,
+} from "./mcp-tool-fingerprint.js";
 
 const failureMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -47,7 +50,7 @@ const decodeStoredHeaders = decodeJsonOr(Schema.Record(Schema.String, Schema.Str
 
 export class Mcp extends Context.Service<
   Mcp,
-  {
+  McpToolingContract & {
     readonly listServers: () => Effect.Effect<McpServerRecord[]>;
     readonly listServerViews: () => Effect.Effect<McpServerView[]>;
     readonly dropOrphanServers: () => Effect.Effect<void, McpFailure>;
@@ -85,72 +88,6 @@ export class Mcp extends Context.Service<
       enabled: boolean,
     ) => Effect.Effect<McpServerRecord, McpFailure>;
     readonly checkServer: (idOrName: string) => Effect.Effect<McpServerRecord, McpFailure>;
-    readonly indexTools: (
-      serverName: string,
-      rawTools: readonly McpToolDef[],
-    ) => Effect.Effect<McpToolDef[], McpFailure>;
-    readonly countIndexedTools: (serverName?: string) => Effect.Effect<number>;
-    readonly listIndexedTools: (serverName: string) => Effect.Effect<McpToolDef[]>;
-    readonly searchTools: (
-      query: string,
-      opts?: { serverName?: string; limit?: number },
-    ) => Effect.Effect<{ matches: McpToolSummary[]; tools: McpToolDef[] }>;
-    readonly indexMcpTools: (
-      serverName: string,
-      tools: ReadonlyArray<{
-        name: string;
-        description: string;
-        inputSchemaJson: string;
-        readOnly: boolean;
-      }>,
-    ) => Effect.Effect<{ indexed: string[] }, McpFailure>;
-    readonly searchMcpTools: (
-      query: string,
-      opts?: { serverName?: string; limit?: number },
-    ) => Effect.Effect<{
-      matches: McpToolSummary[];
-      tools: Array<{
-        serverName: string;
-        name: string;
-        description: string;
-        inputSchemaJson: string;
-        readOnly: boolean;
-      }>;
-    }>;
-    readonly discoverTools: (
-      serverName: string,
-      force?: boolean,
-    ) => Effect.Effect<McpToolDef[], McpFailure>;
-    readonly isToolReadOnly: (
-      serverName: string,
-      toolName: string,
-    ) => Effect.Effect<boolean, McpFailure>;
-    readonly callTool: (
-      serverName: string,
-      toolName: string,
-      args?: Record<string, unknown>,
-      opts?: { silent?: boolean },
-    ) => Effect.Effect<unknown, Exclude<McpFailure, SecretRefused>>;
-    readonly listConnectedComposioToolkits: () => Effect.Effect<string[]>;
-    readonly manageComposioToolkit: (
-      slug: string,
-      action?: "status" | "connect" | "reconnect" | "disconnect",
-    ) => Effect.Effect<
-      {
-        hubConnected: boolean;
-        connected: boolean;
-        status: string;
-        redirectUrl?: string;
-        accountId?: string;
-        accounts?: Array<{ id: string; label?: string; status?: string }>;
-        manageUrl?: string;
-        message?: string;
-      },
-      McpFailure
-    >;
-    readonly syncComposioConnectedToolkits: (
-      candidateSlugs: readonly string[],
-    ) => Effect.Effect<string[], McpFailure>;
   }
 >()("@kiko/server/mcp/Mcp") {}
 
@@ -160,7 +97,7 @@ const make = Effect.gen(function* () {
   const guards = yield* Guards;
   const events = yield* DomainEvents;
   const client = yield* DoMcpClient;
-  const index = makeToolIndex(sql);
+  const { index, catalogUnchanged, rememberCatalogHash } = makeToolCatalogIndex(sql);
 
   const toolCache = new Map<string, McpToolDef[]>();
 
@@ -342,7 +279,8 @@ const make = Effect.gen(function* () {
       idOrName,
       idOrName,
     );
-    serverCache = null;
+    const cached = ensureCache();
+    for (const s of matches) cached.delete(s.name);
     return true;
   });
 
@@ -624,12 +562,20 @@ const make = Effect.gen(function* () {
     countIndexedTools,
     listIndexedTools,
     searchTools,
-    indexMcpTools,
+    indexMcpTools: rawIndexMcpTools,
     searchMcpTools,
     discoverTools,
     isToolReadOnly,
     isIndexedToolReadOnly,
   } = makeToolDiscovery({ client, index, toolCache, getServer, ensureConnected, recordCheck });
+
+  const indexMcpTools = makeIndexMcpTools({
+    getServer,
+    toolCache,
+    rawIndexMcpTools,
+    catalogUnchanged,
+    rememberCatalogHash,
+  });
 
   const {
     connectWithTokenRetry,

@@ -12,7 +12,7 @@ import {
 import type { VaultKeyMissing } from "../storage/Vault.js";
 import * as Clock from "effect/Clock";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
-import { MEMORY_TOPICS, type MemoryTopic } from "@kiko/protocol";
+import type { MemoryTopic } from "@kiko/protocol";
 import { sanitizeFtsQuery } from "../lib/sql.js";
 import type { MemoryItem } from "../types.js";
 import {
@@ -23,18 +23,26 @@ import {
   type MemoryConsolidationFailure,
   ConsolidationFailed,
 } from "./consolidate.js";
+import { EmbeddingFailed, Embeddings, encodeEmbedding } from "./Embeddings.js";
 import {
-  EmbeddingFailed,
-  Embeddings,
-  encodeEmbedding,
-  rankEmbeddedRows,
-  reciprocalRankFusion,
-} from "./Embeddings.js";
+  applyBatchWithEmbeddingsEffect,
+  channelFilter,
+  formatRecallHits,
+  ITEM_COLS,
+  makeMemoryVectorIndex,
+  mapMemoryItem,
+  mergeArchivedMemory,
+  normalizeFact,
+  type AddedHotVector,
+  type SearchWithArchiveOptions,
+} from "./memory-vector-index.js";
+
+export type {
+  SearchArchiveHandle,
+  SearchWithArchiveOptions,
+} from "./memory-vector-index.js";
 
 const MAX_RECALL_CACHE_ENTRIES = 64;
-const MEMORY_TOPIC_SET: ReadonlySet<string> = new Set(MEMORY_TOPICS);
-const ITEM_COLS =
-  "id, kind, topic, content, keywords, source_session_id, channel_id, superseded_by, created_at";
 
 export interface MemoryResetResult {
   readonly clearedCore: boolean;
@@ -42,41 +50,13 @@ export interface MemoryResetResult {
   readonly clearedItems: number;
 }
 
-function normalizeFact(text: string): string {
-  return text
-    .replace(/^\s*[-*]\s*/, "")
-    .replace(/\s+/g, " ")
-    .replace(/[.!]+$/, "")
-    .trim()
-    .toLowerCase();
-}
-
-function channelFilter(
-  channelId: string | null | undefined,
-  col = "channel_id",
-  opts: { readonly exact?: boolean; readonly prioritize?: boolean } = {},
-) {
-  if (!channelId) {
-    return {
-      clause: "",
-      orderPrefix: "",
-      whereParams: [] as SqlStorageValue[],
-      orderParams: [] as SqlStorageValue[],
-    };
-  }
-  return {
-    clause: opts.exact ? ` AND ${col} = ?` : ` AND (${col} IS NULL OR ${col} = ?)`,
-    orderPrefix: opts.prioritize ? `CASE WHEN ${col} = ? THEN 0 ELSE 1 END, ` : "",
-    whereParams: [channelId] as SqlStorageValue[],
-    orderParams: (opts.prioritize ? [channelId] : []) as SqlStorageValue[],
-  };
-}
-
 export class Memory extends Context.Service<
   Memory,
   {
     readonly hasEmbedder: () => Effect.Effect<boolean>;
     readonly invalidateCaches: () => Effect.Effect<void>;
+    readonly cacheBytes: () => Effect.Effect<number>;
+    readonly evictCache: (targetBytes: number) => Effect.Effect<number>;
     readonly getCore: () => Effect.Effect<{ content: string; version: number; updatedAt: number }>;
     readonly getChannelMemory: (channelId: string) => Effect.Effect<ChannelMemoryDoc>;
     readonly listRevisions: (scope: MemoryScope, limit?: number) => Effect.Effect<MemoryRevision[]>;
@@ -105,6 +85,11 @@ export class Memory extends Context.Service<
       query: string,
       limit?: number,
       channelId?: string | null,
+    ) => Effect.Effect<MemoryItem[], EmbeddingFailed>;
+    readonly searchWithArchive: (
+      query: string,
+      limit?: number,
+      opts?: SearchWithArchiveOptions,
     ) => Effect.Effect<MemoryItem[], EmbeddingFailed>;
     readonly reset: (channelId?: string | null) => Effect.Effect<MemoryResetResult>;
     readonly recordConsolidationFailure: (sessionId: string, error: string) => Effect.Effect<void>;
@@ -174,10 +159,18 @@ const make = Effect.gen(function* () {
   let recallEpoch = 0;
 
   const recallCache = new Map<string, string>();
+  const vectorIndex = makeMemoryVectorIndex({
+    sql,
+    isEmbedderConfigured: () => embeddings.configured,
+    getQueryVector: (text) => Cache.get(queryVectors, text),
+    searchFts: (query, limit, channelId) => search(query, limit, channelId),
+    recent: (limit, channelId) => recent(limit, channelId),
+  });
 
   function bumpRecallEpoch(): void {
     recallEpoch += 1;
     recallCache.clear();
+    vectorIndex.clearVectorCaches();
   }
 
   /** @mutants-skip A cache: recall returns the same text with or without it. */
@@ -195,7 +188,19 @@ const make = Effect.gen(function* () {
     docs.clear();
     yield* Cache.invalidateAll(queryVectors);
     bumpRecallEpoch();
+    yield* Effect.try({
+      try: () => sql.exec("DELETE FROM tock_packed_blobs WHERE ns = 'mem_vec'"),
+      catch: () => undefined,
+    }).pipe(Effect.ignore);
   });
+
+  const cacheBytes = Effect.fn("Memory.cacheBytes")(() =>
+    Effect.sync(() => vectorIndex.estimateShardCacheBytes()),
+  );
+
+  const evictCache = Effect.fn("Memory.evictCache")((targetBytes: number) =>
+    Effect.sync(() => vectorIndex.evictShardCache(targetBytes)),
+  );
 
   const getCore = Effect.fn("Memory.getCore")(() => Effect.sync(docs.readCore));
 
@@ -272,33 +277,16 @@ const make = Effect.gen(function* () {
       .map((r) => mapMemoryItem(r));
   });
 
-  const searchHybrid = Effect.fn("Memory.searchHybrid")(function* (
+  const searchHybrid = Effect.fn("Memory.searchHybrid")(vectorIndex.searchHybrid);
+
+  const searchWithArchive = Effect.fn("Memory.searchWithArchive")(function* (
     query: string,
     limit = 6,
-    channelId?: string | null,
+    opts: SearchWithArchiveOptions = {},
   ) {
-    const trimmed = query.trim();
-    if (!trimmed) return yield* recent(limit, channelId);
-    const candidateLimit = Math.max(limit * 3, 20);
-    const ftsHits = yield* search(trimmed, candidateLimit, channelId);
-    if (!embeddings.configured) return ftsHits.slice(0, limit);
-
-    const cf = channelFilter(channelId);
-    const rows = sql
-      .exec(
-        `SELECT ${ITEM_COLS}, embedding FROM tock_memory_items
-         WHERE superseded_by IS NULL AND embedding IS NOT NULL${cf.clause} ORDER BY created_at DESC LIMIT 500`,
-        ...cf.whereParams,
-      )
-      .toArray();
-    if (rows.length === 0) return ftsHits.slice(0, limit);
-    const queryVec = yield* Cache.get(queryVectors, trimmed);
-    const vectorRanking = rankEmbeddedRows(rows, queryVec, candidateLimit, (r) => mapMemoryItem(r));
-    if (vectorRanking.length === 0) return ftsHits.slice(0, limit);
-    return reciprocalRankFusion([
-      ftsHits.map((item) => ({ id: item.id, item })),
-      vectorRanking,
-    ]).slice(0, limit);
+    const channelId = opts.channelId ?? null;
+    const hotHits = yield* searchHybrid(query, limit, channelId);
+    return yield* mergeArchivedMemory(query, limit, opts, channelId, hotHits);
   });
 
   const reset = Effect.fn("Memory.reset")(function* (channelId?: string | null) {
@@ -306,11 +294,17 @@ const make = Effect.gen(function* () {
     let clearedCore = false;
     let clearedChannels = 0;
     let clearedItems = 0;
+    let removedIds: string[] = [];
     storage.transactionSync(() => {
       if (channelId) {
-        clearedItems = sql.exec<{ n: number }>(
-          "SELECT COUNT(*) AS n FROM tock_memory_items WHERE channel_id = ?", channelId,
-        ).one().n;
+        removedIds = sql
+          .exec<{ id: string }>(
+            "SELECT id FROM tock_memory_items WHERE channel_id = ?",
+            channelId,
+          )
+          .toArray()
+          .map((row) => String(row.id));
+        clearedItems = removedIds.length;
         if (clearedItems > 0) {
           sql.exec(
             "DELETE FROM tock_memory_fts WHERE id IN (SELECT id FROM tock_memory_items WHERE channel_id = ?)",
@@ -352,6 +346,7 @@ const make = Effect.gen(function* () {
       docs.clear();
     });
     bumpRecallEpoch();
+    if (!channelId || removedIds.length > 0) vectorIndex.deleteHotShard();
     return { clearedCore, clearedChannels, clearedItems };
   });
 
@@ -368,22 +363,16 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const applyBatchWithEmbeddings = Effect.fn("Memory.applyBatchWithEmbeddings")(function* (
-    batch: MemoryBatchInput,
-  ) {
-    const items = batch.addItems ?? [];
-    if (!embeddings.configured || items.length === 0) return yield* applyBatch(batch);
-    const missing = items.flatMap((item, idx) =>
-      item.embedding ? [] : [{ idx, text: item.content }],
-    );
-    if (missing.length === 0) return yield* applyBatch(batch);
-    const vectors = yield* embeddings.embed(missing.map((m) => m.text));
-    const enriched = items.map((item) => ({ ...item }));
-    missing.forEach((m, j) => {
-      enriched[m.idx]!.embedding = vectors[j];
-    });
-    return yield* applyBatch({ ...batch, addItems: enriched });
-  });
+  const applyBatchWithEmbeddings = Effect.fn("Memory.applyBatchWithEmbeddings")(
+    (batch: MemoryBatchInput) =>
+      applyBatchWithEmbeddingsEffect({
+        batch,
+        configured: embeddings.configured,
+        embed: (texts) => embeddings.embed(texts),
+        applyBatch: (next) => applyBatch(next),
+        drain: () => vectorIndex.drainPendingHotShardWork(),
+      }),
+  );
 
   const recent = Effect.fn("Memory.recent")((limit = 8, channelId?: string | null) =>
     Effect.sync((): MemoryItem[] => {
@@ -427,43 +416,41 @@ const make = Effect.gen(function* () {
         const cf = channelFilter(channelId, "channel_id", { exact: true });
         const condition = `topic = ? AND superseded_by IS NULL${cf.clause}`;
         const params = [topic, ...cf.whereParams];
-        const count = storage.transactionSync(() => {
-          const n = sql.exec<{ n: number }>(
-            `SELECT COUNT(*) AS n FROM tock_memory_items WHERE ${condition}`, ...params,
-          ).one().n;
-          if (n === 0) return 0;
+        const deleted = storage.transactionSync(() => {
+          const ids = sql
+            .exec<{ id: string }>(`SELECT id FROM tock_memory_items WHERE ${condition}`, ...params)
+            .toArray()
+            .map((row) => String(row.id));
+          if (ids.length === 0) return { count: 0, ids };
           // FTS5 cannot seek on id. Match the entire set before superseding the source rows.
           sql.exec(`DELETE FROM tock_memory_fts WHERE id IN (SELECT id FROM tock_memory_items WHERE ${condition})`, ...params);
           sql.exec(`UPDATE tock_memory_items SET superseded_by = 'deleted' WHERE ${condition}`, ...params);
-          return n;
+          return { count: ids.length, ids };
         });
-        if (count > 0) bumpRecallEpoch();
-        return count;
+        if (deleted.count > 0) {
+          bumpRecallEpoch();
+          vectorIndex.deleteHotShard();
+        }
+        return deleted.count;
       }),
   );
-
-  function mapMemoryItem(r: Record<string, SqlStorageValue>): MemoryItem {
-    const t = String(r.topic ?? "other");
-    return {
-      id: String(r.id),
-      kind: (String(r.kind) as MemoryItem["kind"]) || "fact",
-      topic: MEMORY_TOPIC_SET.has(t) ? (t as MemoryTopic) : "other",
-      content: String(r.content),
-      keywords: r.keywords ? String(r.keywords) : "",
-      sourceSessionId: r.source_session_id ? String(r.source_session_id) : null,
-      channelId: r.channel_id ? String(r.channel_id) : null,
-      supersededBy: r.superseded_by ? String(r.superseded_by) : null,
-      createdAt: Number(r.created_at),
-    };
-  }
 
   function insertMemoryItem(
     item: NonNullable<MemoryBatchInput["addItems"]>[number],
     now: number,
-  ): string {
+  ): {
+    readonly id: string;
+    readonly supersededId: string | null;
+    readonly vector: Float32Array | null;
+  } {
     const id = crypto.randomUUID();
     const supersedesId = item.supersedesId?.trim() || undefined;
     const keywords = (item.keywords ?? "").trim();
+    const vector = item.embedding
+      ? item.embedding instanceof Float32Array
+        ? item.embedding
+        : new Float32Array(item.embedding)
+      : null;
     sql.exec(
       `INSERT INTO tock_memory_items (id, kind, topic, content, keywords, source_session_id, channel_id, superseded_by, created_at, embedding)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
@@ -475,7 +462,7 @@ const make = Effect.gen(function* () {
       item.sourceSessionId ?? null,
       item.channelId ?? null,
       now,
-      item.embedding ? encodeEmbedding(item.embedding) : null,
+      vector ? encodeEmbedding(vector) : null,
     );
     sql.exec(
       `INSERT INTO tock_memory_fts (id, content, keywords) VALUES (?, ?, ?)`,
@@ -483,6 +470,7 @@ const make = Effect.gen(function* () {
       item.content,
       keywords,
     );
+    let supersededId: string | null = null;
     if (supersedesId) {
       // Validate the target: must exist, still be active, and live in the same
       // channel scope (both global or the same channel). Otherwise ignore it.
@@ -499,9 +487,10 @@ const make = Effect.gen(function* () {
       ) {
         sql.exec(`UPDATE tock_memory_items SET superseded_by = ? WHERE id = ?`, id, supersedesId);
         sql.exec(`DELETE FROM tock_memory_fts WHERE id = ?`, supersedesId);
+        supersededId = supersedesId;
       }
     }
-    return id;
+    return { id, supersededId, vector };
   }
 
   const applyBatch = Effect.fn("Memory.applyBatch")(function* (
@@ -509,6 +498,8 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<{ addedIds: string[] }> {
     const now = yield* Clock.currentTimeMillis;
     const addedIds: string[] = [];
+    const addedVectors: AddedHotVector[] = [];
+    const removedIds = new Set<string>();
     let mutated = false;
     storage.transactionSync(() => {
       if (typeof batch.coreContent === "string") {
@@ -543,12 +534,20 @@ const make = Effect.gen(function* () {
           const normKey = `${item.channelId ?? ""}:${normalizeFact(item.content)}`;
           if (!supersedesId && existingNorm.has(normKey)) continue;
           existingNorm.add(normKey);
-          addedIds.push(insertMemoryItem(item, now));
+          const inserted = insertMemoryItem(item, now);
+          addedIds.push(inserted.id);
+          if (inserted.vector) addedVectors.push({ id: inserted.id, vector: inserted.vector });
+          if (inserted.supersededId) removedIds.add(inserted.supersededId);
           mutated = true;
         }
       }
     });
     if (mutated) bumpRecallEpoch();
+    if (addedVectors.length > 0 || removedIds.size > 0) {
+      const added = addedVectors;
+      const removed = new Set(removedIds);
+      vectorIndex.enqueueHotShardWork(() => vectorIndex.syncHotShardMutation(added, removed));
+    }
     return { addedIds };
   });
 
@@ -564,11 +563,6 @@ const make = Effect.gen(function* () {
     }
     return parts.join("\n\n");
   });
-
-  function formatRecallHits(hits: readonly MemoryItem[]): string {
-    if (hits.length === 0) return "";
-    return `## Relevant Memory\n${hits.map((h) => `- (${h.kind}, ${h.channelId ? "channel" : "global"}) ${h.content}`).join("\n")}`;
-  }
 
   const renderQueryRecall = Effect.fn("Memory.renderQueryRecall")(function* (
     queryText: string,
@@ -634,6 +628,8 @@ const make = Effect.gen(function* () {
   return Memory.of({
     hasEmbedder,
     invalidateCaches,
+    cacheBytes,
+    evictCache,
     getCore,
     getChannelMemory,
     listRevisions,
@@ -644,6 +640,7 @@ const make = Effect.gen(function* () {
     restoreChannelRevision,
     search,
     searchHybrid,
+    searchWithArchive,
     reset,
     recordConsolidationFailure,
     listConsolidationFailures,

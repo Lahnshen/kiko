@@ -301,7 +301,6 @@ export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(functio
       timestamp: startedAt,
     };
     yield* hub.queueStreaming(input.threadId, msg);
-    yield* hub.flushStreaming(input.threadId);
     yield* hub.announce("package.loop.delta", {
       sessionId: input.sessionId,
       threadId: input.threadId,
@@ -314,6 +313,7 @@ export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(functio
     readonly name: string;
     readonly arguments?: Record<string, unknown>;
   }) {
+    yield* hub.flushStreaming(input.threadId);
     yield* hub.announce("package.loop.tool_call", {
       sessionId: input.sessionId,
       threadId: input.threadId,
@@ -336,8 +336,8 @@ export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(functio
 
   const emitDone = Effect.fnUntraced(function* (meta?: Record<string, unknown>) {
     emittedDone = true;
-    yield* hub.queueStreaming(input.threadId, null);
     yield* hub.flushStreaming(input.threadId);
+    yield* hub.queueStreaming(input.threadId, null);
     yield* hub.announce("package.loop.done", {
       sessionId: input.sessionId,
       threadId: input.threadId,
@@ -508,8 +508,8 @@ export const runSessionPackageLoop = Effect.fn("SessionPackageLoop.run")(functio
 
   if (loopResult.kind === "fallback") {
     if (emittedStreaming) {
-      yield* hub.queueStreaming(input.threadId, null);
       yield* hub.flushStreaming(input.threadId);
+      yield* hub.queueStreaming(input.threadId, null);
     }
     yield* Effect.logWarning(
       `agent.loop fallback from ${loopResult.packageId}: ${loopResult.reason}`,

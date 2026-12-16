@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { kikoToolsDeps, type KikoContext } from "../src/do/context.js";
+import { clearMetaCache, persistedAppOrigin } from "../src/do/session-meta.js";
 import { isBackgroundReadOnlyViolation } from "../src/runtime/resilience.js";
 import { createBackendAccessExtension, OwnerAnswer, type KikoToolsDeps } from "../src/runtime/tools/index.js";
 import type { WorkerEnv as Env } from "../src/worker-env.js";
@@ -721,10 +722,8 @@ describe("backend_discover, backend_call, kiko.rpc & connect_mcp", () => {
     expect(res.status).toBe(200);
 
     await runInDurableObject(stub, async (doInst, state) => {
-      const row = state.storage.sql
-        .exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = 'app_origin'")
-        .toArray()[0];
-      expect(row?.value).toBe("https://app.tock.example");
+      clearMetaCache(state.storage.sql);
+      expect(persistedAppOrigin(state.storage.sql)).toBe("https://app.tock.example");
 
       // Simulate hibernation wiping in-memory appOrigin before a webSocketMessage wake.
       (doInst as unknown as { appOrigin: string }).appOrigin = "";

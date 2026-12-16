@@ -14,6 +14,7 @@ import {
   MinusSignIcon,
   PlayIcon,
   RefreshIcon,
+  SidebarLeft01Icon,
   Tick02Icon,
   ViewIcon,
 } from "@hugeicons/core-free-icons"
@@ -24,6 +25,7 @@ import { Skeleton } from "~/components/ui/skeleton"
 import { toast } from "~/components/ui/toast"
 import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
 import { cn } from "~/lib/utils"
+import { useWorkspaceStore } from "~/state/workspace-store"
 import {
   EXPLORE_PAGE_SHELL_CLASS,
   ICON_BUTTON_CLASS,
@@ -728,9 +730,23 @@ export function RoutineDetailPage(): ReactElement {
     }
   }
 
+  const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen)
+  const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar)
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-canvas">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-4 text-footnote">
+        {!sidebarOpen && (
+          <button
+            type="button"
+            aria-label="Open sidebar"
+            title="Open sidebar (⌘B)"
+            onClick={() => toggleSidebar(true)}
+            className="-ms-1.5 me-0.5 grid size-7 shrink-0 cursor-pointer place-items-center rounded-[var(--yk-radius-card)] text-secondary outline-none transition-colors duration-fast hover:bg-hover hover:text-primary active:bg-pressed"
+          >
+            <AppIcon icon={SidebarLeft01Icon} size={16} strokeWidth={1.5} />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void navigate({ to: KIKO_ROUTES.routines() as never })}

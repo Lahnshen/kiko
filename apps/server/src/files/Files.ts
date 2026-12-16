@@ -30,6 +30,7 @@ import {
 
 const MAX_SQLITE_BLOB_BYTES = maxUploadBytes(false);
 const MAX_INDEXED_TEXT_BYTES = 64 * 1024;
+const MAX_CACHE_ENTRIES = 128;
 const META_COLUMNS = "id, name, mime, size, storage_kind, session_id, created_at";
 
 const ExtractedJson = Schema.fromJsonString(ExtractedPayload);
@@ -69,7 +70,9 @@ export class Files extends Context.Service<
     readonly searchStored: (query: string, limit?: number) => Effect.Effect<StoredFileSearchItem[]>;
     readonly list: (sessionId?: string) => Effect.Effect<FileMeta[]>;
     readonly delete: (id: string) => Effect.Effect<boolean>;
-    /** Indexes an object the Worker already wrote to R2; its text is extracted in the background. */
+    /** Removes every stored file and its search entry. */
+    readonly clear: () => Effect.Effect<void>;
+    /** Indexes an object the Worker already wrote to R2; its text is extracted in the background unless pre-extracted. */
     readonly registerR2: (input: {
       readonly id: string;
       readonly name: string;
@@ -77,6 +80,7 @@ export class Files extends Context.Service<
       readonly size: number;
       readonly r2Key: string;
       readonly sessionId?: string | null;
+      readonly preExtractedText?: string | null;
     }) => Effect.Effect<FileMeta>;
   }
 >()("@kiko/server/files/Files") {}
@@ -122,7 +126,32 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const metaRow = (id: string) => sql.exec(`SELECT ${META_COLUMNS} FROM tock_files WHERE id = ?`, id).toArray()[0];
+  type LocatorEntry = { readonly type: "locator"; readonly value: FileMetaWithLocator | null };
+  type ListEntry = { readonly type: "list"; readonly value: readonly FileMeta[] };
+  type CacheEntry = LocatorEntry | ListEntry;
+  /** Immutable file metadata/locators and recent lists; insertion order is the LRU order. */
+  const cache = new Map<string, CacheEntry>();
+  const cacheSet = (key: string, entry: CacheEntry): void => {
+    cache.delete(key);
+    cache.set(key, entry);
+    while (cache.size > MAX_CACHE_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  };
+  const cacheGet = <T extends CacheEntry>(key: string, type: T["type"]): T | undefined => {
+    const hit = cache.get(key);
+    if (!hit || hit.type !== type) return undefined;
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit as T;
+  };
+  const invalidateCache = (): void => {
+    cache.clear();
+  };
+  const locatorKey = (id: string) => `meta:${id}`;
+  const listKey = (sessionId?: string) => (sessionId ? `list:session:${sessionId}` : "list:all");
 
   const put = Effect.fn("Files.put")(function* (
     name: string,
@@ -171,39 +200,69 @@ const make = Effect.gen(function* () {
     yield* bucket && r2Key
       ? insert.pipe(Effect.onError(() => Effect.ignoreCause(Effect.promise(() => bucket.delete(r2Key)))))
       : insert;
+    invalidateCache();
     if (payload && (pre !== null || extracted?.ok)) indexFts(id, name, mime, now, payload);
     yield* events.changed("files", { action: "upsert", id, channelId: sessionId });
     return { id, name, mime, size, storageKind: r2Key ? "r2" : "sqlite", sessionId, createdAt: now } satisfies FileMeta;
   });
 
+  const getMetaWithLocator = Effect.fn("Files.getMetaWithLocator")((id: string) =>
+    Effect.sync((): FileMetaWithLocator | null => {
+      const key = locatorKey(id);
+      const cached = cacheGet<LocatorEntry>(key, "locator");
+      if (cached) return cached.value;
+      const row = sql.exec(`SELECT ${META_COLUMNS}, r2_key FROM tock_files WHERE id = ?`, id).toArray()[0];
+      const value = row
+        ? { meta: mapFileMetaRow(row), r2Key: row.r2_key ? String(row.r2_key) : null }
+        : null;
+      cacheSet(key, { type: "locator", value });
+      return value;
+    }),
+  );
+
+  const getMeta = Effect.fn("Files.getMeta")((id: string) =>
+    Effect.map(getMetaWithLocator(id), (found) => found?.meta ?? null),
+  );
+
   const get = Effect.fn("Files.get")(function* (id: string) {
+    const cached = cacheGet<LocatorEntry>(locatorKey(id), "locator");
+    if (cached) {
+      const located = cached.value;
+      if (!located) return null;
+      if (located.meta.storageKind === "r2" && bucket && located.r2Key) {
+        const r2Key = located.r2Key;
+        const object = yield* Effect.promise(() => bucket.get(r2Key));
+        if (!object) return null;
+        return {
+          meta: located.meta,
+          bytes: new Uint8Array(yield* Effect.promise(() => object.arrayBuffer())),
+        };
+      }
+      if (located.meta.storageKind !== "sqlite") return null;
+      const row = sql
+        .exec(`SELECT blob_data FROM tock_files WHERE id = ? AND storage_kind = 'sqlite'`, id)
+        .toArray()[0];
+      const bytes = row ? blobToBytes(row.blob_data) : null;
+      return bytes ? { meta: located.meta, bytes } : null;
+    }
     const row = sql
       .exec(`SELECT ${META_COLUMNS}, r2_key, blob_data FROM tock_files WHERE id = ?`, id)
       .toArray()[0];
-    if (!row) return null;
+    if (!row) {
+      cacheSet(locatorKey(id), { type: "locator", value: null });
+      return null;
+    }
     const meta = mapFileMetaRow(row);
-    if (meta.storageKind === "r2" && bucket && row.r2_key) {
-      const object = yield* Effect.promise(() => bucket.get(String(row.r2_key)));
+    const r2Key = row.r2_key ? String(row.r2_key) : null;
+    cacheSet(locatorKey(id), { type: "locator", value: { meta, r2Key } });
+    if (meta.storageKind === "r2" && bucket && r2Key) {
+      const object = yield* Effect.promise(() => bucket.get(r2Key));
       if (!object) return null;
       return { meta, bytes: new Uint8Array(yield* Effect.promise(() => object.arrayBuffer())) };
     }
     const bytes = blobToBytes(row.blob_data);
     return bytes ? { meta, bytes } : null;
   });
-
-  const getMeta = Effect.fn("Files.getMeta")((id: string) =>
-    Effect.sync(() => {
-      const row = metaRow(id);
-      return row ? mapFileMetaRow(row) : null;
-    }),
-  );
-
-  const getMetaWithLocator = Effect.fn("Files.getMetaWithLocator")((id: string) =>
-    Effect.sync((): FileMetaWithLocator | null => {
-      const row = sql.exec(`SELECT ${META_COLUMNS}, r2_key FROM tock_files WHERE id = ?`, id).toArray()[0];
-      return row ? { meta: mapFileMetaRow(row), r2Key: row.r2_key ? String(row.r2_key) : null } : null;
-    }),
-  );
 
   const getSqliteBytes = Effect.fn("Files.getSqliteBytes")((id: string) =>
     Effect.sync(() => {
@@ -321,14 +380,19 @@ const make = Effect.gen(function* () {
   );
 
   const list = Effect.fn("Files.list")((sessionId?: string) =>
-    Effect.sync(() =>
-      (sessionId
+    Effect.sync(() => {
+      const key = listKey(sessionId);
+      const cached = cacheGet<ListEntry>(key, "list");
+      if (cached) return [...cached.value];
+      const rows = (sessionId
         ? sql.exec(`SELECT ${META_COLUMNS} FROM tock_files WHERE session_id = ? ORDER BY created_at DESC LIMIT 50`, sessionId)
         : sql.exec(`SELECT ${META_COLUMNS} FROM tock_files ORDER BY created_at DESC LIMIT 50`)
       )
         .toArray()
-        .map(mapFileMetaRow),
-    ),
+        .map(mapFileMetaRow);
+      cacheSet(key, { type: "list", value: rows });
+      return [...rows];
+    }),
   );
 
   const remove = Effect.fn("Files.delete")(function* (id: string) {
@@ -339,8 +403,16 @@ const make = Effect.gen(function* () {
     }
     sql.exec(`DELETE FROM tock_files WHERE id = ?`, id);
     sql.exec(`DELETE FROM tock_files_fts WHERE file_id = ?`, id);
+    invalidateCache();
     yield* events.changed("files", { action: "delete", id });
     return true;
+  });
+
+  const clear = Effect.fn("Files.clear")(function* () {
+    sql.exec(`DELETE FROM tock_files`);
+    sql.exec(`DELETE FROM tock_files_fts`);
+    invalidateCache();
+    yield* events.changed("files", { action: "refresh" });
   });
 
   const registerR2 = Effect.fn("Files.registerR2")(function* (input: {
@@ -350,33 +422,46 @@ const make = Effect.gen(function* () {
     readonly size: number;
     readonly r2Key: string;
     readonly sessionId?: string | null;
+    readonly preExtractedText?: string | null;
   }) {
     const now = yield* Clock.currentTimeMillis;
     const sessionId = input.sessionId ?? null;
     const id = input.id.trim() || newFileId(now);
+    const hasPreExtracted = input.preExtractedText !== undefined;
+    const preExtracted: ExtractedPayload | null = hasPreExtracted
+      ? {
+          kind: typeof input.preExtractedText === "string" ? "text" : "binary",
+          text: input.preExtractedText ?? null,
+        }
+      : null;
     sql.exec(
       `INSERT INTO tock_files (id, name, mime, size, storage_kind, r2_key, blob_data, extracted_json, session_id, created_at)
-       VALUES (?, ?, ?, ?, 'r2', ?, NULL, NULL, ?, ?)`,
+       VALUES (?, ?, ?, ?, 'r2', ?, NULL, ?, ?, ?)`,
       id,
       input.name,
       input.mime,
       input.size,
       input.r2Key,
+      preExtracted ? encodeExtracted(preExtracted) : null,
       sessionId,
       now,
     );
+    if (preExtracted?.text?.trim()) indexFts(id, input.name, input.mime, now, preExtracted);
+    invalidateCache();
     yield* events.changed("files", { action: "upsert", id, channelId: sessionId });
-    yield* tasks.fork(
-      readExtracted(id).pipe(
-        Effect.catchCause((cause) => Effect.logWarning("deferred R2 extraction failed", { fileId: id, cause })),
-      ),
-    );
+    if (!hasPreExtracted) {
+      yield* tasks.fork(
+        readExtracted(id).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("deferred R2 extraction failed", { fileId: id, cause })),
+        ),
+      );
+    }
     return { id, name: input.name, mime: input.mime, size: input.size, storageKind: "r2", sessionId, createdAt: now } satisfies FileMeta;
   });
 
   return Files.of({
     put, get, getMeta, getMetaWithLocator, getSqliteBytes, readText, readExtracted,
-    search, searchWithMeta, searchStored, list, delete: remove, registerR2,
+    search, searchWithMeta, searchStored, list, delete: remove, clear, registerR2,
   });
 });
 

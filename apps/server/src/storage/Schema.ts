@@ -6,7 +6,23 @@ import * as Schema from "effect/Schema";
 import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 
-const SCHEMA_VERSION = "1";
+const SCHEMA_VERSION = "2";
+
+const OBSOLETE_INDEXES: readonly string[] = [
+  "idx_script_journal_run", "idx_html_visuals_share_token", "idx_memory_failures_created", "idx_reported_at",
+  "idx_memory_items_topic", "idx_notif_queue_created", "idx_webhooks_created", "idx_plugins_updated",
+  "idx_actor_log_seq", "idx_artifact_cache_expires", "idx_tock_packages_enabled", "idx_tock_package_cache_expires",
+  "idx_artifact_revisions_artifact", "idx_artifact_datasets_artifact", "idx_artifact_events_artifact_seq",
+  "idx_artifact_mcp_grants_artifact", "idx_tock_package_patches_scope",
+];
+
+/** Indexes converted from full to partial: drop the old full definition before creating the partial one. */
+const PARTIAL_INDEX_NAMES: readonly string[] = [
+  "idx_memory_items_active", "idx_memory_items_channel", "idx_routine_runs_session", "idx_routine_runs_operation",
+  "idx_threads_parent", "idx_email_threads_message_id", "idx_artifact_records_receipt",
+];
+
+const ARTIFACT_RECEIPT_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_artifact_records_receipt ON tock_artifact_records(artifact_id, collection, receipt_id) WHERE receipt_id IS NOT NULL";
 
 const WORKSPACE_REVISIONS_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS tock_workspace_revisions (
@@ -281,7 +297,8 @@ const V1_STATEMENTS: readonly string[] = [
     allowed_skills_json TEXT,
     email_alias TEXT,
     parent_thread_id TEXT,
-    thread_kind TEXT NOT NULL DEFAULT 'channel'
+    thread_kind TEXT NOT NULL DEFAULT 'channel',
+    settled_marker TEXT
   ) STRICT`,
   `CREATE TABLE IF NOT EXISTS tock_notes (
     id TEXT PRIMARY KEY,
@@ -505,39 +522,33 @@ const V1_STATEMENTS: readonly string[] = [
     error TEXT,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (run_id, seq)
-  )`,
+  ) WITHOUT ROWID`,
 ];
 
 const INDEX_STATEMENTS: readonly string[] = [
-  `CREATE INDEX IF NOT EXISTS idx_memory_items_active ON tock_memory_items(superseded_by, created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_memory_items_channel ON tock_memory_items(channel_id, superseded_by, created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_memory_items_topic ON tock_memory_items(topic, superseded_by)`,
+  `CREATE INDEX IF NOT EXISTS idx_memory_items_active ON tock_memory_items(created_at DESC) WHERE superseded_by IS NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_memory_items_channel ON tock_memory_items(channel_id, created_at DESC) WHERE channel_id IS NOT NULL AND superseded_by IS NULL`,
   `CREATE INDEX IF NOT EXISTS idx_channel_mem_rev ON tock_channel_memory_revisions(channel_id, id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_files_created ON tock_files(created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_notif_queue_created ON tock_notification_queue(created_at ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_notes_at ON tock_notes(at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_pipeline_runs_pipeline ON tock_pipeline_runs(pipeline_id, started_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_routine_runs_routine ON tock_routine_runs(routine_id, started_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_reported_at ON tock_reported_items(reported_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_surfaces_updated ON tock_surfaces(status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_email_threads_received ON tock_email_threads(received_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_email_threads_message_id ON tock_email_threads(message_id) WHERE message_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS idx_tasks_status ON tock_tasks(status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_deliverables_updated ON tock_deliverables(updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_html_visuals_updated ON tock_html_visuals(updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_received ON tock_webhook_deliveries(received_at ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_webhook_errors_hook ON tock_webhook_errors(hook_id, created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_webhooks_created ON tock_webhooks(created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires ON oauth_codes(expires_at ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_oauth_tokens_owner_expires ON oauth_tokens(owner, expires_at DESC, created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_memory_failures_created ON tock_memory_failures(created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_routine_runs_session ON tock_routine_runs(session_id, status)`,
-  `CREATE INDEX IF NOT EXISTS idx_routine_runs_operation ON tock_routine_runs(operation_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_html_visuals_share_token ON tock_html_visuals(share_token)`,
+  `CREATE INDEX IF NOT EXISTS idx_routine_runs_session ON tock_routine_runs(session_id, status) WHERE status = 'running'`,
+  `CREATE INDEX IF NOT EXISTS idx_routine_runs_operation ON tock_routine_runs(operation_id) WHERE status = 'running' AND operation_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS idx_subagents_parent ON tock_subagents(parent_thread_id, launch_index ASC)`,
   `CREATE INDEX IF NOT EXISTS idx_subagents_child ON tock_subagents(child_thread_id)`,
   `CREATE INDEX IF NOT EXISTS idx_subagents_conv ON tock_subagents(conversation_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_threads_parent ON tock_threads(parent_thread_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_plugins_updated ON tock_plugins(updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_threads_parent ON tock_threads(parent_thread_id) WHERE parent_thread_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS idx_tasks_channel_status_updated ON tock_tasks(channel_id, status, updated_at)`,
   `CREATE INDEX IF NOT EXISTS idx_deliverables_task ON tock_deliverables(task_id)`,
   `CREATE INDEX IF NOT EXISTS idx_deliverables_channel ON tock_deliverables(channel_id)`,
@@ -545,7 +556,6 @@ const INDEX_STATEMENTS: readonly string[] = [
   WORKSPACE_REVISIONS_STATEMENTS[1]!,
   `CREATE INDEX IF NOT EXISTS idx_script_runs_channel_status ON tock_script_runs(channel_id, status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_script_runs_updated ON tock_script_runs(updated_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_script_journal_run ON tock_script_journal(run_id, seq ASC)`,
 ];
 
 class SchemaVersionUnsupported extends Schema.TaggedError<SchemaVersionUnsupported>()(
@@ -557,21 +567,48 @@ class SchemaVersionUnsupported extends Schema.TaggedError<SchemaVersionUnsupport
   }
 }
 
+function probeSchemaVersion(sql: SqlStorage): string | undefined {
+  try {
+    return sql
+      .exec<{ value: string }>(`SELECT value FROM tock_meta WHERE key = 'schema_version'`)
+      .toArray()[0]?.value;
+  } catch {
+    // `tock_meta` does not exist yet on a fresh database; create the schema below.
+    return undefined;
+  }
+}
+
+function ensureSettledMarkerColumn(sql: SqlStorage): void {
+  try { sql.exec("ALTER TABLE tock_threads ADD COLUMN settled_marker TEXT"); } catch (error) {
+    if (!/duplicate column name/i.test(error instanceof Error ? error.message : String(error))) throw error;
+  }
+}
+
+/** Idempotent 1 -> 2 migration for databases created before settled_marker and the partial-index pass. */
+function migrateV1ToV2(sql: SqlStorage): void {
+  ensureSettledMarkerColumn(sql);
+  for (const index of OBSOLETE_INDEXES) sql.exec(`DROP INDEX IF EXISTS ${index}`);
+  for (const index of PARTIAL_INDEX_NAMES) sql.exec(`DROP INDEX IF EXISTS ${index}`);
+  for (const stmt of INDEX_STATEMENTS) sql.exec(stmt);
+  try { sql.exec(ARTIFACT_RECEIPT_INDEX_SQL); } catch { /* artifact tables are created lazily */ }
+  sql.exec(`UPDATE tock_meta SET value = ? WHERE key = 'schema_version'`, SCHEMA_VERSION);
+}
+
 /**
- * Creates the single current schema on a fresh database, and does nothing else on every later wake:
- * no index re-assertion and no cleanup statements. A database written by another schema version is refused.
+ * Creates the single current schema on a fresh database, migrates a version-1 database once, and does nothing else
+ * on every later wake: no index re-assertion and no cleanup statements. Any other schema version is refused.
  */
 const ensure = Effect.fn("Schema.ensure")(function* () {
   const { sql } = yield* DoStorage;
   const env = yield* DoEnv;
-  sql.exec(`CREATE TABLE IF NOT EXISTS tock_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-  const found = sql
-    .exec<{ value: string }>(`SELECT value FROM tock_meta WHERE key = 'schema_version'`)
-    .toArray()[0]?.value;
-  if (found === SCHEMA_VERSION) return;
-  if (found !== undefined)
-    return yield* Effect.die(new SchemaVersionUnsupported({ found, expected: SCHEMA_VERSION }));
+  const found = probeSchemaVersion(sql);
+  if (found === "1") migrateV1ToV2(sql);
+  if (found === "1" || found === SCHEMA_VERSION) return;
+  if (found !== undefined) return yield* Effect.die(new SchemaVersionUnsupported({ found, expected: SCHEMA_VERSION }));
 
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS tock_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`,
+  );
   for (const stmt of V1_STATEMENTS) sql.exec(stmt);
   for (const stmt of INDEX_STATEMENTS) sql.exec(stmt);
 

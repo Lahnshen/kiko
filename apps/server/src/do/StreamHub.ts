@@ -23,10 +23,10 @@ import { DoInstance, pi, type PiError } from "./DoInstance.js";
 import { encodeJson } from "../platform/Json.js";
 import { DoState } from "./DoState.js";
 import {
-  blockLengthsOf, computeStreamingDiff, inputText, liveMarker, loggedLive,
-  omitOversizedLiveToolResults, pendingOAuthForSession, publicEntries, publicWindow, type StreamingEmitted,
+  blockLengthsOf, inputText, liveMarker, loggedLive,
+  omitOversizedLiveToolResults, pendingOAuthForSession, publicEntries, publicWindow,
 } from "./stream-diff.js";
-import { broadcastChatEvent, subscribeAppEvents, unsubscribe } from "./socket-subscriptions.js";
+import { subscribeAppEvents, unsubscribe } from "./socket-subscriptions.js";
 import {
   encodeChunk,
   encodeChunkPreSerialized,
@@ -36,9 +36,7 @@ import {
   type ChatSubscribePayload,
   type RpcRequestId,
 } from "./ws-codec.js";
-
-/** Coalesce streaming text deltas so bursts emit at most one frame per window with the newest text. */
-const STREAMING_WINDOW_MS = 50;
+import { makeStreamHubCaches } from "./streamhub-cache.js";
 
 /** What a settled or running view means for the run: the hub hands every reconciled view to this observer. */
 export type RunViewObserver = (sessionId: string, view: ConversationView) => Effect.Effect<void>;
@@ -97,21 +95,10 @@ export const layer = Layer.effect(
     const activeWatches = new Map<string, ConversationWatch>();
     const closedWatches = new WeakSet<ConversationWatch>();
     const watchStarting = new Map<string, Deferred.Deferred<void, PiError>>();
-    const revisions = new Map<string, number>();
-    const liveSent = new Map<string, string>();
-    const streamingEmitted = new Map<string, StreamingEmitted>();
-    const liveTimestamps = new Map<string, number>();
-    const submissionIds = new Map<string, string | null>();
-    const streamingPending = new Map<string, { message: AssistantMessage | null }>();
-    const queuedSent = new Map<string, string>();
-    const ephemeralSentEntry = new Map<string, string>();
-    const lastViewEntries = new Map<string, { raw: readonly unknown[]; pub: readonly EntryRecord[] }>();
-    const lastProcessedRaw = new Map<string, readonly unknown[]>();
+    const watchThreads = new Map<string, string>();
     const pendingSubscribes = new WeakMap<WebSocket, Set<RpcRequestId>>();
-    let seededFromSockets = false;
     let appSeq = 0;
     let observer: RunViewObserver = () => Effect.void;
-
     /** The thread a session's events go to; a session no thread names (the triage chat) keys its own caches. */
     const threadOf = (sessionId: string) => Effect.map(threads.threadOfSession(sessionId), (thread) => thread ?? sessionId);
     // The hub's fibers outlive the request that started them and are woken by pi, outside any request: they resume on
@@ -129,116 +116,44 @@ export const layer = Layer.effect(
         ),
       );
 
-    const seedFromSockets = Effect.fnUntraced(function* () {
-      if (seededFromSockets) return;
-      seededFromSockets = true;
-      for (const ws of ctx.getWebSockets()) {
-        for (const sub of readAttachment(ws).chatSubs) {
-          const curRev = revisions.get(sub.threadId) ?? 0;
-          if (sub.seenRev > curRev) revisions.set(sub.threadId, sub.seenRev);
-          if (sub.seenSeq > 0) yield* chatLog.advanceSeq(sub.threadId, sub.seenSeq);
-        }
-      }
-    });
-
-    const broadcast = (threadId: string, event: ChatEvent) =>
-      Effect.flatMap(seedFromSockets(), () =>
-        broadcastChatEvent(ctx.getWebSockets(), threadId, event, (cause) => state.warn("broadcast:ws", "per-socket broadcast failed", cause)),
-      );
-
-    const change = Effect.fn("StreamHub.change")(function* (threadId: string, patch: ChatPatch, sentEntry?: string, durable = false) {
-      if (Object.values(patch).every((value) => value === undefined)) return null;
-      yield* seedFromSockets();
-      const update = durable ? yield* chatLog.append(threadId, patch, sentEntry) : yield* chatLog.ephemeral(threadId, patch);
-      yield* broadcast(threadId, update);
-      return update;
-    });
-
-    const stampLiveMessage = (threadId: string, message: AssistantMessage | null): AssistantMessage | null => {
-      if (message === null) {
-        liveTimestamps.delete(threadId);
-        return null;
-      }
-      if (message.timestamp !== undefined) {
-        liveTimestamps.set(threadId, message.timestamp);
-        return message;
-      }
-      const existing = liveTimestamps.get(threadId);
-      const timestamp = existing ?? Date.now();
-      if (existing === undefined) liveTimestamps.set(threadId, timestamp);
-      return { ...message, timestamp };
-    };
-
-    /** Broadcasts one streaming event at the stream's current sequence and the next revision. */
-    const sendStreaming = Effect.fnUntraced(function* (
-      threadId: string,
-      body: { readonly message: AssistantMessage | null } | { readonly append: ReadonlyArray<{ readonly index: number; readonly text: string }> },
-    ) {
-      yield* seedFromSockets();
-      const rev = (revisions.get(threadId) ?? 0) + 1;
-      revisions.set(threadId, rev);
-      yield* broadcast(threadId, { type: "streaming", seq: (yield* chatLog.stream(threadId)).seq, rev, ...body });
-    });
-
-    /** The answer being generated is gone: tell subscribers once. */
-    const clearStreaming = Effect.fnUntraced(function* (threadId: string) {
-      if (streamingEmitted.get(threadId)?.message === null) return;
-      streamingEmitted.set(threadId, { message: null, blockLengths: [] });
-      yield* sendStreaming(threadId, { message: null });
-    });
-
-    const emitStreaming = Effect.fnUntraced(function* (threadId: string) {
-      const pending = streamingPending.get(threadId);
-      if (!pending) return;
-      streamingPending.delete(threadId);
-      if (pending.message === null) return yield* clearStreaming(threadId);
-      const diff = computeStreamingDiff(streamingEmitted.get(threadId), pending.message);
-      if (diff.kind === "same") return;
-      streamingEmitted.set(threadId, { message: pending.message, blockLengths: blockLengthsOf(pending.message) });
-      yield* sendStreaming(threadId, diff.kind === "append" ? { append: diff.append } : { message: pending.message });
-    });
-
-    const queueStreaming = Effect.fn("StreamHub.queueStreaming")(function* (threadId: string, rawMessage: AssistantMessage | null) {
-      const message = stampLiveMessage(threadId, rawMessage);
-      if (message === null) {
-        streamingPending.delete(threadId);
-        return yield* clearStreaming(threadId);
-      }
-      const pending = streamingPending.get(threadId);
-      if (pending) {
-        pending.message = message;
-        return;
-      }
-      if (computeStreamingDiff(streamingEmitted.get(threadId), message).kind === "same") return;
-      yield* seedFromSockets();
-      const held = { message };
-      streamingPending.set(threadId, held);
-      // The window ends on a fiber the hub owns; a window that was flushed or dropped since finds another entry, or none.
-      yield* fork(
-        Effect.sleep(STREAMING_WINDOW_MS).pipe(
-          Effect.andThen(Effect.suspend(() => (streamingPending.get(threadId) === held ? emitStreaming(threadId) : Effect.void))),
-          (window) => survive(window, "stream:window", "streaming window failed"),
-        ),
-      );
-    });
-
-    const flushStreaming = Effect.fn("StreamHub.flushStreaming")(function* (threadId: string) {
-      const pending = streamingPending.get(threadId);
-      if (!pending) return;
-      yield* emitStreaming(threadId);
+    const {
+      revisions,
+      liveSent,
+      streamingEmitted,
+      submissionIds,
+      streamingPending,
+      queuedSent,
+      ephemeralSentEntry,
+      lastViewEntries,
+      lastProcessedRaw,
+      evictThreadCaches,
+      activeThreadKeys,
+      cacheGet,
+      cacheSet,
+      cacheDelete,
+      releaseHeavyThreadCaches,
+      hasThreadViewer,
+      seedFromSockets,
+      change,
+      stampLiveMessage,
+      queueStreaming,
+      flushStreaming,
+    } = makeStreamHubCaches({
+      ctx,
+      state,
+      chatLog,
+      activeWatches,
+      closedWatches,
+      watchStarting,
+      watchThreads,
+      fork,
+      survive,
     });
 
     const releaseThreadState = Effect.fn("StreamHub.releaseThreadState")(function* (sessionId: string) {
       const threadId = isThreadId(sessionId) ? sessionId : yield* threadOf(sessionId);
       for (const key of new Set([sessionId, threadId])) {
-        revisions.delete(key);
-        liveSent.delete(key);
-        streamingEmitted.delete(key);
-        liveTimestamps.delete(key);
-        queuedSent.delete(key);
-        ephemeralSentEntry.delete(key);
-        lastProcessedRaw.delete(key);
-        lastViewEntries.delete(key);
+        evictThreadCaches(key);
         streamingPending.delete(key);
       }
       submissionIds.clear();
@@ -246,7 +161,7 @@ export const layer = Layer.effect(
 
     const viewed = Effect.fn("StreamHub.viewed")(function* (sessionId: string) {
       const threadId = yield* threadOf(sessionId);
-      return ctx.getWebSockets().some((ws) => readAttachment(ws).chatSubs.some((sub) => sub.threadId === threadId));
+      return hasThreadViewer(threadId);
     });
 
     const conversationDoc = Effect.fn("StreamHub.conversationDoc")(function* (sessionId: string, kind: string) {
@@ -287,8 +202,8 @@ export const layer = Layer.effect(
       if (queued.length > 0) state.queuedSessions.add(sessionId);
       else state.queuedSessions.delete(sessionId);
       const queuedJson = yield* encodeJson(queued);
-      if ((had || queued.length > 0) && queuedSent.get(threadId) !== queuedJson) {
-        queuedSent.set(threadId, queuedJson);
+      if ((had || queued.length > 0) && cacheGet(queuedSent, threadId) !== queuedJson) {
+        cacheSet(queuedSent, threadId, queuedJson);
         yield* change(threadId, { queued });
       }
       return queued;
@@ -303,26 +218,26 @@ export const layer = Layer.effect(
       const logged = loggedLive(live);
       const settled = live?.run === undefined;
 
-      const cached = lastViewEntries.get(threadId);
+      const cached = cacheGet(lastViewEntries, threadId);
       const sameRaw = cached !== undefined && cached.raw === view.entries;
       const entries = sameRaw ? cached.pub : publicEntries(view.entries);
-      if (!sameRaw) lastViewEntries.set(threadId, { raw: view.entries, pub: entries });
+      if (!sameRaw) cacheSet(lastViewEntries, threadId, { raw: view.entries, pub: entries });
 
       let fresh: readonly EntryRecord[];
-      if (sameRaw && !settled && lastProcessedRaw.get(threadId) === view.entries) {
+      if (sameRaw && !settled && cacheGet(lastProcessedRaw, threadId) === view.entries) {
         fresh = [];
       } else if (settled) {
         const durableSeen = stream.sentEntry === null ? -1 : entries.findIndex((entry) => entry.id === stream.sentEntry);
         fresh = entries.slice(durableSeen + 1);
       } else {
-        const ephId = ephemeralSentEntry.get(threadId) ?? stream.sentEntry;
+        const ephId = cacheGet(ephemeralSentEntry, threadId) ?? stream.sentEntry;
         const ephSeen = ephId === null ? -1 : entries.findIndex((entry) => entry.id === ephId);
         fresh = entries.slice(ephSeen + 1);
       }
 
       const marker = liveMarker(logged);
-      const liveChanged = liveSent.get(threadId) !== marker;
-      if (liveChanged) liveSent.set(threadId, marker);
+      const liveChanged = cacheGet(liveSent, threadId) !== marker;
+      if (liveChanged) cacheSet(liveSent, threadId, marker);
 
       const observed =
         "pi.live" in view.docs ? yield* steps.observe(sessionId, view.docs["pi.live"] as Parameters<Steps["Service"]["observe"]>[1]) : [];
@@ -345,17 +260,17 @@ export const layer = Layer.effect(
 
       const queued = "pi.inbox" in view.docs ? yield* queuedSends(sessionId, view.docs["pi.inbox"]) : undefined;
       const queuedJson = queued === undefined ? undefined : yield* encodeJson(queued);
-      const queuedChanged = queuedJson !== undefined && queuedSent.get(threadId) !== queuedJson;
-      if (queuedChanged) queuedSent.set(threadId, queuedJson);
+      const queuedChanged = queuedJson !== undefined && cacheGet(queuedSent, threadId) !== queuedJson;
+      if (queuedChanged) cacheSet(queuedSent, threadId, queuedJson);
 
       const lastFreshId = fresh.at(-1)?.id;
       const durableCommit = settled && fresh.length > 0;
       if (durableCommit) {
-        ephemeralSentEntry.delete(threadId);
-        lastProcessedRaw.delete(threadId);
+        cacheDelete(ephemeralSentEntry, threadId);
+        cacheDelete(lastProcessedRaw, threadId);
       } else {
-        if (lastFreshId !== undefined) ephemeralSentEntry.set(threadId, lastFreshId);
-        if (!settled) lastProcessedRaw.set(threadId, view.entries);
+        if (lastFreshId !== undefined) cacheSet(ephemeralSentEntry, threadId, lastFreshId);
+        if (!settled) cacheSet(lastProcessedRaw, threadId, view.entries);
       }
 
       const spoke = fresh.some((entry) =>
@@ -402,7 +317,10 @@ export const layer = Layer.effect(
 
     const forget = (sessionId: string, watch: ConversationWatch) => {
       closedWatches.add(watch);
-      if (activeWatches.get(sessionId) === watch) activeWatches.delete(sessionId);
+      if (activeWatches.get(sessionId) === watch) {
+        activeWatches.delete(sessionId);
+        watchThreads.delete(sessionId);
+      }
     };
 
     /** Re-attaches a watch that ended while its session still runs or is viewed. */
@@ -431,6 +349,7 @@ export const layer = Layer.effect(
      */
     const openWatch = Effect.fnUntraced(function* (sessionId: string) {
       const watch = yield* pi(() => harness.session(sessionId).watch());
+      watchThreads.set(sessionId, yield* threadOf(sessionId));
       activeWatches.set(sessionId, watch);
       yield* fork(
         Effect.gen(function* () {
@@ -470,6 +389,7 @@ export const layer = Layer.effect(
           return;
         }
         activeWatches.delete(sessionId);
+        watchThreads.delete(sessionId);
       }
       const inflight = watchStarting.get(sessionId);
       if (inflight) {
@@ -487,6 +407,7 @@ export const layer = Layer.effect(
     });
 
     const stopSessionWatch = Effect.fn("StreamHub.stopSessionWatch")(function* (sessionId: string) {
+      watchThreads.delete(sessionId);
       const watch = activeWatches.get(sessionId);
       if (watch) {
         activeWatches.delete(sessionId);
@@ -576,12 +497,12 @@ export const layer = Layer.effect(
       const logged = loggedLive(live);
       if (logged === null || logged.run === undefined) yield* chatLog.markSent(threadId, window.entries.at(-1)?.id);
 
-      const hasBaseline = preserveSharedBaselines && liveSent.has(threadId);
-      const streaming = hasBaseline ? (streamingEmitted.get(threadId)?.message ?? stamped) : stamped;
+      const hasBaseline = preserveSharedBaselines && cacheGet(liveSent, threadId) !== undefined;
+      const streaming = hasBaseline ? (cacheGet(streamingEmitted, threadId)?.message ?? stamped) : stamped;
       if (!hasBaseline) {
-        lastProcessedRaw.delete(threadId);
-        liveSent.set(threadId, liveMarker(logged));
-        streamingEmitted.set(threadId, { message: streaming, blockLengths: streaming ? blockLengthsOf(streaming) : [] });
+        cacheDelete(lastProcessedRaw, threadId);
+        cacheSet(liveSent, threadId, liveMarker(logged));
+        cacheSet(streamingEmitted, threadId, { message: streaming, blockLengths: streaming ? blockLengthsOf(streaming) : [] });
       }
       const pendingOAuth = session === undefined ? null : pendingOAuthForSession(sql, session);
       const snapshot: ChatSnapshot = {
@@ -592,7 +513,7 @@ export const layer = Layer.effect(
         window: { hasOlder: window.hasOlder, oldestCursor: window.oldestCursor },
         live: logged,
         streaming,
-        rev: revisions.get(threadId) ?? 0,
+        rev: cacheGet(revisions, threadId) ?? 0,
         steps: session === undefined ? [] : Object.values(yield* steps.list(session)),
         queued,
         placed: [],
@@ -632,8 +553,8 @@ export const layer = Layer.effect(
           update.entries ? { ...update, entries: update.entries.map(omitToolBodies) } : update,
         );
         const lastSeq = updates.at(-1)?.seq ?? from;
-        const activeStreaming = resumed ? (streamingEmitted.get(threadId)?.message ?? null) : null;
-        const currentRev = revisions.get(threadId) ?? 0;
+        const activeStreaming = resumed ? (cacheGet(streamingEmitted, threadId)?.message ?? null) : null;
+        const currentRev = cacheGet(revisions, threadId) ?? 0;
         const seenRev = snapshot !== undefined ? snapshot.rev : activeStreaming !== null ? currentRev : 0;
         const initial: ChatEvent[] = [
           ...(snapshot === undefined ? [] : [snapshot]),
@@ -658,21 +579,23 @@ export const layer = Layer.effect(
       yield* subscribe.pipe(Effect.ensuring(Effect.sync(() => pendingSubscribes.get(ws)?.delete(requestId))));
     });
 
+    const stopIdleWatch: StreamHub["Service"]["stopIdleWatch"] = Effect.fn("StreamHub.stopIdleWatch")(function* (sessionId: string) {
+      if (state.runningSessions.has(sessionId) || state.queuedSessions.has(sessionId) || state.wakingSessions.has(sessionId)) return;
+      if (yield* viewed(sessionId)) return;
+      yield* stopSessionWatch(sessionId);
+    });
+
     yield* (yield* DomainEvents).listen(announce);
 
     return StreamHub.of({
       restoreSubscribedWatches,
-      clearLiveSent: Effect.fn("StreamHub.clearLiveSent")((threadId: string) => Effect.sync(() => void liveSent.delete(threadId))),
+      clearLiveSent: Effect.fn("StreamHub.clearLiveSent")((threadId: string) => Effect.sync(() => void cacheDelete(liveSent, threadId))),
       releaseThreadState,
       watchers: Effect.sync(() => ctx.getWebSockets().length),
       viewed,
       ensureSessionWatch,
       stopSessionWatch,
-      stopIdleWatch: Effect.fn("StreamHub.stopIdleWatch")(function* (sessionId: string) {
-        if (state.runningSessions.has(sessionId) || state.queuedSessions.has(sessionId) || state.wakingSessions.has(sessionId)) return;
-        if (yield* viewed(sessionId)) return;
-        yield* stopSessionWatch(sessionId);
-      }),
+      stopIdleWatch,
       change,
       onView,
       queueStreaming,
@@ -685,12 +608,22 @@ export const layer = Layer.effect(
       subscribeEvents: Effect.fn("StreamHub.subscribeEvents")((ws: WebSocket, requestId: RpcRequestId) =>
         Effect.sync(() => subscribeAppEvents(ws, requestId, appSeq)),
       ),
-      unsubscribeSocket: Effect.fn("StreamHub.unsubscribeSocket")((ws: WebSocket, requestId: RpcRequestId) =>
-        Effect.sync(() => {
+      unsubscribeSocket: Effect.fn("StreamHub.unsubscribeSocket")(function* (ws: WebSocket, requestId: RpcRequestId) {
+        const removed = yield* Effect.sync(() => {
           pendingSubscribes.get(ws)?.delete(requestId);
           return unsubscribe(ws, requestId);
-        }),
-      ),
+        });
+        for (const threadId of new Set(removed)) {
+          if (hasThreadViewer(threadId)) continue;
+          const sessionId = yield* threads.session(threadId);
+          if (sessionId !== undefined) {
+            yield* stopIdleWatch(sessionId);
+            continue;
+          }
+          if (!activeThreadKeys().has(threadId)) releaseHeavyThreadCaches(threadId);
+        }
+        return removed;
+      }),
       observeRuns: Effect.fn("StreamHub.observeRuns")((next: RunViewObserver) => Effect.sync(() => void (observer = next))),
     });
   }),

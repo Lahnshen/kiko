@@ -115,6 +115,29 @@ const DEFAULT_MEMORY_LIMIT = 32 << 20;
 const DEFAULT_MAX_FUEL = 2_000_000;
 const SYNTAX_MEMORY_LIMIT = 8 << 20;
 const SYNTAX_FUEL_PER_SCRIPT = 400_000;
+const MAX_COLLECTED_MEDIA_BYTES = 4 * 1024 * 1024;
+
+type SizedMedia = { readonly bytes: Uint8Array };
+
+function boundedMediaCollection<T extends SizedMedia>(
+  target: T[],
+  budget: { totalBytes: number },
+): T[] {
+  Object.defineProperty(target, "push", {
+    configurable: true,
+    writable: true,
+    value: (...items: T[]) => {
+      let added = 0;
+      for (const item of items) added += item.bytes.byteLength;
+      if (budget.totalBytes + added > MAX_COLLECTED_MEDIA_BYTES) {
+        throw new Error(`media_budget_exceeded:max_${MAX_COLLECTED_MEDIA_BYTES}`);
+      }
+      budget.totalBytes += added;
+      return Array.prototype.push.apply(target, items);
+    },
+  });
+  return target;
+}
 
 async function checkScriptInSandbox(
   sb: Sandbox,
@@ -233,6 +256,20 @@ const make = Effect.gen(function* () {
   const artifactLocks = createArtifactLockManager();
   const scriptAuditCache = new Map<string, readonly string[]>();
 
+  const redactCollectedLogs = async (logs: readonly string[]): Promise<string[]> => {
+    if (logs.length === 0) return [];
+    if (logs.length === 1) return [await run(vault.redact(logs[0]!))];
+    let delimiter = `\u0000${crypto.randomUUID()}\u0000`;
+    while (logs.some((log) => log.includes(delimiter))) {
+      delimiter = `\u0000${crypto.randomUUID()}\u0000`;
+    }
+    const safe = await run(vault.redact(logs.join(delimiter)));
+    const parts = safe.split(delimiter);
+    return parts.length === logs.length
+      ? parts
+      : await Promise.all(logs.map((log) => run(vault.redact(log))));
+  };
+
   const auditInlineScripts = async (
     scripts: ReturnType<typeof auditHtmlRender>["inlineScripts"],
   ): Promise<readonly string[]> => {
@@ -330,8 +367,9 @@ const make = Effect.gen(function* () {
     opts?: DjsRunOptions,
   ): Promise<DjsRunResult> {
     const logs: string[] = [];
-    const collectedImages: NormalizedImage[] = [];
-    const collectedBinaries: BinaryAttachment[] = [];
+    const mediaBudget = { totalBytes: 0 };
+    const collectedImages = boundedMediaCollection<NormalizedImage>([], mediaBudget);
+    const collectedBinaries = boundedMediaCollection<BinaryAttachment>([], mediaBudget);
     const heldLocks = new Set<string>();
     const pushLog = (...args: unknown[]) => {
       if (logs.length >= 100) return;
@@ -373,7 +411,7 @@ const make = Effect.gen(function* () {
 
     try {
       const value = await sb.runAsync(tsSource, params);
-      const safeLogs = await Promise.all(logs.map((l) => run(vault.redact(l))));
+      const safeLogs = await redactCollectedLogs(logs);
       return {
         ok: true,
         valueJson: value === undefined ? undefined : JSON.stringify(value),
@@ -384,7 +422,7 @@ const make = Effect.gen(function* () {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const safeError = await run(vault.redact(msg));
-      const safeLogs = await Promise.all(logs.map((l) => run(vault.redact(l))));
+      const safeLogs = await redactCollectedLogs(logs);
       return {
         ok: false,
         error: safeError,
@@ -405,8 +443,9 @@ const make = Effect.gen(function* () {
     opts: DjsReplayOptions,
   ): Promise<DjsReplayResult> {
     const logs: string[] = [];
-    const collectedImages: NormalizedImage[] = [];
-    const collectedBinaries: BinaryAttachment[] = [];
+    const mediaBudget = { totalBytes: 0 };
+    const collectedImages = boundedMediaCollection<NormalizedImage>([], mediaBudget);
+    const collectedBinaries = boundedMediaCollection<BinaryAttachment>([], mediaBudget);
     const heldLocks = new Set<string>();
     const pushLog = (...args: unknown[]) => {
       if (logs.length >= 100) return;
@@ -472,7 +511,7 @@ const make = Effect.gen(function* () {
       asyncFunctions: hostFunctions,
     });
 
-    const redactLogs = () => Promise.all(logs.map((l) => run(vault.redact(l))));
+    const redactLogs = () => redactCollectedLogs(logs);
 
     try {
       const value = await sb.runAsync(tsSource, params);

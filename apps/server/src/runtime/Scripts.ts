@@ -1,5 +1,6 @@
 import {
   MAIN_THREAD_ID,
+  type ScriptInterrupt,
   type ScriptInterruptDecision,
   type ScriptRunView,
   type UnaryTag,
@@ -10,12 +11,21 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Threads } from "../channels/Threads.js";
+import { parseWorkflowModes } from "../env.js";
+import { DoEnv } from "../platform/DoEnv.js";
 import { DoSessions } from "../platform/DoSessions.js";
 import { DoTasks } from "../platform/DoTasks.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { decodeJsonOr, encodeJson } from "../platform/Json.js";
+import type { WorkflowInterruptResolution } from "../workflows/checkpoint.js";
+import {
+  makeWorkflowBridgeService,
+  WorkflowBridge,
+  type WorkflowBinding,
+} from "../workflows/WorkflowBridge.js";
 import { Djs, type DjsReplayOptions } from "./Djs.js";
 import {
   ScriptJournal,
@@ -115,6 +125,22 @@ function buildCompletionWakePrompt(run: ScriptRunRecord): string {
   return `${header}\n${body}\n\nSummarize this outcome clearly for the owner or continue the next step.`;
 }
 
+/** Maps a script interrupt decision onto the `interrupt_resolved` event payload consumed by workflows. */
+export function toWorkflowInterruptResolution(
+  decision: ScriptInterruptDecision,
+  interrupt: ScriptInterrupt,
+  values?: Record<string, unknown>,
+): WorkflowInterruptResolution {
+  if (interrupt.kind === "approval") {
+    if (decision === "approve_all") return { approved: true, trustTool: true };
+    return { approved: decision === "approve" };
+  }
+  if (decision === "deny") return { cancelled: true };
+  return {
+    input: (values ?? {}) as WorkflowInterruptResolution["input"],
+  };
+}
+
 export class Scripts extends Context.Service<
   Scripts,
   {
@@ -143,6 +169,30 @@ const make = Effect.gen(function* () {
   const sessions = yield* DoSessions;
   const events = yield* DomainEvents;
   const threads = yield* Threads;
+
+  const resolveWorkflowBridge = Effect.fnUntraced(function* () {
+    const provided = yield* Effect.serviceOption(WorkflowBridge);
+    if (Option.isSome(provided)) return provided.value;
+    const envOpt = yield* Effect.serviceOption(DoEnv);
+    if (Option.isNone(envOpt)) return undefined;
+    const env = envOpt.value;
+    if (!env.AGENT_WORKFLOW) return undefined;
+    const modes = parseWorkflowModes(env);
+    return makeWorkflowBridgeService({
+      AGENT_WORKFLOW: env.AGENT_WORKFLOW as unknown as WorkflowBinding,
+      WORKFLOW_MODES: [...modes].join(",") || "none",
+    });
+  });
+
+  const notifyWorkflowInterrupt = Effect.fnUntraced(function* (
+    runId: string,
+    payload: WorkflowInterruptResolution,
+  ) {
+    const bridge = yield* resolveWorkflowBridge();
+    if (!bridge) return;
+    if (!(yield* bridge.isEnabled("script"))) return;
+    yield* bridge.resolveInterrupt(runId, payload).pipe(Effect.asVoid);
+  });
 
   const announceRun = Effect.fnUntraced(function* (run: ScriptRunRecord) {
     const view = toScriptRunView(run);
@@ -379,6 +429,10 @@ const make = Effect.gen(function* () {
       pendingInterrupt: null,
     }))!;
     const view = yield* announceRun(updated);
+    yield* notifyWorkflowInterrupt(
+      existing.id,
+      toWorkflowInterruptResolution(input.decision, interrupt, input.values),
+    );
     yield* scheduleImmediateResume(existing.id);
     return view;
   });

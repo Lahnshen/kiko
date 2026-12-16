@@ -9,7 +9,15 @@ import { isSvgAttachment } from "@kiko/client/shared/image"
 import { videoMimeType } from "@kiko/client/shared/video"
 import { isHeicImageFile, prepareImageForAttachment } from "@kiko/client/timeline/lib/imageCompression"
 import type { FileMeta } from "@kiko/protocol"
+import {
+  MULTIPART_THRESHOLD_BYTES,
+  SMALL_FILE_FAST_PATH_BYTES,
+  computeFileSha256Hex,
+  uploadFileFast,
+  uploadFileMultipart,
+} from "../../lib/fast-upload"
 import { limits } from "~/lib/limits"
+import { PresignedUploadError, uploadFileDirectOrFallback } from "../../lib/presigned-upload"
 import { previewKind } from "./preview-kind"
 
 /** t3code's byte-based threshold for folding large clipboard text pastes into an attached `.txt` file. */
@@ -123,38 +131,90 @@ export type AttachmentUploader = (
   onProgress: (fraction: number) => void,
 ) => { xhr: { abort: () => void }; done: Promise<FileMeta> }
 
-function defaultUpload(
+function mapUploadError(error: unknown, signal: AbortSignal): Error {
+  if (signal.aborted) return new Error("Upload cancelled")
+  if (error instanceof PresignedUploadError) {
+    if (error.status === 413) return new Error("Too large")
+    if (error.code === "aborted") return new Error("Upload cancelled")
+  }
+  if (error instanceof Error && error.name === "AbortError") return new Error("Upload cancelled")
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return new Error("You’re offline. Reconnect, then attach the file again.")
+  }
+  return new Error("Upload failed. Check your connection, then attach the file again.")
+}
+
+function startComposerUpload(
   file: File,
   onProgress: (fraction: number) => void,
-): { xhr: XMLHttpRequest; done: Promise<FileMeta> } {
-  const xhr = new XMLHttpRequest()
-  const done = new Promise<FileMeta>((resolve, reject) => {
-    xhr.open("POST", "/api/files")
-    xhr.timeout = UPLOAD_TIMEOUT_MS
-    xhr.setRequestHeader("content-type", file.type || "application/octet-stream")
-    xhr.setRequestHeader("x-file-name", encodeURIComponent(file.name))
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        onProgress(event.loaded / event.total)
-      }
+  upload: (
+    file: File,
+    options: {
+      readonly signal: AbortSignal
+      readonly onProgress: (pct: number) => void
+    },
+  ) => Promise<FileMeta>,
+): { xhr: { abort: () => void }; done: Promise<FileMeta> } {
+  const controller = new AbortController()
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const done = (async () => {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, UPLOAD_TIMEOUT_MS)
+    try {
+      return await upload(file, {
+        signal: controller.signal,
+        onProgress: (pct) => onProgress(Math.max(0, Math.min(1, pct / 100))),
+      })
+    } catch (error) {
+      if (timedOut) throw new Error("Upload timed out. Check your connection, then try again.")
+      throw mapUploadError(error, controller.signal)
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
     }
-    xhr.onload = () => {
-      if (xhr.status === 201) return resolve(JSON.parse(xhr.responseText) as FileMeta)
-      reject(new Error(xhr.status === 413 ? "Too large" : "Upload failed. Check your connection, then attach the file again."))
+  })()
+
+  return {
+    xhr: {
+      abort: () => {
+        controller.abort()
+      },
+    },
+    done,
+  }
+}
+
+export function defaultUpload(
+  file: File,
+  onProgress: (fraction: number) => void,
+): { xhr: { abort: () => void }; done: Promise<FileMeta> } {
+  return startComposerUpload(file, onProgress, async (candidate, options) => {
+    if (candidate.size >= MULTIPART_THRESHOLD_BYTES) {
+      return uploadFileMultipart(candidate, { baseUrl: "", ...options })
     }
-    xhr.onerror = () =>
-      reject(
-        new Error(
-          typeof navigator === "undefined" || navigator.onLine
-            ? "Upload failed"
-            : "You’re offline. Reconnect, then attach the file again.",
-        ),
-      )
-    xhr.ontimeout = () => reject(new Error("Upload timed out. Check your connection, then try again."))
-    xhr.onabort = () => reject(new Error("Upload cancelled"))
-    xhr.send(file)
+    // Keep tiny uploads on the legacy presign shape (existing tests/servers) while medium files get SHA-256 dedup.
+    const sha256 =
+      candidate.size > SMALL_FILE_FAST_PATH_BYTES ? await computeFileSha256Hex(candidate) : undefined
+    return uploadFileDirectOrFallback({
+      file: candidate,
+      baseUrl: "",
+      ...options,
+      ...(sha256 === undefined ? {} : { sha256 }),
+    })
   })
-  return { xhr, done }
+}
+
+/** Ultra-fast composer uploader: tiny files take the single-RTT direct path, large files use parallel multipart. */
+export function defaultFastUpload(
+  file: File,
+  onProgress: (fraction: number) => void,
+): { xhr: { abort: () => void }; done: Promise<FileMeta> } {
+  return startComposerUpload(file, onProgress, async (candidate, options) =>
+    uploadFileFast(candidate, { baseUrl: "", ...options }),
+  )
 }
 
 /**
@@ -180,6 +240,7 @@ export interface AttachmentSnapshot {
   readonly fileId: string | null
   readonly file: File | null
   readonly dedupKey?: string
+  readonly needsPrepare?: boolean
 }
 
 export interface AttachmentsStore {
@@ -239,6 +300,8 @@ export function createAttachments(options?: {
   /** t3code's draft drops a picture it already holds, by bytes and name (composerAttachmentFiles.ts: composerImageDedupKey). */
   const held = new Map<string, string>()
   const sources = new Map<string, File>()
+  /** Keys whose last preparation failed; retry must re-run preparation before uploading. */
+  const needsPrepare = new Set<string>()
   const patch = (key: string, change: Partial<Attachment>) => {
     let changed = false
     const next = entries.map((entry) => {
@@ -292,14 +355,17 @@ export function createAttachments(options?: {
     abort(key)
     sources.delete(key)
     held.delete(key)
+    needsPrepare.delete(key)
     setItems(entries.filter((entry) => entry.key !== key))
   }
 
   const prepareAndUpload = (key: string, file: File, opts?: { readonly isReplacement?: boolean }) => {
+    needsPrepare.delete(key)
     void prepare(file).then(
       async (prepared) => {
         if (sources.get(key) !== file) return
         if (!prepared.ok) {
+          needsPrepare.add(key)
           patch(key, { status: "failed", error: "Couldn’t convert this photo. Try a JPEG or PNG." })
           return
         }
@@ -329,6 +395,7 @@ export function createAttachments(options?: {
           held.set(key, dedup)
         }
         if (sources.get(key) !== file) return
+        needsPrepare.delete(key)
         sources.set(key, ready)
         if (ready !== file) {
           const previousPreview = entries.find((entry) => entry.key === key)?.preview ?? null
@@ -348,6 +415,7 @@ export function createAttachments(options?: {
       },
       () => {
         if (sources.get(key) === file) {
+          needsPrepare.add(key)
           patch(key, { status: "failed", error: "Couldn’t convert this photo. Try a JPEG or PNG." })
         }
       },
@@ -364,6 +432,7 @@ export function createAttachments(options?: {
     if (!existing) return
     abort(key)
     held.delete(key)
+    needsPrepare.delete(key)
     const name = file.name || existing.name || "pasted"
     const mime = normalizeAttachmentMime(name, file.type)
     const nextPreview = createPreviewUrl(name, file)
@@ -402,6 +471,7 @@ export function createAttachments(options?: {
       fileId: entry.fileId,
       file: entry.file ?? sources.get(key) ?? null,
       ...(dedupKey !== undefined ? { dedupKey } : {}),
+      ...(needsPrepare.has(key) ? { needsPrepare: true } : {}),
     }
   }
 
@@ -411,6 +481,7 @@ export function createAttachments(options?: {
     const preview = saved.file ? createPreviewUrl(saved.name, saved.file) : null
     if (saved.file) sources.set(saved.key, saved.file)
     if (saved.dedupKey !== undefined) held.set(saved.key, saved.dedupKey)
+    if (saved.needsPrepare) needsPrepare.add(saved.key)
     if (saved.fileId !== null) {
       setItems([
         ...entries,
@@ -521,7 +592,20 @@ export function createAttachments(options?: {
     uploads.clear()
     sources.clear()
     held.clear()
+    needsPrepare.clear()
     setItems([])
+  }
+
+  const retry = (key: string) => {
+    if (needsPrepare.has(key)) {
+      const file = sources.get(key)
+      needsPrepare.delete(key)
+      if (!file) return
+      patch(key, { status: "preparing", progress: 0, error: null })
+      prepareAndUpload(key, file)
+      return
+    }
+    start(key)
   }
 
   return {
@@ -539,7 +623,7 @@ export function createAttachments(options?: {
     snapshot,
     restore,
     clear,
-    retry: start,
+    retry,
     files: () => entries.flatMap((item) => (item.fileId ? [{ name: item.name, id: item.fileId }] : [])),
   }
 }

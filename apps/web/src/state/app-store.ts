@@ -4,8 +4,11 @@ import { create } from "zustand"
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
+import * as FiberHandle from "effect/FiberHandle"
+import * as Latch from "effect/Latch"
 import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
+import * as Scope from "effect/Scope"
 import {
   decodeEach,
   EntryRecord as EntrySchema,
@@ -47,6 +50,7 @@ import { markOnce } from "~/lib/rum"
 import { threadIdFromPath } from "~/lib/thread-path"
 import { callBackend, isBackendConnected, subscribeBackend } from "~/backend/calls"
 import { isConnected, RequestError, type ConnectionPhase } from "~/backend/connection-model"
+import { createEdgeSendBridge, isChatEligibleForEdgeStream } from "~/backend/edge-send-bridge"
 import { runtime } from "~/lib/runtime"
 import type { ChatStatus } from "~/lib/status"
 import { mergeSessions } from "./sessions"
@@ -1072,7 +1076,7 @@ function paintCachedThread(sessionId: string): void {
   })
 }
 
-function adoptCachedThread(sessionId: string, cached: CachedThread): void {
+function adoptCachedThread(sessionId: string, cached: CachedThread, flushNow = false): void {
   const cur = chatOf(sessionId)
   if (cur.entries.length > 0 || cached.entries.length === 0) return
   chats.set(sessionId, {
@@ -1082,7 +1086,34 @@ function adoptCachedThread(sessionId: string, cached: CachedThread): void {
     streamId: cached.stream?.streamId ?? cur.streamId,
     seq: cached.stream?.seq ?? cur.seq,
   })
-  markChatDirty(sessionId)
+  if (flushNow) {
+    dirty.add(sessionId)
+    flushChats()
+  } else {
+    markChatDirty(sessionId)
+  }
+}
+
+/**
+ * Synchronously adopts compact cached entries for the active thread from the synchronous hot snapshot, so
+ * Frame 0 can paint its messages. Never overwrites a thread that already has entries in memory.
+ */
+export function hydrateHotThread(
+  sessionId: string,
+  rawEntries: readonly unknown[],
+  opts?: { readonly hasOlder?: boolean; readonly stream?: SessionStream | null },
+): void {
+  if (!sessionId || !sessionId.trim()) return
+  if (chats.get(sessionId)?.entries.length) return
+  const entries = decodeEach(EntrySchema)(rawEntries).items
+  if (entries.length === 0) return
+  const cached: CachedThread = {
+    entries,
+    stream: opts?.stream ?? null,
+    window: { hasOlder: opts?.hasOlder === true, oldestCursor: entries[0]?.id ?? null },
+  }
+  rememberWarm(sessionId, cached)
+  adoptCachedThread(sessionId, cached, true)
 }
 
 export function openThread(sessionId: string): void {
@@ -1101,8 +1132,18 @@ const warmingHistory = new Set<string>()
 export function warmThread(sessionId: string): void {
   if (!sessionId || typeof sessionId !== "string" || !sessionId.trim()) return
   paintCachedThread(sessionId)
-  if (chats.get(sessionId)?.streamId) void prefetchHistory(sessionId, HISTORY_ON_WARM)
-  else warmingHistory.add(sessionId)
+  const chat = chats.get(sessionId)
+  const streamed = streams.has(sessionId)
+  if (chat?.streamId) void prefetchHistory(sessionId, HISTORY_ON_WARM)
+  if (streamed) {
+    if (!chat?.streamId) warmingHistory.add(sessionId)
+    return
+  }
+  // Hover/peek warm is background work: keep a bounded set of warm subscriptions so sweeping the
+  // sidebar cannot fire a fresh chat.subscribe snapshot for every row crossed.
+  const active = useAppStore.getState().activeThreadId
+  if (sessionId !== active && !isThreadWorking(sessionId) && streams.size >= limits["prefetch-chats"]) return
+  if (!chat?.streamId) warmingHistory.add(sessionId)
   streamChat(sessionId)
 }
 
@@ -1125,7 +1166,15 @@ if (typeof document !== "undefined") {
 // Effect v4 serialized session list refresh + outbox
 // ============================================================================
 
-let listFiber: Fiber.Fiber<void> | undefined
+let listHandle: FiberHandle.FiberHandle<void, never> | undefined
+const listFiberHandle = (): FiberHandle.FiberHandle<void, never> => {
+  listHandle ??= runtime.runSync(
+    Effect.flatMap(Scope.make(), (scope) =>
+      Effect.provideService(FiberHandle.make<void, never>(), Scope.Scope, scope),
+    ),
+  )
+  return listHandle
+}
 const LIST_RETRY = Schedule.min([
   Schedule.exponential("1 second"),
   Schedule.spaced("30 seconds"),
@@ -1215,12 +1264,13 @@ function refreshSessions(): Promise<void> {
     Effect.retry(LIST_RETRY),
     Effect.ignore,
   )
-  // Latest wins: a newer refresh replaces one still in flight.
-  const previous = listFiber
-  if (previous) runtime.runFork(Fiber.interrupt(previous))
-  const fiber = runtime.runFork(withFallback)
-  listFiber = fiber
-  return runtime.runPromise(Fiber.await(fiber).pipe(Effect.asVoid))
+  // Latest wins: FiberHandle interrupts any previous refresh when a newer one starts.
+  return runtime.runPromise(
+    FiberHandle.run(listFiberHandle(), withFallback).pipe(
+      Effect.flatMap((fiber) => Fiber.await(fiber)),
+      Effect.asVoid,
+    ),
+  )
 }
 
 function setMeta(threadId: string, patch: Partial<ThreadMeta>): void {
@@ -1351,7 +1401,11 @@ export function handleAppEvent(ev: AppEvent): void {
 /** The store's reaction to the connection phase, called by the LiveSync service. */
 export function onConnectionPhase(connection: ConnectionPhase): void {
   useAppStore.setState({ connection })
-  if (!isConnected(connection)) return
+  if (!isConnected(connection)) {
+    Latch.closeUnsafe(connectionLatch)
+    return
+  }
+  Latch.openUnsafe(connectionLatch)
   if (!useAppStore.getState().owner) {
     void callBackend("owner.get", {})
       .then((owner) => useAppStore.setState({ owner }))
@@ -1440,6 +1494,8 @@ function parseThinkingLevel(value: string | undefined): ThinkingLevel | undefine
 let outbox: readonly Outgoing[] = []
 let draining = false
 const RESEND_AFTER_MS = 1_000
+const connectionLatch = Latch.makeUnsafe(false)
+const edgeSendBridge = createEdgeSendBridge({ baseUrl: "" })
 
 const settleOutgoing = (item: Outgoing) => {
   outbox = outbox.filter((queued) => queued.id !== item.id)
@@ -1451,6 +1507,39 @@ async function deliverOutgoing(item: Outgoing): Promise<"settled" | "resend"> {
     const override = useAppStore.getState().threadModelOverrides[item.sessionId]
     const model = item.model ?? override?.model
     const thinkingLevel = parseThinkingLevel(item.thinkingLevel ?? override?.thinkingLevel)
+    const currentChat = chatOf(item.sessionId)
+    if (isChatEligibleForEdgeStream(currentChat)) {
+      const edgeOutcome = await edgeSendBridge.send({
+        sessionId: item.sessionId,
+        text: item.text,
+        operationId: item.id,
+        ...(model ? { model } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        timestamp: item.at,
+        onMessage: (message) => {
+          const liveChat = chatOf(item.sessionId)
+          chats.set(item.sessionId, {
+            ...liveChat,
+            streaming: {
+              ...liveChat.streaming,
+              rev: liveChat.streaming.rev + 1,
+              message,
+            },
+          })
+          markChatDirty(item.sessionId)
+        },
+      })
+      if (edgeOutcome.kind === "completed" || edgeOutcome.alreadyExecuted) {
+        if (chats.has(item.sessionId)) {
+          chats.set(item.sessionId, applyLocalEvent(chatOf(item.sessionId), { type: "acked", operationId: item.id }))
+          markChatDirty(item.sessionId)
+        }
+        settleOutgoing(item)
+        streamChat(item.sessionId, true)
+        void refreshSessions()
+        return "settled"
+      }
+    }
     const res = await callBackend("chat.send", {
       sessionId: item.sessionId,
       text: item.text,
@@ -1492,9 +1581,15 @@ async function drainOutbox(): Promise<void> {
   if (draining) return
   draining = true
   try {
-    while (outbox.length > 0 && isBackendConnected()) {
+    while (outbox.length > 0) {
+      if (!isBackendConnected()) {
+        await runtime.runPromise(Latch.await(connectionLatch))
+        continue
+      }
       const next = outbox[0]!
-      if ((await deliverOutgoing(next)) === "resend") await new Promise((resolve) => setTimeout(resolve, RESEND_AFTER_MS))
+      if ((await deliverOutgoing(next)) === "resend") {
+        await runtime.runPromise(Effect.sleep(RESEND_AFTER_MS))
+      }
     }
   } finally {
     draining = false
@@ -1529,10 +1624,16 @@ export async function sendMessage(sessionId: string, text: string): Promise<void
 }
 
 export async function abortThread(sessionId: string): Promise<void> {
+  const abortedEdge = edgeSendBridge.abortSession(sessionId)
   const current = chatOf(sessionId)
-  if (current.live?.run !== undefined) {
+  if (current.live?.run !== undefined || abortedEdge) {
     chats.set(sessionId, applyLocalEvent(current, { type: "abort" }))
     markChatDirty(sessionId)
+  }
+  if (abortedEdge) {
+    streamChat(sessionId, true)
+    void refreshSessions()
+    return
   }
   try {
     const res = await callBackend("chat.abort", { sessionId })
@@ -1577,10 +1678,29 @@ export async function stopAllSubagents(parentThreadId: string): Promise<readonly
 }
 
 export async function steerQueued(sessionId: string, operationId: string): Promise<void> {
+  if (edgeSendBridge.isConnectedStreaming(sessionId)) {
+    const idx = outbox.findIndex((item) => item.sessionId === sessionId && item.id === operationId)
+    if (idx > 0) {
+      const target = outbox[idx]!
+      outbox = [target, ...outbox.slice(0, idx), ...outbox.slice(idx + 1)]
+    }
+    edgeSendBridge.abortSession(sessionId)
+    void drainOutbox()
+    return
+  }
   await callBackend("chat.steer", { sessionId, operationId })
 }
 
 export async function cancelQueued(sessionId: string, operationId: string): Promise<void> {
+  const queued = outbox.find((item) => item.sessionId === sessionId && item.id === operationId)
+  if (queued && edgeSendBridge.isConnectedStreaming(sessionId)) {
+    settleOutgoing(queued)
+    if (chats.has(sessionId)) {
+      chats.set(sessionId, applyLocalEvent(chatOf(sessionId), { type: "acked", operationId }))
+      markChatDirty(sessionId)
+    }
+    return
+  }
   await callBackend("chat.abort", { sessionId, operationId })
 }
 

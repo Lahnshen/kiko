@@ -3,7 +3,7 @@ import type { TockDO as Owner } from "./do/index.js";
 import type { TockActorDO as ActorOwner } from "./do/TockActorDO.js";
 import type { Env } from "./env.js";
 
-export { default } from "./index.js";
+export { default, TockAgentWorkflow } from "./index.js";
 
 // Loading the owner runtime on every edge isolate also charges health checks, preflights
 // and rejected requests for the entire agent graph. Load it once per object instead.

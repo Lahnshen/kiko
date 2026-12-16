@@ -6,13 +6,14 @@ function wallClockAsUtc(date: Date): Date {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
 }
 
-const timeFormatter = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
+let timeFormatter: Intl.DateTimeFormat | undefined;
 
 function formatTime(date: Date): string {
+  timeFormatter ??= new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+  });
   return timeFormatter.format(wallClockAsUtc(date));
 }
 
@@ -21,7 +22,12 @@ function parseTimestampDate(isoDate: string): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-const monthNameFormatter = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
+let monthNameFormatter: Intl.DateTimeFormat | undefined;
+
+function formatMonthName(date: Date): string {
+  monthNameFormatter ??= new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
+  return monthNameFormatter.format(wallClockAsUtc(date));
+}
 
 function ordinalSuffix(day: number): string {
   if (day >= 11 && day <= 13) return "th";
@@ -41,7 +47,7 @@ export function formatChatTimestampTooltip(isoDate: string): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
   const day = date.getDate();
-  const month = monthNameFormatter.format(wallClockAsUtc(date));
+  const month = formatMonthName(date);
   return `${formatTime(date)}, ${day}${ordinalSuffix(day)} ${month} ${date.getFullYear()}`;
 }
 
@@ -50,17 +56,26 @@ export function formatShortTimestamp(isoDate: string): string {
   return date ? formatTime(date) : "";
 }
 
-const numericDateFormatter = new Intl.DateTimeFormat(undefined, {
-  month: "numeric",
-  day: "numeric",
-  timeZone: "UTC",
-});
-const numericDateWithYearFormatter = new Intl.DateTimeFormat(undefined, {
-  month: "numeric",
-  day: "numeric",
-  year: "numeric",
-  timeZone: "UTC",
-});
+let numericDateFormatter: Intl.DateTimeFormat | undefined;
+let numericDateWithYearFormatter: Intl.DateTimeFormat | undefined;
+
+function formatNumericDate(date: Date, includeYear: boolean): string {
+  if (includeYear) {
+    numericDateWithYearFormatter ??= new Intl.DateTimeFormat(undefined, {
+      month: "numeric",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "UTC",
+    });
+    return numericDateWithYearFormatter.format(wallClockAsUtc(date));
+  }
+  numericDateFormatter ??= new Intl.DateTimeFormat(undefined, {
+    month: "numeric",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return numericDateFormatter.format(wallClockAsUtc(date));
+}
 
 function calendarDayIndex(date: Date): number {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
@@ -75,7 +90,5 @@ export function formatDayAwareTimestamp(isoDate: string, nowMs: number = Date.no
 
   if (dayDiff <= 0) return time;
   if (dayDiff === 1) return m(msg("yesterday at {time}", { time }));
-  const dateFormatter =
-    date.getFullYear() === now.getFullYear() ? numericDateFormatter : numericDateWithYearFormatter;
-  return `${dateFormatter.format(wallClockAsUtc(date))} ${time}`;
+  return `${formatNumericDate(date, date.getFullYear() !== now.getFullYear())} ${time}`;
 }

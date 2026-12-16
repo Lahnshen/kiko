@@ -11,13 +11,17 @@ import * as Tar from "effect/encoding/Tar";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index.js";
+import type { TockDO } from "../src/do/index.js";
+import { handleFileDownload } from "../src/http/files.js";
 import {
+  handlePackageAssetRequest,
   handlePublicPackageWebhook,
   isSafeModeRequest,
   isSafePackageAssetPath,
   MAX_PACKAGE_WEBHOOK_BYTES,
   SAFE_MODE_HEADER,
   withSafeModeHeader,
+  type PackageEdgeStub,
 } from "../src/packages/edge.js";
 import { signHmacSha256 } from "../src/security/webhook-auth.js";
 import type { WorkerEnv } from "../src/worker-env.js";
@@ -629,5 +633,141 @@ describe("W8 Safe Mode detection & header propagation", () => {
     );
     expect(normalApiRes.status).toBe(200);
     expect(normalApiRes.headers.get(SAFE_MODE_HEADER)).toBeNull();
+  });
+});
+
+describe("W10 Edge asset and file metadata caching", () => {
+  it("serves package assets from caches.default per owner with 0 DO wakes and 304 on cached ETag", async () => {
+    const makeStub = (owner: string, fileContent: string) => {
+      let calls = 0;
+      const stub = {
+        id: { name: owner },
+        getPackageFile: async (_pkgId: string, path: string) => {
+          calls += 1;
+          return path === "dist/ui.js" ? fileContent : null;
+        },
+        dispatchPackageWebhook: async () => ({ value: null, logs: [], durationMs: 1 }),
+      };
+      return { stub: stub as unknown as PackageEdgeStub, calls: () => calls };
+    };
+    const assetUrl = "https://tock.local/api/packages/pkg/%40test%2Fcache-pkg/9.9.9/dist/ui.js";
+    const ownerA = makeStub("w10-pkg-cache-owner-a@test", "console.log('a');");
+    const ownerB = makeStub("w10-pkg-cache-owner-b@test", "console.log('b');");
+
+    const fetchAsset = (stub: PackageEdgeStub, headers: Record<string, string> = {}, method = "GET") => {
+      const req = new Request(assetUrl, { method, headers });
+      return Effect.runPromise(handlePackageAssetRequest(req, new URL(req.url), stub));
+    };
+
+    const first = await fetchAsset(ownerA.stub);
+    expect(first?.status).toBe(200);
+    expect(first?.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    expect(first?.headers.get("etag")).toMatch(/^W\/"9\.9\.9-\d+-[0-9a-f]{16}"$/);
+    expect(await first?.text()).toBe("console.log('a');");
+    expect(ownerA.calls()).toBe(1);
+
+    const etag = first!.headers.get("etag")!;
+    const second = await fetchAsset(ownerA.stub);
+    expect(second?.status).toBe(200);
+    expect(second?.headers.get("etag")).toBe(etag);
+    expect(second?.headers.get("content-type")).toBe("application/javascript; charset=utf-8");
+    expect(second?.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    expect(await second?.text()).toBe("console.log('a');");
+    expect(ownerA.calls()).toBe(1);
+
+    const notModified = await fetchAsset(ownerA.stub, { "if-none-match": etag });
+    expect(notModified?.status).toBe(304);
+    expect(notModified?.headers.get("etag")).toBe(etag);
+    expect(await notModified?.text()).toBe("");
+    expect(ownerA.calls()).toBe(1);
+
+    const head = await fetchAsset(ownerA.stub, {}, "HEAD");
+    expect(head?.status).toBe(200);
+    expect(head?.headers.get("etag")).toBe(etag);
+    expect(await head?.text()).toBe("");
+    expect(ownerA.calls()).toBe(1);
+
+    // Same package/version/path for another owner must not reuse owner A's cache entry.
+    const other = await fetchAsset(ownerB.stub);
+    expect(other?.status).toBe(200);
+    expect(await other?.text()).toBe("console.log('b');");
+    expect(ownerB.calls()).toBe(1);
+  });
+
+  it("caches immutable R2 file metadata per owner so repeat downloads avoid DO wakes, while inline files still hit the DO", async () => {
+    const owner = "w10-file-meta-cache-owner@test";
+    const fileId = "w10-file-meta-cache-id";
+    const r2Key = `files/${fileId}/notes.txt`;
+    const bytes = new TextEncoder().encode("cached r2 bytes");
+    const r2GetCalls: string[] = [];
+    const r2 = {
+      get: async (key: string) => {
+        r2GetCalls.push(key);
+        if (key !== r2Key) return null;
+        return { body: new Response(bytes).body };
+      },
+    } as unknown as R2Bucket;
+    const meta = {
+      id: fileId,
+      name: "notes.txt",
+      mime: "text/plain",
+      size: bytes.byteLength,
+      storageKind: "r2" as const,
+      sessionId: null,
+      createdAt: 1,
+    };
+    let metaCalls = 0;
+    const stub = {
+      id: { name: owner },
+      getFileMetaOrInline: async (id: string) => {
+        metaCalls += 1;
+        return id === fileId ? { kind: "r2" as const, meta, r2Key } : null;
+      },
+      getFile: async () => {
+        throw new Error("unexpected DO getFile call for cached R2 file");
+      },
+    } as unknown as DurableObjectStub<TockDO>;
+    const fileEnv = { ...testEnv, FILES: r2 } as WorkerEnv;
+    const download = () =>
+      Effect.runPromise(
+        handleFileDownload(new Request(`https://tock.local/api/files/${fileId}`), fileId, fileEnv, stub),
+      );
+
+    const first = await download();
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe("cached r2 bytes");
+    expect(metaCalls).toBe(1);
+    expect(r2GetCalls).toEqual([r2Key]);
+
+    const second = await download();
+    expect(second.status).toBe(200);
+    expect(await second.text()).toBe("cached r2 bytes");
+    expect(metaCalls).toBe(1);
+    expect(r2GetCalls).toEqual([r2Key, r2Key]);
+
+    // Inline files are not cached by the metadata cache.
+    const inlineId = "w10-file-inline-id";
+    let inlineCalls = 0;
+    const inlineStub = {
+      id: { name: owner },
+      getFileMetaOrInline: async () => {
+        inlineCalls += 1;
+        return {
+          kind: "inline" as const,
+          meta: { ...meta, id: inlineId },
+          bytes: new TextEncoder().encode("inline"),
+        };
+      },
+    } as unknown as DurableObjectStub<TockDO>;
+    const inlineUrl = `https://tock.local/api/files/${inlineId}`;
+    const inlineFirst = await Effect.runPromise(
+      handleFileDownload(new Request(inlineUrl), inlineId, fileEnv, inlineStub),
+    );
+    const inlineSecond = await Effect.runPromise(
+      handleFileDownload(new Request(inlineUrl), inlineId, fileEnv, inlineStub),
+    );
+    expect(await inlineFirst.text()).toBe("inline");
+    expect(await inlineSecond.text()).toBe("inline");
+    expect(inlineCalls).toBe(2);
   });
 });

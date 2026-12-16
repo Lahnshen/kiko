@@ -3,17 +3,19 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Glob from "effect/Glob";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { deleteReturningChanged, pruneByCutoff } from "../lib/sql.js";
+import { deleteReturningChanged } from "../lib/sql.js";
+import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
+import { createCasR2Store } from "../storage/CasR2.js";
 import {
   applyRevisionPatch,
   applySpans,
   compileWorkspaceGlob,
   findWhitespaceTolerantSpans,
   grepRows,
-  reversePatch,
   type WorkspaceGrepMatch,
 } from "./workspace-text.js";
 import {
@@ -31,11 +33,16 @@ import {
   type WorkspaceSearchEntry,
   type WorkspaceTreeOptions,
 } from "./workspace-tree.js";
+import {
+  evictWorkspaceCasCache, hydrateWorkspaceContent, hydrateWorkspaceContents, makeWorkspaceReadCache,
+  MAX_REVISIONS_PER_FILE, offloadWorkspaceContent, pruneScratchRows, recordWorkspaceRevision,
+  REVISION_PRUNE_SLACK, type WorkspaceReadEntry, WORKSPACE_CAS_PREFIX, WORKSPACE_CAS_THRESHOLD_BYTES,
+} from "./workspace-revisions.js";
+
+export type { WorkspaceReadEntry } from "./workspace-revisions.js";
 
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
 const MAX_WORKSPACE_FILES = 500;
-const MAX_REVISIONS_PER_FILE = 10;
-const MAX_REVISION_DIFF_CHARS = 128 * 1024;
 const DEFAULT_GREP_MAX_MATCHES = 100;
 const DEFAULT_SCRATCH_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -53,8 +60,9 @@ export interface WorkspaceWriteOptions {
   readonly now?: number;
 }
 
-export interface WorkspaceReadEntry extends WorkspaceFileEntry {
-  readonly content: string;
+export interface WorkspaceCacheStats {
+  readonly entries: number;
+  readonly bytes: number;
 }
 
 /** A path, pattern or edit the workspace cannot accept. */
@@ -165,6 +173,9 @@ export class Workspace extends Context.Service<
       now?: number,
     ) => Effect.Effect<WorkspaceMoveResult, WorkspaceInvalid | WorkspaceNotFound | WorkspaceConflict>;
     readonly list: (prefix?: string, opts?: ListOptions) => Effect.Effect<WorkspaceFileEntry[], WorkspaceInvalid>;
+    readonly invalidateCache: () => Effect.Effect<void>;
+    readonly cacheStats: () => Effect.Effect<WorkspaceCacheStats>;
+    readonly evictCache: (targetBytes: number) => Effect.Effect<number>;
     readonly tree: (prefix?: string, depth?: number, opts?: WorkspaceTreeOptions) => Effect.Effect<string, WorkspaceInvalid>;
     readonly search: (query: string, limit?: number) => Effect.Effect<WorkspaceSearchEntry[]>;
     readonly glob: (pattern: string) => Effect.Effect<WorkspaceFileEntry[]>;
@@ -205,32 +216,77 @@ const now = (given: number | undefined) => (given === undefined ? Clock.currentT
 const make = Effect.gen(function* () {
   const { sql, storage } = yield* DoStorage;
   const events = yield* DomainEvents;
+  const envOpt = yield* Effect.serviceOption(DoEnv);
+  const cas = Option.isSome(envOpt) && envOpt.value.FILES
+    ? createCasR2Store(envOpt.value.FILES, { prefix: "cas/workspace/", thresholdBytes: WORKSPACE_CAS_THRESHOLD_BYTES })
+    : null;
   let scratchWrites = 0;
 
   const count = (query: string, ...params: unknown[]) =>
     Number(sql.exec<{ n: number }>(query, ...params).one().n ?? 0);
   const exists = (table: "tock_workspace_files" | "tock_workspace_folders", path: string) =>
     sql.exec(`SELECT path FROM ${table} WHERE path = ?`, path).toArray().length > 0;
-  const readRow = (norm: string): string | null => {
-    const row = sql.exec<{ content: string }>(`SELECT content FROM tock_workspace_files WHERE path = ?`, norm).toArray()[0];
-    return row ? String(row.content) : null;
+
+  const {
+    cacheDelete,
+    cacheGet,
+    cacheSet,
+    cacheInvalidateRange,
+    cacheInvalidateSubtree,
+    bytes: cacheBytes,
+    entries: cacheEntries,
+    evict: cacheEvict,
+  } = makeWorkspaceReadCache();
+  const invalidateCache = Effect.fn("Workspace.invalidateCache")(() =>
+    Effect.sync(() => cacheInvalidateRange("", "\uffff")),
+  );
+  const cacheStats = Effect.fn("Workspace.cacheStats")(() =>
+    Effect.sync(
+      (): WorkspaceCacheStats => ({
+        entries: cacheEntries(),
+        bytes: cacheBytes() + (cas?.cacheBytes() ?? 0),
+      }),
+    ),
+  );
+  const evictCache = Effect.fn("Workspace.evictCache")((targetBytes: number) => Effect.sync(() => {
+    const freed = cacheEvict(targetBytes);
+    return freed + evictWorkspaceCasCache(cas, Math.max(0, targetBytes - freed));
+  }));
+  const loadEntry = (norm: string): Effect.Effect<WorkspaceReadEntry | null> => {
+    const cached = cacheGet(norm);
+    if (cached.hit) return Effect.succeed(cached.value);
+    const row = sql.exec<{ path: string; content: string; size: number; updated_at: number }>(
+      `SELECT path, content, size, updated_at FROM tock_workspace_files WHERE path = ?`, norm,
+    ).toArray()[0];
+    if (!row) {
+      cacheSet(norm, null);
+      return Effect.succeed(null);
+    }
+    const raw = String(row.content);
+    const finish = (content: string): WorkspaceReadEntry => {
+      const entry: WorkspaceReadEntry = { path: String(row.path), content, size: Number(row.size), updatedAt: Number(row.updated_at) };
+      cacheSet(norm, entry);
+      return entry;
+    };
+    if (!raw.startsWith(WORKSPACE_CAS_PREFIX)) return Effect.succeed(finish(raw));
+    return Effect.map(Effect.promise(() => hydrateWorkspaceContent(cas, raw)), finish);
   };
+
   const changed = (action: "upsert" | "delete" | "refresh", id: string, channelId: string | null) =>
     events.changed("workspace", { action, id, channelId });
 
-  const pruneScratchRows = (olderThanMs: number, at: number): number =>
-    sql.exec(
-      `DELETE FROM tock_workspace_files
-       WHERE path >= '/workspace/.scratch/' AND path < '/workspace/.scratch0' AND updated_at < ?`,
-      at - Math.max(0, olderThanMs),
-    ).rowsWritten;
+  const pruneScratchRowsAt = (olderThanMs: number, at: number): number =>
+    pruneScratchRows(sql, cacheInvalidateRange, olderThanMs, at);
 
   const writeKnown = Effect.fnUntraced(function* (
     norm: string,
     content: string,
-    previous: string | null,
+    previous: WorkspaceReadEntry | null,
     opts?: WorkspaceWriteOptions,
   ) {
+    if (previous !== null && previous.content === content) {
+      return { path: norm, size: previous.size, updatedAt: previous.updatedAt } satisfies WorkspaceFileEntry;
+    }
     const size = utf8Encoder.encode(content).byteLength;
     if (size > MAX_WORKSPACE_FILE_BYTES) {
       return yield* new WorkspaceLimit({ reason: "file_too_large", limit: MAX_WORKSPACE_FILE_BYTES });
@@ -239,7 +295,7 @@ const make = Effect.gen(function* () {
     if (previous === null) {
       const files = count(`SELECT COUNT(*) AS n FROM tock_workspace_files`);
       if (files >= MAX_WORKSPACE_FILES) {
-        const pruned = pruneScratchRows(DEFAULT_SCRATCH_TTL_MS, at);
+        const pruned = pruneScratchRowsAt(DEFAULT_SCRATCH_TTL_MS, at);
         const remaining = pruned > 0 ? count(`SELECT COUNT(*) AS n FROM tock_workspace_files`) : files;
         if (remaining >= MAX_WORKSPACE_FILES) {
           return yield* new WorkspaceLimit({ reason: "file_count", limit: MAX_WORKSPACE_FILES });
@@ -247,26 +303,12 @@ const make = Effect.gen(function* () {
       }
     }
     const recordRevision = opts?.recordRevision ?? !norm.startsWith(SCRATCH_PREFIX);
-    if (
-      previous !== null &&
-      recordRevision &&
-      previous !== content &&
-      previous.length <= MAX_REVISION_DIFF_CHARS &&
-      content.length <= MAX_REVISION_DIFF_CHARS
-    ) {
-      sql.exec(
-        `INSERT INTO tock_workspace_revisions (path, patch, created_at) VALUES (?, ?, ?)`,
-        norm,
-        reversePatch(content, previous),
-        at,
-      );
-      pruneByCutoff(sql, {
-        table: "tock_workspace_revisions",
-        orderColumn: "id",
-        keep: MAX_REVISIONS_PER_FILE,
-        where: "path = ?",
-        params: [norm],
-      });
+    const stored =
+      cas === null || size < WORKSPACE_CAS_THRESHOLD_BYTES
+        ? content
+        : yield* Effect.promise(() => offloadWorkspaceContent(cas, content, size));
+    if (previous !== null) {
+      recordWorkspaceRevision(sql, norm, content, previous.content, recordRevision, at);
     }
     sql.exec(
       `INSERT INTO tock_workspace_files (path, content, size, updated_at)
@@ -276,38 +318,27 @@ const make = Effect.gen(function* () {
          size = excluded.size,
          updated_at = excluded.updated_at`,
       norm,
-      content,
+      stored,
       size,
       at,
     );
+    cacheDelete(norm);
     if (!isScratchPrefix(norm)) yield* changed("upsert", norm, channelIdFromWorkspacePath(norm));
     return { path: norm, size, updatedAt: at } satisfies WorkspaceFileEntry;
   });
 
   const read = Effect.fn("Workspace.read")(function* (path: string) {
-    return readRow(yield* normalizePath(path));
+    const entry = yield* loadEntry(yield* normalizePath(path));
+    return entry === null ? null : entry.content;
   });
 
   const readEntry = Effect.fn("Workspace.readEntry")(function* (path: string) {
-    const norm = yield* normalizePath(path);
-    const row = sql
-      .exec<{ path: string; content: string; size: number; updated_at: number }>(
-        `SELECT path, content, size, updated_at FROM tock_workspace_files WHERE path = ?`,
-        norm,
-      )
-      .toArray()[0];
-    if (!row) return null;
-    return {
-      path: String(row.path),
-      content: String(row.content),
-      size: Number(row.size),
-      updatedAt: Number(row.updated_at),
-    } satisfies WorkspaceReadEntry;
+    return yield* loadEntry(yield* normalizePath(path));
   });
 
   const write = Effect.fn("Workspace.write")(function* (path: string, content: string, opts?: WorkspaceWriteOptions) {
     const norm = yield* normalizePath(path);
-    return yield* writeKnown(norm, content, readRow(norm), opts);
+    return yield* writeKnown(norm, content, yield* loadEntry(norm), opts);
   });
 
   const edit = Effect.fn("Workspace.edit")(function* (
@@ -317,14 +348,15 @@ const make = Effect.gen(function* () {
     replaceAll = false,
   ) {
     const norm = yield* normalizePath(path);
-    const current = readRow(norm);
-    if (current === null) return yield* new WorkspaceNotFound({ reason: "file", path: norm });
+    const currentEntry = yield* loadEntry(norm);
+    if (currentEntry === null) return yield* new WorkspaceNotFound({ reason: "file", path: norm });
+    const current = currentEntry.content;
     if (!oldString) return yield* new WorkspaceInvalid({ reason: "edit_empty_match", detail: norm });
     if (current.includes(oldString)) {
       const next = replaceAll
         ? current.split(oldString).join(newString)
         : current.replace(oldString, () => newString);
-      return yield* writeKnown(norm, next, current);
+      return yield* writeKnown(norm, next, currentEntry);
     }
     const spans = findWhitespaceTolerantSpans(current, oldString);
     if (spans.length === 0) return yield* new WorkspaceNotFound({ reason: "edit_match", path: norm });
@@ -333,7 +365,7 @@ const make = Effect.gen(function* () {
     }
     const eol = current.includes("\r\n") ? "\r\n" : "\n";
     const replacement = newString.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, eol);
-    return yield* writeKnown(norm, applySpans(current, spans, replacement), current);
+    return yield* writeKnown(norm, applySpans(current, spans, replacement), currentEntry);
   });
 
   const mkdir = Effect.fn("Workspace.mkdir")(function* (path: string, given?: number) {
@@ -402,12 +434,14 @@ const make = Effect.gen(function* () {
         }
         return fileCount + folderCount;
       });
+      if (deletedCount > 0) cacheInvalidateSubtree(norm);
       if (deletedCount > 0 && !isScratchPrefix(norm)) yield* changed("delete", norm, channelIdFromWorkspacePath(norm));
       return { deleted: deletedCount > 0, deletedCount };
     }
 
     if (deleteReturningChanged(sql, `DELETE FROM tock_workspace_files WHERE path = ?`, norm)) {
       sql.exec(`DELETE FROM tock_workspace_revisions WHERE path = ?`, norm);
+      cacheDelete(norm);
       if (!isScratchPrefix(norm)) yield* changed("delete", norm, channelIdFromWorkspacePath(norm));
       return { deleted: true, deletedCount: 1 };
     }
@@ -418,6 +452,7 @@ const make = Effect.gen(function* () {
       return yield* new WorkspaceConflict({ reason: "folder_not_empty", path: norm, detail: "" });
     }
     sql.exec(`DELETE FROM tock_workspace_folders WHERE path = ?`, norm);
+    cacheDelete(norm);
     if (!isScratchPrefix(norm)) yield* changed("delete", norm, channelIdFromWorkspacePath(norm));
     return { deleted: true, deletedCount: 1 };
   });
@@ -477,6 +512,8 @@ const make = Effect.gen(function* () {
         }
       }
     });
+    cacheInvalidateSubtree(from);
+    cacheInvalidateSubtree(to);
     if (!isScratchPrefix(from) || !isScratchPrefix(to)) {
       yield* changed("refresh", to, channelIdFromWorkspacePath(to) ?? channelIdFromWorkspacePath(from));
     }
@@ -516,21 +553,22 @@ const make = Effect.gen(function* () {
     return renderWorkspaceTree(listRows(normPrefix, includeScratch), normPrefix, depth, { maxItems: opts?.maxItems });
   });
 
-  const search = Effect.fn("Workspace.search")((query: string, limit = 20) =>
-    Effect.sync(() => {
-      const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      if (tokens.length === 0) return [];
-      const safeLimit = Math.min(50, Math.max(1, Math.trunc(limit)));
-      // Rank once in JS. Sorting full bodies in SQLite first would buffer the workspace.
-      const rows = sql.exec<{ path: string; content: string; size: number; updated_at: number }>(
-        query.toLowerCase().includes(".scratch")
-          ? `SELECT path, content, size, updated_at FROM tock_workspace_files`
-          : `SELECT path, content, size, updated_at FROM tock_workspace_files
-             WHERE NOT (path >= '/workspace/.scratch/' AND path < '/workspace/.scratch0')`,
-      );
-      return searchWorkspaceRows(rows, tokens, safeLimit);
-    }),
-  );
+  const search = Effect.fn("Workspace.search")(function* (query: string, limit = 20) {
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return [];
+    const safeLimit = Math.min(50, Math.max(1, Math.trunc(limit)));
+    // Rank once in JS. Sorting full bodies in SQLite first would buffer the workspace.
+    const rows = sql.exec<{ path: string; content: string; size: number; updated_at: number }>(
+      query.toLowerCase().includes(".scratch")
+        ? `SELECT path, content, size, updated_at FROM tock_workspace_files`
+        : `SELECT path, content, size, updated_at FROM tock_workspace_files
+           WHERE NOT (path >= '/workspace/.scratch/' AND path < '/workspace/.scratch0')`,
+    ).toArray();
+    const hydrated = rows.some((r) => String(r.content).startsWith(WORKSPACE_CAS_PREFIX))
+      ? yield* Effect.promise(() => hydrateWorkspaceContents(cas, rows))
+      : rows;
+    return searchWorkspaceRows(hydrated, tokens, safeLimit);
+  });
 
   const glob = Effect.fn("Workspace.glob")((pattern: string) =>
     Effect.sync(() => {
@@ -565,13 +603,16 @@ const make = Effect.gen(function* () {
       normPrefix,
       `${normPrefix}/`,
       `${normPrefix}0`,
-    );
-    return grepRows(rows, re, maxMatches);
+    ).toArray();
+    const hydrated = rows.some((r) => String(r.content).startsWith(WORKSPACE_CAS_PREFIX))
+      ? yield* Effect.promise(() => hydrateWorkspaceContents(cas, rows))
+      : rows;
+    return grepRows(hydrated, re, maxMatches);
   });
 
   const history = Effect.fn("Workspace.history")(function* (path: string, limit = MAX_REVISIONS_PER_FILE) {
     const norm = yield* normalizePath(path);
-    const clamped = Math.max(1, Math.min(MAX_REVISIONS_PER_FILE, Math.floor(limit)));
+    const clamped = Math.max(1, Math.min(MAX_REVISIONS_PER_FILE + REVISION_PRUNE_SLACK, Math.floor(limit)));
     return sql
       .exec<{ id: number; path: string; patch: string; created_at: number }>(
         `SELECT id, path, patch, created_at FROM tock_workspace_revisions WHERE path = ? ORDER BY id DESC LIMIT ?`,
@@ -589,8 +630,9 @@ const make = Effect.gen(function* () {
 
   const rollback = Effect.fn("Workspace.rollback")(function* (path: string, revisionId: number) {
     const norm = yield* normalizePath(path);
-    const current = readRow(norm);
-    if (current === null) return yield* new WorkspaceNotFound({ reason: "file", path: norm });
+    const currentEntry = yield* loadEntry(norm);
+    if (currentEntry === null) return yield* new WorkspaceNotFound({ reason: "file", path: norm });
+    const current = currentEntry.content;
     const target = sql
       .exec(`SELECT id FROM tock_workspace_revisions WHERE path = ? AND id = ? LIMIT 1`, norm, revisionId)
       .toArray()[0];
@@ -610,7 +652,7 @@ const make = Effect.gen(function* () {
       }
       reconstructed = next;
     }
-    return yield* writeKnown(norm, reconstructed, current);
+    return yield* writeKnown(norm, reconstructed, currentEntry);
   });
 
   const writeScratch = Effect.fn("Workspace.writeScratch")(function* (
@@ -622,13 +664,13 @@ const make = Effect.gen(function* () {
     const entry = yield* write(path, content, { recordRevision: false, now: at });
     scratchWrites += 1;
     if (scratchWrites % Math.max(1, Math.floor(opts?.pruneEvery ?? 32)) === 0) {
-      pruneScratchRows(opts?.ttlMs ?? DEFAULT_SCRATCH_TTL_MS, at);
+      pruneScratchRowsAt(opts?.ttlMs ?? DEFAULT_SCRATCH_TTL_MS, at);
     }
     return entry;
   });
 
   const pruneScratch = Effect.fn("Workspace.pruneScratch")(function* (olderThanMs = DEFAULT_SCRATCH_TTL_MS, given?: number) {
-    return pruneScratchRows(olderThanMs, yield* now(given));
+    return pruneScratchRowsAt(olderThanMs, yield* now(given));
   });
 
   const readScript = Effect.fn("Workspace.readScript")((nameOrPath: string) =>
@@ -640,8 +682,8 @@ const make = Effect.gen(function* () {
   );
 
   return Workspace.of({
-    read, readEntry, write, edit, mkdir, listFolders, deleteDetailed, delete: remove, move, list,
-    tree, search, glob, find, grep, history, rollback, writeScratch, pruneScratch, readScript,
+    read, readEntry, write, edit, mkdir, listFolders, deleteDetailed, delete: remove, move, list, invalidateCache,
+    cacheStats, evictCache, tree, search, glob, find, grep, history, rollback, writeScratch, pruneScratch, readScript,
   });
 });
 

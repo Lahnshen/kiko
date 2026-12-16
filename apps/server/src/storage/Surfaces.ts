@@ -12,21 +12,21 @@ import {
   resolveActionTarget,
   validateSurface,
   type SurfaceDataPatch,
-  type SurfaceDocument,
 } from "@kiko/protocol/surface";
-import type { VisualSpec } from "@kiko/protocol/visual/patch";
 import type { VisualVerificationSummary } from "@kiko/protocol/visual";
-import { deleteReturningChanged, pruneByCutoff } from "../lib/sql.js";
-import { parseStoredSpec } from "./surface-spec.js";
+import { deleteReturningChanged } from "../lib/sql.js";
+import {
+  listSurfaceRows,
+  mapSurfaceRow,
+  pruneSurfaceRows,
+  readSurfaceRow,
+  sameSurfaceRow,
+  updateSurfaceRecord,
+  upsertSurfaceRecord,
+  type SurfaceRecord,
+} from "./surface-rows.js";
 
-const MAX_OPEN_SURFACES = 50;
-const MAX_CLOSED_SURFACES = 200;
-
-export interface SurfaceRecord extends SurfaceDocument {
-  readonly channelId: string | null;
-}
-
-const SURFACE_COLUMNS = "id, channel_id, title, spec_json, status, version, updated_at";
+export type { SurfaceRecord } from "./surface-rows.js";
 
 export class Surfaces extends Context.Service<
   Surfaces,
@@ -131,12 +131,14 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   /** OpenUI parsing and validation (the visual catalog, lang-core and zod) load with the first surface read, not at startup. */
   const visual = yield* Effect.cached(Effect.promise(() => import("@kiko/protocol/visual")));
-  const get = Effect.fn("Surfaces.get")(function* (id: string) {
+  const loadRow = Effect.fnUntraced(function* (id: string) {
     const { isVisualSpec } = yield* visual;
-    const row = sql
-      .exec(`SELECT ${SURFACE_COLUMNS} FROM tock_surfaces WHERE id = ?`, id)
-      .toArray()[0];
-    return row ? mapRow(row, isVisualSpec) : undefined;
+    const row = readSurfaceRow(sql, id);
+    return row ? { row, record: mapSurfaceRow(row, isVisualSpec) } : undefined;
+  });
+  const get = Effect.fn("Surfaces.get")(function* (id: string) {
+    const loaded = yield* loadRow(id);
+    return loaded?.record;
   });
 
   const list = Effect.fn("Surfaces.list")(function* (opts?: {
@@ -145,54 +147,8 @@ const make = Effect.gen(function* () {
     limit?: number;
   }) {
     const { isVisualSpec } = yield* visual;
-    const status = opts?.status ?? "open";
-    const limit =
-      opts?.limit === undefined || !Number.isFinite(opts.limit)
-        ? 200
-        : Math.max(1, Math.min(200, Math.floor(opts.limit)));
-    const where: string[] = [];
-    const params: unknown[] = [];
-    if (status !== "all") {
-      where.push("status = ?");
-      params.push(status);
-    }
-    if (opts?.channelId) {
-      where.push("channel_id = ?");
-      params.push(opts.channelId);
-    }
-    const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
-    const rows = sql
-      .exec(
-        `SELECT ${SURFACE_COLUMNS} FROM tock_surfaces ${clause} ORDER BY updated_at DESC, id DESC LIMIT ?`,
-        ...params,
-        limit,
-      )
-      .toArray();
-    return rows.map((r) => mapRow(r, isVisualSpec));
+    return listSurfaceRows(sql, opts, isVisualSpec);
   });
-
-  /**
-   * Close open surfaces beyond the newest MAX_OPEN_SURFACES. Selects by an
-   * explicit `ORDER BY updated_at DESC, id DESC ... OFFSET` over row ids —
-   * never by a bare timestamp cutoff — so surfaces sharing the same
-   * `updated_at` (e.g. the just-upserted one) are never closed by a tie.
-   */
-
-  function pruneOpenSurfaces(): void {
-    sql.exec(
-      `UPDATE tock_surfaces SET status = 'closed' WHERE id IN (
-         SELECT id FROM tock_surfaces WHERE status = 'open'
-         ORDER BY updated_at DESC, id DESC LIMIT -1 OFFSET ?
-       )`,
-      MAX_OPEN_SURFACES,
-    );
-    pruneByCutoff(sql, {
-      table: "tock_surfaces",
-      orderColumn: "updated_at",
-      keep: MAX_CLOSED_SURFACES,
-      where: "status = 'closed'",
-    });
-  }
 
   const upsert = Effect.fn("Surfaces.upsert")(function* (input: {
     id?: string;
@@ -214,7 +170,8 @@ const make = Effect.gen(function* () {
     const id = (
       input.id?.trim().replace(/[^a-zA-Z0-9._-]/g, "-") || (yield* random.uuidV4())
     ).slice(0, 64);
-    const existing = yield* get(id);
+    const loaded = yield* loadRow(id);
+    const existing = loaded?.record;
     if (
       existing &&
       existing.channelId &&
@@ -243,24 +200,15 @@ const make = Effect.gen(function* () {
       data: checked.data,
       ...(palette !== undefined ? { palette } : {}),
     });
+    if (
+      loaded &&
+      existing &&
+      sameSurfaceRow(loaded.row, { title, status: "open", specJson, channelId })
+    ) {
+      return { ok: true, surface: existing, warnings: checked.warnings };
+    }
 
-    sql.exec(
-      `INSERT INTO tock_surfaces (id, channel_id, title, spec_json, status, version, updated_at)
-       VALUES (?, ?, ?, ?, 'open', ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         channel_id = excluded.channel_id,
-         title = excluded.title,
-         spec_json = excluded.spec_json,
-         status = 'open',
-         version = excluded.version,
-         updated_at = excluded.updated_at`,
-      id,
-      channelId,
-      title,
-      specJson,
-      version,
-      now,
-    );
+    upsertSurfaceRecord(sql, { id, channelId, title, specJson, version, now });
 
     const record: SurfaceRecord = {
       id,
@@ -274,7 +222,7 @@ const make = Effect.gen(function* () {
       updatedAt: now,
     };
 
-    pruneOpenSurfaces();
+    pruneSurfaceRows(sql);
     yield* events.changed("surfaces", {
       action: "upsert",
       id: record.id,
@@ -304,7 +252,8 @@ const make = Effect.gen(function* () {
     const id = (
       input.id?.trim().replace(/[^a-zA-Z0-9._-]/g, "-") || (yield* random.uuidV4())
     ).slice(0, 64);
-    const existing = yield* get(id);
+    const loaded = yield* loadRow(id);
+    const existing = loaded?.record;
     if (
       existing &&
       existing.channelId &&
@@ -336,24 +285,20 @@ const make = Effect.gen(function* () {
       data,
       openui: checked.code,
     });
+    if (
+      loaded &&
+      existing &&
+      sameSurfaceRow(loaded.row, { title, status: "open", specJson, channelId })
+    ) {
+      return {
+        ok: true,
+        surface: existing,
+        warnings: checked.warnings,
+        summary: checked.summary,
+      };
+    }
 
-    sql.exec(
-      `INSERT INTO tock_surfaces (id, channel_id, title, spec_json, status, version, updated_at)
-       VALUES (?, ?, ?, ?, 'open', ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         channel_id = excluded.channel_id,
-         title = excluded.title,
-         spec_json = excluded.spec_json,
-         status = 'open',
-         version = excluded.version,
-         updated_at = excluded.updated_at`,
-      id,
-      channelId,
-      title,
-      specJson,
-      version,
-      now,
-    );
+    upsertSurfaceRecord(sql, { id, channelId, title, specJson, version, now });
 
     const record: SurfaceRecord = {
       id,
@@ -367,7 +312,7 @@ const make = Effect.gen(function* () {
       updatedAt: now,
     };
 
-    pruneOpenSurfaces();
+    pruneSurfaceRows(sql);
     yield* events.changed("surfaces", {
       action: "upsert",
       id: record.id,
@@ -397,8 +342,9 @@ const make = Effect.gen(function* () {
         readonly problems?: readonly { readonly path: string; readonly message: string }[];
       }
   > {
-    const existing = yield* get(input.id);
-    if (!existing) return { ok: false, error: `Visual "${input.id}" not found.` };
+    const loaded = yield* loadRow(input.id);
+    const existing = loaded?.record;
+    if (!existing || !loaded) return { ok: false, error: `Visual "${input.id}" not found.` };
     if (!existing.openui && input.code === undefined) {
       return {
         ok: false,
@@ -449,16 +395,18 @@ const make = Effect.gen(function* () {
       data,
       openui: nextCode,
     });
+    if (sameSurfaceRow(loaded.row, { title, status, specJson })) {
+      return { ok: true, surface: existing, warnings, ...(summary ? { summary } : {}) };
+    }
 
-    sql.exec(
-      `UPDATE tock_surfaces SET title = ?, spec_json = ?, status = ?, version = ?, updated_at = ? WHERE id = ?`,
+    updateSurfaceRecord(sql, {
+      id: existing.id,
       title,
       specJson,
       status,
       version,
       now,
-      existing.id,
-    );
+    });
 
     const record: SurfaceRecord = {
       id: existing.id,
@@ -494,8 +442,9 @@ const make = Effect.gen(function* () {
         readonly problems?: readonly { readonly path: string; readonly message: string }[];
       }
   > {
-    const existing = yield* get(input.id);
-    if (!existing) return { ok: false, error: `Surface "${input.id}" not found.` };
+    const loaded = yield* loadRow(input.id);
+    const existing = loaded?.record;
+    if (!existing || !loaded) return { ok: false, error: `Surface "${input.id}" not found.` };
 
     const nextData = input.dataPatches?.length
       ? applyDataPatches(existing.data, input.dataPatches)
@@ -534,16 +483,18 @@ const make = Effect.gen(function* () {
       ...(preservedOpenui !== undefined ? { openui: preservedOpenui } : {}),
       ...(preservedVisualSpec !== undefined ? { visualSpec: preservedVisualSpec } : {}),
     });
+    if (sameSurfaceRow(loaded.row, { title, status, specJson })) {
+      return { ok: true, surface: existing, warnings };
+    }
 
-    sql.exec(
-      `UPDATE tock_surfaces SET title = ?, spec_json = ?, status = ?, version = ?, updated_at = ? WHERE id = ?`,
+    updateSurfaceRecord(sql, {
+      id: existing.id,
       title,
       specJson,
       status,
       version,
       now,
-      existing.id,
-    );
+    });
 
     const record: SurfaceRecord = {
       id: existing.id,
@@ -626,6 +577,7 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<SurfaceRecord | null> {
     const existing = yield* get(id);
     if (!existing) return null;
+    if (existing.status === "closed") return existing;
     const now = yield* Clock.currentTimeMillis;
     sql.exec(`UPDATE tock_surfaces SET status = 'closed', updated_at = ? WHERE id = ?`, now, id);
     yield* events.changed("surfaces", {
@@ -641,27 +593,6 @@ const make = Effect.gen(function* () {
     if (deleted) yield* events.changed("surfaces", { action: "delete", id });
     return deleted;
   });
-
-  function mapRow(
-    r: Record<string, unknown>,
-    isVisualSpec: (value: unknown) => value is VisualSpec,
-  ): SurfaceRecord {
-    const spec = parseStoredSpec(String(r.spec_json ?? ""), isVisualSpec);
-    const title = String(r.title ?? "");
-    return {
-      id: String(r.id),
-      channelId: r.channel_id === null || r.channel_id === undefined ? null : String(r.channel_id),
-      ...(title ? { title } : {}),
-      ...(spec.palette !== undefined ? { palette: spec.palette } : {}),
-      layout: spec.layout,
-      data: spec.data,
-      ...(spec.openui !== undefined ? { openui: spec.openui } : {}),
-      ...(spec.visualSpec !== undefined ? { visualSpec: spec.visualSpec } : {}),
-      status: r.status === "closed" ? "closed" : "open",
-      version: Number(r.version ?? 1),
-      updatedAt: Number(r.updated_at ?? 0),
-    };
-  }
 
   return Surfaces.of({
     get,

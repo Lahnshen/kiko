@@ -122,7 +122,7 @@ afterEach(() => {
 })
 
 describe("ConnectionSupervisor endpoint", () => {
-  it("dials app.kiko.works' gateway on this page's own origin, never the backend or its key", async () => {
+  it("dials app.kiko.works' gateway directly over /ws on this page's own origin without a serial health request", async () => {
     const asked: string[] = []
     backend.http = (url, headers) => {
       asked.push(`${url.origin}${url.pathname} ${headers.authorization ?? "no authorization"}`)
@@ -130,7 +130,7 @@ describe("ConnectionSupervisor endpoint", () => {
     }
     const phase = await run(Effect.andThen(signedInWithBackend, phaseTag("Connected")))
     expect(phase).toEqual({ _tag: "Connected", generation: 1 })
-    expect(asked).toEqual([`${location.origin}/api/v1/health no authorization`])
+    expect(asked).toEqual([])
     expect(backend.sockets.map((socket) => [socket.url, socket.protocols])).toEqual([[`ws://${location.host}/ws`, undefined]])
   })
 
@@ -146,6 +146,7 @@ describe("ConnectionSupervisor endpoint", () => {
       new Response(JSON.stringify({ ok: false, error }), { status, headers: { "x-kiko-gateway": error } })
     const phaseFor = (error: string, status: number, tag: ConnectionPhase["_tag"]) => {
       backend.http = gatewayRefusing(error, status)
+      backend.refuseSocket = true
       return run(
         Effect.gen(function* () {
           const config = yield* BackendConfig.BackendConfig
@@ -225,10 +226,11 @@ describe("ConnectionSupervisor endpoint", () => {
   })
 })
 
-describe("ConnectionSupervisor health check", () => {
+describe("ConnectionSupervisor failed-socket diagnosis", () => {
   const blockedOrBackoff = (phase: ConnectionPhase) => phase._tag === "Blocked" || phase._tag === "Backoff"
   const settleOn = (health: (url: URL) => Response | "network") => {
     backend.http = (url) => health(url)
+    backend.refuseSocket = true
     return run(Effect.andThen(signedInWithBackend, phaseWhere(blockedOrBackoff)))
   }
   const errorOf = (phase: ConnectionPhase) => (phase._tag === "Blocked" || phase._tag === "Backoff" ? { ...phase.error } : null)
@@ -329,6 +331,24 @@ describe("ConnectionSupervisor socket", () => {
       }),
     )
     expect(generations).toEqual([1, 2])
+    expect(backend.sockets).toHaveLength(2)
+  })
+
+  it("reconnects directly over /ws with no health request", async () => {
+    const asked: string[] = []
+    backend.http = (url) => {
+      asked.push(url.pathname)
+      return json(HEALTHY)
+    }
+    await run(
+      Effect.gen(function* () {
+        yield* signedInWithBackend
+        yield* phaseTag("Connected")
+        backend.open[0]!.drop()
+        yield* phaseWhere((phase) => phase._tag === "Connected" && phase.generation === 2, 5_000)
+      }),
+    )
+    expect(asked.filter((path) => path === "/api/v1/health")).toEqual([])
     expect(backend.sockets).toHaveLength(2)
   })
 
@@ -527,9 +547,11 @@ describe("ConnectionSupervisor deadlines", () => {
   it("includes a stalled health body in the eight-second deadline", async () => {
     vi.useFakeTimers(FAKE)
     vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "")
+    backend.refuseSocket = true
     try {
       backend.http = () => new Response(new ReadableStream<Uint8Array>())
       const phase = await run(Effect.gen(function* () {
+        yield* advance(50)
         yield* advance(8_100)
         return yield* SubscriptionRef.get((yield* ConnectionSupervisor).phase)
       }))
@@ -546,16 +568,17 @@ describe("ConnectionSupervisor deadlines", () => {
       Effect.gen(function* () {
         yield* signedInWithBackend
         yield* advance(50)
+        backend.silent = true
         const connection = yield* ConnectionSupervisor
         const pending = yield* Effect.forkScoped(connection.call("settings.get", {}))
         yield* advance(14_000)
         const early = pending.pollUnsafe()
         yield* advance(1_500)
         const exit = yield* Fiber.await(pending)
-        const probed = backend.requests.includes("owner.get")
+        const ownerGetProbed = backend.requests.includes("owner.get")
         yield* advance(8_500)
         yield* advance(1_000)
-        return { early, exit, probed, phase: yield* SubscriptionRef.get(connection.phase), sockets: backend.sockets.length }
+        return { early, exit, ownerGetProbed, phase: yield* SubscriptionRef.get(connection.phase), sockets: backend.sockets.length }
       }),
     )
     vi.useRealTimers()
@@ -563,7 +586,7 @@ describe("ConnectionSupervisor deadlines", () => {
     expect(Exit.isFailure(result.exit) && result.exit.cause.reasons[0]?._tag === "Fail" && requestErrorOf(result.exit.cause.reasons[0].error)).toMatchObject({
       code: "disconnected",
     })
-    expect(result.probed).toBe(true)
+    expect(result.ownerGetProbed).toBe(false)
     expect(result.sockets).toBe(2)
     expect(result.phase).toEqual({ _tag: "Connected", generation: 2 })
   })
@@ -701,22 +724,59 @@ describe("ConnectionSupervisor deadlines", () => {
     expect(result).toEqual({ during: "Your backend isn't answering", after: null, connected: true })
   })
 
-  it("checks a session's liveness when the tab returns after a long absence", async () => {
+  it("checks a session's liveness when the tab returns after a long absence without an owner.get RPC", async () => {
     vi.useFakeTimers(FAKE)
     backend.rpc = () => "hang"
     const result = await run(
       Effect.gen(function* () {
         yield* signedInWithBackend
         yield* advance(50)
+        const connection = yield* ConnectionSupervisor
         setHidden(true)
         yield* advance(16_000)
         setHidden(false)
         yield* advance(9_000)
+        const afterShortAbsence = backend.sockets.length
+        setHidden(true)
+        yield* advance(61_000)
+        setHidden(false)
+        yield* advance(9_000)
         yield* advance(2_000)
-        return { probed: backend.requests.includes("owner.get"), sockets: backend.sockets.length }
+        return {
+          ownerGet: backend.requests.includes("owner.get"),
+          afterShortAbsence,
+          sockets: backend.sockets.length,
+          phase: yield* SubscriptionRef.get(connection.phase),
+        }
       }),
     )
     vi.useRealTimers()
-    expect(result).toEqual({ probed: true, sockets: 2 })
+    expect(result).toEqual({
+      ownerGet: false,
+      afterShortAbsence: 1,
+      sockets: 1,
+      phase: { _tag: "Connected", generation: 1 },
+    })
+  })
+
+  it("replaces a session that no longer answers pings after returning from a long absence", async () => {
+    vi.useFakeTimers(FAKE)
+    backend.rpc = () => "hang"
+    const result = await run(
+      Effect.gen(function* () {
+        yield* signedInWithBackend
+        yield* advance(50)
+        const connection = yield* ConnectionSupervisor
+        setHidden(true)
+        yield* advance(61_000)
+        backend.silent = true
+        setHidden(false)
+        yield* advance(9_000)
+        yield* advance(2_000)
+        return { ownerGet: backend.requests.includes("owner.get"), sockets: backend.sockets.length, phase: yield* SubscriptionRef.get(connection.phase) }
+      }),
+    )
+    vi.useRealTimers()
+    expect(result).toEqual({ ownerGet: false, sockets: 2, phase: { _tag: "Connected", generation: 2 } })
   })
 })

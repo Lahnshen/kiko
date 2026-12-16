@@ -12,13 +12,10 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { ChatRightPanel } from "~/components/right-panel/ChatRightPanel"
-import { QuickPeekDialog } from "~/components/right-panel/QuickPeekDialog"
 import type { RightPanelTabsHandle } from "~/components/right-panel/RightPanelTabs"
 import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { retireL0Paint } from "~/lib/l0"
-import { preloadSkeletons } from "~/components/ui/skeleton"
 import { markOnce } from "~/lib/rum"
 import { loadCommandPalette, loadSettings, prefetchWhenIdle } from "~/lib/route-chunks"
 import { cn } from "~/lib/utils"
@@ -35,6 +32,14 @@ const LazyShortcutsDialog = lazyChunk(() =>
   import("./ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog })),
 )
 const LazySettingsDialog = lazyChunk(loadSettings, (m) => m.SettingsDialog)
+const LazyChatRightPanel = lazyChunk(
+  () => import("~/components/right-panel/ChatRightPanel"),
+  (m) => m.ChatRightPanel,
+)
+const LazyQuickPeekDialog = lazyChunk(
+  () => import("~/components/right-panel/QuickPeekDialog"),
+  (m) => m.QuickPeekDialog,
+)
 
 const PEEK_OPEN_MS = 180
 const PEEK_CLOSE_MS = 220
@@ -148,14 +153,12 @@ export function AppShell({
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- cancels the peek open and close timers on unmount
   useEffect(() => clearPeekTimers, [clearPeekTimers])
-  // The shell is on screen: index.html's skeleton of the last screen fades out unless the screen under it still holds it
-  // (a transcript still loading), and the app starts remembering this screen for the next load.
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fades the inline L0 boot paint once the shell has laid out and starts measuring the screen for the next one
+  // The shell is on screen: index.html's L0 shell fades out unless the screen under it still holds it
+  // (a transcript still loading).
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fades the inline L0 boot paint once the shell has laid out
   useLayoutEffect(() => {
     retireL0Paint()
     markOnce("shell-painted")
-    void import("~/lib/screen-memory").then((memory) => memory.installScreenMemory())
-    preloadSkeletons()
   }, [])
   // The shell is idle after its first paint: warm the chunks a user opens next.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- schedules the idle-time route chunk prefetch after the shell mounts
@@ -424,24 +427,32 @@ export function AppShell({
           )}
         </main>
 
-        <ErrorBoundary variant="panel" label="right panel">
-          <ChatRightPanel
-            ref={rightPanelTabsRef}
-            currentChannelId={activeThreadId || null}
-            workspaceLayoutElement={layoutEl}
-            chatPaneElement={mainEl}
-            onDragHideChatChange={setChatDragHidePreview}
-          />
-        </ErrorBoundary>
+        {rightSidebarOpen && (
+          <ErrorBoundary variant="panel" label="right panel">
+            <Suspense fallback={null}>
+              <LazyChatRightPanel
+                ref={rightPanelTabsRef}
+                currentChannelId={activeThreadId || null}
+                workspaceLayoutElement={layoutEl}
+                chatPaneElement={mainEl}
+                onDragHideChatChange={setChatDragHidePreview}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        )}
 
-        <ErrorBoundary
-          variant="silent"
-          label="quick peek"
-          resetKey={quickPeekOpen ? "open" : "closed"}
-          onError={() => useWorkspaceStore.getState().closeQuickPeek()}
-        >
-          <QuickPeekDialog />
-        </ErrorBoundary>
+        {quickPeekOpen && (
+          <ErrorBoundary
+            variant="silent"
+            label="quick peek"
+            resetKey="open"
+            onError={() => useWorkspaceStore.getState().closeQuickPeek()}
+          >
+            <Suspense fallback={null}>
+              <LazyQuickPeekDialog />
+            </Suspense>
+          </ErrorBoundary>
+        )}
 
         {paletteOpen && (
           <ErrorBoundary

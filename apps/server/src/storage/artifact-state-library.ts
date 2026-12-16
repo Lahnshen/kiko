@@ -138,28 +138,42 @@ export function makeArtifactStateAndLibraryOps(sql: SqlStorage, nextEventSeq: (a
     };
   });
 
+  const OPEN_WRITE_DEBOUNCE_MS = 5 * 60_000;
   const markOpened = Effect.fn("Artifacts.markOpened")(function* (artifactId: string, lastView?: string | null) {
     ensureArtifactTablesOnce(sql);
     const now = yield* Clock.currentTimeMillis;
     const existing = sql
       .exec(`SELECT * FROM tock_artifact_library WHERE artifact_id = ?`, artifactId)
       .toArray()[0];
-    sql.exec(
-      `INSERT INTO tock_artifact_library (artifact_id, pinned, pin_order, last_opened_at, last_view)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(artifact_id) DO UPDATE SET last_opened_at = excluded.last_opened_at, last_view = excluded.last_view`,
-      artifactId,
-      existing?.pinned ? 1 : 0,
-      existing?.pin_order ?? null,
-      now,
-      lastView ?? (existing?.last_view ? String(existing.last_view) : null),
-    );
+    const existingLastView = existing?.last_view ? String(existing.last_view) : null;
+    const effectiveLastView = lastView ?? existingLastView;
+    const existingLastOpenedAt =
+      existing?.last_opened_at !== null && existing?.last_opened_at !== undefined
+        ? Number(existing.last_opened_at)
+        : null;
+    const skipWrite =
+      existing !== undefined &&
+      effectiveLastView === existingLastView &&
+      existingLastOpenedAt !== null &&
+      now - existingLastOpenedAt < OPEN_WRITE_DEBOUNCE_MS;
+    if (!skipWrite) {
+      sql.exec(
+        `INSERT INTO tock_artifact_library (artifact_id, pinned, pin_order, last_opened_at, last_view)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(artifact_id) DO UPDATE SET last_opened_at = excluded.last_opened_at, last_view = excluded.last_view`,
+        artifactId,
+        existing?.pinned ? 1 : 0,
+        existing?.pin_order ?? null,
+        now,
+        effectiveLastView,
+      );
+    }
     return {
       artifactId,
       pinned: Boolean(existing?.pinned),
       pinOrder: existing?.pin_order !== null && existing?.pin_order !== undefined ? Number(existing.pin_order) : null,
-      lastOpenedAt: now,
-      lastView: lastView ?? (existing?.last_view ? String(existing.last_view) : null),
+      lastOpenedAt: skipWrite ? existingLastOpenedAt : now,
+      lastView: skipWrite ? existingLastView : effectiveLastView,
     };
   });
 

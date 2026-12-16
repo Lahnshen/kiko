@@ -37,10 +37,27 @@ export interface RegistryLifecycleDeps {
   readonly ensureReady: () => Effect.Effect<void>;
   readonly invalidateCache: Effect.Effect<void>;
   readonly withLock: <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  readonly getKnownFailureCount: (id: PackageId) => number | undefined;
+  readonly setKnownFailureCount: (id: PackageId, count: number) => void;
+  readonly clearPackageCaches: (id: PackageId) => void;
+  readonly clearRevisionCacheForPackage: (id: PackageId) => void;
+  readonly setActiveVersion: (id: PackageId, version: string) => void;
 }
 
 export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
-  const { storage, sql, events, ensureReady, invalidateCache, withLock } = deps;
+  const {
+    storage,
+    sql,
+    events,
+    ensureReady,
+    invalidateCache,
+    withLock,
+    getKnownFailureCount,
+    setKnownFailureCount,
+    clearPackageCaches,
+    clearRevisionCacheForPackage,
+    setActiveVersion,
+  } = deps;
   const readPackageById = (id: PackageId) => readPackageByIdSql(sql, id);
 
   const uninstall = Effect.fn("PackageRegistry.uninstall")(function* (
@@ -166,6 +183,9 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
           return { removedIds, droppedTables, removedSecrets };
         });
 
+        for (const removedId of result.removedIds) {
+          clearPackageCaches(removedId);
+        }
         yield* invalidateCache;
         yield* events.changed("packages", { action: "delete", id });
         return result;
@@ -246,10 +266,12 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
 
         const now = yield* Clock.currentTimeMillis;
         const outcome = storage.transactionSync(
-          (): { readonly ok: true; readonly version: number } | { readonly ok: false; readonly currentVersion: number } => {
+          ():
+            | { readonly ok: true; readonly version: number; readonly updatedAt: number; readonly changed: boolean }
+            | { readonly ok: false; readonly currentVersion: number } => {
             const row = sql
-              .exec<{ readonly version: number }>(
-                `SELECT version FROM tock_package_state WHERE package_id = ? AND scope = ?`,
+              .exec<{ readonly version: number; readonly value_json: string; readonly updated_at: number }>(
+                `SELECT version, value_json, updated_at FROM tock_package_state WHERE package_id = ? AND scope = ?`,
                 packageId,
                 scope,
               )
@@ -257,6 +279,14 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
             const currentVersion = row ? Number(row.version) : 0;
             if (opts?.expectedVersion !== undefined && opts.expectedVersion !== currentVersion) {
               return { ok: false, currentVersion };
+            }
+            if (row && row.value_json === valueJson) {
+              return {
+                ok: true,
+                version: currentVersion,
+                updatedAt: Number(row.updated_at),
+                changed: false,
+              };
             }
             const nextVersion = currentVersion + 1;
             sql.exec(
@@ -272,7 +302,7 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
               valueJson,
               now,
             );
-            return { ok: true, version: nextVersion };
+            return { ok: true, version: nextVersion, updatedAt: now, changed: true };
           },
         );
 
@@ -289,9 +319,11 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
           scope,
           version: outcome.version,
           value: normalizedValue,
-          updatedAt: now,
+          updatedAt: outcome.updatedAt,
         };
-        yield* events.announce("package.state.changed", snapshot);
+        if (outcome.changed) {
+          yield* events.announce("package.state.changed", snapshot);
+        }
         return snapshot;
       }),
     );
@@ -305,25 +337,69 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
     return yield* withLock(
       id,
       Effect.gen(function* () {
-        const exists = sql
-          .exec<{ readonly id: string }>(`SELECT id FROM tock_packages WHERE id = ?`, id)
+        const row = sql
+          .exec<{ readonly failure_count: number }>(
+            `SELECT failure_count FROM tock_packages WHERE id = ?`,
+            id,
+          )
           .toArray()[0];
-        if (!exists) return yield* new PackageNotFound({ packageId: id });
+        if (!row) return yield* new PackageNotFound({ packageId: id });
+        const nextFailureCount = Number(row.failure_count) + 1;
 
         const now = yield* Clock.currentTimeMillis;
         sql.exec(
           `UPDATE tock_packages
-           SET failure_count = failure_count + 1,
+           SET failure_count = ?,
                last_error = ?,
                updated_at = ?
            WHERE id = ?`,
+          nextFailureCount,
           error,
           now,
           id,
         );
+        setKnownFailureCount(id, nextFailureCount);
         yield* invalidateCache;
         yield* events.changed("packages", { action: "upsert", id });
         return readPackageById(id)!;
+      }),
+    );
+  });
+
+  const clearFailuresIfNonZero = Effect.fn("PackageRegistry.clearFailuresIfNonZero")(function* (
+    id: PackageId,
+  ) {
+    yield* ensureReady();
+    if (getKnownFailureCount(id) === 0) return;
+    return yield* withLock(
+      id,
+      Effect.gen(function* () {
+        if (getKnownFailureCount(id) === 0) return;
+        const row = sql
+          .exec<{ readonly failure_count: number; readonly last_error: string | null }>(
+            `SELECT failure_count, last_error FROM tock_packages WHERE id = ?`,
+            id,
+          )
+          .toArray()[0];
+        if (!row) return;
+        if (Number(row.failure_count) === 0 && row.last_error === null) {
+          setKnownFailureCount(id, 0);
+          return;
+        }
+
+        const now = yield* Clock.currentTimeMillis;
+        sql.exec(
+          `UPDATE tock_packages
+           SET failure_count = 0,
+               last_error = NULL,
+               updated_at = ?
+           WHERE id = ?`,
+          now,
+          id,
+        );
+        setKnownFailureCount(id, 0);
+        yield* invalidateCache;
+        yield* events.changed("packages", { action: "upsert", id });
       }),
     );
   });
@@ -343,6 +419,7 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
           .toArray()[0];
         if (!row) return yield* new PackageNotFound({ packageId: id });
         if (Number(row.failure_count) === 0 && row.last_error === null) {
+          setKnownFailureCount(id, 0);
           return readPackageById(id)!;
         }
 
@@ -356,6 +433,7 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
           now,
           id,
         );
+        setKnownFailureCount(id, 0);
         yield* invalidateCache;
         yield* events.changed("packages", { action: "upsert", id });
         return readPackageById(id)!;
@@ -420,6 +498,9 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
           );
         });
 
+        clearRevisionCacheForPackage(id);
+        setKnownFailureCount(id, 0);
+        setActiveVersion(id, current.previous_version);
         yield* invalidateCache;
         yield* events.changed("packages", { action: "upsert", id });
         return readPackageById(id)!;
@@ -552,5 +633,6 @@ export function createRegistryLifecycleOps(deps: RegistryLifecycleDeps) {
     patchState,
     recordFailure,
     resetFailures,
+    clearFailuresIfNonZero,
   };
 }

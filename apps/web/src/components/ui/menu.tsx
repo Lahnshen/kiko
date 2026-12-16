@@ -17,7 +17,7 @@ export const MenuSubmenu = BaseMenu.SubmenuRoot
 export const MenuRadioGroup = BaseMenu.RadioGroup
 
 export const menuPopupClass =
-  "relative flex min-w-[min(10rem,calc(100vw-2rem))] max-w-[min(320px,calc(100vw-2rem))] origin-(--transform-origin) flex-col rounded-[var(--yk-radius-modal)] border-0 bg-overlay p-1 text-footnote font-normal text-primary shadow-overlay outline-none focus:outline-none select-none [-webkit-app-region:no-drag] transition-[opacity,transform] duration-fast ease-out data-starting-style:opacity-0 data-starting-style:scale-98 data-ending-style:opacity-0 data-ending-style:scale-98"
+  "relative flex min-w-[min(10rem,calc(100vw-2rem))] max-w-[min(320px,calc(100vw-2rem))] origin-(--transform-origin) flex-col rounded-[var(--yk-radius-modal)] border-0 bg-overlay p-1 text-footnote font-normal text-primary shadow-overlay outline-none focus:outline-none select-none [-webkit-app-region:no-drag] transition-[opacity,transform] duration-fast ease-out data-starting-style:opacity-0 data-starting-style:scale-98 data-ending-style:opacity-0 data-ending-style:scale-98 data-ending-style:pointer-events-none data-closed:pointer-events-none"
 
 export const menuViewportClass =
   "max-h-(--available-height) w-full overflow-x-hidden overflow-y-auto rounded-[inherit] tk-scroll"

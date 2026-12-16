@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { describe, expect, it, vi } from "vitest"
 import { ChatMarkdown } from "~/chat/markdown/ChatMarkdown"
 import { MessageBubble } from "./MessageBubble"
-import { enterParts, openBubble } from "./stream-motion"
+import { enterParts, installRowGlide, openBubble } from "./stream-motion"
 
 describe("deterministic streaming motion & multi-segment stability", () => {
   it("keeps prose-0 DOM identity intact and scopes data-air strictly to the actively streaming prose bubble", async () => {
@@ -151,6 +151,37 @@ describe("deterministic streaming motion & multi-segment stability", () => {
       expect(bubble.dataset.tkOpening).toBeUndefined()
     } finally {
       bubble.remove()
+    }
+  })
+
+  it("does not animate idle row-glide mutations, then glides immediately on the first active upward move", async () => {
+    const viewport = document.createElement("div")
+    const container = document.createElement("div")
+    container.style.position = "absolute"
+    const row = document.createElement("div")
+    row.setAttribute("data-timeline-row-id", "row-1")
+    container.appendChild(row)
+    viewport.appendChild(container)
+    document.body.appendChild(viewport)
+    container.getAnimations = () => []
+    const animate = vi.fn(() => ({ id: "tk-row-glide", cancel: vi.fn() }) as unknown as Animation)
+    container.animate = animate
+    let active = false
+    const stop = installRowGlide(viewport, () => active)
+    try {
+      container.style.top = "100px"
+      await Promise.resolve()
+      container.style.top = "80px"
+      await Promise.resolve()
+      expect(animate).not.toHaveBeenCalled()
+
+      active = true
+      container.style.top = "40px"
+      await Promise.resolve()
+      expect(animate).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+      viewport.remove()
     }
   })
 

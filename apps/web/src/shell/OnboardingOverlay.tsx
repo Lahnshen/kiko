@@ -655,7 +655,7 @@ export function OnboardingOverlay({
 
       <div
         className={cn(
-          "relative z-10 my-auto w-full max-w-[440px] pt-[58px] transition-all duration-[380ms] ease-out",
+          "relative z-10 my-auto w-full max-w-[440px] pt-[58px] transition-[opacity,transform] duration-200 ease-out",
           exiting ? "translate-y-2 scale-[0.97] opacity-0" : "translate-y-0 scale-100 opacity-100",
         )}
       >
@@ -759,8 +759,8 @@ export function OnboardingOverlay({
                   </span>
                   <div className="h-[3px] w-full overflow-hidden rounded-full bg-control">
                     <div
-                      className="h-full rounded-full transition-[width] duration-slow ease-out [background:var(--yk-btn-primary)]"
-                      style={{ width: cfPhase === "exchanging" ? "44%" : "82%" }}
+                      className="h-full w-full origin-left rounded-full transition-transform duration-slow ease-out [background:var(--yk-btn-primary)]"
+                      style={{ transform: `scaleX(${cfPhase === "exchanging" ? 0.44 : 0.82})` }}
                     />
                   </div>
                   <span className="text-caption text-muted">

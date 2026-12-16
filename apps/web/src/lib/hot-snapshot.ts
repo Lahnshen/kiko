@@ -6,10 +6,15 @@ import { isStorageRefused, withStorage } from "./web-storage"
 
 const HOT_SNAPSHOT_KEY = "kiko:l0:v2"
 const HOT_SNAPSHOT_VERSION = 1
-const HOT_SNAPSHOT_MAX_BYTES = 32 * 1024
+export const HOT_SNAPSHOT_MAX_BYTES = 48 * 1024
 const HOT_SNAPSHOT_MAX_SESSIONS = 25
+const HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES = 12
+const HOT_SNAPSHOT_MIN_ACTIVE_ENTRIES = 4
 const MAX_TITLE_CHARS = 120
 const MAX_PREVIEW_CHARS = 160
+const MAX_TOOL_BODY_BYTES = 2 * 1024
+const MAX_DATA_URI_CHARS = 256
+const DROP = Symbol("drop")
 
 export interface HotSessionSummary {
   readonly id: string
@@ -25,6 +30,13 @@ export interface HotSessionSummary {
   readonly needsKind?: string | null
 }
 
+export interface HotThreadSnapshot {
+  readonly id: string
+  readonly entries: readonly unknown[]
+  readonly hasOlder?: boolean
+  readonly stream?: { readonly streamId: string; readonly seq: number } | null
+}
+
 export interface HotSnapshot {
   readonly v: typeof HOT_SNAPSHOT_VERSION
   readonly schemaVersion: number
@@ -32,6 +44,8 @@ export interface HotSnapshot {
   /** The backend origin these rows came from; a snapshot is painted only while that backend is the configured one. */
   readonly owner?: string
   readonly sessions: readonly HotSessionSummary[]
+  /** Compact newest entries of the active thread, painted alongside sessions on cold boot. */
+  readonly activeThread?: HotThreadSnapshot
 }
 
 export interface HotSnapshotInput {
@@ -39,6 +53,7 @@ export interface HotSnapshotInput {
   readonly savedAt?: number
   readonly owner?: string
   readonly sessions: readonly HotSessionSummary[]
+  readonly activeThread?: HotThreadSnapshot
 }
 
 const encoder = new TextEncoder()
@@ -56,6 +71,10 @@ function isHotSnapshot(value: unknown): value is HotSnapshot {
   if (value.schemaVersion !== CACHE_SCHEMA_VERSION || typeof value.savedAt !== "number") return false
   if (value.owner !== undefined && typeof value.owner !== "string") return false
   if (!Array.isArray(value.sessions) || !value.sessions.every(isHotSessionSummary)) return false
+  if (value.activeThread !== undefined) {
+    const activeThread = value.activeThread
+    if (!Predicate.isObject(activeThread) || typeof activeThread.id !== "string" || !Array.isArray(activeThread.entries)) return false
+  }
   return true
 }
 
@@ -109,13 +128,91 @@ function byteLength(text: string): number {
   return encoder.encode(text).byteLength
 }
 
-/** Serialize snapshot within the strict 32 KB UTF-8 budget, trimming least-critical fields first if needed. */
-function serializeHotSnapshot(input: HotSnapshotInput): string {
+const isLargeDataUri = (value: string): boolean => value.length > MAX_DATA_URI_CHARS && value.startsWith("data:")
+
+const scrubValue = (value: unknown): unknown => {
+  if (typeof value === "string") return isLargeDataUri(value) ? DROP : value
+  if (Array.isArray(value)) {
+    const result: unknown[] = []
+    for (const item of value) {
+      const next = scrubValue(item)
+      if (next !== DROP) result.push(next)
+    }
+    return result
+  }
+  if (Predicate.isObject(value)) {
+    if (value.type === "image" && typeof value.data === "string" && isLargeDataUri(value.data)) return DROP
+    const result: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      const next = scrubValue(item)
+      if (next !== DROP) result[key] = next
+    }
+    return result
+  }
+  return value
+}
+
+const compactMessage = (message: unknown): unknown => {
+  if (!Predicate.isObject(message)) return message
+  if (message.role === "toolResult" && Array.isArray(message.content)) {
+    const bytes = byteLength(JSON.stringify(message.content) ?? "")
+    if (bytes > MAX_TOOL_BODY_BYTES) return { ...message, content: [], body: { omitted: true, bytes } }
+  }
+  if (message.role === "assistant" && Array.isArray(message.content)) {
+    let changed = false
+    const content = message.content.map((block) => {
+      if (Predicate.isObject(block) && block.type === "toolCall" && Predicate.isObject(block.arguments)) {
+        const bytes = byteLength(JSON.stringify(block.arguments) ?? "")
+        if (bytes > MAX_TOOL_BODY_BYTES) {
+          changed = true
+          return { ...block, arguments: {}, argumentsOmitted: { omitted: true, bytes } }
+        }
+      }
+      return block
+    })
+    if (changed) return { ...message, content }
+  }
+  return message
+}
+
+const compactEntry = (entry: unknown): unknown => {
+  const safe = scrubValue(entry)
+  if (safe === DROP) return undefined
+  if (!Predicate.isObject(safe) || !Array.isArray(safe.model)) return safe
+  return { ...safe, model: safe.model.map(compactMessage) }
+}
+
+const compactStream = (stream: HotThreadSnapshot["stream"]): HotThreadSnapshot["stream"] | undefined => {
+  if (stream === null) return null
+  if (stream && typeof stream.streamId === "string" && typeof stream.seq === "number" && Number.isFinite(stream.seq)) {
+    return { streamId: stream.streamId, seq: stream.seq }
+  }
+  return undefined
+}
+
+function compactActiveThread(thread: HotThreadSnapshot): HotThreadSnapshot | null {
+  if (typeof thread.id !== "string" || !Array.isArray(thread.entries)) return null
+  const entries = thread.entries
+    .slice(-HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES)
+    .map(compactEntry)
+    .filter((entry) => entry !== undefined)
+  const stream = compactStream(thread.stream)
+  return {
+    id: thread.id,
+    entries,
+    ...(typeof thread.hasOlder === "boolean" ? { hasOlder: thread.hasOlder } : {}),
+    ...(stream !== undefined ? { stream } : {}),
+  }
+}
+
+/** Serialize snapshot within the strict 48 KB UTF-8 budget, trimming least-critical fields first if needed. */
+export function serializeHotSnapshot(input: HotSnapshotInput): string {
   let sessions: HotSessionSummary[] = input.sessions.slice(0, HOT_SNAPSHOT_MAX_SESSIONS).map((s) => ({
     ...s,
     title: clip(s.title, MAX_TITLE_CHARS),
     ...(typeof s.preview === "string" ? { preview: clip(s.preview, MAX_PREVIEW_CHARS) } : {}),
   }))
+  let activeThread = input.activeThread ? compactActiveThread(input.activeThread) : null
 
   const build = (): HotSnapshot => ({
     v: HOT_SNAPSHOT_VERSION,
@@ -123,17 +220,32 @@ function serializeHotSnapshot(input: HotSnapshotInput): string {
     savedAt: input.savedAt ?? Date.now(),
     ...(input.owner !== undefined ? { owner: input.owner } : {}),
     sessions,
+    ...(activeThread ? { activeThread } : {}),
   })
 
   let serialized = JSON.stringify(build())
   if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
 
-  // 1. Drop session preview snippets.
+  // 1. Shrink the active thread from the front, keeping at least the 4 newest entries.
+  while (activeThread && activeThread.entries.length > HOT_SNAPSHOT_MIN_ACTIVE_ENTRIES) {
+    activeThread = { ...activeThread, entries: activeThread.entries.slice(1) }
+    serialized = JSON.stringify(build())
+    if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
+  }
+
+  // 2. Drop the active thread entirely.
+  if (activeThread) {
+    activeThread = null
+    serialized = JSON.stringify(build())
+    if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
+  }
+
+  // 3. Drop session preview snippets.
   sessions = sessions.map(({ preview: _preview, ...rest }) => rest)
   serialized = JSON.stringify(build())
   if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
 
-  // 2. Trim tail sessions until strictly <= 32 KB.
+  // 4. Trim tail sessions until strictly <= 48 KB.
   while (byteLength(serialized) > HOT_SNAPSHOT_MAX_BYTES && sessions.length > 0) {
     sessions = sessions.slice(0, sessions.length - 1)
     serialized = JSON.stringify(build())
@@ -141,7 +253,7 @@ function serializeHotSnapshot(input: HotSnapshotInput): string {
   return serialized
 }
 
-/** Write the L0 hot snapshot synchronously (capped at <=32 KB). Returns false if storage is unavailable or quota fails. */
+/** Write the L0 hot snapshot synchronously (capped at <=48 KB). Returns false if storage is unavailable or quota fails. */
 function writeHotSnapshot(input: HotSnapshotInput, storage?: Pick<Storage, "setItem">): boolean {
   const serialized = serializeHotSnapshot(input)
   const write = (store: Pick<Storage, "setItem">) => {

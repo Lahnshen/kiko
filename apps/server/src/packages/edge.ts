@@ -21,6 +21,7 @@ const UNSANDBOXED_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([".js", ".mjs"
 
 const PKG_ASSET_PATH_RE = /^\/api\/packages\/pkg\/((?:@[^/]+\/)?[^/]+)\/([^/]+)\/(.+)$/;
 const PKG_WEBHOOK_PATH_RE = /^\/api\/webhooks\/pkg\/((?:@[^/]+\/)?[^/]+)\/([^/]+)$/;
+const PACKAGE_ASSET_CACHE_ORIGIN = "https://_tock.internal";
 
 const EXTERNAL_WEBHOOK_SIGNATURE_HEADERS = [
   "x-hub-signature-256",
@@ -312,7 +313,59 @@ const dispatchPackageWebhookBytes = Effect.fn("Packages.edge.dispatchWebhook")(f
   );
 });
 
-/** Serves immutable versioned package assets (`/api/packages/pkg/:id/:ver/*`) with ETag/304 and traversal guards. */
+function defaultEdgeCache(): Cache | undefined {
+  try {
+    if (typeof caches === "undefined") return undefined;
+    return (caches as CacheStorage & { readonly default?: Cache }).default;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Stable owner identifier for cache keys. The authenticated owner's Durable Object stub is named by the owner
+ * (`idFromName(owner)`), so its id/name scopes cache entries per owner without needing the raw owner string.
+ */
+function ownerScopeOfStub(stub: unknown): string | null {
+  if (typeof stub !== "object" || stub === null) return null;
+  const candidate = stub as { readonly name?: unknown; readonly id?: unknown };
+  if (typeof candidate.name === "string" && candidate.name.length > 0) return candidate.name;
+  const id = candidate.id;
+  if (typeof id !== "object" || id === null) return null;
+  const idRecord = id as { readonly name?: unknown; readonly toString?: unknown };
+  if (typeof idRecord.name === "string" && idRecord.name.length > 0) return idRecord.name;
+  if (typeof idRecord.toString === "function") {
+    try {
+      const text = (idRecord.toString as () => string).call(id);
+      if (text && text !== "[object Object]") return text;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function clientCacheHeaders(stored: Headers): Headers {
+  const headers = new Headers(stored);
+  headers.set("cache-control", PACKAGE_ASSET_CACHE_CONTROL);
+  return headers;
+}
+
+function packageAssetCacheKey(
+  ownerHash: string,
+  packageId: string,
+  version: string,
+  relPath: string,
+): Request {
+  const encodedPackage = encodeURIComponent(packageId);
+  const encodedVersion = encodeURIComponent(version);
+  const encodedPath = encodeURIComponent(relPath);
+  return new Request(
+    `${PACKAGE_ASSET_CACHE_ORIGIN}/package-asset/${ownerHash}/${encodedPackage}/${encodedVersion}/${encodedPath}`,
+  );
+}
+
+/** Serves immutable versioned package assets (`/api/packages/pkg/:id/:ver/*`) with edge cache, ETag/304 and traversal guards. */
 export const handlePackageAssetRequest = Effect.fn("Packages.edge.asset")(function* (
   request: Request,
   url: URL,
@@ -338,6 +391,35 @@ export const handlePackageAssetRequest = Effect.fn("Packages.edge.asset")(functi
     );
   }
 
+  const edgeCache = defaultEdgeCache();
+  const ownerScope = edgeCache ? ownerScopeOfStub(stub) : null;
+  const cacheKey =
+    edgeCache && ownerScope
+      ? packageAssetCacheKey(
+          (yield* Effect.promise(() => sha256Hex(ownerScope))).slice(0, 32),
+          pkgIdOpt.value,
+          verOpt.value,
+          relPathOpt.value,
+        )
+      : null;
+
+  if (edgeCache && cacheKey) {
+    const cached = yield* Effect.promise(() => edgeCache.match(cacheKey).catch(() => undefined));
+    if (cached) {
+      const cachedEtag = cached.headers.get("etag");
+      const headers = clientCacheHeaders(cached.headers);
+      if (cachedEtag && ifNoneMatchMatches(request.headers.get("if-none-match"), cachedEtag)) {
+        headers.delete("content-type");
+        headers.delete("content-length");
+        return new Response(null, { status: 304, headers });
+      }
+      if (request.method === "HEAD") {
+        return new Response(null, { status: 200, headers });
+      }
+      return new Response(cached.body, { status: 200, headers });
+    }
+  }
+
   const fileContent = yield* Effect.promise(() =>
     stub.getPackageFile(pkgIdOpt.value, relPathOpt.value, verOpt.value),
   );
@@ -356,6 +438,18 @@ export const handlePackageAssetRequest = Effect.fn("Packages.edge.asset")(functi
       ? {}
       : { "content-security-policy": SANDBOXED_ASSET_CSP }),
   };
+  const contentHeaders = {
+    "content-type": mimeTypeForPackageAsset(relPathOpt.value),
+    ...baseHeaders,
+  };
+
+  if (edgeCache && cacheKey) {
+    const cacheable = new Response(fileContent, {
+      status: 200,
+      headers: { ...contentHeaders, "cache-control": "public, max-age=31536000, immutable" },
+    });
+    yield* Effect.promise(() => edgeCache.put(cacheKey, cacheable).catch(() => undefined));
+  }
 
   if (ifNoneMatchMatches(request.headers.get("if-none-match"), etag)) {
     return new Response(null, { status: 304, headers: baseHeaders });
@@ -363,10 +457,7 @@ export const handlePackageAssetRequest = Effect.fn("Packages.edge.asset")(functi
 
   return new Response(request.method === "HEAD" ? null : fileContent, {
     status: 200,
-    headers: {
-      "content-type": mimeTypeForPackageAsset(relPathOpt.value),
-      ...baseHeaders,
-    },
+    headers: contentHeaders,
   });
 });
 

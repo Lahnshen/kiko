@@ -231,21 +231,8 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
         }
         const artifactId = segments[0]!
         const detail = await artifactApi.get(artifactId)
-        if (!cancelled) {
-          setView(detailToView(detail))
-          void artifactApi
-            .listEventsAfter(artifactId, 0)
-            .then((res) => {
-              if (cancelled) return
-              if (typeof res.latestSeq === "number" && res.latestSeq > lastSeqRef.current) {
-                lastSeqRef.current = res.latestSeq
-              } else {
-                const latest = res.events[res.events.length - 1]
-                if (latest && latest.seq > lastSeqRef.current) lastSeqRef.current = latest.seq
-              }
-            })
-            .catch(() => {})
-        }
+        // The detail response already carries current datasets/state, so no afterSeq=0 event replay is needed on mount.
+        if (!cancelled) setView(detailToView(detail))
       } catch (err) {
         if (!cancelled) {
           setView({
@@ -335,6 +322,11 @@ export function ArtifactPage({ pathname }: { readonly pathname: string }) {
     })
 
     const offReconnect = liveSyncHub.onReconnect(() => {
+      if (lastSeqRef.current <= 0) {
+        // No known cursor yet: fetch the current snapshot instead of replaying events from afterSeq=0.
+        refetchFull()
+        return
+      }
       void artifactApi
         .listEventsAfter(activePrivateId, lastSeqRef.current)
         .then((res) => {

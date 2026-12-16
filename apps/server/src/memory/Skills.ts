@@ -7,19 +7,21 @@ import * as HttpClient from "effect/http/HttpClient";
 import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
-import { decodeJsonOr, encodeJson } from "../platform/Json.js";
+import { encodeJson } from "../platform/Json.js";
 import { newSkillId } from "@kiko/protocol";
 import { sha256Hex } from "../lib/crypto.js";
 import { publicUrl } from "../lib/http.js";
 import { getFollowingPublicRedirects } from "../lib/public-fetch.js";
-import { deleteReturningChanged, parseJsonStringList } from "../lib/sql.js";
+import { deleteReturningChanged } from "../lib/sql.js";
 import { Guards, SubrequestBudgetError } from "../runtime/Guards.js";
-import { fetchGitHubSkillCompanionFiles, resolveGitHubRefSmartHttp } from "../mcp/github-archive.js";
+import {
+  fetchGitHubSkillCompanionFiles,
+  resolveGitHubRefSmartHttp,
+} from "../mcp/github-archive.js";
 import type { SkillRecord } from "../types.js";
 import {
   frontmatterOrUndefined,
   GIT_SHA_RE,
-  isHtmlSkillBody,
   isPrefixedId,
   isSafeSkillRelativePath,
   isTextSkillContentType,
@@ -28,89 +30,29 @@ import {
   parseGitHubSkillTarget,
   slugifySkillName,
 } from "./skill-frontmatter.js";
+import {
+  decodeCommit,
+  decodeFiles,
+  decodeWellKnownIndex,
+  mapRow,
+  MAX_SKILLS_LIST,
+  SKILL_COLUMNS,
+  sameChannelsJson,
+  sameFilesJson,
+  SkillImportFailed,
+  SkillNotFound,
+  validateImportedMarkdown,
+} from "./skills-helpers.js";
+
+export { SkillImportFailed, SkillNotFound } from "./skills-helpers.js";
 
 const USER_AGENT: Record<string, string> = { "user-agent": "kiko-agent" };
-
-const decodeFiles = decodeJsonOr(Schema.Record(Schema.String, Schema.String), {});
-const decodeCommit = decodeJsonOr(
-  Schema.NullOr(Schema.Struct({ sha: Schema.optional(Schema.String) })),
-  null,
-);
-const decodeWellKnownIndex = decodeJsonOr(
-  Schema.NullOr(
-    Schema.Struct({
-      skills: Schema.optional(
-        Schema.Array(
-          Schema.Struct({
-            name: Schema.String,
-            description: Schema.optional(Schema.String),
-            url: Schema.optional(Schema.String),
-            digest: Schema.optional(Schema.String),
-            files: Schema.optional(Schema.Array(Schema.String)),
-          }),
-        ),
-      ),
-    }),
-  ),
-  null,
-);
-
-export class SkillNotFound extends Schema.TaggedError<SkillNotFound>()("SkillNotFound", {
-  code: Schema.Literal("skill_not_found"),
-  skill: Schema.String,
-}) {
-  override get message(): string {
-    return `skill_not_found:${this.skill}`;
-  }
-}
-
-/** A skill source could not be imported; the message is the code tools and the UI already show. */
-export class SkillImportFailed extends Schema.TaggedError<SkillImportFailed>()(
-  "SkillImportFailed",
-  {
-    reason: Schema.Literals([
-      "unsupported_source",
-      "unreachable",
-      "github_fetch",
-      "skill_fetch",
-      "well_known",
-      "digest_mismatch",
-      "invalid_content",
-      "invalid_frontmatter",
-    ]),
-    status: Schema.Number,
-    detail: Schema.String,
-  },
-) {
-  override get message(): string {
-    switch (this.reason) {
-      case "unsupported_source":
-        return "unsupported_skill_source";
-      case "unreachable":
-        return `skill_fetch_unreachable:${this.detail}`;
-      case "github_fetch":
-        return `github_skill_fetch_failed_${this.status}`;
-      case "skill_fetch":
-        return `skill_fetch_failed_${this.status}`;
-      case "well_known":
-        return `well_known_skills_failed_${this.status}`;
-      case "digest_mismatch":
-        return `skill_digest_mismatch:${this.detail}`;
-      case "invalid_content":
-        return `invalid_skill_content:${this.detail}`;
-      case "invalid_frontmatter":
-        return `invalid_skill_frontmatter:${this.detail}`;
-    }
-  }
-}
-
-const SKILL_COLUMNS =
-  "name, description, source, commit_sha, body_md, files_json, enabled, updated_at, channels_json";
 
 export class Skills extends Context.Service<
   Skills,
   {
     readonly list: () => Effect.Effect<SkillRecord[]>;
+    readonly invalidateCache: () => Effect.Effect<void>;
     readonly listForChannel: (
       channelId?: string | null,
       allowedSkills?: readonly string[] | null,
@@ -166,24 +108,30 @@ const make = Effect.gen(function* () {
     return (yield* guards.recordSubrequest(affordable)).allowed ? affordable : 0;
   });
 
-  const list = Effect.fn("Skills.list")(() =>
-    Effect.sync((): SkillRecord[] => {
-      return sql
-        .exec(`SELECT ${SKILL_COLUMNS} FROM tock_skills ORDER BY name ASC`)
+  let listCache: SkillRecord[] | null = null;
+  const invalidateListCache = (): void => {
+    listCache = null;
+  };
+
+  function readList(): SkillRecord[] {
+    if (listCache === null) {
+      listCache = sql
+        .exec(`SELECT ${SKILL_COLUMNS} FROM tock_skills ORDER BY name ASC LIMIT ?`, MAX_SKILLS_LIST)
         .toArray()
         .map((r) => mapRow(r));
-    }),
-  );
+    }
+    return listCache;
+  }
+
+  const list = Effect.fn("Skills.list")(() => Effect.sync((): SkillRecord[] => readList().slice()));
+  const invalidateCache = Effect.fn("Skills.invalidateCache")(() => Effect.sync(invalidateListCache));
 
   const listForChannel = Effect.fn("Skills.listForChannel")(
     (channelId?: string | null, allowedSkills?: readonly string[] | null) =>
       Effect.sync((): SkillRecord[] => {
         const allowSet = allowedSkills ? new Set(allowedSkills) : null;
-        const rows = sql
-          .exec(`SELECT ${SKILL_COLUMNS} FROM tock_skills WHERE enabled = 1 ORDER BY name ASC`)
-          .toArray()
-          .map((r) => mapRow(r));
-        return rows.filter((s) => {
+        return readList().filter((s) => {
+          if (!s.enabled) return false;
           if (allowSet && !allowSet.has(s.name)) return false;
           if (
             s.channels &&
@@ -261,6 +209,21 @@ const make = Effect.gen(function* () {
         : input.channels === null
           ? null
           : yield* encodeJson(input.channels);
+    const filesJson = yield* encodeJson(input.files ?? {});
+    const commitSha = input.commitSha ?? null;
+    const enabled = input.enabled !== false;
+    if (
+      existing &&
+      existing.description === description &&
+      existing.source === incomingSource &&
+      existing.commitSha === commitSha &&
+      existing.bodyMd === input.bodyMd &&
+      sameFilesJson(existing.filesJson, filesJson) &&
+      existing.enabled === enabled &&
+      (channelsJson === null || sameChannelsJson(existing.channels, channelsJson))
+    ) {
+      return existing;
+    }
     const now = yield* Clock.currentTimeMillis;
     sql.exec(
       `INSERT INTO tock_skills (name, description, source, commit_sha, body_md, files_json, enabled, updated_at, channels_json)
@@ -277,13 +240,14 @@ const make = Effect.gen(function* () {
       name,
       description,
       incomingSource,
-      input.commitSha ?? null,
+      commitSha,
       input.bodyMd,
-      yield* encodeJson(input.files ?? {}),
-      input.enabled === false ? 0 : 1,
+      filesJson,
+      enabled ? 1 : 0,
       now,
       channelsJson,
     );
+    invalidateListCache();
     yield* events.changed("skills", { action: "upsert", id: name });
     return (yield* get(name))!;
   });
@@ -292,14 +256,22 @@ const make = Effect.gen(function* () {
     nameOrId: string,
     changes: { description: string; bodyMd: string; channels?: string[] | null },
   ): Effect.fn.Return<SkillRecord, SkillNotFound> {
-    const name = resolveName(nameOrId);
-    if (!name) return yield* new SkillNotFound({ code: "skill_not_found", skill: nameOrId });
+    const existing = lookup(nameOrId);
+    if (!existing) return yield* new SkillNotFound({ code: "skill_not_found", skill: nameOrId });
+    const name = existing.name;
     const channelsJson =
       changes.channels === undefined
         ? undefined
         : changes.channels === null
           ? null
           : yield* encodeJson(changes.channels);
+    if (
+      existing.description === changes.description &&
+      existing.bodyMd === changes.bodyMd &&
+      (channelsJson === undefined || sameChannelsJson(existing.channels, channelsJson))
+    ) {
+      return existing;
+    }
     if (channelsJson === undefined) {
       sql.exec(
         `UPDATE tock_skills SET description = ?, body_md = ?, updated_at = ? WHERE name = ?`,
@@ -318,6 +290,7 @@ const make = Effect.gen(function* () {
         name,
       );
     }
+    invalidateListCache();
     yield* events.changed("skills", { action: "upsert", id: name });
     return (yield* get(name))!;
   });
@@ -328,7 +301,10 @@ const make = Effect.gen(function* () {
     const name = resolveName(nameOrId);
     if (!name) return false;
     const deleted = deleteReturningChanged(sql, `DELETE FROM tock_skills WHERE name = ?`, name);
-    if (deleted) yield* events.changed("skills", { action: "delete", id: name });
+    if (deleted) {
+      invalidateListCache();
+      yield* events.changed("skills", { action: "delete", id: name });
+    }
     return deleted;
   });
 
@@ -347,6 +323,7 @@ const make = Effect.gen(function* () {
       yield* Clock.currentTimeMillis,
       source,
     );
+    invalidateListCache();
     for (const name of names) {
       yield* events.changed("skills", { action: "upsert", id: name });
     }
@@ -362,6 +339,7 @@ const make = Effect.gen(function* () {
       .map((r) => r.name);
     if (names.length === 0) return 0;
     sql.exec(`DELETE FROM tock_skills WHERE source = ?`, source);
+    invalidateListCache();
     for (const name of names) {
       yield* events.changed("skills", { action: "delete", id: name });
     }
@@ -424,33 +402,6 @@ const make = Effect.gen(function* () {
           }),
     ),
   );
-
-  const validateImportedMarkdown = (
-    text: string,
-    contentType: string,
-  ): Effect.Effect<string, SkillImportFailed> => {
-    if (!text.trim() || text.includes("\u0000") || isHtmlSkillBody(contentType, text)) {
-      return Effect.fail(
-        new SkillImportFailed({
-          reason: "invalid_content",
-          status: 0,
-          detail: "expected_markdown_skill",
-        }),
-      );
-    }
-    return Effect.try({
-      try: () => {
-        parseFrontmatter(text);
-        return text.slice(0, MAX_SKILL_BODY_CHARS);
-      },
-      catch: (err) =>
-        new SkillImportFailed({
-          reason: "invalid_frontmatter",
-          status: 0,
-          detail: err instanceof Error ? err.message : String(err),
-        }),
-    });
-  };
 
   const importGitHub = Effect.fnUntraced(function* (target: {
     owner: string;
@@ -652,22 +603,9 @@ const make = Effect.gen(function* () {
     return files[file] ?? null;
   });
 
-  function mapRow(r: Record<string, SqlStorageValue>): SkillRecord {
-    return {
-      name: String(r.name),
-      description: String(r.description ?? ""),
-      source: String(r.source ?? "manual"),
-      commitSha: r.commit_sha ? String(r.commit_sha) : null,
-      bodyMd: String(r.body_md),
-      filesJson: String(r.files_json ?? "{}"),
-      enabled: Number(r.enabled) === 1,
-      updatedAt: Number(r.updated_at),
-      channels: parseJsonStringList(r.channels_json),
-    };
-  }
-
   return Skills.of({
     list,
+    invalidateCache,
     listForChannel,
     get,
     upsert,

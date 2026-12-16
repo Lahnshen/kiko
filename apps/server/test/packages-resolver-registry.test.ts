@@ -7,6 +7,7 @@ import {
   type PackageRecord,
 } from "@kiko/protocol/packages";
 import { env, runInDurableObject } from "cloudflare:test";
+import { ToolTask } from "@earendil-works/pi-durable";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -16,13 +17,18 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { describe, expect, it } from "vitest";
 import type { TockDO } from "../src/do/index.js";
+import { createPackagesExtension } from "../src/packages/Extension.js";
 import { DEFAULT_EXCLUSIVE_SLOTS, IN_BOX_BY_ID, IN_BOX_PACKAGES } from "../src/packages/InBox.js";
+import type { PackageManager } from "../src/packages/Manager.js";
+import { buildManagerHostCapabilities, MAX_PENDING_PACKAGE_ALARMS } from "../src/packages/manager-host.js";
 import * as PackageRegistryModule from "../src/packages/Registry.js";
 import { PackageRegistry, packageTablePrefix } from "../src/packages/Registry.js";
 import { flattenBundleGraph, resolveProfile } from "../src/packages/Resolver.js";
+import { ensurePackageTablesOnce, resetPackageTablesCache } from "../src/packages/schema.js";
 import { DoEnv } from "../src/platform/DoEnv.js";
 import * as DomainEvents from "../src/platform/DomainEvents.js";
 import { DoStorage } from "../src/platform/DoStorage.js";
+import type { DoTasks } from "../src/platform/DoTasks.js";
 import * as StorageSchema from "../src/storage/Schema.js";
 import type { WorkerEnv } from "../src/worker-env.js";
 
@@ -795,6 +801,267 @@ describe("PackageRegistry Effect service (real Cloudflare DO SQLite)", () => {
       const afterMutation = rt.runSync(registry.resolve("global"));
       expect(afterMutation.epoch).toBe(2);
       expect(rt.runSync(registry.isEnabled("@tock/memory", "global"))).toBe(false);
+    });
+  });
+});
+
+describe("PackageRegistry read/write elimination regressions", () => {
+  const makeCountingSql = (realSql: SqlStorage, queries: string[]): SqlStorage =>
+    new Proxy(realSql, {
+      get(target, prop, receiver) {
+        if (prop === "exec") {
+          return (query: string, ...args: unknown[]) => {
+            queries.push(query.replace(/\s+/g, " ").trim());
+            return (target.exec as (...a: unknown[]) => SqlStorageCursor<Record<string, SqlStorageValue>>)(
+              query,
+              ...args,
+            );
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+  const isWriteQuery = (query: string): boolean => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(query);
+
+  it("caches ensureReady, getFile files, per-epoch packages, and skips clean failure resets", async () => {
+    await withDoState(async (state) => {
+      const queries: string[] = [];
+      const rt = makeRegistryRuntime(state, [], makeCountingSql(state.storage.sql, queries));
+      const registry = rt.runSync(PackageRegistry);
+
+      const manifest = makeManifest("@perf/cached-files", "1.0.0", {
+        entries: { server: "./dist/server.js" },
+      });
+      await rt.runPromise(
+        registry.commitRevision({
+          manifest,
+          source: "upload",
+          files: { "dist/server.js": "export const version = 1;" },
+        }),
+      );
+      await rt.runPromise(registry.resolve("global"));
+      expect(await rt.runPromise(registry.getFile("@perf/cached-files", "./dist/server.js"))).toBe(
+        "export const version = 1;",
+      );
+
+      queries.length = 0;
+      expect(await rt.runPromise(registry.getFile("@perf/cached-files", "dist/server.js"))).toBe(
+        "export const version = 1;",
+      );
+      expect(await rt.runPromise(registry.getFile("@perf/cached-files", "/dist/server.js", "1.0.0"))).toBe(
+        "export const version = 1;",
+      );
+      await rt.runPromise(registry.clearFailuresIfNonZero("@perf/cached-files"));
+      await rt.runPromise(registry.resolve("channel:a"));
+      await rt.runPromise(registry.resolve("channel:b"));
+
+      expect(queries.some((q) => q.includes("tock_meta"))).toBe(false);
+      expect(queries.some((q) => q.includes("tock_package_revisions"))).toBe(false);
+      expect(queries.some((q) => /FROM tock_packages\b/.test(q))).toBe(false);
+      expect(queries.some((q) => /FROM tock_package_deps\b/.test(q))).toBe(false);
+      expect(queries.filter((q) => /FROM tock_package_patches\b/.test(q))).toHaveLength(2);
+
+      // commitRevision invalidates cached decoded files for that package
+      await rt.runPromise(
+        registry.commitRevision({
+          manifest,
+          source: "upload",
+          files: { "dist/server.js": "export const version = 2;" },
+        }),
+      );
+      expect(await rt.runPromise(registry.getFile("@perf/cached-files", "dist/server.js"))).toBe(
+        "export const version = 2;",
+      );
+
+      // Failure reset still updates when failures exist, then returns to the O(1) clean path
+      await rt.runPromise(registry.recordFailure("@perf/cached-files", "boom"));
+      await rt.runPromise(registry.clearFailuresIfNonZero("@perf/cached-files"));
+      expect((await rt.runPromise(registry.get("@perf/cached-files")))?.failureCount).toBe(0);
+      queries.length = 0;
+      await rt.runPromise(registry.clearFailuresIfNonZero("@perf/cached-files"));
+      expect(queries).toEqual([]);
+    });
+  });
+
+  it("skips no-op toggle and patchState SQLite writes and preserves epoch/version", async () => {
+    await withDoState(async (state) => {
+      const queries: string[] = [];
+      const events: Array<[string, unknown]> = [];
+      const rt = makeRegistryRuntime(state, events, makeCountingSql(state.storage.sql, queries));
+      const registry = rt.runSync(PackageRegistry);
+
+      const initial = await rt.runPromise(registry.resolve("global"));
+      queries.length = 0;
+      events.length = 0;
+      const same = await rt.runPromise(registry.toggle("@tock/memory", true));
+      expect(same.epoch).toBe(initial.epoch);
+      expect(queries.some(isWriteQuery)).toBe(false);
+      expect(events.filter(([name]) => name === "domain.changed")).toEqual([]);
+
+      const disabled = await rt.runPromise(registry.toggle("@tock/memory", false));
+      expect(disabled.epoch).toBeGreaterThan(initial.epoch);
+      queries.length = 0;
+      events.length = 0;
+      const disabledAgain = await rt.runPromise(registry.toggle("@tock/memory", false));
+      expect(disabledAgain.epoch).toBe(disabled.epoch);
+      expect(queries.some(isWriteQuery)).toBe(false);
+      expect(events.filter(([name]) => name === "domain.changed")).toEqual([]);
+
+      await rt.runPromise(
+        registry.commitRevision({
+          manifest: makeManifest("@perf/state-pkg", "1.0.0"),
+          source: "upload",
+        }),
+      );
+      const v1 = await rt.runPromise(registry.patchState("@perf/state-pkg", { count: 1 }));
+      expect(v1.version).toBe(1);
+      queries.length = 0;
+      events.length = 0;
+      const v1Again = await rt.runPromise(registry.patchState("@perf/state-pkg", { count: 1 }));
+      expect(v1Again.version).toBe(1);
+      expect(v1Again.updatedAt).toBe(v1.updatedAt);
+      expect(queries.some(isWriteQuery)).toBe(false);
+      expect(events.filter(([name]) => name === "package.state.changed")).toEqual([]);
+
+      const v2 = await rt.runPromise(registry.patchState("@perf/state-pkg", { count: 2 }));
+      expect(v2.version).toBe(2);
+    });
+  });
+
+  it("fast-paths ensurePackageTablesOnce with zero warm SQLite probes", async () => {
+    await withDoState(async (state) => {
+      const queries: string[] = [];
+      const sql = makeCountingSql(state.storage.sql, queries);
+      ensurePackageTablesOnce(sql);
+      queries.length = 0;
+      ensurePackageTablesOnce(sql);
+      ensurePackageTablesOnce(sql);
+      expect(queries).toEqual([]);
+      resetPackageTablesCache(sql);
+      ensurePackageTablesOnce(sql);
+      expect(queries).toHaveLength(1);
+    });
+  });
+
+  it("tracks hasExternalPackages and lets Extension skip external channel lookups while keeping In-Box gating", async () => {
+    await withDoState(async (state) => {
+      const queries: string[] = [];
+      const rt = makeRegistryRuntime(state, [], makeCountingSql(state.storage.sql, queries));
+      const registry = rt.runSync(PackageRegistry);
+      expect(await rt.runPromise(registry.hasExternalPackages())).toBe(false);
+      queries.length = 0;
+      expect(await rt.runPromise(registry.hasExternalPackages())).toBe(false);
+      expect(queries).toEqual([]);
+
+      let channelLookups = 0;
+      let managerCalls = 0;
+      const ext = createPackagesExtension({
+        run: (effect) => Effect.runPromise(effect),
+        registry: {
+          hasExternalPackages: () => Effect.succeed(false),
+          isEnabled: () => Effect.succeed(false),
+        } as unknown as PackageRegistry["Service"],
+        manager: {
+          listActiveTools: () => {
+            managerCalls += 1;
+            return Effect.succeed([]);
+          },
+          renderActivePromptContexts: () => {
+            managerCalls += 1;
+            return Effect.succeed("");
+          },
+          dispatchHooks: () => {
+            managerCalls += 1;
+            return Effect.succeed([]);
+          },
+        } as unknown as PackageManager["Service"],
+        getOwner: () => "owner",
+        getChannelIdForSession: () => {
+          channelLookups += 1;
+          return Effect.succeed("chan-1");
+        },
+      });
+
+      const beforeTool = (
+        ext.hooks!.find((h) => h.task === ToolTask.definition.name)!.handlers as {
+          beforeTool: (
+            call: { id: string; name: string; arguments: Record<string, unknown> },
+            api: unknown,
+          ) => Promise<unknown>;
+        }
+      ).beforeTool;
+      const ctxSection = ext.sections!.find((s) => s.key === "kiko_packages_context")!;
+      const listTool = ext.tools!.find((t) => t.name === "package_tools_list")!;
+
+      expect(await beforeTool({ id: "c1", name: "external_tool", arguments: {} }, { conversationId: "main" })).toBeUndefined();
+      expect(await ctxSection.render({ conversationId: "main" } as never, undefined as never)).toBe("");
+      expect(await listTool.execute({}, { conversationId: "main" } as never, undefined as never)).toMatchObject({
+        output: [{ type: "text", text: "[]" }],
+      });
+      expect(channelLookups).toBe(0);
+      expect(managerCalls).toBe(0);
+
+      expect(
+        await beforeTool({ id: "c2", name: "memory_search", arguments: { query: "hi" } }, { conversationId: "main" }),
+      ).toEqual({ block: "package_disabled:@tock/memory" });
+      expect(channelLookups).toBe(1);
+      expect(managerCalls).toBe(0);
+
+      await rt.runPromise(
+        registry.commitRevision({
+          manifest: makeManifest("@perf/external", "1.0.0"),
+          source: "upload",
+        }),
+      );
+      expect(await rt.runPromise(registry.hasExternalPackages())).toBe(true);
+      await rt.runPromise(registry.uninstall("@perf/external"));
+      expect(await rt.runPromise(registry.hasExternalPackages())).toBe(false);
+    });
+  });
+
+  it("caps pending package alarms per package", async () => {
+    await withDoState(async (state) => {
+      const tasks = new Map<string, { readonly id: string; readonly callback: string; readonly payload: unknown; readonly time: number }>();
+      let counter = 0;
+      const tasksService = {
+        list: () => Effect.succeed([...tasks.values()]),
+        schedule: (_when: number, callback: string, payload: unknown) =>
+          Effect.sync(() => {
+            counter += 1;
+            const id = `alarm_${counter}`;
+            tasks.set(id, { id, callback, payload, time: counter });
+            return { id };
+          }),
+        cancel: (id: string) => Effect.sync(() => tasks.delete(id)),
+        fork: () => Effect.void,
+        every: () => Effect.succeed({ id: "every" }),
+        get: (id: string) => Effect.succeed(tasks.get(id)),
+      } as unknown as DoTasks["Service"];
+      const host = buildManagerHostCapabilities(
+        { sql: state.storage.sql, tasks: tasksService } as unknown as Parameters<
+          typeof buildManagerHostCapabilities
+        >[0],
+        {
+          id: "@perf/alarm-pkg",
+          version: "1.0.0",
+          manifest: makeManifest("@perf/alarm-pkg", "1.0.0"),
+          grantedPermissions: EMPTY_PERMISSIONS,
+          config: {},
+        },
+        "",
+      );
+      for (let i = 0; i < MAX_PENDING_PACKAGE_ALARMS; i += 1) {
+        await Effect.runPromise(host.alarms!.schedule("@perf/alarm-pkg", "tick", 60, { i }));
+      }
+      const overLimit = await Effect.runPromiseExit(
+        host.alarms!.schedule("@perf/alarm-pkg", "tick", 60, { i: MAX_PENDING_PACKAGE_ALARMS }),
+      );
+      expect(Exit.isFailure(overLimit)).toBe(true);
+      expect(tasks.size).toBe(MAX_PENDING_PACKAGE_ALARMS);
+      const otherPackage = await Effect.runPromise(host.alarms!.schedule("@perf/other", "tick", 60, {}));
+      expect(otherPackage.scheduleId).toBeTruthy();
     });
   });
 });

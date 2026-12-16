@@ -11,14 +11,35 @@ export const loadComposer = () => import("~/chat/composer/Composer")
 
 /** Chunks a user is likely to open next, fetched once the shell is idle (B7). Failures never reload the page. */
 export function prefetchWhenIdle(): () => void {
+  let idleId: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   const run = () => {
+    idleId = undefined
     markOnce("interactive")
+    const connection =
+      typeof navigator === "undefined"
+        ? undefined
+        : (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection
+    if (connection?.saveData) return
     for (const load of [loadCommandPalette, loadSettings, loadRoutines, loadExplore]) preloadChunk(load)
   }
-  if (typeof requestIdleCallback === "function") {
-    const id = requestIdleCallback(run, { timeout: 4_000 })
-    return () => cancelIdleCallback(id)
+  const schedule = () => {
+    timer = undefined
+    if (typeof requestIdleCallback === "function") {
+      idleId = requestIdleCallback(run, { timeout: 2_000 })
+    } else {
+      run()
+    }
   }
-  const timer = setTimeout(run, 1_500)
-  return () => clearTimeout(timer)
+  timer = setTimeout(schedule, 1_800)
+  return () => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    if (idleId !== undefined) {
+      cancelIdleCallback(idleId)
+      idleId = undefined
+    }
+  }
 }

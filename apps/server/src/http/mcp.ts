@@ -1,5 +1,6 @@
 import { resolveRequestOwner } from "../security/access.js";
 import { bytesToBase64Url, constantTimeEqual } from "../lib/crypto.js";
+import { readCappedOr413 } from "../lib/http.js";
 import { escapeHtml } from "../lib/text.js";
 import { decodeJsonOr } from "../platform/Json.js";
 import * as Clock from "effect/Clock";
@@ -125,12 +126,35 @@ function kikoStub(env: Env, owner: string) {
 }
 
 const CSRF_TTL_MS = 10 * 60_000;
+const MCP_REQUEST_MAX_BYTES = 1024 * 1024;
+const CSRF_KEY_CACHE_MAX = 32;
+const csrfKeyCache = new Map<string, Promise<CryptoKey>>();
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
+function csrfSigningKey(secret: string): Promise<CryptoKey> {
+  const cached = csrfKeyCache.get(secret);
+  if (cached) return cached;
+  const key = crypto.subtle.importKey(
+    "raw",
+    utf8Encoder.encode(`kiko-oauth-csrf:${secret}`),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  csrfKeyCache.set(secret, key);
+  if (csrfKeyCache.size > CSRF_KEY_CACHE_MAX) {
+    csrfKeyCache.delete(csrfKeyCache.keys().next().value!);
+  }
+  key.catch(() => {
+    if (csrfKeyCache.get(secret) === key) csrfKeyCache.delete(secret);
+  });
+  return key;
+}
 
 const signCsrfPayload = Effect.fnUntraced(function* (payload: string, secret: string) {
-  const key = yield* Effect.promise(() =>
-    crypto.subtle.importKey("raw", new TextEncoder().encode(`kiko-oauth-csrf:${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]),
-  );
-  const sig = yield* Effect.promise(() => crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload)));
+  const key = yield* Effect.promise(() => csrfSigningKey(secret));
+  const sig = yield* Effect.promise(() => crypto.subtle.sign("HMAC", key, utf8Encoder.encode(payload)));
   return bytesToBase64Url(new Uint8Array(sig));
 });
 
@@ -389,7 +413,9 @@ export const handleInboundMcpRequest = Effect.fn("Worker.inboundMcp")(function* 
     if (request.method !== "POST") {
       return new Response(null, { status: 405 });
     }
-    const body = decodeJsonBody((yield* Effect.promise(() => request.text()))) as JsonRpcRequest | undefined;
+    const capped = yield* readCappedOr413(request, MCP_REQUEST_MAX_BYTES);
+    if (!capped.ok) return capped.response;
+    const body = decodeJsonBody(utf8Decoder.decode(capped.bytes)) as JsonRpcRequest | undefined;
     if (!body?.method) {
       return rpcErr(body?.id, -32600, "Invalid Request");
     }

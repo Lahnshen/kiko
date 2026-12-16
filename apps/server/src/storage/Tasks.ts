@@ -48,6 +48,9 @@ function clampLimit(limit: number | undefined): number {
   return Math.max(1, Math.min(200, Math.floor(limit)));
 }
 
+/** Bound the active-title dedupe scan so a long-lived task table never loads unbounded rows. */
+const MAX_ACTIVE_SCAN = 500;
+
 export class TaskNotFound extends Schema.TaggedError<TaskNotFound>()("TaskNotFound", {
   id: Schema.String,
 }) {
@@ -184,13 +187,15 @@ const make = Effect.gen(function* () {
       channelId === null
         ? sql
             .exec(
-              `SELECT ${COLUMNS} FROM tock_tasks WHERE channel_id IS NULL AND status NOT IN ('completed', 'dismissed')`,
+              `SELECT ${COLUMNS} FROM tock_tasks WHERE channel_id IS NULL AND status NOT IN ('completed', 'dismissed') LIMIT ?`,
+              MAX_ACTIVE_SCAN,
             )
             .toArray()
         : sql
             .exec(
-              `SELECT ${COLUMNS} FROM tock_tasks WHERE channel_id = ? AND status NOT IN ('completed', 'dismissed')`,
+              `SELECT ${COLUMNS} FROM tock_tasks WHERE channel_id = ? AND status NOT IN ('completed', 'dismissed') LIMIT ?`,
               channelId,
+              MAX_ACTIVE_SCAN,
             )
             .toArray();
     for (const r of activeRows) {
@@ -255,17 +260,32 @@ const make = Effect.gen(function* () {
     if (patch.status && !VALID_AGENT_STATUSES.has(patch.status)) {
       return yield* new TaskForbidden({ reason: "agent_status", value: String(patch.status) });
     }
+    const status = patch.status ?? existing.status;
+    const summary =
+      patch.summary !== undefined ? patch.summary.trim().slice(0, 2000) : existing.summary;
+    const description =
+      patch.description !== undefined
+        ? patch.description.trim().slice(0, 2000)
+        : existing.description;
+    const channelId = patch.channelId !== undefined ? patch.channelId : existing.channelId;
+    const dueAt = patch.dueAt !== undefined ? patch.dueAt : existing.dueAt;
+    if (
+      status === existing.status &&
+      summary === existing.summary &&
+      description === existing.description &&
+      channelId === existing.channelId &&
+      dueAt === existing.dueAt
+    ) {
+      return existing;
+    }
     const now = yield* Clock.currentTimeMillis;
     const next: TaskRecord = {
       ...existing,
-      status: patch.status ?? existing.status,
-      summary: patch.summary !== undefined ? patch.summary.trim().slice(0, 2000) : existing.summary,
-      description:
-        patch.description !== undefined
-          ? patch.description.trim().slice(0, 2000)
-          : existing.description,
-      channelId: patch.channelId !== undefined ? patch.channelId : existing.channelId,
-      dueAt: patch.dueAt !== undefined ? patch.dueAt : existing.dueAt,
+      status,
+      summary,
+      description,
+      channelId,
+      dueAt,
       updatedAt: now,
     };
     save(next);
@@ -290,6 +310,7 @@ const make = Effect.gen(function* () {
     }
     const existing = yield* get(id);
     if (!existing) return yield* new TaskNotFound({ id });
+    if (existing.status === status) return existing;
     const now = yield* Clock.currentTimeMillis;
     const next: TaskRecord = {
       ...existing,

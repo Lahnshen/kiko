@@ -21,7 +21,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { bytesToHex, sha256Hex, toBytes } from "../lib/crypto.js";
+import { bytesToHex, sha256Hex } from "../lib/crypto.js";
 import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { encodeJson } from "../platform/Json.js";
@@ -29,7 +29,6 @@ import { extractServerExportedActions } from "./artifact-esm-scan.js";
 import {
   mapArtifactRow,
   mapRevisionSummary,
-  mediaTypeOf,
   parseJsonSafe,
   type ArtifactBackupBundle,
   type ArtifactCommitResult,
@@ -38,9 +37,15 @@ import { ensureArtifactTablesOnce } from "./artifact-schema.js";
 import { makeArtifactStateAndLibraryOps } from "./artifact-state-library.js";
 import { applyArtifactPatchOps, validateArtifactDraft } from "./artifact-validator.js";
 
-export type { ArtifactBackupBundle, ArtifactCommitResult };
+import {
+  createArtifactBlobOps,
+  makeArtifactRevisionLocatorResolver,
+  parseRevisionManifest,
+  type ArtifactRevisionLocators,
+} from "./artifact-blobs.js";
 
-const R2_BLOB_THRESHOLD_BYTES = 32 * 1024;
+export type { ArtifactBackupBundle, ArtifactCommitResult };
+export type { ArtifactFileLocator, ArtifactRevisionLocators } from "./artifact-blobs.js";
 
 export class Artifacts extends Context.Service<
   Artifacts,
@@ -69,6 +74,10 @@ export class Artifacts extends Context.Service<
       artifactId: string,
       revisionId?: string,
     ) => Effect.Effect<ArtifactRevisionDetail | undefined>;
+    readonly getRevisionLocators: (
+      artifactId: string,
+      version?: string,
+    ) => Effect.Effect<ArtifactRevisionLocators | undefined>;
     readonly listRevisions: (artifactId: string, limit?: number) => Effect.Effect<readonly ArtifactRevisionSummary[]>;
     readonly patch: (input: {
       readonly artifactId: string
@@ -101,6 +110,8 @@ export class Artifacts extends Context.Service<
     readonly markOpened: (artifactId: string, lastView?: string | null) => Effect.Effect<ArtifactLibraryItem>;
     readonly listLibrary: () => Effect.Effect<readonly ArtifactLibraryItem[]>;
     readonly exportBackup: () => Effect.Effect<ArtifactBackupBundle>;
+    readonly cacheBytes: () => Effect.Effect<number>;
+    readonly evictCache: (targetBytes: number) => Effect.Effect<number>;
   }
 >()("@kiko/server/storage/Artifacts") {}
 
@@ -123,65 +134,7 @@ const make = Effect.gen(function* () {
 
   const stateAndLib = makeArtifactStateAndLibraryOps(sql, nextEventSeq);
 
-  const stageFileBlobs = (files: ArtifactFileMap, now: number) =>
-    Effect.promise(async () => {
-      const normalizedMap: Record<string, string> = {};
-      const digestMap: Record<string, string> = {};
-      for (const [rawPath, content] of Object.entries(files)) {
-        const path = normalizeArtifactPath(rawPath);
-        if (!path) continue;
-        normalizedMap[path] = content;
-        const digest = await sha256Hex(content);
-        digestMap[path] = digest;
-        const existing = sql.exec(`SELECT digest FROM tock_artifact_blobs WHERE digest = ?`, digest).toArray()[0];
-        if (!existing) {
-          const byteLen = toBytes(content).byteLength;
-          let r2Key: string | null = null;
-          let inlineContent: string | null = content;
-          if (env.FILES && byteLen >= R2_BLOB_THRESHOLD_BYTES) {
-            r2Key = `artifacts/blobs/${digest}`;
-            await env.FILES.put(r2Key, content, { httpMetadata: { contentType: mediaTypeOf(path) } });
-            inlineContent = null;
-          }
-          sql.exec(
-            `INSERT OR IGNORE INTO tock_artifact_blobs (digest, bytes, media_type, r2_key, inline_content, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-            digest,
-            byteLen,
-            mediaTypeOf(path),
-            r2Key,
-            inlineContent,
-            now,
-          );
-        }
-      }
-      return { normalizedMap, digestMap };
-    });
-
-  const hydrateFilesFromDigests = (filesJson: string) =>
-    Effect.promise(async (): Promise<ArtifactFileMap> => {
-      const parsed = parseJsonSafe<Record<string, string>>(filesJson, {});
-      const out: Record<string, string> = {};
-      for (const [path, ref] of Object.entries(parsed)) {
-        if (ref.startsWith("sha256:")) {
-          const digest = ref.slice("sha256:".length);
-          const blobRow = sql
-            .exec(`SELECT r2_key, inline_content FROM tock_artifact_blobs WHERE digest = ?`, digest)
-            .toArray()[0];
-          if (blobRow?.inline_content !== null && blobRow?.inline_content !== undefined) {
-            out[path] = String(blobRow.inline_content);
-          } else if (blobRow?.r2_key && env.FILES) {
-            const obj = await env.FILES.get(String(blobRow.r2_key));
-            out[path] = obj ? await obj.text() : "";
-          } else {
-            out[path] = "";
-          }
-        } else {
-          out[path] = ref;
-        }
-      }
-      return out;
-    });
+  const blobOps = createArtifactBlobOps(sql, env.FILES);
 
   const get = Effect.fn("Artifacts.get")((artifactId: string) =>
     Effect.sync((): ArtifactRecord | undefined => {
@@ -238,16 +191,13 @@ const make = Effect.gen(function* () {
         .toArray()[0];
       if (!row) return undefined;
       const summary = mapRevisionSummary(row);
-      const manifest = parseJsonSafe<ArtifactManifest>(row.manifest_json, {
-        entry: summary.entry,
-        runtimeVersion: summary.runtimeVersion,
-        title: artifactId,
-        permissions: { stateScopes: ["personal"], datasets: [], actions: [] },
-      });
-      const files = yield* hydrateFilesFromDigests(String(row.files_json));
+      const manifest = parseRevisionManifest(artifactId, row, summary);
+      const files = yield* blobOps.hydrateFilesFromDigests(String(row.files_json));
       return { ...summary, manifest, files };
     }),
   );
+
+  const getRevisionLocators = makeArtifactRevisionLocatorResolver(sql, get, ensure);
 
   const listRevisions = Effect.fn("Artifacts.listRevisions")((artifactId: string, limit = 30) =>
     Effect.sync((): readonly ArtifactRevisionSummary[] => {
@@ -302,7 +252,7 @@ const make = Effect.gen(function* () {
 
     const now = yield* Clock.currentTimeMillis;
     const revId = yield* nextId("rev");
-    const { normalizedMap, digestMap } = yield* stageFileBlobs(input.files, now);
+    const { normalizedMap, digestMap } = yield* blobOps.stageFileBlobs(input.files, now);
     const storedRefs: Record<string, string> = {};
     for (const [path, digest] of Object.entries(digestMap)) {
       storedRefs[path] = `sha256:${digest}`;
@@ -670,17 +620,28 @@ const make = Effect.gen(function* () {
     return { artifacts, revisions, state, library };
   });
 
+  const cacheBytes = Effect.fn("Artifacts.cacheBytes")(() =>
+    Effect.sync(() => blobOps.blobCache.stats().bytes),
+  );
+
+  const evictCache = Effect.fn("Artifacts.evictCache")((targetBytes: number) =>
+    Effect.sync(() => blobOps.blobCache.evict(targetBytes)),
+  );
+
   return {
     create,
     get,
     list,
     getRevision,
+    getRevisionLocators,
     listRevisions,
     patch,
     restoreRevision,
     setLifecycle,
     ...stateAndLib,
     exportBackup,
+    cacheBytes,
+    evictCache,
   };
 });
 

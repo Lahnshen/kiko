@@ -66,8 +66,13 @@ export const layer = Layer.effect(
         const reply = entries.flatMap((e) => e.model ?? []).findLast((m) => m.role === "assistant");
         if (reply) yield* guards.noteSpoke(sessionId);
         const at = failure?.reason === "aborted" ? 0 : typeof reply?.timestamp === "number" ? reply.timestamp : yield* Clock.currentTimeMillis;
+        // Persisted settled-entry marker: a post-hibernation reconcile of the
+        // same conversation tail must not re-notify or re-consolidate.
+        const lastEntryId = (entries.at(-1) as { readonly id?: unknown } | undefined)?.id;
+        const marker = `${lastEntryId !== undefined && lastEntryId !== null ? String(lastEntryId) : ""}|${failure?.reason ?? ""}|${typeof reply?.timestamp === "number" ? reply.timestamp : ""}`;
         const triage = isTriageSession(sessionId) || sessionId === heartbeatSessionId(sql);
-        const meta = triage ? null : yield* threads.replied(threadId, at, summary);
+        const replied = triage ? null : yield* threads.replied(threadId, at, summary, marker);
+        const meta = replied?.meta ?? null;
         if (meta) yield* hub.announce("thread.meta", { threadId, meta });
         const settledRun = yield* routines.settleByOperationOrSession(
           state.lastOperationId.get(sessionId),
@@ -75,12 +80,15 @@ export const layer = Layer.effect(
           failure ? { status: "failed", error: failure.detail ?? failure.reason } : { status: "done", summary: summary.preview || null },
         );
         if (settledRun) yield* hub.announce("domain.changed", { domain: "schedules", action: "refresh", id: settledRun.routineId });
-        // Persisted settled-entry marker: a post-hibernation reconcile of the
-        // same conversation tail must not re-notify or re-consolidate.
-        const lastEntryId = (entries.at(-1) as { readonly id?: unknown } | undefined)?.id;
-        const marker = `${lastEntryId !== undefined && lastEntryId !== null ? String(lastEntryId) : ""}|${failure?.reason ?? ""}|${typeof reply?.timestamp === "number" ? reply.timestamp : ""}`;
-        const alreadySettled = settledTurnMarker(sql, sessionId) === marker;
-        persistSettledTurnMarker(sql, sessionId, marker);
+        let alreadySettled: boolean;
+        if (replied) {
+          alreadySettled =
+            replied.alreadySettled ||
+            (replied.previousMarker === null && settledTurnMarker(sql, sessionId) === marker);
+        } else {
+          alreadySettled = settledTurnMarker(sql, sessionId) === marker;
+          if (!alreadySettled) persistSettledTurnMarker(sql, sessionId, marker);
+        }
         yield* hub.stopIdleWatch(sessionId);
         if (!state.runningSessions.has(sessionId) && !state.queuedSessions.has(sessionId)) yield* mcpIdle.schedule;
         if (

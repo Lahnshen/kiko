@@ -579,14 +579,14 @@ export function SkillMarkdownViewer({
           <AppIcon
             icon={Copy01Icon}
             className={cn(
-              "size-4 transition-all duration-fast ease-out",
+              "size-4 transition-[opacity,transform] duration-fast ease-out",
               copied ? "scale-75 opacity-0" : "scale-100 opacity-100",
             )}
           />
           <AppIcon
             icon={Tick02Icon}
             className={cn(
-              "absolute size-4 text-tint-green transition-all duration-fast ease-out",
+              "absolute size-4 text-tint-green transition-[opacity,transform] duration-fast ease-out",
               copied ? "scale-100 opacity-100" : "scale-75 opacity-0",
             )}
           />

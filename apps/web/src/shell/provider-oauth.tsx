@@ -8,7 +8,13 @@ import { isClipboardUnavailable, writeTextToClipboard } from "~/lib/clipboard"
 
 const OAUTH_MAX_POLL_ATTEMPTS = 90
 const OAUTH_MAX_CONSECUTIVE_ERRORS = 5
-const OAUTH_POLL_INTERVAL_MS = 1800
+const OAUTH_POLL_BACKOFF_MS = [2_000, 4_000, 8_000] as const
+
+export const oauthPollDelayMs = (attempt: number): number =>
+  OAUTH_POLL_BACKOFF_MS[Math.min(Math.max(attempt, 0), OAUTH_POLL_BACKOFF_MS.length - 1)]!
+
+const isHidden = () =>
+  typeof document !== "undefined" && (document.visibilityState ? document.visibilityState === "hidden" : document.hidden)
 
 /**
  * Store the full ProviderOAuthFlowSnapshot (not a reduced projection).
@@ -59,23 +65,44 @@ export function useBoundedOAuthPolling({
   useEffect(() => {
     if (!enabled || !flowId) return
     let cancelled = false
+    let inFlight = false
     let attempts = 0
     let consecutiveErrors = 0
     let previousAuthUrl: string | null = seedAuthUrl()
+    let timer: number | undefined
 
-    const timer = window.setInterval(() => {
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    const stop = () => {
+      cancelled = true
+      clearTimer()
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility)
+    }
+    const schedule = (attempt: number) => {
       if (cancelled) return
+      clearTimer()
+      timer = window.setTimeout(() => {
+        timer = undefined
+        void tick()
+      }, oauthPollDelayMs(attempt))
+    }
+    const tick = () => {
+      if (cancelled || inFlight || isHidden()) return
       attempts += 1
       if (attempts > OAUTH_MAX_POLL_ATTEMPTS) {
-        window.clearInterval(timer)
-        callbacksRef.current.onExhausted(
-          new Error("Sign-in timed out. Please try again."),
-        )
+        stop()
+        callbacksRef.current.onExhausted(new Error("Sign-in timed out. Please try again."))
         return
       }
+      inFlight = true
       void pollRef
         .current(flowId)
         .then((res) => {
+          inFlight = false
           if (cancelled) return
           consecutiveErrors = 0
           const nextAuthUrl = res.authUrl ?? null
@@ -84,27 +111,41 @@ export function useBoundedOAuthPolling({
           }
           previousAuthUrl = nextAuthUrl
           if (res.status === "completed") {
+            stop()
             callbacksRef.current.onCompleted(res)
           } else if (res.status === "failed") {
+            stop()
             callbacksRef.current.onFailed(res)
           } else {
             callbacksRef.current.onSnapshot(res)
+            if (!isHidden()) schedule(attempts)
           }
         })
         .catch((err) => {
+          inFlight = false
           if (cancelled) return
           consecutiveErrors += 1
           if (consecutiveErrors >= OAUTH_MAX_CONSECUTIVE_ERRORS) {
-            window.clearInterval(timer)
+            stop()
             callbacksRef.current.onExhausted(err)
+          } else if (!isHidden()) {
+            schedule(attempts)
           }
         })
-    }, OAUTH_POLL_INTERVAL_MS)
-
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
     }
+    const onVisibility = () => {
+      if (cancelled) return
+      if (isHidden()) {
+        clearTimer()
+        return
+      }
+      if (!inFlight && timer === undefined) void tick()
+    }
+
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility)
+    schedule(0)
+
+    return stop
   }, [enabled, flowId])
 }
 

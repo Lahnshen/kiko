@@ -17,7 +17,7 @@ import {
   extractActionSignals,
   isManagedArtifactWebhookId,
 } from "./artifact-trigger-tags.js";
-import { deleteReturningChanged, PRUNE_EVERY, pruneByCutoff } from "../lib/sql.js";
+import { deleteReturningChanged } from "../lib/sql.js";
 import { DoSessions } from "../platform/DoSessions.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { DoTasks, type WebhookDeliveryPayload } from "../platform/DoTasks.js";
@@ -27,7 +27,8 @@ import { Vault, type VaultKeyMissing } from "../storage/Vault.js";
 import { Djs } from "../runtime/Djs.js";
 
 const DEFAULT_WEBHOOK_DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_ERRORS_PER_HOOK = 50;
+const MAX_WEBHOOK_ERRORS = 200;
+const MAX_WEBHOOK_DELIVERIES = 200;
 
 function defaultWebhookSecretName(hookId: string): string {
   return `webhook_${hookId}`;
@@ -135,6 +136,47 @@ function mapErrorRow(row: WebhookErrorRow): WebhookErrorRecord {
   };
 }
 
+/** Keeps the newest `keep` rows, breaking equal timestamps by insertion order (`rowid`). */
+function pruneNewest(sql: SqlStorage, keep: number): void {
+  const cutoff = sql
+    .exec<{ created_at: number; rid: number }>(
+      `SELECT created_at, rowid AS rid FROM tock_webhook_errors
+       ORDER BY created_at DESC, rowid DESC LIMIT 1 OFFSET ?`,
+      keep,
+    )
+    .toArray()[0];
+  if (cutoff === undefined) return;
+  sql.exec(
+    `DELETE FROM tock_webhook_errors
+     WHERE created_at < ? OR (created_at = ? AND rowid <= ?)`,
+    cutoff.created_at,
+    cutoff.created_at,
+    cutoff.rid,
+  );
+}
+
+/** Keeps the newest `keep` delivery dedupe keys, breaking equal timestamps by primary key. */
+function pruneDeliveries(sql: SqlStorage, keep: number): void {
+  const cutoff = sql
+    .exec<{ received_at: number; hook_id: string; delivery_id: string }>(
+      `SELECT received_at, hook_id, delivery_id FROM tock_webhook_deliveries
+       ORDER BY received_at DESC, hook_id DESC, delivery_id DESC LIMIT 1 OFFSET ?`,
+      keep,
+    )
+    .toArray()[0];
+  if (cutoff === undefined) return;
+  sql.exec(
+    `DELETE FROM tock_webhook_deliveries
+     WHERE received_at < ?
+        OR (received_at = ? AND (hook_id < ? OR (hook_id = ? AND delivery_id <= ?)))`,
+    cutoff.received_at,
+    cutoff.received_at,
+    cutoff.hook_id,
+    cutoff.hook_id,
+    cutoff.delivery_id,
+  );
+}
+
 /** Inbound webhooks: the hook registry, delivery dedupe and error log, and ingress that wakes the routed session. */
 export class Webhooks extends Context.Service<
   Webhooks,
@@ -176,8 +218,6 @@ const make = Effect.gen(function* () {
   const vault = yield* Vault;
   const djs = yield* Djs;
   const random = yield* SecureRandom.SecureRandom;
-  let deliveryWrites = 0;
-  let errorWrites = 0;
 
   const readHook = (id: string): WebhookRecord | null => {
     const row = sql
@@ -274,10 +314,8 @@ const make = Effect.gen(function* () {
       deliveryId,
       at,
     );
-    deliveryWrites++;
-    if (deliveryWrites % PRUNE_EVERY === 0) {
-      sql.exec(`DELETE FROM tock_webhook_deliveries WHERE received_at < ?`, cutoff);
-    }
+    sql.exec(`DELETE FROM tock_webhook_deliveries WHERE received_at < ?`, cutoff);
+    pruneDeliveries(sql, MAX_WEBHOOK_DELIVERIES);
     return true;
   });
 
@@ -302,16 +340,7 @@ const make = Effect.gen(function* () {
       errorText,
       createdAt,
     );
-    errorWrites++;
-    if (errorWrites % PRUNE_EVERY === 0) {
-      pruneByCutoff(sql, {
-        table: "tock_webhook_errors",
-        orderColumn: "created_at",
-        keep: MAX_ERRORS_PER_HOOK,
-        where: "hook_id = ?",
-        params: [input.hookId],
-      });
-    }
+    pruneNewest(sql, MAX_WEBHOOK_ERRORS);
     return { id, hookId: input.hookId, deliveryId: input.deliveryId, filterScript, error: errorText, createdAt };
   });
 

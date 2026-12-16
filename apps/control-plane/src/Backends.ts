@@ -63,11 +63,37 @@ const Row = Schema.Struct({
 const decodeRow = Schema.decodeUnknownEffect(Row);
 
 const DEPLOY_EVENTS_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+const AES_KEY_CACHE_MAX_ENTRIES = 16;
 
-const aesKey = (masterKey: string) =>
-  Effect.promise(async () => {
-    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`kiko-cp-key:${masterKey}`));
-    return crypto.subtle.importKey("raw", hash, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+const aesKeyCache = new Map<string, Promise<CryptoKey>>();
+
+const deriveAesKey = async (masterKey: string): Promise<CryptoKey> => {
+  const hash = await crypto.subtle.digest("SHA-256", textEncoder.encode(`kiko-cp-key:${masterKey}`));
+  return crypto.subtle.importKey("raw", hash, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+};
+
+const aesKey = (masterKey: string): Effect.Effect<CryptoKey> =>
+  Effect.promise(() => {
+    const cached = aesKeyCache.get(masterKey);
+    if (cached) {
+      aesKeyCache.delete(masterKey);
+      aesKeyCache.set(masterKey, cached);
+      return cached;
+    }
+    let pending: Promise<CryptoKey>;
+    pending = deriveAesKey(masterKey).catch((error: unknown) => {
+      if (aesKeyCache.get(masterKey) === pending) aesKeyCache.delete(masterKey);
+      throw error;
+    });
+    aesKeyCache.set(masterKey, pending);
+    while (aesKeyCache.size > AES_KEY_CACHE_MAX_ENTRIES) {
+      const oldest = aesKeyCache.keys().next().value;
+      if (oldest === undefined) break;
+      aesKeyCache.delete(oldest);
+    }
+    return pending;
   });
 
 const requireKey = (masterKey: string | undefined) =>
@@ -78,7 +104,7 @@ const requireKey = (masterKey: string | undefined) =>
 const encrypt = Effect.fnUntraced(function* (plaintext: string, masterKey: string | undefined) {
   const key = yield* aesKey(yield* requireKey(masterKey));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const cipher = yield* Effect.promise(() => crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plaintext)));
+  const cipher = yield* Effect.promise(() => crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, textEncoder.encode(plaintext)));
   return `v1:${Base64.encode(iv)}:${Base64.encode(new Uint8Array(cipher))}`;
 });
 
@@ -94,7 +120,7 @@ const decrypt = Effect.fnUntraced(function* (stored: string, masterKey: string |
     try: () => crypto.subtle.decrypt({ name: "AES-GCM", iv: Uint8Array.from(iv.success) }, key, Uint8Array.from(cipher.success)),
     catch: () => new SecretUnreadable({ message: "stored secret does not decrypt with this master key" }),
   });
-  return new TextDecoder().decode(plain);
+  return textDecoder.decode(plain);
 });
 
 /**

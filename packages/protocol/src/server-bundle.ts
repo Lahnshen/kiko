@@ -65,7 +65,7 @@ export const unpackServerBundle = (bytes: Uint8Array): Option.Option<ServerBundl
   return Option.flatMap(decodeHeader(new TextDecoder().decode(bytes.subarray(4, body))), (header) => {
     const fits = (span: typeof Span.Type) => span.offset >= 0 && span.length >= 0 && body + span.offset + span.length <= bytes.length
     if (!fits(header.main) || !header.modules.every(fits)) return Option.none()
-    const slice = (span: typeof Span.Type) => bytes.slice(body + span.offset, body + span.offset + span.length)
+    const slice = (span: typeof Span.Type) => bytes.subarray(body + span.offset, body + span.offset + span.length)
     return Option.some({
       compatibilityDate: header.compatibilityDate,
       compatibilityFlags: header.compatibilityFlags,

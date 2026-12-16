@@ -607,8 +607,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 {indicatorTop !== null ? (
                   <div
                     data-model-picker-selected-indicator="true"
-                    className="pointer-events-none absolute right-1 z-10 h-5 w-0.75 rounded-full bg-fill-accent transition-[top] duration-200 ease-out max-sm:hidden"
-                    style={{ top: indicatorTop }}
+                    className="pointer-events-none absolute top-0 right-1 z-10 h-5 w-0.75 rounded-full bg-fill-accent transition-transform duration-200 ease-out max-sm:hidden"
+                    style={{ transform: `translate3d(0, ${indicatorTop}px, 0)` }}
                   />
                 ) : null}
 

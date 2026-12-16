@@ -17,9 +17,8 @@ import { installContextChipPalette } from "~/lib/context-chips"
 import { installKeyboardFocusModality } from "~/lib/keyboard-focus"
 import { initTheme } from "~/lib/theme"
 import { CACHE_SCHEMA_VERSION } from "~/lib/idb"
-import { handleChunkLoadErrors, preloadChunk } from "~/lib/chunkReloadGuard"
+import { handleChunkLoadErrors } from "~/lib/chunkReloadGuard"
 import "~/lib/l0"
-import { loadComposer } from "~/lib/route-chunks"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
@@ -31,9 +30,9 @@ import { runtime } from "~/lib/runtime"
 import { AuthBridgeHost } from "~/backend/auth-react"
 import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
-import { router } from "~/router"
+import { isStandaloneArtifactPath, router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
-import { bootApp, noMeta, useAppStore, type Session } from "~/state/app-store"
+import { bootApp, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
 import { reloadPage } from "~/lib/reload"
 
@@ -94,6 +93,12 @@ function hydrateFromHotSnapshot(): void {
     },
   }))
   useAppStore.setState((s) => (s.sessionsLoaded ? s : { sessions, sessionsLoaded: true }))
+  if (hot.activeThread && hot.activeThread.entries.length > 0) {
+    hydrateHotThread(hot.activeThread.id, hot.activeThread.entries, {
+      ...(hot.activeThread.hasOlder !== undefined ? { hasOlder: hot.activeThread.hasOlder } : {}),
+      ...(hot.activeThread.stream !== undefined ? { stream: hot.activeThread.stream } : {}),
+    })
+  }
 }
 
 function installHotSnapshotSync(): void {
@@ -106,10 +111,21 @@ function installHotSnapshotSync(): void {
       if (summary) summaries.push(summary)
     }
     const owner = getBackendConfig()?.backendOrigin
+    const activeId = state.activeThreadId
+    const activeCommitted = activeId ? state.committed[activeId] : undefined
+    const activeThread =
+      activeId && activeCommitted?.loaded && activeCommitted.entries.length > 0
+        ? {
+            id: activeId,
+            entries: activeCommitted.entries,
+            hasOlder: activeCommitted.hasOlder,
+          }
+        : undefined
     return {
       schemaVersion: CACHE_SCHEMA_VERSION,
       ...(owner !== undefined ? { owner } : {}),
       sessions: summaries,
+      ...(activeThread !== undefined ? { activeThread } : {}),
     }
   })
 
@@ -157,6 +173,7 @@ function seedServiceWorkerCache(): void {
 
 async function start(): Promise<void> {
   if (window.__kikoUnsupported) return
+  const chatBoot = !isStandaloneArtifactPath(location.pathname)
   handleChunkLoadErrors()
   initTheme()
   installContextChipPalette()
@@ -170,8 +187,10 @@ async function start(): Promise<void> {
       console.error("[fixtures] Failed to install fixtures, continuing boot:", err)
     }
   } else {
-    hydrateFromHotSnapshot()
-    installHotSnapshotSync()
+    if (chatBoot) {
+      hydrateFromHotSnapshot()
+      installHotSnapshotSync()
+    }
     // Production builds ship a versioned shell worker (vite/service-worker.ts): offline reloads still paint from cache.
     if (import.meta.env.PROD && "serviceWorker" in navigator) {
       addEventListener(
@@ -185,25 +204,21 @@ async function start(): Promise<void> {
     }
   }
 
-  // A returning user's L0 paint is up: fetch the shell and the thread screen now, in parallel with auth (B3).
-  if (window.__kikoL0) {
-    preloadChunk(() => import("~/shell/AppShell"))
-    preloadChunk(() => import("~/chat/ThreadScreen"))
-    preloadChunk(loadComposer)
-  }
-
-  // The app's services start now (B3: the socket dials in parallel with the first render). The store boots once a
+  // Standalone public artifacts render without auth, websocket subscriptions, or the chat store. Everything else
+  // boots the app's services now (B3: the socket dials in parallel with the first render), and the store boots once a
   // backend is known: at once for a returning user's cached config, after onboarding for a new one.
-  runtime.runFork(Layer.launch(LiveSync.layer))
-  runtime.runFork(
-    Effect.flatMap(BackendConfig, (config) =>
-      config.connectionChanges.pipe(
-        Stream.filter((stored) => Option.isSome(stored) || !clerkPublishableKey()),
-        Stream.runHead,
-        Effect.andThen(Effect.sync(bootApp)),
+  if (chatBoot) {
+    runtime.runFork(Layer.launch(LiveSync.layer))
+    runtime.runFork(
+      Effect.flatMap(BackendConfig, (config) =>
+        config.connectionChanges.pipe(
+          Stream.filter((stored) => Option.isSome(stored) || !clerkPublishableKey()),
+          Stream.runHead,
+          Effect.andThen(Effect.sync(bootApp)),
+        ),
       ),
-    ),
-  )
+    )
+  }
 
   await appStylesheet()
   const rootEl = document.getElementById("app")
@@ -217,9 +232,9 @@ async function start(): Promise<void> {
     }).render(
       <StrictMode>
         <ErrorBoundary variant="page" label="Kiko">
-          <AuthBridgeHost />
+          {chatBoot && <AuthBridgeHost />}
           <RegistryContext.Provider value={appRegistry}>
-            <BackendQueriesContext value={true}>
+            <BackendQueriesContext value={chatBoot}>
               <RouterProvider router={router} />
             </BackendQueriesContext>
           </RegistryContext.Provider>

@@ -1,50 +1,16 @@
-import { lazy, Suspense, type ComponentType, type CSSProperties, type ReactNode } from "react"
-
-/**
- * skullet (https://skullet.lochie.me) draws a loading screen from the real component: it renders `sample` unseen,
- * measures every line of text, icon and image, and draws a bar exactly where each will be, so nothing moves when the
- * data lands. It holds a skeleton back 150 ms so a fast load never shows one, and reveals with its `sweep`: rows come in
- * behind one front at the shimmer's slant and pace. Its theme is the design's (index.css): surfaces keep, ink becomes white bars. Its code (~20 KB gz) stays out
- * of the first load: `preloadSkeletons` fetches it once the shell is idle, and until it arrives the sample holds its
- * space unseen.
- */
-const loadSkullet = () => import("skullet/react")
-/** skullet's Skeleton with its `sweep` reveal: content comes in behind one front at the shimmer's slant and pace. */
-const Skullet = lazy(() =>
-  loadSkullet().then(({ Skeleton: SkulletSkeleton, SkulletProvider }) => {
-    const Measured = SkulletSkeleton as ComponentType<SkulletProps>
-    const Swept = (props: SkulletProps) => (
-      <SkulletProvider reveal="sweep">
-        <Measured {...props} />
-      </SkulletProvider>
-    )
-    return { default: Swept }
-  }),
-)
-
-export const preloadSkeletons = (): void => void loadSkullet()
-
-interface SkulletProps {
-  readonly data?: unknown
-  readonly sample?: unknown
-  readonly loading?: boolean
-  readonly id?: string
-  readonly label?: string
-  readonly className?: string
-  readonly style?: CSSProperties
-  readonly children: ReactNode | ((data: unknown) => ReactNode)
-}
+import type { CSSProperties, HTMLAttributes, ReactNode } from "react"
+import { cn } from "~/lib/utils"
 
 interface Shared {
   /** Read to screen readers while loading, in the skeleton's place ("Loading routines"). */
   readonly label: string
-  /** Remembers the skeleton's shape across visits under this key. */
+  /** Optional stable identifier retained for API compatibility. */
   readonly id?: string
   readonly className?: string
   readonly style?: CSSProperties
 }
 
-/** Loading while `data` is null or undefined (or `loading` is set); `sample` stands in to draw the skeleton. */
+/** Loading while `data` is null or undefined (or `loading` is set); `sample` preserves exact layout geometry. */
 export type SkeletonProps<T> = Shared & {
   readonly data: T | null | undefined
   readonly sample: T
@@ -52,26 +18,65 @@ export type SkeletonProps<T> = Shared & {
   readonly children: (data: T) => ReactNode
 }
 
-export function Skeleton<T>({ data, sample, loading, children, label, id, className, style }: SkeletonProps<T>) {
+/**
+ * First-party zero-JS skeleton wrapper (no runtime DOM cloning or TreeWalker).
+ * When loading, renders the real layout structure with sample data styled via GPU-composited `.tk-skel` shimmer.
+ */
+export function Skeleton<T>({ data, sample, loading, children, label, className, style }: SkeletonProps<T>) {
   const waiting = loading === true || data === null || data === undefined
-  const fallback = (
-    <div aria-busy={waiting || undefined} aria-label={waiting ? label : undefined} className={className} style={waiting ? { ...style, visibility: "hidden" } : style}>
-      {children(waiting ? sample : data)}
+  if (!waiting) {
+    if (!className && !style) return <>{children(data)}</>
+    return (
+      <div className={className} style={style}>
+        {children(data)}
+      </div>
+    )
+  }
+  return (
+    <div
+      data-tk-skeleton=""
+      aria-busy="true"
+      aria-label={label}
+      className={cn("pointer-events-none select-none", className)}
+      style={style}
+    >
+      {children(sample)}
     </div>
   )
+}
+
+/** Single-line text bar primitive with X.com-style 8% fg alpha base and 30vw GPU-composited shimmer. */
+export function SkeletonLine({ className, ...props }: HTMLAttributes<HTMLSpanElement>) {
   return (
-    <Suspense fallback={fallback}>
-      <Skullet
-        data={data}
-        sample={sample}
-        label={label}
-        {...(loading === undefined ? {} : { loading })}
-        {...(id === undefined ? {} : { id })}
-        {...(className === undefined ? {} : { className })}
-        {...(style === undefined ? {} : { style })}
-      >
-        {(value: unknown) => children(value as T)}
-      </Skullet>
-    </Suspense>
+    <span
+      data-slot="skeleton-line"
+      aria-hidden="true"
+      className={cn("tk-skel block h-3.5 rounded-[var(--yk-radius-control)]", className)}
+      {...props}
+    />
+  )
+}
+
+/** Circular avatar / icon placeholder with GPU-composited shimmer. */
+export function SkeletonCircle({ className, ...props }: HTMLAttributes<HTMLSpanElement>) {
+  return (
+    <span
+      data-slot="skeleton-circle"
+      aria-hidden="true"
+      className={cn("tk-skel block shrink-0 rounded-full", className)}
+      {...props}
+    />
+  )
+}
+
+/** Surface / card block placeholder with GPU-composited shimmer. */
+export function SkeletonCard({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div
+      data-slot="skeleton-card"
+      aria-hidden="true"
+      className={cn("tk-skel rounded-[var(--yk-radius-card)]", className)}
+      {...props}
+    />
   )
 }

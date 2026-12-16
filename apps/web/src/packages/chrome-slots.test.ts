@@ -12,6 +12,7 @@ vi.mock("@tanstack/react-router", () => ({
 }))
 
 vi.mock("~/state/queries", () => ({
+  queryKeys: { workspaceFiles: ["workspace", "list"] },
   useRoutinesQuery: () => ({ data: [] }),
 }))
 
@@ -21,10 +22,6 @@ vi.mock("~/lib/route-chunks", () => ({
   loadExplore: () => Promise.resolve({}),
   loadRoutines: () => Promise.resolve({}),
   prefetchWhenIdle: () => {},
-}))
-
-vi.mock("~/lib/screen-memory", () => ({
-  installScreenMemory: () => {},
 }))
 
 vi.mock("~/components/files/FilePreviewPanel", () => ({

@@ -22,8 +22,8 @@ import type {
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 export const MAX_FETCH_BODY_BYTES = 512 * 1024;
 export const MAX_LOGS_PER_RUN = 100;
-export const MAX_WRAPPER_CACHE_SIZE = 256;
-export const MAX_SANDBOX_POOL_SIZE = 16;
+export const MAX_WRAPPER_CACHE_SIZE = 64;
+export const MAX_SANDBOX_POOL_SIZE = 2;
 const VALID_SCOPE_RE = /^(?:global|channel:[a-zA-Z0-9._:-]{1,128})$/;
 const utf8 = new TextEncoder();
 const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));

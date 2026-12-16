@@ -18,6 +18,7 @@ import {
   Message01Icon,
   PaintBoardIcon,
   Shield01Icon,
+  SidebarLeft01Icon,
   SparklesIcon,
   Tick02Icon,
   UserMultipleIcon,
@@ -34,7 +35,8 @@ import {
   useState,
 } from "react"
 import { cn } from "~/lib/utils"
-import { Skeleton } from "~/components/ui/skeleton"
+import { Skeleton, SkeletonCircle, SkeletonLine } from "~/components/ui/skeleton"
+import { useWorkspaceStore } from "~/state/workspace-store"
 
 export const COMPOSIO_CONNECT_MCP_URL = "https://connect.composio.dev/mcp"
 
@@ -638,11 +640,25 @@ export function ExploreBreadcrumb({
 }: {
   readonly segments: readonly BreadcrumbSegment[]
 }): ReactElement {
+  const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen)
+  const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar)
+
   return (
     <nav
       aria-label="Breadcrumb"
       className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-5 text-body text-muted"
     >
+      {!sidebarOpen && (
+        <button
+          type="button"
+          aria-label="Open sidebar"
+          title="Open sidebar (⌘B)"
+          onClick={() => toggleSidebar(true)}
+          className="-ms-2 me-1 grid size-7 shrink-0 cursor-pointer place-items-center rounded-[var(--yk-radius-card)] text-secondary outline-none transition-colors duration-fast hover:bg-hover hover:text-primary active:bg-pressed"
+        >
+          <AppIcon icon={SidebarLeft01Icon} className="size-4" strokeWidth={1.5} />
+        </button>
+      )}
       {segments.map((segment, index) => {
         const isLast = index === segments.length - 1
         return (
@@ -879,28 +895,6 @@ export function CatalogGrid({
   )
 }
 
-const SAMPLE_CATALOG: readonly CatalogItem[] = [
-  ["GitHub", "Issues, pull requests and code search"],
-  ["Linear", "Issues, projects and cycles"],
-  ["Notion", "Pages and databases"],
-  ["Slack", "Channels, threads and direct messages"],
-  ["Figma", "Files, comments and components"],
-  ["Stripe", "Customers, invoices and payments"],
-].map(([name, description], index) => ({
-  id: `sample-${index}`,
-  slug: name!.toLowerCase(),
-  kind: "connector",
-  name: name!,
-  description: description!,
-  publisher: name!,
-  verified: true,
-  official: true,
-  categories: [],
-  sourceId: "sample",
-  sourceLabel: "Sample",
-}))
-
-/** The catalog while it loads: the skeleton of real catalog rows, rendered unseen from sample items. */
 export function formatExploreError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : ""
   if (!raw.trim()) return fallback
@@ -931,9 +925,24 @@ export function formatExploreError(err: unknown, fallback: string): string {
 
 export function CatalogSkeleton({ className }: { readonly className?: string }): ReactElement {
   return (
-    <Skeleton data={null} sample={SAMPLE_CATALOG} label="Loading the catalog" {...(className ? { className } : {})}>
-      {(items) => <CatalogGrid items={items} onSelect={() => undefined} />}
-    </Skeleton>
+    <div
+      aria-busy="true"
+      aria-label="Loading the catalog"
+      className={cn("grid grid-cols-1 gap-x-8 gap-y-2 md:grid-cols-2", className)}
+    >
+      {Array.from({ length: 6 }, (_, idx) => (
+        <div
+          key={idx}
+          className="flex items-center gap-3.5 rounded-[var(--yk-radius-card)] px-2 py-3"
+        >
+          <SkeletonCircle className="size-9 rounded-[var(--yk-radius-card)]" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <SkeletonLine className="h-3.5" style={{ width: idx % 2 === 0 ? "38%" : "46%" }} />
+            <SkeletonLine className="h-3" style={{ width: idx % 2 === 0 ? "82%" : "70%" }} />
+          </div>
+        </div>
+      ))}
+    </div>
   )
 }
 

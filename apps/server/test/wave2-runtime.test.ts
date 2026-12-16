@@ -835,7 +835,7 @@ describe("Wave 2 W6: tool diet, prompt-cache stability, compaction, and subagent
 
       // 3. spillover marks truncated: true + storedBytes and honest hint when exceeding MAX_WORKSPACE_FILE_BYTES
       const hugePayload = "😀".repeat(Math.ceil((MAX_WORKSPACE_FILE_BYTES + 2048) / 4));
-      const spilled = doInst.domain.runSync(
+      const spilled = await doInst.domain.runPromise(
         spillToolResult(doInst.workspace, hugePayload, { prefix: "huge" }),
       );
       expect(spilled.spilled).toBe(true);

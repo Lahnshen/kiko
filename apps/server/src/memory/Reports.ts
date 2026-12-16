@@ -54,7 +54,7 @@ const make = Effect.gen(function* () {
         reported_at: number;
         expires_at: number | null;
       }>(
-        `SELECT key, channel_id, summary, reported_at, expires_at FROM tock_reported_items WHERE key = ?`,
+        `SELECT key, channel_id, summary, reported_at, expires_at FROM tock_reported_items WHERE key = ? LIMIT 1`,
         normalized,
       )
       .toArray()[0];
@@ -82,6 +82,27 @@ const make = Effect.gen(function* () {
         : null;
     const summary = (input.summary ?? "").trim().slice(0, 500);
     const channelId = input.channelId ?? null;
+    const existingRow = sql
+      .exec<{
+        key: string;
+        channel_id: string | null;
+        summary: string;
+        reported_at: number;
+        expires_at: number | null;
+      }>(
+        `SELECT key, channel_id, summary, reported_at, expires_at FROM tock_reported_items WHERE key = ? LIMIT 1`,
+        key,
+      )
+      .toArray()[0];
+    if (existingRow) {
+      const existing = mapRow(existingRow);
+      const expiryUnchanged =
+        (existing.expiresAt === null && expiresAt === null) ||
+        (existing.expiresAt !== null && expiresAt !== null && existing.expiresAt > now);
+      if (existing.channelId === channelId && existing.summary === summary && expiryUnchanged) {
+        return existing;
+      }
+    }
     sql.exec(
       `INSERT INTO tock_reported_items (key, channel_id, summary, reported_at, expires_at)
        VALUES (?, ?, ?, ?, ?)

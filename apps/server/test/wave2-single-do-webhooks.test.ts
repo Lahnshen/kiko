@@ -204,11 +204,12 @@ describe("Workstream W8: Single-DO OAuth, Durable Webhooks Registry & MCP Error 
 
     const deliver = async (payload: object, deliveryId: string, query = "") => {
       const body = JSON.stringify(payload);
+      const timestamp = Math.floor(Date.now() / 1000);
       return SELF.fetch(`https://kiko.local/api/hooks/stripe-billing?owner=${encodeURIComponent(owner)}${query}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "stripe-signature": `t=1700000000,v1=${await signHmacSha256(customSecret, `1700000000.${body}`, "hex")}`,
+          "stripe-signature": `t=${timestamp},v1=${await signHmacSha256(customSecret, `${timestamp}.${body}`, "hex")}`,
           "x-delivery-id": deliveryId,
         },
         body,

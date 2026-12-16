@@ -8,7 +8,6 @@ import {
   type PackagePatchValue,
   type PackageRecord,
   type PackageScope,
-  type PackageStateSnapshot,
   type PackageTrust,
   type ResolvedProfile,
   type SemVerString,
@@ -24,7 +23,22 @@ import { DomainEvents } from "../platform/DomainEvents.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { encodeJson } from "../platform/Json.js";
 import { PackageConflict, PackageInvalid, PackageNotFound } from "./errors.js";
-import { IN_BOX_PACKAGES } from "./InBox.js";
+import {
+  IN_BOX_SEED_VERSION,
+  attemptSync,
+  buildCachedScopeEntry,
+  createRevisionFilesCache,
+  decodeRevisionDetailFromSql,
+  decodeRevisionFilesFromSql,
+  isMissingPackageTableError,
+  pickRevisionFile,
+  readPatchRecordsSql,
+  resolveActiveVersionForPackage,
+  seedMissingInBoxPackages,
+  updateCachedScope,
+  type PackageRegistryService,
+  type ResolveProfileOptions,
+} from "./registry-helpers.js";
 import { createRegistryLifecycleOps } from "./registry-lifecycle.js";
 import {
   channelIdOfScope,
@@ -34,30 +48,23 @@ import {
   decodePatchJson,
   decodePatchValue,
   decodeScope,
-  mapPatchRow,
-  mapRevisionRow,
-  normalizeFilePath,
   readAllPackagesSql,
   readBundleChildIdsSql,
   readPackageByIdSql,
   readPackagesSeedVersionSql,
   readPatchesForScopeSql,
-  seedInBoxPackagesSql,
   writePackagesSeedVersionSql,
-  type CachedScopeEntry,
   type CommitPackageDepInput,
   type CommitPackageRevisionInput,
   type PackageRevisionDetail,
   type PatchPackageStateOptions,
   type ProfileCacheState,
-  type RawPatchRow,
-  type RawRevisionRow,
   type UninstallPackageResult,
 } from "./registry-sql.js";
-import { resolveProfile } from "./Resolver.js";
-import { ensurePackageTablesOnce } from "./schema.js";
+import { ensurePackageTablesOnce, resetPackageTablesCache } from "./schema.js";
 import { packageTablePrefix } from "./SqlSandbox.js";
 
+export type { PackageRegistryService, ResolveProfileOptions } from "./registry-helpers.js";
 export {
   packageTablePrefix,
   type CommitPackageDepInput,
@@ -67,73 +74,9 @@ export {
   type UninstallPackageResult,
 };
 
-export interface ResolveProfileOptions {
-  readonly safeMode?: boolean;
-}
-
-export interface PackageRegistryService {
-  readonly list: () => Effect.Effect<readonly PackageRecord[]>;
-  readonly get: (id: PackageId) => Effect.Effect<PackageRecord | undefined>;
-  readonly getRevision: (
-    id: PackageId,
-    version?: SemVerString,
-  ) => Effect.Effect<PackageRevisionDetail | undefined>;
-  readonly getFile: (
-    id: PackageId,
-    path: string,
-    version?: SemVerString,
-  ) => Effect.Effect<string | undefined>;
-  readonly resolve: (
-    scope?: PackageScope,
-    opts?: ResolveProfileOptions,
-  ) => Effect.Effect<ResolvedProfile>;
-  readonly isEnabled: (id: PackageId, scope?: PackageScope) => Effect.Effect<boolean>;
-  readonly getExclusiveWinner: (
-    slot: ExclusiveSlotName,
-    scope?: PackageScope,
-  ) => Effect.Effect<PackageId | undefined>;
-  readonly toggle: (
-    id: PackageId,
-    enabled: boolean,
-    scope?: PackageScope,
-  ) => Effect.Effect<ResolvedProfile, PackageNotFound>;
-  readonly setPatch: (
-    scope: PackageScope,
-    targetId: string,
-    patch: PackagePatchValue,
-  ) => Effect.Effect<PackagePatchRecord, PackageInvalid>;
-  readonly deletePatch: (scope: PackageScope, targetId: string) => Effect.Effect<boolean>;
-  readonly listPatches: (scope?: PackageScope) => Effect.Effect<readonly PackagePatchRecord[]>;
-  readonly commitRevision: (
-    input: CommitPackageRevisionInput,
-  ) => Effect.Effect<PackageRecord, PackageInvalid | PackageConflict>;
-  readonly rollback: (id: PackageId) => Effect.Effect<PackageRecord, PackageNotFound | PackageConflict>;
-  readonly previewUninstall: (
-    id: PackageId,
-  ) => Effect.Effect<readonly PackageId[], PackageNotFound | PackageConflict>;
-  readonly uninstall: (
-    id: PackageId,
-  ) => Effect.Effect<UninstallPackageResult, PackageNotFound | PackageConflict>;
-  readonly getState: (
-    packageId: PackageId,
-    scope?: PackageScope,
-  ) => Effect.Effect<PackageStateSnapshot, PackageNotFound>;
-  readonly patchState: (
-    packageId: PackageId,
-    value: unknown,
-    opts?: PatchPackageStateOptions,
-  ) => Effect.Effect<PackageStateSnapshot, PackageNotFound | PackageInvalid | PackageConflict>;
-  readonly recordFailure: (id: PackageId, error: string) => Effect.Effect<PackageRecord, PackageNotFound>;
-  readonly resetFailures: (id: PackageId) => Effect.Effect<PackageRecord, PackageNotFound>;
-}
-
 export class PackageRegistry extends Context.Service<PackageRegistry, PackageRegistryService>()(
   "@kiko/server/packages/Registry/PackageRegistry",
 ) {}
-
-
-const IN_BOX_SEED_VERSION = `1:${IN_BOX_PACKAGES.length}`;
-const MAX_CACHED_SCOPES = 64;
 
 const make = Effect.gen(function* () {
   const { storage, sql } = yield* DoStorage;
@@ -145,48 +88,97 @@ const make = Effect.gen(function* () {
     scopes: new Map(),
   });
 
+  type BaseSnapshot = {
+    readonly epoch: number;
+    readonly packages: readonly PackageRecord[];
+    readonly bundleChildIds: ReadonlySet<PackageId>;
+    readonly hasExternalPackages: boolean;
+  };
+
+  let ready = false;
+  let baseSnapshot: BaseSnapshot | undefined;
+  const failureCounts = new Map<PackageId, number>();
+  const activeVersions = new Map<PackageId, string>();
+  const revisionFiles = createRevisionFilesCache();
+
+  const rememberPackage = (pkg: PackageRecord): void => {
+    failureCounts.set(pkg.id, pkg.failureCount);
+    activeVersions.set(pkg.id, pkg.activeVersion);
+  };
+
+  const rememberPackages = (packages: readonly PackageRecord[]): readonly PackageRecord[] => {
+    for (const pkg of packages) rememberPackage(pkg);
+    return packages;
+  };
+
+  const resetReadyState = (): void => {
+    ready = false;
+    baseSnapshot = undefined;
+    failureCounts.clear();
+    activeVersions.clear();
+    revisionFiles.clear();
+    resetPackageTablesCache(sql);
+  };
+
   const ensureReady = Effect.fnUntraced(function* () {
+    if (ready) return;
     if (readPackagesSeedVersionSql(sql) === IN_BOX_SEED_VERSION) {
+      ready = true;
       return;
     }
 
+    // Force the schema probe/create path when meta is missing (fresh DO, post-deleteAll reset).
+    resetPackageTablesCache(sql);
     ensurePackageTablesOnce(sql);
 
-    const existingInBoxIds = new Set(
-      sql
-        .exec<{ readonly id: string }>(`SELECT id FROM tock_packages WHERE kind = 'in_box'`)
-        .toArray()
-        .map((r) => r.id),
-    );
-    const missingInBox = IN_BOX_PACKAGES.filter((manifest) => !existingInBoxIds.has(manifest.name));
-    if (missingInBox.length > 0) {
-      const now = yield* Clock.currentTimeMillis;
-      const encodedRows = yield* Effect.forEach(missingInBox, (manifest) =>
-        Effect.all({
-          manifestJson: encodeJson(manifest),
-          permissionsJson: encodeJson(manifest.tock.permissions ?? EMPTY_PERMISSIONS),
-        }).pipe(Effect.map((encoded) => ({ manifest, ...encoded }))),
-      );
-      storage.transactionSync(() => {
-        seedInBoxPackagesSql(sql, encodedRows, now);
-      });
-    }
+    yield* seedMissingInBoxPackages(sql, storage);
 
     writePackagesSeedVersionSql(sql, IN_BOX_SEED_VERSION);
+    ready = true;
     yield* SubscriptionRef.update(cacheRef, (prev) =>
       prev.scopes.size === 0 ? prev : { epoch: prev.epoch + 1, scopes: new Map() },
     );
   });
 
-  const readAllPackages = () => readAllPackagesSql(sql);
-  const readPackageById = (id: PackageId) => readPackageByIdSql(sql, id);
+  const invalidateCache = Effect.suspend(() => {
+    baseSnapshot = undefined;
+    return SubscriptionRef.update(cacheRef, (prev) => ({
+      epoch: prev.epoch + 1,
+      scopes: new Map(),
+    }));
+  });
+
+  const recoverAfterStorageReset = Effect.fnUntraced(function* () {
+    resetReadyState();
+    yield* SubscriptionRef.update(cacheRef, (prev) => ({
+      epoch: prev.epoch + 1,
+      scopes: new Map(),
+    }));
+    yield* ensureReady();
+  });
+
+  const readAllPackages = () => rememberPackages(readAllPackagesSql(sql));
+  const readPackageById = (id: PackageId) => {
+    const pkg = readPackageByIdSql(sql, id);
+    if (pkg) rememberPackage(pkg);
+    return pkg;
+  };
   const readPatchesForScope = (scope: PackageScope) => readPatchesForScopeSql(sql, scope);
   const readBundleChildIds = () => readBundleChildIdsSql(sql);
 
-  const invalidateCache = SubscriptionRef.update(cacheRef, (prev) => ({
-    epoch: prev.epoch + 1,
-    scopes: new Map(),
-  }));
+  const loadBaseSnapshot = (epoch: number): BaseSnapshot => {
+    if (baseSnapshot?.epoch === epoch) return baseSnapshot;
+    const packages = readAllPackages();
+    const bundleChildIds = readBundleChildIds();
+    const next: BaseSnapshot = {
+      epoch,
+      packages,
+      bundleChildIds,
+      hasExternalPackages: packages.some((pkg) => pkg.kind !== "in_box"),
+    };
+    baseSnapshot = next;
+    return next;
+  };
 
   const loadScopeEntry = Effect.fnUntraced(function* (scope: PackageScope) {
     yield* ensureReady();
@@ -194,45 +186,70 @@ const make = Effect.gen(function* () {
     const existing = before.scopes.get(scope);
     if (existing !== undefined) return existing;
 
-    const packages = readAllPackages();
-    const patches = readPatchesForScope(scope);
-    const bundleChildIds = readBundleChildIds();
-    const profile = resolveProfile({
-      scope,
-      epoch: before.epoch,
-      packages,
-      patches,
-      bundleChildIds,
-    });
-    const enabledIds = new Set<PackageId>();
-    for (const entry of profile.packages) {
-      if (entry.enabled) enabledIds.add(entry.id);
-    }
-    const cached: CachedScopeEntry = { profile, enabledIds };
-
-    yield* SubscriptionRef.update(cacheRef, (curr) => {
-      if (curr.epoch !== before.epoch) return curr;
-      const nextScopes = new Map(curr.scopes);
-      if (nextScopes.has(scope)) {
-        nextScopes.delete(scope);
-      } else if (nextScopes.size >= MAX_CACHED_SCOPES) {
-        const oldest = nextScopes.keys().next().value;
-        if (oldest !== undefined) nextScopes.delete(oldest);
+    let state = before;
+    let loaded: { readonly base: BaseSnapshot; readonly patches: readonly PackagePatchRecord[] } | undefined;
+    for (let attempt = 0; attempt < 2 && loaded === undefined; attempt += 1) {
+      const result = attemptSync(() => ({
+        base: loadBaseSnapshot(state.epoch),
+        patches: readPatchesForScope(scope),
+      }));
+      if (result.ok) {
+        loaded = result.value;
+        break;
       }
-      nextScopes.set(scope, cached);
-      return { epoch: curr.epoch, scopes: nextScopes };
-    });
+      if (attempt > 0 || !isMissingPackageTableError(result.error)) throw result.error;
+      yield* recoverAfterStorageReset();
+      state = yield* SubscriptionRef.get(cacheRef);
+    }
+    if (!loaded) throw new Error("unreachable_package_scope_load");
+
+    const cached = buildCachedScopeEntry(
+      scope,
+      state.epoch,
+      loaded.base.packages,
+      loaded.patches,
+      loaded.base.bundleChildIds,
+    );
+
+    yield* SubscriptionRef.update(cacheRef, (curr) =>
+      updateCachedScope(curr, state.epoch, scope, cached),
+    );
     return cached;
+  });
+
+  const hasExternalPackages = Effect.fn("PackageRegistry.hasExternalPackages")(function* () {
+    yield* ensureReady();
+    let state = yield* SubscriptionRef.get(cacheRef);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = attemptSync(() => loadBaseSnapshot(state.epoch).hasExternalPackages);
+      if (result.ok) return result.value;
+      if (attempt > 0 || !isMissingPackageTableError(result.error)) throw result.error;
+      yield* recoverAfterStorageReset();
+      state = yield* SubscriptionRef.get(cacheRef);
+    }
+    return false;
   });
 
   const list = Effect.fn("PackageRegistry.list")(function* () {
     yield* ensureReady();
-    return readAllPackages();
+    let result = attemptSync(() => readAllPackages());
+    if (result.ok) return result.value;
+    if (!isMissingPackageTableError(result.error)) throw result.error;
+    yield* recoverAfterStorageReset();
+    result = attemptSync(() => readAllPackages());
+    if (result.ok) return result.value;
+    throw result.error;
   });
 
   const get = Effect.fn("PackageRegistry.get")(function* (id: PackageId) {
     yield* ensureReady();
-    return readPackageById(id);
+    let result = attemptSync(() => readPackageById(id));
+    if (result.ok) return result.value;
+    if (!isMissingPackageTableError(result.error)) throw result.error;
+    yield* recoverAfterStorageReset();
+    result = attemptSync(() => readPackageById(id));
+    if (result.ok) return result.value;
+    throw result.error;
   });
 
   const getRevision = Effect.fn("PackageRegistry.getRevision")(function* (
@@ -241,26 +258,22 @@ const make = Effect.gen(function* () {
   ) {
     yield* ensureReady();
     let targetVersion = version;
-    if (targetVersion === undefined) {
-      const activeRow = sql
-        .exec<{ readonly active_version: string }>(
-          `SELECT active_version FROM tock_packages WHERE id = ?`,
-          id,
-        )
-        .toArray()[0];
-      if (!activeRow) return undefined;
-      targetVersion = activeRow.active_version;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = attemptSync(() => {
+        const resolvedVersion =
+          targetVersion ?? resolveActiveVersionForPackage(sql, id, activeVersions);
+        if (resolvedVersion === undefined) return undefined;
+        const found = decodeRevisionDetailFromSql(sql, id, resolvedVersion);
+        if (!found) return undefined;
+        revisionFiles.cache(id, resolvedVersion, found.revision.files, found.bytes);
+        return found.revision;
+      });
+      if (result.ok) return result.value;
+      if (attempt > 0 || !isMissingPackageTableError(result.error)) throw result.error;
+      yield* recoverAfterStorageReset();
+      targetVersion = version;
     }
-    const row = sql
-      .exec<RawRevisionRow>(
-        `SELECT package_id, version, sha256, api_version, manifest_json, permissions_json, files_json, created_at
-         FROM tock_package_revisions
-         WHERE package_id = ? AND version = ?`,
-        id,
-        targetVersion,
-      )
-      .toArray()[0];
-    return row ? mapRevisionRow(row) : undefined;
+    return undefined;
   });
 
   const getFile = Effect.fn("PackageRegistry.getFile")(function* (
@@ -268,12 +281,29 @@ const make = Effect.gen(function* () {
     path: string,
     version?: SemVerString,
   ) {
-    const rev = yield* getRevision(id, version);
-    if (!rev) return undefined;
-    const direct = rev.files[path];
-    if (direct !== undefined) return direct;
-    const normalized = normalizeFilePath(path);
-    return rev.files[normalized] ?? rev.files[`./${normalized}`];
+    yield* ensureReady();
+    let targetVersion = version;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = attemptSync(() => {
+        const fromBase = baseSnapshot?.packages.find((pkg) => pkg.id === id)?.activeVersion;
+        const resolvedVersion =
+          targetVersion ?? resolveActiveVersionForPackage(sql, id, activeVersions, fromBase);
+        if (resolvedVersion === undefined) return undefined;
+        let files = revisionFiles.get(id, resolvedVersion);
+        if (files === undefined) {
+          const decoded = decodeRevisionFilesFromSql(sql, id, resolvedVersion);
+          if (!decoded) return undefined;
+          files = decoded.files;
+          revisionFiles.cache(id, resolvedVersion, files, decoded.bytes);
+        }
+        return pickRevisionFile(files, path);
+      });
+      if (result.ok) return result.value;
+      if (attempt > 0 || !isMissingPackageTableError(result.error)) throw result.error;
+      yield* recoverAfterStorageReset();
+      targetVersion = version;
+    }
+    return undefined;
   });
 
   const resolve = (
@@ -325,6 +355,11 @@ const make = Effect.gen(function* () {
           .exec<{ readonly id: string }>(`SELECT id FROM tock_packages WHERE id = ?`, id)
           .toArray()[0];
         if (!exists) return yield* new PackageNotFound({ packageId: id });
+
+        const currentlyEnabled = yield* isEnabled(id, scope);
+        if (currentlyEnabled === enabled) {
+          return yield* resolve(scope);
+        }
 
         const now = yield* Clock.currentTimeMillis;
         const existingPatchRow = sql
@@ -464,25 +499,7 @@ const make = Effect.gen(function* () {
 
   const listPatches = Effect.fn("PackageRegistry.listPatches")(function* (scope?: PackageScope) {
     yield* ensureReady();
-    const rows =
-      scope !== undefined
-        ? sql
-            .exec<RawPatchRow>(
-              `SELECT scope, target_id, patch_json, updated_at
-               FROM tock_package_patches
-               WHERE scope = ?
-               ORDER BY target_id ASC`,
-              scope,
-            )
-            .toArray()
-        : sql
-            .exec<RawPatchRow>(
-              `SELECT scope, target_id, patch_json, updated_at
-               FROM tock_package_patches
-               ORDER BY scope ASC, target_id ASC`,
-            )
-            .toArray();
-    return rows.map(mapPatchRow);
+    return readPatchRecordsSql(sql, scope);
   });
 
   const commitRevision = Effect.fn("PackageRegistry.commitRevision")(function* (
@@ -552,6 +569,9 @@ const make = Effect.gen(function* () {
           });
         }
 
+        revisionFiles.clearForPackage(id);
+        failureCounts.set(id, 0);
+        activeVersions.set(id, version);
         yield* invalidateCache;
         yield* events.changed("packages", { action: "upsert", id });
         return readPackageById(id)!;
@@ -568,6 +588,7 @@ const make = Effect.gen(function* () {
     patchState,
     recordFailure,
     resetFailures,
+    clearFailuresIfNonZero,
   } = createRegistryLifecycleOps({
     storage,
     sql,
@@ -575,6 +596,19 @@ const make = Effect.gen(function* () {
     ensureReady,
     invalidateCache,
     withLock,
+    getKnownFailureCount: (id) => failureCounts.get(id),
+    setKnownFailureCount: (id, count) => {
+      failureCounts.set(id, count);
+    },
+    clearPackageCaches: (id) => {
+      failureCounts.delete(id);
+      activeVersions.delete(id);
+      revisionFiles.clearForPackage(id);
+    },
+    clearRevisionCacheForPackage: revisionFiles.clearForPackage,
+    setActiveVersion: (id, version) => {
+      activeVersions.set(id, version);
+    },
   });
 
   return PackageRegistry.of({
@@ -597,6 +631,8 @@ const make = Effect.gen(function* () {
     patchState,
     recordFailure,
     resetFailures,
+    clearFailuresIfNonZero,
+    hasExternalPackages,
   });
 });
 

@@ -262,10 +262,14 @@ export function collectPortableEntries(
 
   // Portable artifacts backup (metadata, active revision + inline blobs, state, datasets, bindings — never publication secrets).
   const artifacts: ArtifactBackup[] = [];
-  const hasArtifactsTable =
-    sql
-      .exec<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tock_artifacts' LIMIT 1`)
-      .toArray().length > 0;
+  const hasArtifactsTable = (() => {
+    try {
+      sql.exec("SELECT 1 FROM tock_artifacts LIMIT 0");
+      return true;
+    } catch {
+      return false;
+    }
+  })();
   if (hasArtifactsTable) {
     const artifactRows = sql
       .exec<{
@@ -477,7 +481,7 @@ export function collectPortableEntries(
     }
   }
   if (artifacts.length > 0) {
-    files["artifacts.json"] = JSON.stringify(artifacts, null, 2);
+    files["artifacts.json"] = JSON.stringify(artifacts);
   }
 
   const manifest: BackupManifest = {

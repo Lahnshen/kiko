@@ -3,19 +3,15 @@ import {
   type HookEventName,
   type PackageActorRecord,
   type PackageId,
-  type PackagePermissions,
   type PackageRecord,
   type PackageScope,
-  type PackageToolDecl,
-  type PackageTrust,
   type PackageUpdateCandidate,
-  type PackageValidationReport,
   type ResolvedPackageEntry,
-  type SemVerString,
 } from "@kiko/protocol/packages";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { Push } from "../automation/Push.js";
 import { Mcp } from "../mcp/Mcp.js";
 import { DoStorage } from "../platform/DoStorage.js";
@@ -30,13 +26,6 @@ import {
   type PackageError,
 } from "./errors.js";
 import { evictCompiledHooks } from "./HookMatcher.js";
-import { PackageInstaller } from "./Installer.js";
-import {
-  checkInstalledPackageUpdates,
-  installPackageFromBytesFlow,
-  installPackageFromRefFlow,
-  updateInstalledPackageFlow,
-} from "./manager-bundles.js";
 import {
   buildManagerHostCapabilities,
   cancelPackageAlarms,
@@ -44,68 +33,37 @@ import {
   selectMatchedHooks,
   type RuntimeBridgeOverrides,
 } from "./manager-host.js";
+import {
+  DEFAULT_OWNER,
+  loadBundleFlows,
+  loadInstallerTag,
+  normalizeEntryPath,
+  scopeForChannel,
+  toDescriptor,
+  type InstallPackageFromBytesInput,
+  type InstallPackageFromRefInput,
+  type InstallPackageResult,
+  type PackageDiagnostics,
+  type PackageToolListing,
+  type UpdatePackageInput,
+} from "./manager-helpers.js";
 import { PackageRegistry, type UninstallPackageResult } from "./Registry.js";
 import {
   PackageRuntime,
-  type PackageCircuitState,
   type PackageExecutionResult,
   type PackageHostCapabilities,
   type PackageRuntimeDescriptor,
 } from "./Runtime.js";
 
 export type { RuntimeBridgeOverrides };
-
-const DEFAULT_OWNER = "owner";
-
-export interface InstallPackageFromRefInput {
-  readonly ref: string;
-  readonly approvePermissions?: boolean;
-  readonly enabled?: boolean;
-  readonly autoUpdate?: boolean;
-  readonly marketplaceIndexUrl?: string;
-  readonly npmRegistryUrl?: string;
-  readonly expectedSha256?: string;
-}
-
-export interface InstallPackageFromBytesInput {
-  readonly bytes: Uint8Array;
-  readonly sourceRef?: string | null;
-  readonly approvePermissions?: boolean;
-  readonly enabled?: boolean;
-  readonly autoUpdate?: boolean;
-  readonly expectedSha256?: string;
-}
-
-export interface InstallPackageResult {
-  readonly record: PackageRecord;
-  readonly validation: PackageValidationReport;
-  readonly installedBundleChildren: readonly PackageId[];
-}
-
-export interface UpdatePackageInput {
-  readonly id: PackageId;
-  readonly approveEscalation?: boolean;
-  readonly marketplaceIndexUrl?: string;
-  readonly npmRegistryUrl?: string;
-}
-
-export interface PackageToolListing {
-  readonly packageId: PackageId;
-  readonly tool: PackageToolDecl;
-}
-
-export interface PackageDiagnostics {
-  readonly packageId: PackageId;
-  readonly activeVersion: SemVerString;
-  readonly previousVersion: SemVerString | null;
-  readonly enabled: boolean;
-  readonly trust: PackageTrust;
-  readonly failureCount: number;
-  readonly lastError: string | null;
-  readonly circuit: PackageCircuitState;
-  readonly actors: readonly PackageActorRecord[];
-  readonly grantedPermissions: PackagePermissions;
-}
+export type {
+  InstallPackageFromRefInput,
+  InstallPackageFromBytesInput,
+  InstallPackageResult,
+  UpdatePackageInput,
+  PackageToolListing,
+  PackageDiagnostics,
+} from "./manager-helpers.js";
 
 export interface PackageManagerService {
   readonly installFromRef: (
@@ -194,24 +152,9 @@ export class PackageManager extends Context.Service<PackageManager, PackageManag
   "@kiko/server/packages/Manager/PackageManager",
 ) {}
 
-const scopeForChannel = (channelId?: string | null): PackageScope =>
-  channelId && channelId.trim().length > 0 ? `channel:${channelId.trim()}` : "global";
-
-const normalizeEntryPath = (raw: string | undefined): string =>
-  (raw ?? "dist/server.js").trim().replace(/^\.\//, "").replace(/^\/+/, "");
-
-const toDescriptor = (entry: ResolvedPackageEntry): PackageRuntimeDescriptor => ({
-  id: entry.id,
-  version: entry.version,
-  manifest: entry.manifest,
-  grantedPermissions: entry.grantedPermissions,
-  config: entry.config,
-});
-
 const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
   const registry = yield* PackageRegistry;
-  const installer = yield* PackageInstaller;
   const runtime = yield* PackageRuntime;
   const actors = yield* PackageActors;
   const vault = yield* Vault;
@@ -276,26 +219,55 @@ const make = Effect.gen(function* () {
     return { entry, serverSource };
   });
 
-  const bundleDeps = { registry, installer, runtime };
+  const resolveInstaller = Effect.fn("PackageManager.resolveInstaller")(function* () {
+    const PackageInstaller = yield* Effect.promise(loadInstallerTag);
+    const installer = yield* Effect.serviceOption(PackageInstaller);
+    if (Option.isNone(installer)) {
+      return yield* new PackageInvalid({
+        code: "installer_unavailable",
+        stage: "manifest",
+        message: "Package installer service is unavailable.",
+      });
+    }
+    return installer.value;
+  });
 
-  const installFromRef = (input: InstallPackageFromRefInput) =>
-    installPackageFromRefFlow(bundleDeps, input);
+  const installFromRef = Effect.fn("PackageManager.installFromRef")(function* (
+    input: InstallPackageFromRefInput,
+  ) {
+    const installer = yield* resolveInstaller();
+    const flows = yield* Effect.promise(loadBundleFlows);
+    return yield* flows.installPackageFromRefFlow({ registry, installer, runtime }, input);
+  });
 
-  const installFromBytes = (input: InstallPackageFromBytesInput) =>
-    installPackageFromBytesFlow(bundleDeps, input);
+  const installFromBytes = Effect.fn("PackageManager.installFromBytes")(function* (
+    input: InstallPackageFromBytesInput,
+  ) {
+    const installer = yield* resolveInstaller();
+    const flows = yield* Effect.promise(loadBundleFlows);
+    return yield* flows.installPackageFromBytesFlow({ registry, installer, runtime }, input);
+  });
 
-  const checkUpdates = (opts?: {
+  const checkUpdates = Effect.fn("PackageManager.checkUpdates")(function* (opts?: {
     readonly marketplaceIndexUrl?: string;
     readonly npmRegistryUrl?: string;
-  }) =>
-    checkInstalledPackageUpdates({
+  }) {
+    if (!(yield* registry.hasExternalPackages())) return [];
+    const installer = yield* resolveInstaller();
+    const flows = yield* Effect.promise(loadBundleFlows);
+    return yield* flows.checkInstalledPackageUpdates({
       registry,
       installer,
       marketplaceIndexUrl: opts?.marketplaceIndexUrl,
       npmRegistryUrl: opts?.npmRegistryUrl,
     });
+  });
 
-  const update = (input: UpdatePackageInput) => updateInstalledPackageFlow(bundleDeps, input);
+  const update = Effect.fn("PackageManager.update")(function* (input: UpdatePackageInput) {
+    const installer = yield* resolveInstaller();
+    const flows = yield* Effect.promise(loadBundleFlows);
+    return yield* flows.updateInstalledPackageFlow({ registry, installer, runtime }, input);
+  });
 
   const rollback = Effect.fn("PackageManager.rollback")(function* (id: PackageId) {
     const record = yield* registry.rollback(id);
@@ -372,7 +344,7 @@ const make = Effect.gen(function* () {
     effect: Effect.Effect<A, PackageError>,
   ): Effect.Effect<A, PackageError> =>
     effect.pipe(
-      Effect.tap(() => registry.resetFailures(packageId).pipe(Effect.catch(() => Effect.void))),
+      Effect.tap(() => registry.clearFailuresIfNonZero(packageId)),
       Effect.tapError((err) =>
         err._tag === "PackageSandboxError" || err._tag === "PackageCircuitOpen"
           ? registry.recordFailure(packageId, err.message).pipe(Effect.catch(() => Effect.void))
@@ -438,6 +410,7 @@ const make = Effect.gen(function* () {
   const listActiveTools = Effect.fn("PackageManager.listActiveTools")(function* (
     scope: PackageScope = "global",
   ): Effect.fn.Return<readonly PackageToolListing[]> {
+    if (!(yield* registry.hasExternalPackages())) return [];
     const profile = yield* registry.resolve(scope);
     const out: PackageToolListing[] = [];
     for (const pkg of profile.packages) {
@@ -453,6 +426,7 @@ const make = Effect.gen(function* () {
     readonly channelId?: string | null;
     readonly bridge?: RuntimeBridgeOverrides;
   }): Effect.fn.Return<string> {
+    if (!(yield* registry.hasExternalPackages())) return "";
     const scope = scopeForChannel(input.channelId);
     const profile = yield* registry.resolve(scope);
     const sections: string[] = [];
@@ -488,6 +462,7 @@ const make = Effect.gen(function* () {
     readonly path?: string | null;
     readonly bridge?: RuntimeBridgeOverrides;
   }) {
+    if (!(yield* registry.hasExternalPackages())) return [];
     const scope = scopeForChannel(input.channelId);
     const profile = yield* registry.resolve(scope);
     const matched = selectMatchedHooks({

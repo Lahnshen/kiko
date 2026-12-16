@@ -50,7 +50,7 @@ export const clearQuote = (sessionId: string): void =>
 
 export function focusComposer(): void {
   const editor = document.querySelector<HTMLElement>(
-    "[data-composer-dock] .ProseMirror, [data-composer-wrap] .ProseMirror, [data-composer-dock] [contenteditable='true']",
+    "[data-composer-dock] .ProseMirror, [data-composer-wrap] .ProseMirror, [data-composer-dock] [contenteditable='true'], [data-composer-dock] textarea, [data-composer-wrap] textarea",
   )
   editor?.focus()
 }

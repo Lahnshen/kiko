@@ -10,7 +10,7 @@ import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { TockDO } from "../src/do/index.js";
 import {
   clearCompiledHookCache,
@@ -41,7 +41,35 @@ import {
   packageTablePrefix,
   validateScopedPackageSql,
 } from "../src/packages/SqlSandbox.js";
+import { MAX_SANDBOX_POOL_SIZE } from "../src/packages/runtime-wrapper.js";
 import type { WorkerEnv } from "../src/worker-env.js";
+
+const sandboxTracker = vi.hoisted(() => ({
+  created: [] as object[],
+  disposed: [] as object[],
+  disposedSet: new WeakSet<object>(),
+}));
+
+vi.mock("../src/runtime/djs-wasm.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/runtime/djs-wasm.js")>();
+  return {
+    ...actual,
+    createDjsSandbox: async (opts: Parameters<typeof actual.createDjsSandbox>[0]) => {
+      const sandbox = await actual.createDjsSandbox(opts);
+      const originalDispose = sandbox.dispose.bind(sandbox);
+      sandboxTracker.created.push(sandbox);
+      const tracked = sandbox as typeof sandbox & { dispose: () => void };
+      tracked.dispose = () => {
+        if (!sandboxTracker.disposedSet.has(sandbox)) {
+          sandboxTracker.disposedSet.add(sandbox);
+          sandboxTracker.disposed.push(sandbox);
+        }
+        originalDispose();
+      };
+      return sandbox;
+    },
+  };
+});
 
 const testEnv = env as unknown as WorkerEnv;
 
@@ -897,5 +925,40 @@ describe("PackageRuntime (djs WASM + CircuitBreaker)", () => {
     } finally {
       await runtime.dispose();
     }
+  });
+
+  it("caps the QuickJS sandbox pool and disposes evicted sandboxes", async () => {
+    expect(MAX_SANDBOX_POOL_SIZE).toBe(2);
+    const runtime = makePackageRuntime();
+    const baselineCreated = sandboxTracker.created.length;
+    const baselineDisposed = sandboxTracker.disposed.length;
+    const source = `export function ping(args) { return { value: args.value }; }`;
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        const pkg = makeDescriptor({ id: `@test/pool-cap-${i}`, version: "1.0.0" });
+        const res = await runtime.runPromise(
+          PackageRuntime.use((rt) =>
+            rt.invokeAction({
+              pkg,
+              serverSource: source,
+              action: "ping",
+              args: { value: i },
+            }),
+          ),
+        );
+        expect(res.value).toEqual({ value: i });
+        const createdSoFar = sandboxTracker.created.length - baselineCreated;
+        const disposedSoFar = sandboxTracker.disposed.length - baselineDisposed;
+        expect(createdSoFar).toBe(i + 1);
+        expect(createdSoFar - disposedSoFar).toBeLessThanOrEqual(MAX_SANDBOX_POOL_SIZE);
+        expect(createdSoFar - disposedSoFar).toBe(Math.min(i + 1, MAX_SANDBOX_POOL_SIZE));
+      }
+    } finally {
+      await runtime.dispose();
+    }
+    const totalCreated = sandboxTracker.created.length - baselineCreated;
+    const totalDisposed = sandboxTracker.disposed.length - baselineDisposed;
+    expect(totalCreated).toBe(5);
+    expect(totalDisposed).toBe(5);
   });
 });

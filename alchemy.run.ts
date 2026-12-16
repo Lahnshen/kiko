@@ -18,6 +18,9 @@ const OPTIONAL_VARS = [
   "AI_GATEWAY_URL",
   "VAPID_PUBLIC_KEY",
   "VAPID_SUBJECT",
+  "ACTOR_MODE",
+  "WORKFLOW_MODES",
+  "CF_FREE_TIER_MODE",
 ] as const;
 
 const OPTIONAL_SECRETS = [
@@ -80,7 +83,6 @@ export default Alchemy.Stack(
           "/mcp/*",
           "/oauth/*",
           "/.well-known/*",
-          "/assets/*",
         ],
       },
       env: {

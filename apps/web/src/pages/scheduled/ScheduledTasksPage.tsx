@@ -17,18 +17,19 @@ import {
   PlayIcon,
   RepeatIcon,
   Search01Icon,
+  SidebarLeft01Icon,
 } from "@hugeicons/core-free-icons"
-import { KIKO_ROUTES, MAIN_THREAD_ID, RoutineRecordSchema } from "@kiko/protocol"
-import * as Schema from "effect/Schema"
+import { KIKO_ROUTES, MAIN_THREAD_ID } from "@kiko/protocol"
 import { useNavigate } from "@tanstack/react-router"
 import { type ReactElement, useMemo, useRef, useState } from "react"
 import { Menu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, menuItemClass } from "~/components/ui/menu"
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover"
-import { Skeleton } from "~/components/ui/skeleton"
+import { SkeletonLine } from "~/components/ui/skeleton"
 import { toast } from "~/components/ui/toast"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { cn } from "~/lib/utils"
 import { useSessions } from "~/state/app-store"
+import { useWorkspaceStore } from "~/state/workspace-store"
 import {
   type RoutineView,
   useRoutineRunNowMutation,
@@ -75,19 +76,6 @@ const GROUP_META: readonly {
   { key: "builtin", label: "Built in", columnLabel: "Next run" },
   { key: "disabled", label: "Disabled", columnLabel: "" },
 ]
-
-const noop = () => undefined
-const decodeRoutine = Schema.decodeSync(RoutineRecordSchema)
-
-/** What the routines list's skeleton is measured from: real rows, rendered unseen. */
-const SAMPLE_ROUTINES: readonly RoutineView[] = [
-  { name: "Morning briefing", prompt: "Summarize yesterday's updates and open tasks." },
-  { name: "Inbox triage", prompt: "Sort new mail into reply, read later and archive." },
-  { name: "Weekly review", prompt: "Collect what shipped and what slipped this week." },
-  { name: "Competitor watch", prompt: "Check the pricing pages for changes." },
-].map(({ name, prompt }, index) =>
-  decodeRoutine({ id: `sample-${index}`, name, prompt, schedule: "0 9 * * 1-5", scheduleType: "cron", nextRunAt: Date.UTC(2026, 0, 1, 9) }),
-)
 
 function RoutineGroupBand({
   group,
@@ -578,9 +566,25 @@ export function ScheduledTasksPage(): ReactElement {
       })
   }
 
+  const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen)
+  const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar)
+
   return (
-    <div className="h-full overflow-x-hidden overflow-y-auto bg-canvas tk-scroll">
-      <div className="mx-auto w-full max-w-[840px] px-6 pt-16 pb-16 sm:pt-[120px]">
+    <div className="relative h-full overflow-x-hidden overflow-y-auto bg-canvas tk-scroll">
+      {!sidebarOpen && (
+        <div className="sticky top-0 z-20 flex h-12 items-center px-3 md:absolute md:start-3 md:top-3 md:h-auto md:px-0">
+          <button
+            type="button"
+            aria-label="Open sidebar"
+            title="Open sidebar (⌘B)"
+            onClick={() => toggleSidebar(true)}
+            className="grid size-8 cursor-pointer place-items-center rounded-[var(--yk-radius-card)] bg-control text-secondary outline-none transition-colors duration-fast hover:bg-control-hover hover:text-primary active:bg-control-pressed"
+          >
+            <AppIcon icon={SidebarLeft01Icon} size={16} strokeWidth={1.5} />
+          </button>
+        </div>
+      )}
+      <div className="mx-auto w-full max-w-[840px] px-6 pt-6 pb-16 sm:pt-[120px]">
         {/* Header row */}
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <h1 className="m-0 font-title text-display font-normal text-primary/75">Routines</h1>
@@ -746,33 +750,33 @@ export function ScheduledTasksPage(): ReactElement {
           </div>
         </div>
 
-        {/* Main list states */}
+        {/* Main list states: real-measured 36px group band + 42px rows with X.com GPU shimmer */}
         {routinesQuery.isLoading ? (
-          <Skeleton data={null} sample={SAMPLE_ROUTINES} label="Loading routines">
-            {(sample) => (
-              <div className="-mx-4 space-y-2">
-                <section>
-                  <RoutineGroupBand group={GROUP_META[0]!} count={sample.length} collapsed={false} onToggle={noop} />
-                  <div className="mt-0.5 space-y-0.5">
-                    {sample.map((routine) => (
-                      <RoutineRow
-                        key={routine.id}
-                        routine={routine}
-                        groupKey="schedule"
-                        channelName={null}
-                        isRunningAction={false}
-                        onOpenDetail={noop}
-                        onOpenChannel={noop}
-                        onEdit={noop}
-                        onRunNow={noop}
-                        onToggleEnabled={noop}
-                      />
-                    ))}
-                  </div>
-                </section>
+          <div aria-busy="true" aria-label="Loading routines" className="-mx-4 space-y-2">
+            <section>
+              <div className="flex h-9 w-full items-center gap-2 rounded-[var(--yk-radius-card)] bg-[var(--yk-group-band)] px-4">
+                <SkeletonLine className="h-3 w-24" />
+                <SkeletonLine className="h-3 w-5" />
               </div>
-            )}
-          </Skeleton>
+              <div className="mt-0.5 space-y-0.5">
+                {[
+                  { title: "34%", schedule: "18%" },
+                  { title: "46%", schedule: "15%" },
+                  { title: "28%", schedule: "20%" },
+                  { title: "40%", schedule: "16%" },
+                ].map((row, idx) => (
+                  <div
+                    key={idx}
+                    className="flex min-h-[42px] items-center gap-3 rounded-[var(--yk-radius-card)] px-4 py-2"
+                  >
+                    <SkeletonLine className="size-4 flex-none rounded-full" />
+                    <SkeletonLine className="h-3.5" style={{ width: row.title }} />
+                    <SkeletonLine className="ms-auto h-3" style={{ width: row.schedule }} />
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
         ) : routinesQuery.isError ? (
           <div className="flex flex-col items-center rounded-[var(--yk-radius-card)] bg-[var(--yk-group-band)] px-6 py-10 text-center">
             <div className="text-body text-primary">Couldn’t load routines.</div>

@@ -37,7 +37,10 @@ const DELIVERY_ID_HEADERS = [
   "idempotency-key",
 ] as const;
 
-const utf8Decoder = new TextDecoder();
+const utf8Encoder = new TextEncoder();
+const STRIPE_TIMESTAMP_TOLERANCE_S = 300;
+const HMAC_KEY_CACHE_MAX = 32;
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
 
 function tryBase64ToBytes(raw: string): Uint8Array<ArrayBuffer> | null {
   if (!raw.trim()) return null;
@@ -55,14 +58,39 @@ function decodeStandardWebhookSecret(secret: string): Uint8Array<ArrayBuffer> | 
   return toBytes(secret);
 }
 
-async function importHmacKey(secret: string | Uint8Array, usage: "sign" | "verify"): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
+function importHmacKey(secret: string | Uint8Array, usage: "sign" | "verify"): Promise<CryptoKey> {
+  const cacheKey =
+    typeof secret === "string" ? `${usage}:s:${secret}` : `${usage}:b:${bytesToHex(toBytes(secret))}`;
+  const cached = hmacKeyCache.get(cacheKey);
+  if (cached) return cached;
+  const key = crypto.subtle.importKey(
     "raw",
     toBytes(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     [usage],
   );
+  hmacKeyCache.set(cacheKey, key);
+  if (hmacKeyCache.size > HMAC_KEY_CACHE_MAX) {
+    hmacKeyCache.delete(hmacKeyCache.keys().next().value!);
+  }
+  key.catch(() => {
+    if (hmacKeyCache.get(cacheKey) === key) hmacKeyCache.delete(cacheKey);
+  });
+  return key;
+}
+
+function encodeString(value: string): Uint8Array<ArrayBuffer> {
+  const encoded = utf8Encoder.encode(value);
+  return encoded as Uint8Array<ArrayBuffer>;
+}
+
+function prefixedPayload(prefix: string, rawBody: Uint8Array): Uint8Array<ArrayBuffer> {
+  const prefixBytes = utf8Encoder.encode(prefix);
+  const out = new Uint8Array(prefixBytes.byteLength + rawBody.byteLength);
+  out.set(prefixBytes, 0);
+  out.set(rawBody, prefixBytes.byteLength);
+  return out;
 }
 
 function decodeSignature(
@@ -98,7 +126,9 @@ export async function signHmacSha256(
   encoding: SignatureEncoding = "hex",
 ): Promise<string> {
   const key = await importHmacKey(secret, "sign");
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, toBytes(data)));
+  const sig = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, typeof data === "string" ? encodeString(data) : toBytes(data)),
+  );
   return encoding === "base64" ? bytesToBase64(sig) : bytesToHex(sig);
 }
 
@@ -112,7 +142,7 @@ async function verifyHmacSha256(
   const sigBytes = decodeSignature(signature, opts);
   if (!sigBytes) return false;
   const key = await importHmacKey(secret, "verify");
-  return crypto.subtle.verify("HMAC", key, sigBytes, toBytes(data));
+  return crypto.subtle.verify("HMAC", key, sigBytes, typeof data === "string" ? encodeString(data) : toBytes(data));
 }
 
 export function normalizeHeaders(headers: Headers | Record<string, string>): Record<string, string> {
@@ -134,7 +164,13 @@ export async function extractDeliveryId(
   rawBody: Uint8Array | string,
 ): Promise<string> {
   const normalized = normalizeHeaders(headers);
+  const signedStandardId = normalized["webhook-id"]?.trim();
+  if (signedStandardId) return signedStandardId;
+  if (normalized["webhook-signature"] !== undefined) {
+    return `sha256:${await sha256Hex(rawBody)}`;
+  }
   for (const name of DELIVERY_ID_HEADERS) {
+    if (name === "webhook-id") continue;
     const val = normalized[name]?.trim();
     if (val) return val;
   }
@@ -157,8 +193,16 @@ async function verifyStripeHeader(
     if (k === "v1" && v) signatures.push(v);
   }
   if (!timestamp || signatures.length === 0) return false;
+  const timestampSeconds = Number(timestamp);
+  if (
+    !/^\d+$/.test(timestamp) ||
+    !Number.isFinite(timestampSeconds) ||
+    Math.abs(Math.floor(Date.now() / 1000) - timestampSeconds) > STRIPE_TIMESTAMP_TOLERANCE_S
+  ) {
+    return false;
+  }
   const key = await importHmacKey(secret, "verify");
-  const payloadBytes = toBytes(`${timestamp}.${utf8Decoder.decode(rawBody)}`);
+  const payloadBytes = prefixedPayload(`${timestamp}.`, rawBody);
   for (const sig of signatures) {
     if (await verifyHmacWithKey(key, payloadBytes, sig, { encoding: "hex" })) {
       return true;
@@ -177,11 +221,15 @@ async function verifyStandardWebhookHeader(
   if (!keyBytes || keyBytes.byteLength === 0) return false;
   const webhookId = headers["webhook-id"]?.trim();
   const webhookTimestamp = headers["webhook-timestamp"]?.trim();
-  const payloadBytes = toBytes(
-    webhookId && webhookTimestamp
-      ? `${webhookId}.${webhookTimestamp}.${utf8Decoder.decode(rawBody)}`
-      : rawBody,
-  );
+  if (!webhookId || !webhookTimestamp || !/^\d+$/.test(webhookTimestamp)) return false;
+  const timestampSeconds = Number(webhookTimestamp);
+  if (
+    !Number.isFinite(timestampSeconds) ||
+    Math.abs(Math.floor(Date.now() / 1000) - timestampSeconds) > STRIPE_TIMESTAMP_TOLERANCE_S
+  ) {
+    return false;
+  }
+  const payloadBytes = prefixedPayload(`${webhookId}.${webhookTimestamp}.`, rawBody);
   const key = await importHmacKey(keyBytes, "verify");
   for (const candidate of headerValue.trim().split(/\s+/)) {
     const opts = candidate.startsWith("v1,")
@@ -225,15 +273,22 @@ const SIGNATURE_SCHEMES: ReadonlyArray<readonly [string, HeaderVerifier]> = [
   ["x-kiko-signature", verifyPrefixedHmacSignature],
 ];
 
-export async function verifyWebhookAuth(input: {
-  secret: string;
-  rawBody: Uint8Array;
-  headers: Record<string, string>;
-  token?: string;
-  config?: Omit<WebhookSignatureConfig, "secret">;
-}): Promise<WebhookAuthResult> {
-  const headers = normalizeHeaders(input.headers);
-  const { secret, rawBody, config } = input;
+interface VerifyWebhookAuthInput {
+  readonly secret: string;
+  readonly rawBody: Uint8Array;
+  readonly headers: Headers | Record<string, string>;
+  readonly token?: string;
+  readonly config?: Omit<WebhookSignatureConfig, "secret">;
+}
+
+export async function verifyWebhookAuth(input: VerifyWebhookAuthInput): Promise<WebhookAuthResult> {
+  return verifyWebhookAuthNormalized({ ...input, headers: normalizeHeaders(input.headers) });
+}
+
+async function verifyWebhookAuthNormalized(
+  input: Omit<VerifyWebhookAuthInput, "headers"> & { readonly headers: Record<string, string> },
+): Promise<WebhookAuthResult> {
+  const { secret, rawBody, config, headers } = input;
   if (!secret) {
     return { ok: false, reason: "missing_webhook_secret" };
   }
@@ -326,7 +381,7 @@ export async function verifyEdgeWebhookRequest(
   if (!config) {
     return { ok: true, verifiedAtEdge: false };
   }
-  const res = await verifyWebhookAuth({
+  const res = await verifyWebhookAuthNormalized({
     secret: config.secret,
     rawBody,
     headers: normalizeHeaders(request.headers),

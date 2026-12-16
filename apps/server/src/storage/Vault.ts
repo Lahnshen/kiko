@@ -90,19 +90,31 @@ const parseUrl = (raw: string): URL | null => {
 const BARE_HTTPS_HOST_RE =
   /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+(?::\d{1,5})?(?:\/.*)?$/;
 
+const originCandidate = (origin: string): string => {
+  const trimmed = origin.trim();
+  if (!trimmed) return "";
+  return !trimmed.includes("://") && !/\s/.test(trimmed) && BARE_HTTPS_HOST_RE.test(trimmed)
+    ? `https://${trimmed}`
+    : trimmed;
+};
+
 const normalizeOrigin = Effect.fnUntraced(function* (origin: string) {
   const trimmed = origin.trim();
   if (!trimmed) return "";
-  const candidate =
-    !trimmed.includes("://") && !/\s/.test(trimmed) && BARE_HTTPS_HOST_RE.test(trimmed)
-      ? `https://${trimmed}`
-      : trimmed;
-  const parsed = parseUrl(candidate);
+  const parsed = parseUrl(originCandidate(origin));
   if (!parsed) return yield* new SecretInvalid({ reason: "origin_unparseable", value: origin });
   if (parsed.protocol !== "https:")
     return yield* new SecretInvalid({ reason: "origin_not_https", value: parsed.protocol });
   return parsed.origin;
 });
+
+/** Normalizes a stored origin; returns undefined when it is empty or not an https origin. */
+const validNormalizedOrigin = (origin: string): string | undefined => {
+  if (!origin.trim()) return undefined;
+  const parsed = parseUrl(originCandidate(origin));
+  if (!parsed || parsed.protocol !== "https:") return undefined;
+  return parsed.origin;
+};
 
 interface PlainSecret {
   readonly value: string;
@@ -123,7 +135,27 @@ const plainSecret = (value: string, origin: string): PlainSecret => {
   return { value, origin, needles };
 };
 
-/** Owner secrets, encrypted at rest with AES-GCM under VAULT_MASTER_KEY, decrypted once into memory on first use. */
+const MAX_CACHED_SECRETS = 32;
+const MAX_EDGE_GRANTS = 16;
+
+export interface EdgeSecretGrant {
+  readonly name: string;
+  readonly origin: string;
+  readonly value: string;
+  readonly needles: readonly string[];
+}
+
+export interface EdgeSecretGrants {
+  readonly grants: readonly EdgeSecretGrant[];
+  readonly missing: readonly string[];
+}
+
+export interface ExportGrantsForEdgeOptions {
+  /** When true (default), secrets without a valid https:// origin are omitted and reported in `missing`. */
+  readonly requireOrigin?: boolean;
+}
+
+/** Owner secrets, encrypted at rest with AES-GCM under VAULT_MASTER_KEY, decrypted into a bounded LRU cache on demand. */
 export class Vault extends Context.Service<
   Vault,
   {
@@ -152,6 +184,14 @@ export class Vault extends Context.Service<
     ) => Effect.Effect<Record<string, string>, SecretRefused | VaultKeyMissing>;
     /** Replaces every known secret value (raw, URL-encoded, base64) with `[REDACTED:NAME]`. */
     readonly redact: (text: string) => Effect.Effect<string, VaultKeyMissing>;
+    /**
+     * Resolves only the requested secrets (deduplicated, at most 16 per call) for sealed edge grants.
+     * Secrets that do not exist, fail to decrypt, or lack a valid origin (when requireOrigin is true) are listed in `missing`.
+     */
+    readonly exportGrantsForEdge: (
+      names: readonly string[],
+      options?: ExportGrantsForEdgeOptions,
+    ) => Effect.Effect<EdgeSecretGrants, VaultKeyMissing>;
     readonly renderManifest: () => Effect.Effect<string>;
   }
 >()("@kiko/server/storage/Vault") {}
@@ -161,7 +201,30 @@ const make = Effect.gen(function* () {
   const env = yield* DoEnv;
   const random = yield* SecureRandom.SecureRandom;
   const lock = yield* Semaphore.make(1);
-  let plain: Map<string, PlainSecret> | null = null;
+  /** Decrypted secrets only, never serialized; insertion order is the LRU order. */
+  const cache = new Map<string, PlainSecret>();
+  let cachedNames: readonly string[] | null = null;
+
+  const cacheGet = (name: string) => {
+    const hit = cache.get(name);
+    if (!hit) return undefined;
+    cache.delete(name);
+    cache.set(name, hit);
+    return hit;
+  };
+  const cacheSet = (name: string, secret: PlainSecret) => {
+    cache.delete(name);
+    cache.set(name, secret);
+    while (cache.size > MAX_CACHED_SECRETS) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  };
+  const forget = (name?: string) => {
+    if (name !== undefined) cache.delete(name);
+    cachedNames = null;
+  };
 
   const key = yield* Effect.cached(
     Effect.gen(function* () {
@@ -196,23 +259,45 @@ const make = Effect.gen(function* () {
       Effect.option,
     );
 
-  /** Decrypts every row once; a row that fails to decrypt is left out. Callers hold the lock. */
-  const plainSecrets = Effect.fnUntraced(function* () {
-    if (plain) return plain;
+  /** Resolves one secret through the LRU cache, querying and decrypting only on a miss. Callers hold the lock. */
+  const getSecretUnlocked = Effect.fnUntraced(function* (name: string) {
+    const cached = cacheGet(name);
+    if (cached) return cached;
+    if (!name) return undefined;
     const cryptoKey = yield* key;
-    const rows = sql
-      .exec(`SELECT name, origin, ciphertext_b64, iv_b64 FROM tock_secrets`)
-      .toArray();
-    const decrypted = yield* Effect.forEach(rows, (row) => decryptRow(row, cryptoKey), {
-      concurrency: "unbounded",
-    });
-    const map = new Map<string, PlainSecret>();
-    for (const entry of decrypted)
-      if (entry._tag === "Some") map.set(entry.value[0], entry.value[1]);
-    plain = map;
-    return map;
+    const row = sql
+      .exec(
+        `SELECT name, origin, ciphertext_b64, iv_b64 FROM tock_secrets WHERE name = ?`,
+        name,
+      )
+      .toArray()[0];
+    if (!row) return undefined;
+    const decrypted = yield* decryptRow(row, cryptoKey);
+    if (decrypted._tag !== "Some") return undefined;
+    const secret = decrypted.value[1];
+    cacheSet(name, secret);
+    return secret;
   });
-  const readSecrets = lock.withPermits(1)(Effect.suspend(plainSecrets));
+
+  /** Every decryptable secret, using the cached name list so repeated redaction avoids SQLite. Callers hold the lock. */
+  const allSecretsUnlocked = Effect.fnUntraced(function* () {
+    // Always verify the master key up front so redaction fails closed even when the vault is empty.
+    yield* key;
+    let names = cachedNames;
+    if (!names) {
+      names = sql
+        .exec(`SELECT name FROM tock_secrets ORDER BY name ASC`)
+        .toArray()
+        .map((row) => String(row.name));
+      cachedNames = names;
+    }
+    const entries: Array<readonly [string, PlainSecret]> = [];
+    for (const name of names) {
+      const secret = yield* getSecretUnlocked(name);
+      if (secret) entries.push([name, secret]);
+    }
+    return entries;
+  });
 
   const write = Effect.fnUntraced(function* (
     name: string,
@@ -244,13 +329,14 @@ const make = Effect.gen(function* () {
       bytesToBase64(iv),
       yield* Clock.currentTimeMillis,
     );
-    plain?.set(name, plainSecret(value, origin));
+    cacheSet(name, plainSecret(value, origin));
+    cachedNames = null;
   });
 
   const remove = (name: string) =>
     Effect.sync(() => {
       const removed = deleteReturningChanged(sql, `DELETE FROM tock_secrets WHERE name = ?`, name);
-      if (removed) plain?.delete(name);
+      forget(name);
       return removed;
     });
 
@@ -297,10 +383,11 @@ const make = Effect.gen(function* () {
             now,
             name,
           );
-          const cached = plain?.get(name);
-          if (cached && target !== name) {
-            plain?.set(target, cached);
-            plain?.delete(name);
+          const cached = cache.get(name);
+          if (target !== name) {
+            cache.delete(name);
+            if (cached) cacheSet(target, cached);
+            cachedNames = null;
           }
         }),
       );
@@ -336,7 +423,10 @@ const make = Effect.gen(function* () {
   );
 
   const resolve = Effect.fn("Vault.resolve")(function* (name: string) {
-    return (yield* readSecrets).get(name)?.value;
+    const secret = yield* lock.withPermits(1)(
+      Effect.suspend(() => getSecretUnlocked(name)),
+    );
+    return secret?.value;
   });
 
   const injectForUrl = Effect.fn("Vault.injectForUrl")(function* (
@@ -360,7 +450,21 @@ const make = Effect.gen(function* () {
         target: target.protocol,
       });
     }
-    const secrets = yield* readSecrets;
+    const names = new Set<string>();
+    for (const match of input.matchAll(SECRET_TEMPLATE_RE)) {
+      const name = match[1];
+      if (name) names.add(name);
+    }
+    const secrets = yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const found = new Map<string, PlainSecret>();
+        for (const name of names) {
+          const entry = yield* getSecretUnlocked(name);
+          if (entry) found.set(name, entry);
+        }
+        return found;
+      }),
+    );
     let refused: SecretRefused | undefined;
     const out = input.replace(SECRET_TEMPLATE_RE, (template, name: string) => {
       const entry = secrets.get(name);
@@ -397,13 +501,71 @@ const make = Effect.gen(function* () {
 
   const redact = Effect.fn("Vault.redact")(function* (text: string) {
     if (!text) return text;
-    let result = text;
-    for (const [name, { needles }] of yield* readSecrets) {
+    const secrets = yield* lock.withPermits(1)(
+      Effect.suspend(() => allSecretsUnlocked()),
+    );
+    const entries: Array<{ readonly needle: string; readonly name: string }> = [];
+    const seen = new Set<string>();
+    for (const [name, { needles }] of secrets) {
       for (const needle of needles) {
-        if (result.includes(needle)) result = result.split(needle).join(`[REDACTED:${name}]`);
+        if (seen.has(needle)) continue;
+        seen.add(needle);
+        entries.push({ needle, name });
       }
     }
+    entries.sort(
+      (a, b) =>
+        b.needle.length - a.needle.length ||
+        a.name.localeCompare(b.name) ||
+        a.needle.localeCompare(b.needle),
+    );
+    let result = text;
+    for (const { needle, name } of entries) {
+      if (result.includes(needle)) result = result.split(needle).join(`[REDACTED:${name}]`);
+    }
     return result;
+  });
+
+  const exportGrantsForEdge = Effect.fn("Vault.exportGrantsForEdge")(function* (
+    names: readonly string[],
+    options?: ExportGrantsForEdgeOptions,
+  ) {
+    const requireOrigin = options?.requireOrigin ?? true;
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const name of names) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      unique.push(name);
+    }
+    const requested = unique.slice(0, MAX_EDGE_GRANTS);
+    const overflow = unique.slice(MAX_EDGE_GRANTS);
+    return yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const grants: EdgeSecretGrant[] = [];
+        const missing: string[] = [];
+        for (const name of requested) {
+          const secret = name ? yield* getSecretUnlocked(name) : undefined;
+          if (!secret) {
+            missing.push(name);
+            continue;
+          }
+          const origin = validNormalizedOrigin(secret.origin);
+          if (requireOrigin && !origin) {
+            missing.push(name);
+            continue;
+          }
+          grants.push({
+            name,
+            origin: origin ?? "",
+            value: secret.value,
+            needles: [...secret.needles],
+          });
+        }
+        missing.push(...overflow);
+        return { grants, missing };
+      }),
+    );
   });
 
   const renderManifest = Effect.fn("Vault.renderManifest")(function* () {
@@ -425,6 +587,7 @@ const make = Effect.gen(function* () {
     injectForUrl,
     injectRecordForUrl,
     redact,
+    exportGrantsForEdge,
     renderManifest,
   });
 });

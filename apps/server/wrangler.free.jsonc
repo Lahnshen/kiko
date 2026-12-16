@@ -1,0 +1,79 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "tock",
+  "main": "src/dev.ts",
+  "minify": true,
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "TOCK_DO", "class_name": "TockDO" },
+      { "name": "TOCK_ACTOR_DO", "class_name": "TockActorDO" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["TockDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["TockActorDO"] }
+  ],
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }],
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "html_handling": "auto-trailing-slash",
+    "run_worker_first": ["/api/*", "/ws", "/p/*", "/a/pub/*", "/mcp", "/mcp/*", "/oauth/*", "/.well-known/*"]
+  },
+  "observability": { "enabled": true },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "vars": {
+    "DEFAULT_TIMEZONE": "UTC",
+    "CF_FREE_TIER_MODE": "strict",
+    "ACTOR_MODE": "virtual",
+    "WORKFLOW_MODES": "subagent,routine,script,package_loop"
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pure Cloudflare Free-tier resource templates.
+  // Uncomment each binding after creating the resource on your free account and
+  // replace the placeholder with the real ID/name, then deploy with:
+  //   wrangler deploy --config wrangler.free.jsonc
+  //
+  // D1 cold archive (free plan: 5 GB storage, 5M rows read/day, 100k rows written/day):
+  // "d1_databases": [
+  //   {
+  //     "binding": "TOCK_ARCHIVE_DB",
+  //     "database_name": "tock-archive",
+  //     "database_id": "<your-d1-database-id>"
+  //   }
+  // ],
+  //
+  // KV edge cache / living-source manifests (free plan: 100k reads/day, 1k writes/day):
+  // "kv_namespaces": [
+  //   {
+  //     "binding": "EDGE_KV",
+  //     "id": "<your-kv-namespace-id>"
+  //   }
+  // ],
+  //
+  // Workflows agent execution (free plan compatible when WORKFLOW_MODES excludes chat):
+  // "workflows": [
+  //   {
+  //     "binding": "AGENT_WORKFLOW",
+  //     "name": "tock-agent-workflow",
+  //     "class_name": "TockAgentWorkflow"
+  //   }
+  // ],
+  //
+  // R2 checkpoint bucket (free plan: 10 GB storage, 1M Class A + 10M Class B ops/month):
+  // Required when enabling AGENT_WORKFLOW: pack the gzipped burst checkpoints into FILES
+  // (or add a dedicated WORKFLOW_CHECKPOINTS binding) so step state survives hibernation.
+  // "r2_buckets": [
+  //   {
+  //     "binding": "FILES",
+  //     "bucket_name": "<your-r2-bucket-name>"
+  //   }
+  // ]
+  // ---------------------------------------------------------------------------
+}

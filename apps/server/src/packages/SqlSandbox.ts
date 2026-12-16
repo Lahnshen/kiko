@@ -1,20 +1,22 @@
-import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import * as Schema from "effect/Schema";
 import { ensurePackageTablesOnce } from "./schema.js";
 
+export {
+  packageBlobDelete,
+  packageBlobDeleteOffloaded,
+  packageBlobGet,
+  packageBlobGetOffloaded,
+  packageBlobList,
+  packageBlobPut,
+  packageBlobPutOffloaded,
+  packageCacheDelete,
+  packageCacheGet,
+  packageCacheSet,
+} from "./sql-sandbox-blobs.js";
+
 const MAX_SQL_ROWS = 500;
-const MAX_CACHE_VALUE_BYTES = 128 * 1024;
-const MAX_CACHE_KEY_LEN = 128;
-const RESERVED_CACHE_KEY_PREFIX = "__tock_sys__:";
-const MAX_BLOB_BYTES = 5 * 1024 * 1024;
-const MAX_BLOB_KEY_LEN = 256;
 const VALID_MACRO_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,47}$/;
 const VALID_SQL_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-const utf8 = new TextEncoder();
-const UnknownJson = Schema.fromJsonString(Schema.Unknown);
-const decodeUnknownJson = Schema.decodeUnknownOption(UnknownJson);
-const encodeUnknownJson = Schema.encodeSync(UnknownJson);
 
 export type SqlToken =
   | { readonly kind: "word"; readonly value: string; readonly upper: string; readonly start: number; readonly end: number }
@@ -448,9 +450,16 @@ export function execPackageSql(
   validateScopedPackageSql(packageId, expanded);
   const safeBindings = bindings.map((v) => (v === undefined ? null : Predicate.isBoolean(v) ? (v ? 1 : 0) : v));
   const cursor = sql.exec(expanded, ...safeBindings);
-  const allRows = cursor.toArray() as Record<string, unknown>[];
-  const truncated = allRows.length > MAX_SQL_ROWS;
-  return { rows: truncated ? allRows.slice(0, MAX_SQL_ROWS) : allRows, rowsRead: cursor.rowsRead, rowsWritten: cursor.rowsWritten, truncated };
+  const rows: Record<string, unknown>[] = [];
+  let truncated = false;
+  for (const row of cursor) {
+    if (rows.length >= MAX_SQL_ROWS) {
+      truncated = true;
+      break;
+    }
+    rows.push(row as Record<string, unknown>);
+  }
+  return { rows, rowsRead: cursor.rowsRead, rowsWritten: cursor.rowsWritten, truncated };
 }
 
 export interface PackageSqlMigration {
@@ -523,158 +532,4 @@ export function dropPackageTables(sql: SqlStorage, packageId: string): { readonl
   sql.exec(`DELETE FROM tock_package_cache WHERE package_id = ?`, packageId);
   sql.exec(`DELETE FROM tock_package_blobs WHERE package_id = ?`, packageId);
   return { dropped };
-}
-
-function assertAllowedCacheKey(raw: string): string {
-  const k = raw.trim();
-  if (k.startsWith(RESERVED_CACHE_KEY_PREFIX)) throw new Error("reserved_cache_key");
-  return k;
-}
-
-export function packageCacheGet(
-  sql: SqlStorage,
-  packageId: string,
-  key: string,
-  nowMs: number,
-): { readonly hit: boolean; readonly value?: unknown } {
-  ensurePackageTablesOnce(sql);
-  const k = assertAllowedCacheKey(key);
-  if (!k || k.length > MAX_CACHE_KEY_LEN) return { hit: false };
-  const row = sql
-    .exec<{ value_json: string; expires_at: number | null }>(
-      `SELECT value_json, expires_at FROM tock_package_cache WHERE package_id = ? AND cache_key = ?`,
-      packageId, k,
-    )
-    .toArray()[0];
-  if (!row) return { hit: false };
-  const expiresAt = row.expires_at === null || row.expires_at === undefined ? null : Number(row.expires_at);
-  if (expiresAt !== null && expiresAt > 0 && expiresAt <= nowMs) {
-    sql.exec(`DELETE FROM tock_package_cache WHERE package_id = ? AND cache_key = ?`, packageId, k);
-    return { hit: false };
-  }
-  const decoded = decodeUnknownJson(String(row.value_json));
-  return { hit: true, value: Option.isSome(decoded) ? decoded.value : null };
-}
-
-export function packageCacheSet(
-  sql: SqlStorage,
-  packageId: string,
-  key: string,
-  value: unknown,
-  ttlSeconds: number | undefined,
-  nowMs: number,
-): void {
-  ensurePackageTablesOnce(sql);
-  const k = assertAllowedCacheKey(key);
-  if (!k || k.length > MAX_CACHE_KEY_LEN) throw new Error("invalid_cache_key");
-  const serialized = encodeUnknownJson(value === undefined ? null : value);
-  if (utf8.encode(serialized).byteLength > MAX_CACHE_VALUE_BYTES) throw new Error("cache_value_too_large");
-  const expiresAt =
-    ttlSeconds !== undefined && Number.isFinite(ttlSeconds)
-      ? nowMs + Math.max(1, Math.min(30 * 24 * 3600, Math.floor(ttlSeconds))) * 1000
-      : null;
-  sql.exec(
-    `INSERT INTO tock_package_cache (package_id, cache_key, value_json, expires_at, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(package_id, cache_key) DO UPDATE SET
-       value_json = excluded.value_json, expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
-    packageId, k, serialized, expiresAt, nowMs,
-  );
-  sql.exec(
-    `DELETE FROM tock_package_cache WHERE package_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ?`,
-    packageId, nowMs,
-  );
-}
-
-export function packageCacheDelete(sql: SqlStorage, packageId: string, key: string): boolean {
-  ensurePackageTablesOnce(sql);
-  const k = assertAllowedCacheKey(key);
-  if (!k) return false;
-  return sql.exec(`DELETE FROM tock_package_cache WHERE package_id = ? AND cache_key = ?`, packageId, k).rowsWritten > 0;
-}
-
-function normalizePackageBlobKey(raw: string): string {
-  const cleaned = raw.trim().replace(/^\/+/, "").replace(/\/+/g, "/");
-  if (!cleaned || cleaned.length > MAX_BLOB_KEY_LEN) throw new Error("invalid_blob_key");
-  for (const seg of cleaned.split("/")) {
-    if (!seg || seg === "." || seg === ".." || seg.includes("\0")) throw new Error("invalid_blob_key");
-  }
-  return cleaned;
-}
-
-export function packageBlobPut(
-  sql: SqlStorage,
-  packageId: string,
-  key: string,
-  content: string,
-  contentType = "text/plain;charset=utf-8",
-  nowMs = 0,
-): { readonly key: string; readonly bytes: number } {
-  ensurePackageTablesOnce(sql);
-  const cleanKey = normalizePackageBlobKey(key);
-  const bytes = utf8.encode(content).byteLength;
-  if (bytes > MAX_BLOB_BYTES) throw new Error("blob_too_large");
-  const mime = contentType.trim() || "text/plain;charset=utf-8";
-  sql.exec(
-    `INSERT INTO tock_package_blobs (package_id, blob_key, content_type, bytes, content_text, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(package_id, blob_key) DO UPDATE SET
-       content_type = excluded.content_type, bytes = excluded.bytes,
-       content_text = excluded.content_text, updated_at = excluded.updated_at`,
-    packageId, cleanKey, mime, bytes, content, nowMs,
-  );
-  return { key: cleanKey, bytes };
-}
-
-export function packageBlobGet(
-  sql: SqlStorage,
-  packageId: string,
-  key: string,
-): { readonly content: string; readonly contentType: string } | null {
-  ensurePackageTablesOnce(sql);
-  const cleanKey = normalizePackageBlobKey(key);
-  const row = sql
-    .exec<{ content_text: string; content_type: string }>(
-      `SELECT content_text, content_type FROM tock_package_blobs WHERE package_id = ? AND blob_key = ?`,
-      packageId, cleanKey,
-    )
-    .toArray()[0];
-  return row ? { content: String(row.content_text), contentType: String(row.content_type) } : null;
-}
-
-function normalizePackageBlobPrefix(raw: string): string {
-  const trailingSlash = raw.trim().endsWith("/");
-  const stripped = raw.trim().replace(/^\/+/, "").replace(/\/+$/, "").replace(/\/+/g, "/");
-  if (!stripped) return "";
-  const clean = normalizePackageBlobKey(stripped);
-  return trailingSlash ? `${clean}/` : clean;
-}
-
-export function packageBlobList(
-  sql: SqlStorage,
-  packageId: string,
-  prefix?: string,
-): readonly { readonly key: string; readonly bytes: number; readonly contentType: string }[] {
-  ensurePackageTablesOnce(sql);
-  const cleanPrefix = prefix && prefix.trim() ? normalizePackageBlobPrefix(prefix) : "";
-  const rows = cleanPrefix
-    ? sql
-        .exec<{ blob_key: string; bytes: number; content_type: string }>(
-          `SELECT blob_key, bytes, content_type FROM tock_package_blobs WHERE package_id = ? AND substr(blob_key, 1, ?) = ? ORDER BY blob_key ASC LIMIT 200`,
-          packageId, [...cleanPrefix].length, cleanPrefix,
-        )
-        .toArray()
-    : sql
-        .exec<{ blob_key: string; bytes: number; content_type: string }>(
-          `SELECT blob_key, bytes, content_type FROM tock_package_blobs WHERE package_id = ? ORDER BY blob_key ASC LIMIT 200`,
-          packageId,
-        )
-        .toArray();
-  return rows.map((r) => ({ key: String(r.blob_key), bytes: Number(r.bytes), contentType: String(r.content_type) }));
-}
-
-export function packageBlobDelete(sql: SqlStorage, packageId: string, key: string): boolean {
-  ensurePackageTablesOnce(sql);
-  const cleanKey = normalizePackageBlobKey(key);
-  return sql.exec(`DELETE FROM tock_package_blobs WHERE package_id = ? AND blob_key = ?`, packageId, cleanKey).rowsWritten > 0;
 }
