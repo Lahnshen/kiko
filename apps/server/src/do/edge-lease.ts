@@ -22,6 +22,7 @@ import type { Env } from "../env.js";
 import { allowedSpec, chatModelSpec, resolveModel } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
 import { ArchiveD1, hashOwner } from "../storage/ArchiveD1.js";
+import { putTemplate } from "../storage/PromptTemplates.js";
 import { Settings } from "../storage/Settings.js";
 import {
   Vault,
@@ -31,7 +32,7 @@ import {
 } from "../storage/Vault.js";
 import type { ThinkingLevelOption } from "../types.js";
 import { DoInstance } from "./DoInstance.js";
-import { buildEdgeProviderPayload, buildEdgeSystemPrompt, compactEdgeTranscriptBlocks, edgeHistoryMessages, edgeTranscriptEntryCount, foldEdgeThreadMeta, signCommitToken, verifyCommitToken } from "./edge-lease-tools.js";
+import { buildEdgeProviderPayload, buildEdgeSystemPrompt, compactEdgeTranscriptBlocks, edgeHistoryMessages, edgeTranscriptEntryCount, foldEdgeThreadMeta, offloadLargeToolOutput, signCommitToken, verifyCommitToken } from "./edge-lease-tools.js";
 import type {
   EdgeToolBatchRequest, EdgeToolBatchResult, EdgeToolSchemaInput, ExecuteEdgeToolBatchDeps,
   PendingDoToolCall, TurnSliceToolResult, WarmTurnContextRequest, WarmTurnContextResult,
@@ -83,7 +84,7 @@ export interface TurnLeaseResponse {
   readonly missingSecrets: readonly string[];
   readonly edgeStatelessTools?: readonly string[];
   readonly maxToolHops?: number;
-  readonly warmedContext?: { readonly modelId?: string; readonly providerId?: string };
+  readonly warmedContext?: { readonly modelId?: string; readonly providerId?: string; readonly systemPromptDigest?: string };
 }
 
 export interface TurnSliceEntry {
@@ -188,7 +189,7 @@ export interface BuiltProviderRequest {
   readonly extraGrants?: readonly SealedSecretGrant[];
   readonly edgeStatelessTools?: readonly string[];
   readonly maxToolHops?: number;
-  readonly warmedContext?: { readonly modelId?: string; readonly providerId?: string };
+  readonly warmedContext?: { readonly modelId?: string; readonly providerId?: string; readonly systemPromptDigest?: string };
 }
 
 export interface PrepareTurnLeaseDeps {
@@ -585,13 +586,15 @@ export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(
   const historyEntries = yield* Effect.promise(async () => { try { return instance.harness && typeof instance.harness.session === "function" ? await instance.harness.session(sessionId).messages() : []; } catch { return []; } });
   const memoryContext = cfg.memoryPaused ? "" : yield* memory.renderStableContext(request.threadId?.trim() || null);
   const systemPrompt = buildEdgeSystemPrompt(memoryContext, cfg);
+  const templateNow = yield* Clock.currentTimeMillis;
+  const systemPromptDigest = yield* Effect.promise(async () => { try { return systemPrompt.trim() ? (await putTemplate(instance.ctx.storage.sql, systemPrompt, templateNow)).digest : undefined; } catch { return undefined; } });
   const wireTools = typeof edgeTools === "function" ? edgeTools(api) : edgeTools?.toolSchemas(api) ?? [];
   const payload = buildEdgeProviderPayload({ api, modelId, maxTokens: model?.maxTokens ?? 4096, text: request.text, systemPrompt, history: edgeHistoryMessages(historyEntries, 20), tools: wireTools });
   return yield* prepareTurnLease({ ...request, owner, sessionId }, {
     masterKey: env.VAULT_MASTER_KEY ?? "", vault: yield* Vault,
     resolveExistingLease: (opId) => Effect.sync(() => leaseCache.get(`${owner}:${opId}`) ?? null),
     recordLease: (lease, opId) => Effect.sync(() => { if (opId) leaseCache.set(`${owner}:${opId}`, lease); }),
-    buildProviderRequest: () => Effect.succeed({ providerRequest: { url, method: "POST", headers, body: JSON.stringify(payload), providerId, modelId }, ...(extraGrants.length > 0 ? { extraGrants } : {}), warmedContext: { modelId, providerId }, edgeStatelessTools: EDGE_STATELESS_TOOLS, maxToolHops: 12 }),
+    buildProviderRequest: () => Effect.succeed({ providerRequest: { url, method: "POST", headers, body: JSON.stringify(payload), providerId, modelId }, ...(extraGrants.length > 0 ? { extraGrants } : {}), warmedContext: { modelId, providerId, ...(systemPromptDigest !== undefined ? { systemPromptDigest } : {}) }, edgeStatelessTools: EDGE_STATELESS_TOOLS, maxToolHops: 12 }),
   });
 });
 
@@ -610,8 +613,10 @@ export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(fu
     const requested = !c.sessionId.trim() || c.sessionId === "root" ? ROOT_SESSION : c.sessionId;
     const resolveConv = async () => { try { return await instance.harness.conversation(requested); } catch { return instance.harness.conversation((await instance.harness.sessions.create()).id); } };
     const conv = await resolveConv(); const at = now;
+    const files = env.FILES as unknown as Parameters<typeof offloadLargeToolOutput>[1];
+    const entries = await Promise.all(c.entries.map(async (e) => (e.role === "tool" ? { ...e, content: await offloadLargeToolOutput(e.content, files) } : e)));
     const count = await conv.commit(async (tx) => {
-      for (const e of c.entries) {
+      for (const e of entries) {
         if (e.role === "assistant") {
           const blocks: AssistantMessage["content"] = [];
           if (e.reasoning) blocks.push({ type: "thinking", thinking: e.reasoning });
