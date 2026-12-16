@@ -47,7 +47,8 @@ const LazyScheduledTasksPage = lazyChunk(loadRoutines, (m) => m.ScheduledTasksPa
 const LazyRoutineDetailPage = lazyChunk(() =>
   loadRoutineDetail().then((m) => ({ default: m.RoutineDetailPage })),
 )
-const LazyArtifactPage = lazyChunk(() => import("~/artifacts/ArtifactPage"), (m) => m.ArtifactPage)
+const LazySlatePage = lazyChunk(() => import("~/slate/SlatePage"), (m) => m.SlatePage)
+const LazySlateIndexPage = lazyChunk(() => import("~/slate/SlateIndexPage"))
 const LazyPackagePage = lazyChunk(() => import("~/packages/PackagePage"), (m) => m.PackagePage)
 const LazyMcpOAuthCallbackPage = lazyChunk(() => import("~/pages/McpOAuthCallbackPage"))
 
@@ -82,14 +83,11 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
   )
 }
 
-/** Public standalone artifacts never mount the chat shell, auth bridge, or backend subscriptions. */
-export const isStandaloneArtifactPath = (pathname: string) => pathname.startsWith("/a/s/")
+const isSlatePath = (pathname: string) => pathname === "/a" || pathname.startsWith("/a/")
 
-// Start downloading the shell immediately on non-standalone routes without starving AppShell on Slow 4G,
-// then immediately kick off the active route's screen + composer in parallel once the shell chunk lands.
 if (typeof window !== "undefined") {
   const path = window.location.pathname
-  if (!isStandaloneArtifactPath(path) && path !== "/mcp/oauth/callback" && path !== "/a" && !path.startsWith("/a/")) {
+  if (path !== "/mcp/oauth/callback" && !isSlatePath(path)) {
     void loadAppShell()
       .then(() => {
         if (path === "/" || path.startsWith("/c/")) {
@@ -105,18 +103,18 @@ if (typeof window !== "undefined") {
   }
 }
 
-function StandalonePage({ pathname }: { readonly pathname: string }) {
+function StandalonePage() {
   return (
     <PageSuspense>
-      {pathname === "/mcp/oauth/callback" ? <LazyMcpOAuthCallbackPage /> : <LazyArtifactPage pathname={pathname} />}
+      <LazyMcpOAuthCallbackPage />
     </PageSuspense>
   )
 }
 
 function AppRootLayout() {
   const { pathname } = useLocation()
-  if (isStandaloneArtifactPath(pathname) || pathname === "/mcp/oauth/callback") {
-    return <StandalonePage pathname={pathname} />
+  if (pathname === "/mcp/oauth/callback") {
+    return <StandalonePage />
   }
   return <MainAppLayout pathname={pathname} />
 }
@@ -160,7 +158,7 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
     }, 240)
   }, [flagUser])
 
-  const isArtifactRoute = pathname === "/a" || pathname.startsWith("/a/")
+  const isSlateRoute = isSlatePath(pathname)
   const isCallbackRoute = pathname === "/connect/callback"
   // Stale-while-revalidate: a returning user's app renders from cache at once; only a confirmed sign-out or another
   // user's backend (BackendSync clears it) sends them to onboarding. Clerk loading never blocks or flips the app.
@@ -177,11 +175,9 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
       <ToastProvider position="top-right">
         <AnchoredToastProvider>
           {!needsOnboarding && (
-            isArtifactRoute ? (
+            isSlateRoute ? (
               <div className="h-dvh w-full overflow-hidden">
-                <PageSuspense>
-                  <LazyArtifactPage pathname={pathname} />
-                </PageSuspense>
+                <Outlet />
               </div>
             ) : (
               <div
@@ -250,6 +246,23 @@ function PackagePageRoute() {
   return (
     <PageSuspense>
       <LazyPackagePage packageId={params._splat ?? ""} />
+    </PageSuspense>
+  )
+}
+
+function SlatePageRoute() {
+  const { slug } = useParams({ from: "/a/$slug" })
+  return (
+    <PageSuspense>
+      <LazySlatePage slug={slug} />
+    </PageSuspense>
+  )
+}
+
+function SlateIndexRoute() {
+  return (
+    <PageSuspense>
+      <LazySlateIndexPage />
     </PageSuspense>
   )
 }
@@ -421,11 +434,22 @@ const packageRoute = createRoute({
   component: PackagePageRoute,
 })
 
+const slateIndexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/a",
+  component: SlateIndexRoute,
+})
+
+const slateRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/a/$slug",
+  component: SlatePageRoute,
+})
+
 function FallbackRoute() {
-  const { pathname } = useLocation()
   return (
     <PageSuspense>
-      {pathname.startsWith("/a/") ? <LazyArtifactPage pathname={pathname} /> : <LazyThreadScreen sessionId={MAIN_THREAD_ID} />}
+      <LazyThreadScreen sessionId={MAIN_THREAD_ID} />
     </PageSuspense>
   )
 }
@@ -450,6 +474,8 @@ const routeTree = rootRoute.addChildren([
   routineDetailRoute,
   routineRunRoute,
   packageRoute,
+  slateIndexRoute,
+  slateRoute,
   fallbackRoute,
 ])
 

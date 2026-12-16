@@ -30,7 +30,7 @@ import { runtime } from "~/lib/runtime"
 import { AuthBridgeHost } from "~/backend/auth-react"
 import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
-import { isStandaloneArtifactPath, router } from "~/router"
+import { router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
 import { bootApp, getThreadStreamCursor, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
@@ -178,7 +178,7 @@ function seedServiceWorkerCache(): void {
 
 async function start(): Promise<void> {
   if (window.__kikoUnsupported) return
-  const chatBoot = !isStandaloneArtifactPath(location.pathname)
+  const chatBoot = true
   handleChunkLoadErrors()
   initTheme()
   installContextChipPalette()
@@ -209,8 +209,7 @@ async function start(): Promise<void> {
     }
   }
 
-  // Standalone public artifacts render without auth, websocket subscriptions, or the chat store. Everything else
-  // boots the app's services now (B3: the socket dials in parallel with the first render), and the store boots once a
+  // Boots the app's services now (B3: the socket dials in parallel with the first render), and the store boots once a
   // backend is known: at once for a returning user's cached config, after onboarding for a new one.
   if (chatBoot) {
     runtime.runFork(Layer.launch(LiveSync.layer))

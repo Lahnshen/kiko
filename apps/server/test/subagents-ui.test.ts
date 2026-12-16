@@ -295,9 +295,12 @@ describe("subagents persistence, lineage, live progress, and stop RPCs", () => {
       )) as { output: Array<{ type: string; text: string }> };
 
       expect(readCalls).toEqual([{ childConvId: "701", answerEntryId: 11 }]);
-      expect(doneRes.output[0]?.text).toBe(
-        "The auth middleware validates JWT signatures correctly.",
-      );
+      expect(JSON.parse(doneRes.output[0]?.text ?? "{}")).toEqual({
+        taskId: "sub-done-1",
+        childThreadId: expect.stringMatching(/^chat_/),
+        resumed: false,
+        text: "The auth middleware validates JWT signatures correctly.",
+      });
       const completedRec = doInst.domain.runSync(pool.getByTaskId("sub-done-1"));
       expect(completedRec?.status).toBe("completed");
       expect(completedRec?.result).toBe("The auth middleware validates JWT signatures correctly.");
@@ -334,7 +337,14 @@ describe("subagents persistence, lineage, live progress, and stop RPCs", () => {
         { abortSignal } as never,
       )) as { output: Array<{ type: string; text: string }> };
 
-      expect(abortedRes.output[0]?.text).toBe("subagent_aborted");
+      expect(JSON.parse(abortedRes.output[0]?.text ?? "{}")).toEqual({
+        ok: false,
+        taskId: "sub-abort-1",
+        childThreadId: "child-thread-2",
+        resumed: false,
+        status: "cancelled",
+        error: "subagent_aborted",
+      });
       expect(doInst.domain.runSync(pool.getByTaskId("sub-abort-1"))?.status).toBe("cancelled");
     });
   });

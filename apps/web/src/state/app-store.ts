@@ -22,6 +22,7 @@ import {
   type EntryRecord,
   type LiveState,
   type OAuthNeedsData,
+  type PendingAskItem,
   type QueuedSend,
   type SessionStream,
   type StepsById,
@@ -294,6 +295,34 @@ export interface SubagentParentRef {
   readonly title: string
 }
 
+export interface ChannelInboxNotification {
+  readonly id: string
+  readonly targetThreadId: string
+  readonly sourceThreadId: string | null
+  readonly kind: "reply" | "handoff" | "mention" | "failure" | "subscription"
+  readonly correlationId: string | null
+  readonly payload: {
+    readonly fromThreadId?: string
+    readonly fromTitle?: string
+    readonly text: string
+    readonly failed?: boolean
+    readonly handoffId?: string
+  }
+  readonly status: "pending" | "delivered" | "read"
+  readonly createdAt: number
+  readonly deliveredAt: number | null
+}
+
+export interface AnswerAskTarget {
+  readonly askId?: string
+  readonly askIds?: readonly string[]
+  readonly all?: boolean
+}
+
+const EMPTY_PENDING_ASKS: readonly PendingAskItem[] = []
+const EMPTY_ANSWERED_ASKS: readonly string[] = []
+const EMPTY_INBOX: readonly ChannelInboxNotification[] = []
+
 export interface AppStoreState {
   connection: ConnectionPhase
   owner: OwnerProfile | null
@@ -305,10 +334,17 @@ export interface AppStoreState {
   committed: Readonly<Record<string, ThreadCommitted>>
   live: Readonly<Record<string, ThreadLive>>
   liveStructure: Readonly<Record<string, ThreadLiveStructure>>
-  /** Asks the backend took an answer for, hidden from the dock until the run records the answer. */
+  /** Asks the backend took an answer for, hidden from the dock and timeline until the run records the answer. */
   answeredAsks: Readonly<Record<string, readonly string[]>>
+  /** Server-authoritative unanswered asks keyed by thread id. */
+  pendingAsksByThread: Readonly<Record<string, readonly PendingAskItem[]>>
+  /** Threads with an active in-flight ask.answer RPC (shared across banner & timeline). */
+  respondingAsksByThread: Readonly<Record<string, boolean>>
   /** Pending inline OAuth / MCP connect ask metadata keyed by thread id, including unlisted threads like MAIN_THREAD_ID. */
   pendingOAuthByThread: Readonly<Record<string, OAuthNeedsData>>
+  /** Cross-chat inbox activity items (callback replies, @yuki mentions, failures, subscriptions). */
+  channelInbox: readonly ChannelInboxNotification[]
+  unreadInboxCount: number
   threadModelOverrides: Readonly<Record<string, ThreadModelOverride>>
   subagentsByParent: Readonly<Record<string, readonly SubagentRecord[]>>
   subagentByChildThread: Readonly<Record<string, SubagentRecord>>
@@ -333,7 +369,11 @@ export const useAppStore = create<AppStoreState>()(() => ({
   live: {},
   liveStructure: {},
   answeredAsks: {},
+  pendingAsksByThread: {},
+  respondingAsksByThread: {},
   pendingOAuthByThread: {},
+  channelInbox: EMPTY_INBOX,
+  unreadInboxCount: 0,
   threadModelOverrides: {},
   subagentsByParent: {},
   subagentByChildThread: {},
@@ -364,6 +404,15 @@ export const useThreadPendingOAuth = (id: string): OAuthNeedsData | null =>
       s.sessions.find((session) => session.id === id)?.needsData ??
       null,
   )
+export const useThreadPendingAsks = (id: string): readonly PendingAskItem[] =>
+  useAppStore((s) => s.pendingAsksByThread[id] ?? EMPTY_PENDING_ASKS)
+export const useThreadAnsweredAsks = (id: string): readonly string[] =>
+  useAppStore((s) => s.answeredAsks[id] ?? EMPTY_ANSWERED_ASKS)
+export const useThreadIsRespondingAsk = (id: string): boolean =>
+  useAppStore((s) => s.respondingAsksByThread[id] === true)
+export const useChannelInbox = (): readonly ChannelInboxNotification[] =>
+  useAppStore((s) => s.channelInbox)
+export const useUnreadInboxCount = (): number => useAppStore((s) => s.unreadInboxCount)
 export const useLiveMessageText = (
   sessionId: string,
   messageId: string,
@@ -761,6 +810,8 @@ function purgeThread(id: string): void {
     const live = { ...prev.live }
     const liveStructure = { ...prev.liveStructure }
     const answeredAsks = { ...prev.answeredAsks }
+    const pendingAsksByThread = { ...prev.pendingAsksByThread }
+    const respondingAsksByThread = { ...prev.respondingAsksByThread }
     const pendingOAuthByThread = { ...prev.pendingOAuthByThread }
     const threadModelOverrides = { ...prev.threadModelOverrides }
     const subagentsByParent = { ...prev.subagentsByParent }
@@ -779,6 +830,8 @@ function purgeThread(id: string): void {
     delete live[id]
     delete liveStructure[id]
     delete answeredAsks[id]
+    delete pendingAsksByThread[id]
+    delete respondingAsksByThread[id]
     delete pendingOAuthByThread[id]
     delete threadModelOverrides[id]
     delete subagentsByParent[id]
@@ -789,6 +842,8 @@ function purgeThread(id: string): void {
       live,
       liveStructure,
       answeredAsks,
+      pendingAsksByThread,
+      respondingAsksByThread,
       pendingOAuthByThread,
       threadModelOverrides,
       subagentsByParent,
@@ -863,18 +918,36 @@ function streamChat(sessionId: string, reset = false): void {
   }
   const unsub = subscribeBackend("chat.subscribe", payload, (ev: ChatEvent) => {
     if (streamGenerations.get(sessionId) !== generation) return
-    if (ev.type === "snapshot" || (ev.type === "synced" && ev.pendingOAuth !== undefined)) {
+    if (ev.type === "snapshot" || (ev.type === "synced" && (ev.pendingOAuth !== undefined || ev.pendingAsks !== undefined))) {
       if (ev.type === "snapshot") markOnce("first-snapshot")
       const snapshotOAuth = ev.pendingOAuth?.kind === "oauth" ? ev.pendingOAuth : null
+      const snapshotAsks = ev.type === "snapshot" ? (ev.pendingAsks ?? EMPTY_PENDING_ASKS) : ev.pendingAsks
       useAppStore.setState((prev) => {
-        const pendingOAuthByThread = syncThreadPendingOAuth(prev.pendingOAuthByThread, sessionId, snapshotOAuth)
+        const pendingOAuthByThread =
+          ev.type === "snapshot" || ev.pendingOAuth !== undefined
+            ? syncThreadPendingOAuth(prev.pendingOAuthByThread, sessionId, snapshotOAuth)
+            : prev.pendingOAuthByThread
+        let pendingAsksByThread = prev.pendingAsksByThread
+        if (snapshotAsks !== undefined) {
+          if (snapshotAsks.length === 0) {
+            if (prev.pendingAsksByThread[sessionId] !== undefined) {
+              const nextAsks = { ...prev.pendingAsksByThread }
+              delete nextAsks[sessionId]
+              pendingAsksByThread = nextAsks
+            }
+          } else {
+            pendingAsksByThread = { ...prev.pendingAsksByThread, [sessionId]: snapshotAsks }
+          }
+        }
         const sessions =
           snapshotOAuth === null && prev.sessions.some((item) => item.id === sessionId && item.needsData != null)
             ? prev.sessions.map((item) => (item.id === sessionId ? { ...item, needsData: null } : item))
             : prev.sessions
-        return pendingOAuthByThread === prev.pendingOAuthByThread && sessions === prev.sessions
+        return pendingOAuthByThread === prev.pendingOAuthByThread &&
+          pendingAsksByThread === prev.pendingAsksByThread &&
+          sessions === prev.sessions
           ? prev
-          : { pendingOAuthByThread, sessions }
+          : { pendingOAuthByThread, pendingAsksByThread, sessions }
       })
     }
     fresh.add(sessionId)
@@ -1314,7 +1387,7 @@ export function handleAppEvent(ev: AppEvent): void {
       return
     }
     case "session.needs": {
-      const { sessionId, needs, needsKind, needsData } = ev.payload
+      const { sessionId, needs, needsKind, needsData, pendingAsks } = ev.payload
       if (
         sessionId !== MAIN_THREAD_ID &&
         !useAppStore.getState().sessions.some((s) => s.id === sessionId)
@@ -1322,17 +1395,35 @@ export function handleAppEvent(ev: AppEvent): void {
         void refreshSessions()
       }
       const nextOAuth = needs && needsData?.kind === "oauth" ? needsData : null
+      const nextPendingAsks = needs ? (pendingAsks ?? []) : []
       useAppStore.setState((prev) => {
         const pendingOAuthByThread = syncThreadPendingOAuth(
           prev.pendingOAuthByThread,
           sessionId,
           nextOAuth,
         )
+        let pendingAsksByThread = prev.pendingAsksByThread
+        if (nextPendingAsks.length > 0) {
+          pendingAsksByThread = { ...prev.pendingAsksByThread, [sessionId]: nextPendingAsks }
+        } else if (prev.pendingAsksByThread[sessionId] !== undefined) {
+          const copy = { ...prev.pendingAsksByThread }
+          delete copy[sessionId]
+          pendingAsksByThread = copy
+        }
+        // Clear stale optimistic answeredAsks once the server confirms no asks remain.
+        let answeredAsks = prev.answeredAsks
+        if (!needs && prev.answeredAsks[sessionId] !== undefined) {
+          const copy = { ...prev.answeredAsks }
+          delete copy[sessionId]
+          answeredAsks = copy
+        }
         const idx = prev.sessions.findIndex((s) => s.id === sessionId)
         if (idx < 0) {
-          return pendingOAuthByThread === prev.pendingOAuthByThread
+          return pendingOAuthByThread === prev.pendingOAuthByThread &&
+            pendingAsksByThread === prev.pendingAsksByThread &&
+            answeredAsks === prev.answeredAsks
             ? prev
-            : { pendingOAuthByThread }
+            : { pendingOAuthByThread, pendingAsksByThread, answeredAsks }
         }
         const next = [...prev.sessions]
         const cur = next[idx]!
@@ -1341,6 +1432,8 @@ export function handleAppEvent(ev: AppEvent): void {
         return {
           sessions: next,
           ...(pendingOAuthByThread !== prev.pendingOAuthByThread ? { pendingOAuthByThread } : {}),
+          ...(pendingAsksByThread !== prev.pendingAsksByThread ? { pendingAsksByThread } : {}),
+          ...(answeredAsks !== prev.answeredAsks ? { answeredAsks } : {}),
         }
       })
       return
@@ -1383,6 +1476,41 @@ export function handleAppEvent(ev: AppEvent): void {
       pushAppToast({ type: "error", title: named, description: error })
       chats.set(sessionId, { ...chatOf(sessionId), error })
       markChatDirty(sessionId)
+      return
+    }
+    case "thread.deleted": {
+      const p = ev.payload as { threadIds?: readonly string[] } | null
+      if (Array.isArray(p?.threadIds)) {
+        for (const id of p.threadIds) {
+          if (typeof id === "string" && id) purgeThread(id)
+        }
+      }
+      return
+    }
+    case "channel.inbox": {
+      const item = ev.payload as ChannelInboxNotification | null
+      if (!item || typeof item.id !== "string") return
+      useAppStore.setState((prev) => {
+        const deduped = [item, ...prev.channelInbox.filter((existing) => existing.id !== item.id)].slice(0, 50)
+        return {
+          channelInbox: deduped,
+          unreadInboxCount: prev.unreadInboxCount + 1,
+        }
+      })
+      const from = item.payload?.fromTitle || "Another chat"
+      const prefix =
+        item.kind === "failure"
+          ? `Error in ${from}`
+          : item.kind === "reply"
+            ? `Reply from ${from}`
+            : item.kind === "mention"
+              ? `${from} mentioned Yuki`
+              : `Update from ${from}`
+      pushAppToast({
+        type: item.kind === "failure" ? "warning" : "info",
+        title: prefix,
+        description: (item.payload?.text ?? "").slice(0, 140),
+      })
       return
     }
     case "notification.push": {
@@ -1513,7 +1641,8 @@ async function deliverOutgoing(item: Outgoing): Promise<"settled" | "resend"> {
     const model = item.model ?? override?.model
     const thinkingLevel = parseThinkingLevel(item.thinkingLevel ?? override?.thinkingLevel)
     const currentChat = chatOf(item.sessionId)
-    if (isChatEligibleForEdgeStream(currentChat)) {
+    const pendingCount = useAppStore.getState().pendingAsksByThread[item.sessionId]?.length ?? 0
+    if (isChatEligibleForEdgeStream(currentChat, pendingCount)) {
       const edgeOutcome = await edgeSendBridge.send({
         sessionId: item.sessionId,
         text: item.text,
@@ -1716,12 +1845,64 @@ export function clearError(sessionId: string): void {
   markChatDirty(sessionId)
 }
 
-export async function answerAsk(sessionId: string, answer: string): Promise<void> {
+export async function answerAsk(
+  sessionId: string,
+  answer: string,
+  target?: AnswerAskTarget,
+): Promise<void> {
+  if (useAppStore.getState().respondingAsksByThread[sessionId]) return
+  useAppStore.setState((s) => ({
+    respondingAsksByThread: { ...s.respondingAsksByThread, [sessionId]: true },
+  }))
   try {
-    const { answered } = await callBackend("ask.answer", { sessionId, answer })
+    const { answered } = await callBackend("ask.answer", {
+      sessionId,
+      answer,
+      ...(target?.askId ? { askId: target.askId } : {}),
+      ...(target?.askIds?.length ? { askIds: [...target.askIds] } : {}),
+      ...(target?.all ? { all: true } : {}),
+    })
     if (answered) {
       const { pendingAskIds } = await import("./thread-timeline")
-      useAppStore.setState((s) => ({ answeredAsks: { ...s.answeredAsks, [sessionId]: pendingAskIds(s, sessionId) } }))
+      useAppStore.setState((s) => {
+        const prevAnswered = s.answeredAsks[sessionId] ?? []
+        const currentServerAsks = s.pendingAsksByThread[sessionId]
+        const rawIds =
+          target?.all || (!target?.askId && !target?.askIds?.length)
+            ? pendingAskIds(s, sessionId)
+            : [
+                ...(target.askId ? [target.askId] : []),
+                ...(target.askIds ?? []),
+              ]
+        // Include BOTH askId and callId for every matched server ask so transcript-derived rows stay hidden too.
+        const expanded = new Set<string>(rawIds)
+        if (currentServerAsks) {
+          for (const item of currentServerAsks) {
+            if (expanded.has(item.askId) || (item.callId && expanded.has(item.callId))) {
+              expanded.add(item.askId)
+              if (item.callId) expanded.add(item.callId)
+            }
+          }
+        }
+        const merged = Array.from(new Set([...prevAnswered, ...expanded]))
+        let pendingAsksByThread = s.pendingAsksByThread
+        if (currentServerAsks && currentServerAsks.length > 0) {
+          const remaining = currentServerAsks.filter(
+            (item) => !expanded.has(item.askId) && (!item.callId || !expanded.has(item.callId)),
+          )
+          if (remaining.length === 0) {
+            const copy = { ...s.pendingAsksByThread }
+            delete copy[sessionId]
+            pendingAsksByThread = copy
+          } else {
+            pendingAsksByThread = { ...s.pendingAsksByThread, [sessionId]: remaining }
+          }
+        }
+        return {
+          answeredAsks: { ...s.answeredAsks, [sessionId]: merged },
+          pendingAsksByThread,
+        }
+      })
     }
   } catch (err) {
     if (Schema.is(RequestError)(err) && err.code === "disconnected") return
@@ -1733,7 +1914,40 @@ export async function answerAsk(sessionId: string, answer: string): Promise<void
     )
     markChatDirty(sessionId)
     throw err
+  } finally {
+    useAppStore.setState((s) => {
+      if (!s.respondingAsksByThread[sessionId]) return s
+      const copy = { ...s.respondingAsksByThread }
+      delete copy[sessionId]
+      return { respondingAsksByThread: copy }
+    })
   }
+}
+
+export async function refreshChannelInbox(targetThreadId?: string): Promise<void> {
+  try {
+    const res = (await callBackend("channel.inbox.list", {
+      ...(targetThreadId ? { targetThreadId } : {}),
+      limit: 40,
+    })) as { items?: readonly ChannelInboxNotification[] } | null
+    if (Array.isArray(res?.items) && res.items.length > 0) {
+      useAppStore.setState((prev) => {
+        const byId = new Map<string, ChannelInboxNotification>()
+        for (const item of prev.channelInbox) byId.set(item.id, item)
+        for (const item of res.items!) byId.set(item.id, item)
+        const merged = Array.from(byId.values())
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .slice(0, 50)
+        return { channelInbox: merged }
+      })
+    }
+  } catch {
+    // Best-effort inbox hydration.
+  }
+}
+
+export function markInboxRead(): void {
+  useAppStore.setState({ unreadInboxCount: 0 })
 }
 
 export function createChannel(name: string): string {

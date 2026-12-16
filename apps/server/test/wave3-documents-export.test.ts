@@ -532,7 +532,6 @@ describe("Wave 3 portable ZIP backup and restore", () => {
       routines: seededCounts.routineCount,
       tasks: 1,
       webhooks: 1,
-      artifacts: 0,
     });
 
     const secondImportRes = await SELF.fetch("https://kiko.local/api/import", {

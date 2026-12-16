@@ -16,7 +16,11 @@ import * as Cookies from "effect/http/Cookies";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { DEFAULT_LOCAL_OWNER, isWebSocketUpgrade, resolveRequestOwner } from "./security/access.js";
+import {
+  DEFAULT_LOCAL_OWNER,
+  isWebSocketUpgrade,
+  resolveRequestOwner,
+} from "./security/access.js";
 import * as AccessVerifier from "./security/AccessVerifier.js";
 import { corsPreflight, withCors } from "./security/cors.js";
 import { workerRuntime } from "./security/runtime.js";
@@ -39,6 +43,7 @@ import {
 } from "cloudflare:workers";
 import type { WorkerEnv as Env } from "./worker-env.js";
 import type { AgentWorkflowParams } from "./workflows/checkpoint.js";
+import { handleSlateManagement, handleSlatePublicOrAuthed, serveAssets } from "./http/slate.js";
 import type {
   TockAgentWorkflowEnv,
   WorkflowRunOutcome,
@@ -81,13 +86,6 @@ const failure = (body: BackendFailure, status: number, headers?: HeadersInit): R
   Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
 
 const unauthorized = (reason: string): Response => failure({ ok: false, error: "unauthorized", reason }, 401);
-
-function withCacheControl(response: Response, cacheControl: string, onlyIfUnset = false): Response {
-  if (onlyIfUnset && response.headers.has("cache-control")) return response;
-  const headers = new Headers(response.headers);
-  headers.set("cache-control", cacheControl);
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-}
 
 function defaultEdgeCache(): Cache | undefined {
   try {
@@ -179,69 +177,8 @@ const upgradeWebSocket = Effect.fnUntraced(function* (request: Request, url: URL
   });
 });
 
-/** Static assets and the SPA shell, for the self-hosted Worker that serves the web build itself. */
-const serveAssets = Effect.fn("Worker.assets")(function* (request: Request, url: URL, env: Env) {
-  const assets = env.ASSETS;
-  if ((url.pathname.startsWith("/assets/") || url.pathname.startsWith("/artifact-runtime/")) && assets) {
-    const asset = yield* Effect.promise(() => assets.fetch(request));
-    if (asset.headers.get("content-type")?.startsWith("text/html")) {
-      return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-    }
-    // `_headers` does not apply to run_worker_first Worker responses, so set the
-    // immutable cache header for hashed assets explicitly.
-    if (asset.status === 200) {
-      const isImmutable =
-        url.pathname.startsWith("/assets/") || url.pathname.startsWith("/artifact-runtime/v1/chunks/");
-      const response = withCacheControl(asset, isImmutable ? "public, max-age=31536000, immutable" : "no-cache");
-      if (url.pathname.startsWith("/artifact-runtime/")) {
-        response.headers.set("access-control-allow-origin", "*");
-      }
-      return response;
-    }
-    return asset;
-  }
-
-  if (assets && (request.method === "GET" || request.method === "HEAD")) {
-    const isSharePagePath =
-      url.pathname.startsWith("/p/") &&
-      !url.pathname.startsWith("/p/@") &&
-      !url.pathname.startsWith("/p/%40") &&
-      !url.pathname.slice("/p/".length).includes("/");
-    const isWorkerPath =
-      url.pathname.startsWith("/api/") ||
-      url.pathname === "/ws" ||
-      isSharePagePath ||
-      url.pathname.startsWith("/a/pub/") ||
-      url.pathname === "/mcp" ||
-      url.pathname.startsWith("/mcp/") ||
-      url.pathname === "/oauth" ||
-      url.pathname.startsWith("/oauth/") ||
-      url.pathname.startsWith("/.well-known/");
-    if (!isWorkerPath) {
-      const asset = yield* Effect.promise(() => assets.fetch(request));
-      const isHtml = asset.headers.get("content-type")?.startsWith("text/html");
-      if (url.pathname === "/sw.js" || isHtml) {
-        return withCacheControl(asset, "no-cache", true);
-      }
-    }
-  }
-
-  return null;
-});
-
 /** Routes that answer before authentication: shared pages, vitals and inbound webhooks. */
 const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url: URL, env: Env, nowMs: number) {
-  if (
-    url.pathname.startsWith("/a/pub/") ||
-    (request.method === "POST" && url.pathname.startsWith("/p/") && url.pathname.endsWith("/_error"))
-  ) {
-    const { handlePublicArtifactRequest } = yield* Effect.promise(() => import("./http/artifacts-public.js"));
-    const publicArtifact = yield* handlePublicArtifactRequest(request, url, (owner) =>
-      env.TOCK_DO.get(env.TOCK_DO.idFromName(owner)),
-    );
-    if (publicArtifact) return publicArtifact;
-  }
-
   if (url.pathname.startsWith("/p/") && request.method === "GET") {
     const token = url.pathname.slice("/p/".length);
     const { verifyShareToken } = yield* Effect.promise(() => import("./storage/Visuals.js"));
@@ -390,6 +327,9 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
 
   if (url.pathname === "/api/status" && request.method === "GET") return Response.json(yield* Effect.promise(() => stub.getHealth()));
 
+  const slateManagement = yield* handleSlateManagement(request, url, stub, owner);
+  if (slateManagement) return slateManagement;
+
   if (url.pathname === "/api/export" && request.method === "GET") {
     const zipBytes = yield* Effect.promise(() => stub.exportBackup());
     return new Response(zipBytes, {
@@ -466,9 +406,15 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
     return yield* handleFileUpload(request, url, env, stub);
   }
   if (url.pathname.startsWith("/api/files/") && request.method === "POST") {
-    const { handleFileFastUploadRequest } = yield* Effect.promise(() => import("./http/files.js"));
+    const { handleFileExtract, handleFileFastUploadRequest } = yield* Effect.promise(() => import("./http/files.js"));
     const fastUpload = yield* handleFileFastUploadRequest(request, url, env, owner, () => stub);
     if (fastUpload) return fastUpload;
+    const extractMatch = url.pathname.match(/^\/api\/files\/([^/]+)\/extract$/);
+    if (extractMatch) {
+      const decoded = decodeSegment(extractMatch[1]!);
+      if (Option.isNone(decoded)) return Response.json({ ok: false, error: "invalid_file_id" }, { status: 400 });
+      return yield* handleFileExtract(decoded.value, stub);
+    }
   }
   if (url.pathname.startsWith("/api/files/") && (request.method === "GET" || request.method === "HEAD")) {
     const decoded = decodePathId(url.pathname, "/api/files/");
@@ -479,12 +425,6 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
   if (url.pathname === "/api/workspace/raw" && (request.method === "GET" || request.method === "HEAD")) {
     const { handleWorkspaceFileDownload } = yield* Effect.promise(() => import("./http/files.js"));
     return yield* handleWorkspaceFileDownload(request, url, stub);
-  }
-
-  if (url.pathname.startsWith("/api/artifacts")) {
-    const { handleAuthenticatedArtifactRequest } = yield* Effect.promise(() => import("./http/artifacts.js"));
-    const artifactApi = yield* handleAuthenticatedArtifactRequest(request, url, stub);
-    if (artifactApi) return artifactApi;
   }
 
   const packageApi = yield* handleAuthenticatedPackageRequest(request, url, stub);
@@ -576,6 +516,13 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
     const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(owner), hint ? { locationHint: hint } : undefined);
     return yield* Effect.promise(() => stub.fetch(request)).pipe(Effect.withSpan("Worker.handler"));
   }
+  const slateResponse = yield* handleSlatePublicOrAuthed(
+    request,
+    url,
+    env,
+    Result.isSuccess(auth) ? auth.success : null,
+  );
+  if (slateResponse) return slateResponse;
   if (Result.isFailure(auth)) return unauthorized(auth.failure.reason);
 
   if (url.pathname === "/api/edge/io" && request.method === "POST") {

@@ -20,6 +20,7 @@ import {
   Mail01Icon,
   MailOpen01Icon,
   MoreHorizontalIcon,
+  Notification01Icon,
   PaintBoardIcon,
   PencilEdit02Icon,
   PinIcon,
@@ -58,6 +59,8 @@ import {
   clampThreadSidebarWidth,
   resolveThreadSidebarMaximumWidth,
 } from "~/lib/threadSidebarWidth"
+import { callBackend } from "~/backend/calls"
+import { ActivityInboxMenu } from "./ActivityInboxMenu"
 import { cn } from "~/lib/utils"
 import {
   createChannel,
@@ -674,6 +677,30 @@ function ChannelActionMenu({
             <AppIcon icon={unread ? MailOpen01Icon : Mail01Icon} size={15} />
             <span data-slot="menu-item-label" className="min-w-0 truncate">
               {unread ? "Mark read" : "Mark unread"}
+            </span>
+          </MenuItem>
+        )}
+        {!archived && session.id !== MAIN_THREAD_ID && (
+          <MenuItem
+            onClick={() => {
+              void callBackend("channel.subscriptions.set", {
+                sourceThreadId: session.id,
+                mode: "replies",
+                delivery: "wake",
+              })
+                .then(() => {
+                  pushAppToast({
+                    type: "info",
+                    title: "Yuki will watch this chat",
+                    description: `Replies and failures in ${label} will push to Yuki.`,
+                  })
+                })
+                .catch(() => undefined)
+            }}
+          >
+            <AppIcon icon={Notification01Icon} size={15} />
+            <span data-slot="menu-item-label" className="min-w-0 truncate">
+              Notify Yuki on replies
             </span>
           </MenuItem>
         )}
@@ -2632,6 +2659,7 @@ function LeftSidebarContent({
               </div>
             )}
             <div className="flex shrink-0 items-center gap-0.5">
+              <ActivityInboxMenu onSelectThread={handleSelectThread} />
               <button
                 type="button"
                 aria-label="Settings"

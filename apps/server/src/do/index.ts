@@ -5,7 +5,7 @@ import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import type { CredentialStore, MutableModels } from "@earendil-works/pi-ai";
-import type { UnaryTag } from "@kiko/protocol";
+import { MAIN_THREAD_ID, type UnaryTag } from "@kiko/protocol";
 import type { PackageId } from "@kiko/protocol/packages";
 import * as Effect from "effect/Effect";
 import * as Pipelines from "../automation/Pipelines.js";
@@ -18,23 +18,9 @@ import * as Webhooks from "../automation/Webhooks.js";
 import { Email, type InboundEmailResult } from "../channels/Email.js";
 import { Threads } from "../channels/Threads.js";
 import { resolveActorMode, type Env } from "../env.js";
-import {
-  exportArtifactBundle,
-  importArtifactBundle,
-  type ExportArtifactBundleOptions,
-  type ImportArtifactBundleOptions,
-} from "../files/artifact-bundle.js";
 import { Backup } from "../files/Backup.js";
 import { Files } from "../files/Files.js";
 import { Workspace } from "../files/Workspace.js";
-import {
-  buildArtifactToolCatalog,
-  runArtifactServerAction,
-  type ArtifactToolEntry,
-  type ListArtifactToolsOptions,
-  type RunArtifactServerActionInput,
-  type RunArtifactServerActionResult,
-} from "../runtime/artifact-tool-registry.js";
 import { Guards } from "../runtime/Guards.js";
 import { Catalog } from "../mcp/Catalog.js";
 import { Mcp } from "../mcp/Mcp.js";
@@ -48,14 +34,14 @@ import { Djs } from "../runtime/Djs.js";
 import { Scripts } from "../runtime/Scripts.js";
 import { Models } from "../runtime/Models.js";
 import { Subagents } from "../runtime/Subagents.js";
+import * as Slate from "../slate/index.js";
+import { createSlateHelperDeps, dispatchSlatePlatformMcp, ensureSlateIdleArchiveScheduled, handleSlateHttp, runSlateCronJob as runSlateCronJobForHost, runSlateIdleArchiveForHost, slateAuthorizeRealtime as authorizeSlateRealtime, slateHandleWebhook as handleSlateWebhookRequest, type SlateDoHost, type SlateHttpRequestInput, type SlateHttpResult, type SlateRealtimeAuthInput, type SlateRealtimeAuthResult, type SlateWebhookInput } from "./slate-methods.js";
+export type { SlateHttpRequestInput, SlateHttpResult, SlateRealtimeAuthInput, SlateRealtimeAuthResult, SlateWebhookInput } from "./slate-methods.js";
 import { DEFAULT_LOCAL_OWNER } from "../security/access.js";
 import { Vault } from "../storage/Vault.js";
 import { Conversations } from "../channels/Conversations.js";
-import { Artifacts } from "../storage/Artifacts.js";
-import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Deliverables } from "../storage/Deliverables.js";
 import { Settings } from "../storage/Settings.js";
-import { DomainEvents } from "../platform/DomainEvents.js";
 import { McpClientCapability } from "../platform/DoMcpClient.js";
 import { Surfaces } from "../storage/Surfaces.js";
 import { Tasks } from "../storage/Tasks.js";
@@ -66,7 +52,6 @@ import type {
   SkillRecord,
   ThinkingLevelOption,
 } from "../types.js";
-import { createArtifactsExtension } from "../runtime/tools/artifacts.js";
 import {
   createBackendAccessExtension,
   createKikoExtension,
@@ -80,7 +65,7 @@ import {
   createVirtualActorDispatcher,
   type VirtualActorDispatcher,
 } from "../packages/VirtualActors.js";
-import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
+import { listChannelsWithMain } from "./context-channels.js";
 import { kikoToolsDeps, type KikoContext } from "./context.js";
 import * as EdgeLease from "./edge-lease.js";
 import { DoRpc } from "./rpc-server.js";
@@ -96,14 +81,12 @@ import {
   answerRequest,
   buildKikoCtx,
   createWorkflowInternal,
-  isReadOnlyArtifactCommand,
   lazyPhotonImages,
   recoverAfterWake,
   resetSlice,
   seedCredentials,
   UnknownChannel,
 } from "./do-helpers.js";
-
 export type { WorkflowTicketRefreshResult } from "./do-helpers.js";
 
 /** Codes a peer reports but no endpoint may send: echoing one back into `close()` throws, so the handshake ends as 1000. */
@@ -116,42 +99,41 @@ export const DEFAULT_OWNER = DEFAULT_LOCAL_OWNER;
 export class TockDO extends DurableObject<Env> {
   readonly domain: DoRuntime;
   private readonly virtualActors: VirtualActorDispatcher | undefined;
-  readonly rpc: DoRpc["Service"];
-  private readonly sessionList: SessionList["Service"];
-  readonly settingsStore: Settings["Service"];
-  readonly vault: Vault["Service"];
-  readonly memory: Memory["Service"];
-  readonly guards: Guards["Service"];
-  readonly mcp: Mcp["Service"];
-  readonly conversations: Conversations["Service"];
-  readonly subagents: Subagents["Service"];
-  readonly files: Files["Service"];
-  readonly skills: Skills["Service"];
-  readonly workspace: Workspace["Service"];
-  readonly pipelines: Pipelines.Pipelines["Service"];
-  readonly reports: Reports["Service"];
-  readonly surfaces: Surfaces["Service"];
-  readonly artifacts: Artifacts["Service"];
-  readonly artifactLive: ArtifactLiveStore["Service"];
-  readonly visuals: Visuals["Service"];
-  readonly webhooks: Webhooks.Webhooks["Service"];
-  readonly tasks: Tasks["Service"];
-  readonly deliverables: Deliverables["Service"];
-  readonly djs: Djs["Service"];
-  private readonly packageRegistry: PackageRegistry["Service"];
-  private readonly packageManager: PackageManager["Service"];
-  readonly scripts: Scripts["Service"];
-  readonly routines: Routines.Routines["Service"];
-  readonly push: Push.Push["Service"];
-  readonly followups: Followups.Followups["Service"];
-  readonly notes: Notes["Service"];
-  readonly models: MutableModels;
-  readonly credentials: CredentialStore;
-  private readonly modelService: Models["Service"];
-  readonly threads: Threads["Service"];
-  readonly stream: StreamHub["Service"];
-  readonly runState: RunState["Service"];
-  readonly ops: SessionOps["Service"];
+  readonly rpc!: DoRpc["Service"];
+  private readonly sessionList!: SessionList["Service"];
+  readonly settingsStore!: Settings["Service"];
+  readonly vault!: Vault["Service"];
+  readonly memory!: Memory["Service"];
+  readonly guards!: Guards["Service"];
+  readonly mcp!: Mcp["Service"];
+  readonly conversations!: Conversations["Service"];
+  readonly subagents!: Subagents["Service"];
+  readonly files!: Files["Service"];
+  readonly skills!: Skills["Service"];
+  readonly workspace!: Workspace["Service"];
+  readonly pipelines!: Pipelines.Pipelines["Service"];
+  readonly reports!: Reports["Service"];
+  readonly surfaces!: Surfaces["Service"];
+  readonly slate!: Slate.SlateStore["Service"];
+  readonly visuals!: Visuals["Service"];
+  readonly webhooks!: Webhooks.Webhooks["Service"];
+  readonly tasks!: Tasks["Service"];
+  readonly deliverables!: Deliverables["Service"];
+  readonly djs!: Djs["Service"];
+  private readonly packageRegistry!: PackageRegistry["Service"];
+  private readonly packageManager!: PackageManager["Service"];
+  readonly scripts!: Scripts["Service"];
+  readonly routines!: Routines.Routines["Service"];
+  readonly push!: Push.Push["Service"];
+  readonly followups!: Followups.Followups["Service"];
+  readonly notes!: Notes["Service"];
+  readonly models!: MutableModels;
+  readonly credentials!: CredentialStore;
+  private readonly modelService!: Models["Service"];
+  readonly threads!: Threads["Service"];
+  readonly stream!: StreamHub["Service"];
+  readonly runState!: RunState["Service"];
+  readonly ops!: SessionOps["Service"];
   private cachedCatalog?: Catalog["Service"];
   private cachedPlugins?: Plugins["Service"];
   private cachedEmails?: Email["Service"];
@@ -177,7 +159,6 @@ export class TockDO extends DurableObject<Env> {
       Effect.flatMap(this.packageRegistry.isEnabled(id, "global"), (on) => (on ? Effect.asVoid(effect) : Effect.void)),
     );
   }
-
   readonly scheduler = new Scheduler({
     callbacks: {
       runRoutine: async (p: { routineId: string }) => { await this.whenInBox("@tock/routines", Routines.Routines.use((routines) => routines.execute(p.routineId, false))); },
@@ -189,6 +170,8 @@ export class TockDO extends DurableObject<Env> {
       runPackageAlarm: async (p: { packageId: string; alarmName: string; payload?: Record<string, unknown> }) => {
         await this.domain.runPromise(Effect.andThen(resetSlice, PackageManager.use((m) => m.dispatchAlarm({ ...p, owner: this.owner }))).pipe(Effect.catch(() => Effect.void)));
       },
+      runSlateCronJob: async (p: { appId: string; cronName: string }) => { await this.domain.runPromise(Effect.andThen(resetSlice, Effect.promise(() => runSlateCronJobForHost(this.slateHost(), p)))); },
+      runSlateIdleArchive: async () => { await this.domain.runPromise(Effect.andThen(resetSlice, Effect.promise(() => runSlateIdleArchiveForHost(this.slateHost())))); },
       runVirtualActorAlarm: async (p: { actorKey: string; alarmId: string }) => {
         if (!this.virtualActors || resolveActorMode(this.env) !== "virtual") return;
         const dispatcher = this.virtualActors;
@@ -218,7 +201,11 @@ export class TockDO extends DurableObject<Env> {
       registry.install(createKikoExtension(deps));
       registry.install(createBackendAccessExtension(deps));
       registry.install(createScriptsExtension(deps));
-      registry.install(createArtifactsExtension(deps));
+      registry.install(Slate.createSlateExtension({
+        ...createSlateHelperDeps(this.slateHost(), this.getAppOrigin() || undefined),
+        domain: { runPromise: (effect, options) => this.domain.runPromise(effect, options) },
+        emitArtifactEvent: (event) => deps.onSlateEvent ? deps.onSlateEvent(event) : Effect.void,
+      }));
       registry.install(createFitImagesExtension(lazyPhotonImages));
       registry.install(createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })));
       registry.install(
@@ -257,7 +244,6 @@ export class TockDO extends DurableObject<Env> {
   get plugins(): Plugins["Service"] {
     return (this.cachedPlugins ??= this.domain.runSync(Plugins.useSync((s) => s)));
   }
-
   get emails(): Email["Service"] {
     return (this.cachedEmails ??= this.domain.runSync(Email.useSync((s) => s)));
   }
@@ -283,7 +269,11 @@ export class TockDO extends DurableObject<Env> {
       createKikoExtension(deps),
       createBackendAccessExtension(deps),
       createScriptsExtension(deps),
-      createArtifactsExtension(deps),
+      Slate.createSlateExtension({
+        ...createSlateHelperDeps(this.slateHost(), this.getAppOrigin() || undefined),
+        domain: { runPromise: (effect, options) => this.domain.runPromise(effect, options) },
+        emitArtifactEvent: (event) => deps.onSlateEvent ? deps.onSlateEvent(event) : Effect.void,
+      }),
       createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })),
     ]));
   }
@@ -327,7 +317,13 @@ export class TockDO extends DurableObject<Env> {
     const services = this.domain.runSync(
       Effect.gen(function* () {
         const threads = yield* Threads;
-        yield* threads.thread(ROOT_SESSION);
+        const existingMain = yield* threads.session(MAIN_THREAD_ID);
+        const existingRoot = yield* threads.threadOfSession(ROOT_SESSION);
+        if (!existingMain && !existingRoot) {
+          yield* threads.bind(MAIN_THREAD_ID, ROOT_SESSION);
+        } else if (!existingRoot) {
+          yield* threads.thread(ROOT_SESSION);
+        }
         return {
           threads,
           settingsStore: yield* Settings,
@@ -349,8 +345,7 @@ export class TockDO extends DurableObject<Env> {
           pipelines: yield* Pipelines.Pipelines,
           reports: yield* Reports,
           surfaces: yield* Surfaces,
-          artifacts: yield* Artifacts,
-          artifactLive: yield* ArtifactLiveStore,
+          slate: yield* Slate.SlateStore,
           visuals: yield* Visuals,
           webhooks: yield* Webhooks.Webhooks,
           tasks: yield* Tasks,
@@ -366,42 +361,10 @@ export class TockDO extends DurableObject<Env> {
         };
       }),
     );
-    this.settingsStore = services.settingsStore;
-    this.threads = services.threads;
-    this.conversations = services.conversations;
-    this.vault = services.vault;
-    this.modelService = services.modelService;
-    this.memory = services.memory;
-    this.guards = services.guards;
-    this.stream = services.stream;
-    this.sessionList = services.sessionList;
-    this.runState = services.runState;
-    this.ops = services.ops;
-    this.mcp = services.mcp;
-    this.subagents = services.subagents;
-    this.files = services.files;
-    this.skills = services.skills;
-    this.workspace = services.workspace;
-    this.routines = services.routines;
-    this.pipelines = services.pipelines;
-    this.reports = services.reports;
-    this.surfaces = services.surfaces;
-    this.artifacts = services.artifacts;
-    this.artifactLive = services.artifactLive;
-    this.visuals = services.visuals;
-    this.webhooks = services.webhooks;
-    this.tasks = services.tasks;
-    this.deliverables = services.deliverables;
-    this.notes = services.notes;
-    this.push = services.push;
-    this.followups = services.followups;
-    this.djs = services.djs;
-    this.packageRegistry = services.packageRegistry;
-    this.packageManager = services.packageManager;
-    this.scripts = services.scripts;
-    this.rpc = services.rpc;
-    this.models = this.modelService.registry;
-    this.credentials = this.modelService.credentials;
+    Object.assign(this, services, {
+      models: services.modelService.registry,
+      credentials: services.modelService.credentials,
+    });
   }
 
   /**
@@ -411,6 +374,7 @@ export class TockDO extends DurableObject<Env> {
    */
   async onStart(): Promise<void> {
     await seedCredentials(this.env, this.credentials);
+    await ensureSlateIdleArchiveScheduled(this.slateHost()).catch((cause) => this.warn("slate:housekeeping", "Slate idle archive schedule failed", cause));
     const unasked = new Promise<void>((resolve) => setTimeout(resolve, RECOVERY_WITHOUT_REQUEST_MS));
     this.ctx.waitUntil(
       Promise.race([this.firstAnswer.promise, unasked]).then(() =>
@@ -432,7 +396,6 @@ export class TockDO extends DurableObject<Env> {
   private started<A, E>(effect: Effect.Effect<A, E, DoServices>): Promise<A> {
     return this.domain.runPromise(Effect.andThen(Effect.promise(() => this.lifecycle.start()), effect)).finally(() => this.firstAnswer.resolve());
   }
-
   /** Runs a pure read RPC without starting the lifecycle, so a read-only wake stays cheap. */
   private readOnly<A, E>(effect: Effect.Effect<A, E, DoServices>): Promise<A> {
     return this.domain.runPromise(effect).finally(() => this.firstAnswer.resolve());
@@ -482,7 +445,6 @@ export class TockDO extends DurableObject<Env> {
       { discard: true },
     );
   }
-
   override async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
     this.warn("ws:error", "webSocketError triggered", error);
     if (ws.readyState === 1 || ws.readyState === 2) {
@@ -551,6 +513,7 @@ export class TockDO extends DurableObject<Env> {
     );
   }
   async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null; preExtractedText?: string | null }) { return this.started(this.files.registerR2(input)); }
+  async extractFile(id: string) { return this.started(this.files.readExtracted(id)); }
   async listFiles(sessionId?: string) { return this.readOnly(this.files.list(sessionId)); }
   async searchFiles(query: string, limit = 10) { return this.readOnly(this.files.search(query, limit)); }
   renderHtmlVisual(visualId: string, origin?: string) { return this.readOnly(this.visuals.renderDocument(visualId, origin)); }
@@ -564,7 +527,6 @@ export class TockDO extends DurableObject<Env> {
           yield* this.memory.invalidateCaches();
           yield* this.skills.invalidateCache();
           yield* Workspace.use((ws) => ws.invalidateCache());
-          yield* ArtifactLiveStore.use((live) => live.clearOverrides());
           yield* this.routines.resyncAll((yield* this.settingsStore.get()).timezone);
           return result;
         }),
@@ -603,7 +565,11 @@ export class TockDO extends DurableObject<Env> {
   async oauthRevokeGrant(owner: string, idPrefix: string) { return this.started(McpOAuth.use((oauth) => oauth.revokeGrant(owner, idPrefix))); }
   async searchMemory(query: string, limit = 6, channelId?: string) { return this.readOnly(this.memory.searchHybrid(query, limit, channelId)); }
   async listChannelsForMcp() {
-    return this.readOnly(Effect.map(this.threads.list(), (channels) => channels.map((c) => ({ id: c.id, title: c.meta.title ?? c.title, preview: c.preview, unread: c.meta.unread, archived: c.meta.archived, folder: c.meta.folder }))));
+    return this.readOnly(
+      Effect.map(listChannelsWithMain(this.kikoCtx), (channels) =>
+        channels.map((c) => ({ id: c.id, title: c.meta.title ?? c.title, preview: c.preview, unread: c.meta.unread, archived: c.meta.archived, folder: c.meta.folder })),
+      ),
+    );
   }
   async readWorkspaceFile(path: string) { return this.readOnly(Effect.map(this.workspace.read(path), (content) => ({ path, content }))); }
   async readWorkspaceEntry(path: string) { return this.readOnly(this.workspace.readEntry(path)); }
@@ -618,27 +584,6 @@ export class TockDO extends DurableObject<Env> {
         if (!targetSession) return yield* new UnknownChannel({ message: `unknown_channel:${channelId}` });
         return { ...(yield* this.ops.prompt(text, targetSession, { threadId: channelId })), channelId };
       }),
-    );
-  }
-  async artifactCommand(cmd: ArtifactDoCommand): Promise<unknown> {
-    const effect = executeArtifactCommand(cmd, { callBackendRpc: (tag, payload) => this.rpc.call(tag, payload), getAppOrigin: () => this.getAppOrigin() });
-    return isReadOnlyArtifactCommand(cmd) ? this.readOnly(effect) : this.started(effect);
-  }
-  async exportArtifactZip(artifactId: string, opts?: ExportArtifactBundleOptions): Promise<{ readonly bytes: Uint8Array; readonly filename: string } | null> {
-    return this.started(Effect.map(exportArtifactBundle(artifactId, opts), (res) => (res ? { bytes: res.bytes, filename: res.filename } : null)));
-  }
-  async importArtifactZip(zipBytes: Uint8Array, opts?: ImportArtifactBundleOptions) { return this.started(importArtifactBundle(zipBytes, opts)); }
-  async listArtifactToolsForMcp(opts?: ListArtifactToolsOptions): Promise<ArtifactToolEntry[]> {
-    return this.readOnly(Effect.map(buildArtifactToolCatalog({ artifacts: this.artifacts }, opts), (tools) => [...tools]));
-  }
-  async callArtifactToolForMcp(input: RunArtifactServerActionInput): Promise<RunArtifactServerActionResult> {
-    return this.started(
-      DomainEvents.use((events) =>
-        runArtifactServerAction(
-          { artifacts: this.artifacts, artifactLive: this.artifactLive, djs: this.djs, vault: this.vault, emitEvent: (e) => events.announce("artifact.event", e), callBackendRpc: (t, p) => this.rpc.call(t, p), getAppOrigin: () => this.getAppOrigin() },
-          input,
-        ),
-      ),
     );
   }
   async chatPrompt(text: string, sessionId = ROOT_SESSION, opts?: { model?: string; thinkingLevel?: ThinkingLevelOption; threadId?: string | null; safeMode?: boolean }) {
@@ -677,5 +622,40 @@ export class TockDO extends DurableObject<Env> {
   }
   async compactColdArchive?(options?: EdgeLease.CompactColdArchiveOptions): Promise<EdgeLease.CompactColdArchiveResult> {
     return this.started(EdgeLease.compactColdArchive(options));
+  }
+
+  private slateHost(): SlateDoHost {
+    return {
+      ctx: this.ctx, env: this.env, domain: this.domain, slate: this.slate, vault: this.vault, stream: this.stream,
+      modelService: this.modelService, models: this.models, push: this.push, mcp: this.mcp, scheduler: this.scheduler, routines: this.routines,
+      getOwner: () => this.owner, getAppOrigin: () => this.getAppOrigin(), warn: (key, message, cause) => this.warn(key, message, cause),
+    };
+  }
+  async slateHandlePublicOrAuthed(input: SlateHttpRequestInput): Promise<SlateHttpResult> {
+    return this.started(Effect.promise(() => handleSlateHttp(this.slateHost(), input, "public")));
+  }
+
+  async slateHandleManagement(input: SlateHttpRequestInput): Promise<SlateHttpResult> {
+    return this.started(Effect.promise(() => handleSlateHttp(this.slateHost(), input, "management")));
+  }
+
+  async slatePlatformMcpCall(toolName: string, args: Record<string, unknown>, readOnlyOnly: boolean): Promise<unknown> {
+    return this.started(Effect.promise(() => dispatchSlatePlatformMcp(this.slateHost(), toolName, args, readOnlyOnly)));
+  }
+
+  async slateHandleWebhook(input: SlateWebhookInput): Promise<SlateHttpResult> {
+    return this.started(Effect.promise(() => handleSlateWebhookRequest(this.slateHost(), input)));
+  }
+
+  async runSlateCronJob(payload: { appId: string; cronName: string }) {
+    return this.started(Effect.promise(() => runSlateCronJobForHost(this.slateHost(), payload)));
+  }
+
+  async slateAuthorizeRealtime(input: SlateRealtimeAuthInput): Promise<SlateRealtimeAuthResult> {
+    return this.started(Effect.promise(() => authorizeSlateRealtime(this.slateHost(), input)));
+  }
+
+  async runSlateIdleArchive(): Promise<{ readonly archivedCount: number }> {
+    return this.started(Effect.promise(() => runSlateIdleArchiveForHost(this.slateHost())));
   }
 }

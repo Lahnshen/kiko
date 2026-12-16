@@ -188,6 +188,8 @@ export interface ImageWorker {
   ) => Promise<{ value: ImageWorkerResults[Task["kind"]] } | null>;
 }
 
+const IMAGE_WORKER_TIMEOUT_MS = 15_000;
+
 /** An image worker started from `spawn` on first use; after it fails, every task runs on this thread. */
 export function createImageWorker(spawn: () => Worker): ImageWorker {
   let worker: Worker | null = null;
@@ -196,8 +198,16 @@ export function createImageWorker(spawn: () => Worker): ImageWorker {
   const pending = new Map<number, (response: ImageWorkerResponse | null) => void>();
 
   const settle = (id: number, response: ImageWorkerResponse | null) => {
-    pending.get(id)?.(response);
+    const resolve = pending.get(id);
     pending.delete(id);
+    resolve?.(response);
+  };
+
+  const failAll = () => {
+    unavailable = true;
+    worker?.terminate();
+    worker = null;
+    for (const id of Array.from(pending.keys())) settle(id, null);
   };
 
   const start = (): Worker | null => {
@@ -211,12 +221,8 @@ export function createImageWorker(spawn: () => Worker): ImageWorker {
     worker.addEventListener("message", (event: MessageEvent<ImageWorkerResponse>) =>
       settle(event.data.id, event.data),
     );
-    worker.addEventListener("error", () => {
-      unavailable = true;
-      worker?.terminate();
-      worker = null;
-      for (const id of pending.keys()) settle(id, null);
-    });
+    worker.addEventListener("messageerror", failAll);
+    worker.addEventListener("error", failAll);
     return worker;
   };
 
@@ -227,8 +233,18 @@ export function createImageWorker(spawn: () => Worker): ImageWorker {
       if (!started) return null;
       const id = nextId++;
       const response = await new Promise<ImageWorkerResponse | null>((resolve) => {
-        pending.set(id, resolve);
-        started.postMessage({ id, task }, transfer);
+        const timer = setTimeout(() => {
+          if (pending.has(id)) failAll();
+        }, IMAGE_WORKER_TIMEOUT_MS);
+        pending.set(id, (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        });
+        try {
+          started.postMessage({ id, task }, transfer);
+        } catch {
+          failAll();
+        }
       });
       return response && "value" in response
         ? { value: response.value as ImageWorkerResults[typeof task["kind"]] }

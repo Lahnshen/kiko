@@ -110,7 +110,7 @@ function PendingSecretForm({
     inFlightRef.current = true
     setSubmitting(true)
     setError(null)
-    void answerAsk(sessionId, "declined")
+    void answerAsk(sessionId, "declined", { askId: item.id })
       .catch(() => {
         setError("Couldn’t decline the request. Try again.")
       })
@@ -136,7 +136,7 @@ function PendingSecretForm({
         scopes: "",
         origin: vaultOrigin,
       })
-      await answerAsk(sessionId, "stored")
+      await answerAsk(sessionId, "stored", { askId: item.id })
     } catch {
       setValue(typed)
       setError("Couldn’t save it. Try again.")

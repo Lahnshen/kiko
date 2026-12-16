@@ -31,10 +31,6 @@ const BENCH_TEST_REL = "apps/server/test/__cf_free_ab_bench__.test.ts";
 const BENCH_TEST_SOURCE = `
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { ensureArtifactTablesOnce } from "../src/storage/artifact-schema.js";
-import { putArtifactRecord, publicListArtifactRecords } from "../src/storage/ArtifactRecords.js";
-import { ArtifactLiveStore } from "../src/storage/ArtifactLiveStore.js";
-import { Artifacts } from "../src/storage/Artifacts.js";
 import { encodeEmbedding } from "../src/memory/Embeddings.js";
 import { execPackageSql, packageCacheSet, packageBlobPut, packageBlobList } from "../src/packages/SqlSandbox.js";
 import { PackageRegistry } from "../src/packages/Registry.js";
@@ -104,78 +100,9 @@ describe("cf-free A/B workerd benchmark", () => {
       const out: Record<string, unknown> = {};
 
       try {
-        // 1. Artifact schema cold wake (fresh SqlStorage proxy bypasses RAM WeakSet)
-        ensureArtifactTablesOnce(sql);
-        const coldProxy = new Proxy(sql, {
-          get(target, prop, receiver) {
-            const val = Reflect.get(target, prop, receiver);
-            return typeof val === "function" ? val.bind(target) : val;
-          },
-        });
-        meter.reset();
-        ensureArtifactTablesOnce(coldProxy);
-        out.artifact_cold_schema = meter.read();
-
-        // 2. Living artifact unchanged poll x20
         const now = Date.now();
-        const created = await instance.domain.runPromise(
-          Artifacts.use((a) =>
-            a.create({
-              title: "Bench App",
-              files: { "app.js": 'import { html } from "@tock/runtime"; export default () => html\`<div>ok</div>\`;' },
-            }),
-          ),
-        );
-        expect(created.ok).toBe(true);
-        const artId = created.ok ? created.artifact.id : "art-bench";
 
-        const payload = { prices: Array.from({ length: 20 }, (_, i) => ({ sym: \`S\${i}\`, px: 100 + i })) };
-        await instance.domain.runPromise(
-          ArtifactLiveStore.use((live) =>
-            live.upsertDatasetSnapshot({ artifactId: artId, slot: "prices", snapshot: payload }),
-          ),
-        );
-        meter.reset();
-        for (let i = 0; i < 20; i++) {
-          await instance.domain.runPromise(
-            ArtifactLiveStore.use((live) =>
-              live.upsertDatasetSnapshot({ artifactId: artId, slot: "prices", snapshot: payload }),
-            ),
-          );
-        }
-        out.living_noop_polls_20 = meter.read();
-
-        // 3. Public artifact resolvePublication x20 (access_count write amplification)
-        const pub = await instance.domain.runPromise(
-          ArtifactLiveStore.use((live) =>
-            live.createPublication({ artifactId: artId, title: "Pub Bench", refreshMode: "frozen" }),
-          ),
-        );
-        meter.reset();
-        for (let i = 0; i < 20; i++) {
-          const resolved = await instance.domain.runPromise(
-            ArtifactLiveStore.use((live) => live.resolvePublication(pub.publication.id, pub.secret)),
-          );
-          expect(resolved).not.toBeNull();
-        }
-        out.public_pub_gets_20 = meter.read();
-
-        // 4. ArtifactRecords paginated query (limit 10 on 1,000 rows)
-        for (let i = 0; i < 1000; i++) {
-          putArtifactRecord(sql, artId, "items", {
-            id: \`rec-\${String(i).padStart(4, "0")}\`,
-            sortKey: \`k-\${String(i).padStart(4, "0")}\`,
-            data: { idx: i, title: \`Item \${i}\`, status: i % 2 === 0 ? "open" : "done" },
-          });
-        }
-        // Warm once then measure second page call too
-        meter.reset();
-        const page = publicListArtifactRecords(sql, artId, "items", { limit: 10, offset: 0, order: "asc" });
-        expect(page.items.length).toBe(10);
-        expect(page.hasMore).toBe(true);
-        out.artifact_records_page10_of_1000 = meter.read();
-
-        // 5. SqlSandbox 1,200-row table capped at 500 + 40 cache sets + prefix blob list
+        // 1. SqlSandbox 1,200-row table capped at 500 + 40 cache sets + prefix blob list
         const pkgId = "pkg.bench.sandbox";
         execPackageSql(sql, pkgId, "CREATE TABLE IF NOT EXISTS {{items}} (id INTEGER PRIMARY KEY, val TEXT)");
         for (let i = 0; i < 1200; i++) {
@@ -476,34 +403,6 @@ const HIGHLIGHTS: readonly HighlightSpec[] = [
     metric: "totalMiB",
     estimated: "~3.9 MiB (-33%, remove djs.wasm)",
     checkVerdict: (a, b) => (b < 2.5 ? "BLEW PAST ESTIMATE (0 static WASM; also caught user-input.ts photon)" : "MATCHED"),
-  },
-  {
-    label: "Artifact cold-wake schema",
-    key: "artifact_cold_schema",
-    metric: "queries",
-    estimated: "36 -> 1 query (1 row read)",
-    checkVerdict: (a, b) => (b <= 1 ? "MATCHED (after fixing 195-row sqlite_master surprise)" : "MISSED"),
-  },
-  {
-    label: "Living no-op polls (x20)",
-    key: "living_noop_polls_20",
-    metric: "rowsWritten",
-    estimated: "20 -> 0 writes (-100%)",
-    checkVerdict: (a, b) => (b === 0 && a > 0 ? "MATCHED (-100% writes + 2x fewer reads)" : "MISSED"),
-  },
-  {
-    label: "Public artifact GETs (x20)",
-    key: "public_pub_gets_20",
-    metric: "rowsWritten",
-    estimated: "20 -> 0 writes (buffered <25)",
-    checkVerdict: (a, b) => (b === 0 && a > 0 ? "MATCHED (-100% per-GET writes)" : "PARTIAL"),
-  },
-  {
-    label: "ArtifactRecords page 10/1000",
-    key: "artifact_records_page10_of_1000",
-    metric: "rowsRead",
-    estimated: "2000 -> ~12 reads (O(limit))",
-    checkVerdict: (a, b) => (b <= 30 ? "BLEW PAST / MATCHED O(limit)" : b < a ? "PARTIAL (COUNT(*) = 1000 reads; W31 fixing)" : "MISSED"),
   },
   {
     label: "SqlSandbox 1200-row cap 500",

@@ -92,7 +92,13 @@ export const Requests = {
   "chat.toolOutput": { sessionId: NonEmpty, entryId: NonEmpty },
   "chat.abort": { sessionId: optional(NonEmpty), operationId: optional(NonEmpty) },
   "chat.steer": { sessionId: optional(NonEmpty), operationId: NonEmpty },
-  "ask.answer": { sessionId: optional(NonEmpty), answer: NonEmptyText(8000) },
+  "ask.answer": {
+    sessionId: optional(NonEmpty),
+    answer: NonEmptyText(8000),
+    askId: optional(NonEmpty),
+    askIds: optional(Schema.Array(NonEmpty)),
+    all: optional(Schema.Boolean),
+  },
   "session.list": {},
   "session.settled": { before: Schema.Struct({ settledAt: NonNegative, threadId: optional(NonEmpty) }), limit: IntIn(0, 100) },
   "session.search": { query: NonEmptyText(200), limit: optional(IntIn(1, 50)) },
@@ -121,7 +127,23 @@ export const Requests = {
     }),
   },
   "thread.delete": { threadId: NonEmpty },
+  "thread.deleteMany": { threadIds: Schema.Array(NonEmpty) },
   "thread.read": { threadId: NonEmpty, at: NonNegative },
+  "channel.subscriptions.list": { subscriberThreadId: optional(NonEmpty) },
+  "channel.subscriptions.set": {
+    subscriberThreadId: optional(NonEmpty),
+    sourceThreadId: NonEmpty,
+    mode: optional(Schema.Literals(["all", "mentions", "replies", "errors"])),
+    delivery: optional(Schema.Literals(["wake", "inbox_only"])),
+  },
+  "channel.subscriptions.delete": {
+    subscriberThreadId: optional(NonEmpty),
+    sourceThreadId: NonEmpty,
+  },
+  "channel.inbox.list": {
+    targetThreadId: optional(NonEmpty),
+    limit: optional(IntIn(1, 100)),
+  },
   "session.messages": { sessionId: optional(NonEmpty) },
   "settings.get": {},
   "settings.update": { patch: SettingsPatch },
@@ -269,42 +291,6 @@ export const Requests = {
     values: optional(Schema.Record(Schema.String, Schema.Unknown)),
   },
   "script.cancel": { runId: NonEmpty, reason: optional(Text(500)) },
-  "artifact.mcpGrants.list": { artifactId: NonEmpty },
-  "artifact.mcpGrants.approve": {
-    artifactId: NonEmpty,
-    server: NonEmpty,
-    tools: optional(Schema.NullOr(Schema.Array(NonEmpty))),
-  },
-  "artifact.mcpGrants.revoke": {
-    artifactId: NonEmpty,
-    server: NonEmpty,
-    tool: optional(NonEmpty),
-  },
-  "artifact.tools": {
-    query: optional(Text(200)),
-    artifactId: optional(NonEmpty),
-    slug: optional(NonEmpty),
-  },
-  "artifact.callTool": {
-    toolName: optional(NonEmpty),
-    artifactId: optional(NonEmpty),
-    slug: optional(NonEmpty),
-    action: optional(NonEmpty),
-    args: optional(Schema.Record(Schema.String, Schema.Unknown)),
-    requestId: optional(NonEmpty),
-  },
-  "artifact.exportBundle": {
-    artifactId: NonEmpty,
-    revisionId: optional(NonEmpty),
-    includeSchemaMigrations: optional(Schema.Boolean),
-  },
-  "artifact.importBundle": {
-    contentBase64: NonEmpty,
-    title: optional(NonEmptyText(140)),
-    description: optional(Text(500)),
-    activateTriggers: optional(Schema.Boolean),
-    forkFromId: optional(NonEmpty),
-  },
 } as const satisfies Record<string, Schema.Struct.Fields>
 export type RequestTag = keyof typeof Requests
 

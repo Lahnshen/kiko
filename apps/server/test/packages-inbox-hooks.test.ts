@@ -51,7 +51,7 @@ async function buildTgzBase64(files: Record<string, string>): Promise<string> {
 const EXPECTED_INBOX_TOOLS: Readonly<Record<PackageId, readonly string[]>> = {
   "@tock/memory": ["memory_search", "memory_manage"],
   "@tock/routines": ["routine_upsert", "schedule_followup", "pipeline", "webhook"],
-  "@tock/artifacts": ["artifact"],
+  "@tock/artifacts": ["slate_discover", "slate_publish", "slate_read", "slate_manage", "slate_verify", "slate_logs"],
   "@tock/files": ["file_read", "file_write", "download_url", "skill_read"],
   "@tock/mcp": ["mcp_discover", "mcp_call", "connect_mcp"],
   "@tock/email": ["send_email"],

@@ -80,7 +80,24 @@ export function ZoomableImage({
   ref,
 }: ZoomableImageProps) {
   const viewportRef = useRef<HTMLDivElement>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
   const [naturalSize, setNaturalSize] = useState(() => svgSize ?? { width: 0, height: 0 })
+  const onNaturalSizeEvent = useEffectEvent((size: { readonly width: number; readonly height: number }) => {
+    onNaturalSize?.(size)
+  })
+
+  // Cached blob/memory images can finish decoding before onLoad fires; sync natural dimensions on mount.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- reads already-decoded naturalWidth/naturalHeight from the mounted <img>
+  useEffect(() => {
+    if (svgMarkup) return
+    const img = imgRef.current
+    if (!img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) return
+    const nextSize = { width: img.naturalWidth, height: img.naturalHeight }
+    setNaturalSize((prev) =>
+      prev.width === nextSize.width && prev.height === nextSize.height ? prev : nextSize,
+    )
+    onNaturalSizeEvent(nextSize)
+  }, [src, svgMarkup])
   const currentViewerSize = useSyncExternalStore(
     subscribeViewerSize,
     getViewerSize,
@@ -349,11 +366,13 @@ export function ZoomableImage({
             />
           ) : (
             <AttachmentImage
+              imgRef={imgRef}
               name={name}
               mimeType={mimeType}
               src={src}
               alt={name}
               dataPicture
+              decoding="sync"
               className={
                 naturalSize.width
                   ? "block size-full max-w-none select-none"

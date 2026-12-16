@@ -13,6 +13,12 @@
     {
       "pattern": "artifacts.kiko.works",
       "custom_domain": true
+    },
+    // Single-level `a-<slug>.kiko.works` Slate app subdomains (free on Cloudflare Universal SSL).
+    // Non-`a-` hosts on *.kiko.works (e.g. clerk.kiko.works) pass straight through untouched.
+    {
+      "pattern": "*.kiko.works/*",
+      "zone_name": "kiko.works"
     }
   ],
   "d1_databases": [
@@ -39,10 +45,10 @@
     "run_worker_first": [
       "/*",
       "!/assets/*",
+      "!/slate-runtime/*",
       "!/vendor/*",
       "!/brand/*",
       "!/fonts/*",
-      "!/artifact-runtime/*",
       "!/sw.js",
       "!/build-meta.json",
       "!/manifest.webmanifest"
@@ -55,6 +61,8 @@
     "CF_OAUTH_CLIENT_ID": "0167bbe4f0276693ae891ad22026958a",
     "CF_OAUTH_REDIRECT_URI": "https://app.kiko.works/connect/callback",
     "ARTIFACTS_ORIGIN": "https://artifacts.kiko.works",
+    "SLATE_APPS_DOMAIN": "kiko.works",
+    "SLATE_SUBDOMAIN_PREFIX": "a-",
     "KIKO_SERVER_VERSION": "0.3.20"
   }
 }

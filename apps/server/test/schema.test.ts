@@ -27,6 +27,8 @@ describe("storage schema", () => {
         "tock_threads",
         "tock_tasks",
         "pending_asks",
+        "tock_channel_subscriptions",
+        "tock_chat_inbox",
         "tock_plugins",
         "idx_tasks_status",
       ]) {
@@ -39,7 +41,7 @@ describe("storage schema", () => {
         max_subagents: 3,
       });
       expect(sql.exec("SELECT value FROM tock_meta WHERE key = 'schema_version'").one().value).toBe(
-        "2",
+        "3",
       );
     });
   });
@@ -64,7 +66,7 @@ describe("storage schema", () => {
       const sql = state.storage.sql;
       sql.exec("UPDATE tock_meta SET value = '99' WHERE key = 'schema_version'");
       expect(() => wake(state)).toThrow("schema_version_unsupported:99");
-      sql.exec("UPDATE tock_meta SET value = '2' WHERE key = 'schema_version'");
+      sql.exec("UPDATE tock_meta SET value = '3' WHERE key = 'schema_version'");
     });
   });
 });

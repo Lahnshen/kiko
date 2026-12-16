@@ -1,5 +1,4 @@
 import type { ScriptInterrupt, UnaryTag } from "@kiko/protocol";
-import type { ArtifactManifest } from "@kiko/protocol/artifacts";
 import { auditHtmlRender } from "@kiko/protocol/html-render";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -14,15 +13,10 @@ import { Mcp } from "../mcp/Mcp.js";
 import type { BinaryAttachment, NormalizedImage } from "../mcp/mcp-result.js";
 import { Memory } from "../memory/Memory.js";
 import { Reports } from "../memory/Reports.js";
-import { DoEnv } from "../platform/DoEnv.js";
 import { DoSessions } from "../platform/DoSessions.js";
-import { DoStorage } from "../platform/DoStorage.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
-import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
-import { Artifacts } from "../storage/Artifacts.js";
 import { Deliverables } from "../storage/Deliverables.js";
 import { Vault } from "../storage/Vault.js";
-import { createArtifactLockManager } from "./artifact-host-fns.js";
 import { buildBaseHostFunctions, type DjsHostRequirements } from "./djs-host-fns.js";
 import type { Sandbox, SandboxOptions } from "./djs-wasm.js";
 import { Guards } from "./Guards.js";
@@ -62,17 +56,7 @@ const KIKO_CODEMODE_METHODS = `
   function publishDeliverable(input: { id?: string; kind: "workspace" | "file" | "surface"; refId: string; title: string; summary?: string; sources?: string[]; taskId?: string }): Promise<{ id: string; title: string; kind: string; refId: string }>;
   function listDeliverables(filter?: { channelId?: string; taskId?: string }): Promise<Array<{ id: string; title: string; kind: string; refId: string; summary: string | null }>>;
   function scheduleFollowup(delaySeconds: number, note: string): Promise<{ scheduleId: string }>;
-  function notify(title: string, body: string, urgency?: "low" | "normal" | "urgent"): Promise<{ delivered: boolean; queued: boolean; urgency: string }>;
-  function artifactStateGet(scope?: "personal" | "shared" | "draft", artifactId?: string): Promise<{ version: number; value: unknown; updatedAt: number }>;
-  function artifactStatePatch(scope: "personal" | "shared" | "draft", value: unknown, expectedVersion?: number, artifactId?: string): Promise<unknown>;
-  function artifactDatasetRead(slot: string, artifactId?: string): Promise<unknown>;
-  function artifactDatasetUpdate(slot: string, snapshot: unknown, artifactId?: string): Promise<unknown>;
-  function artifactDbQuery(collection: string, opts?: { limit?: number; offset?: number; order?: "asc" | "desc"; prefix?: string; filter?: Record<string, unknown> }, artifactId?: string): Promise<unknown>;
-  function artifactDbGet(collection: string, id: string, artifactId?: string): Promise<unknown>;
-  function artifactDbPut(collection: string, record: { id?: string; data: unknown; sortKey?: string; expectedVersion?: number }, artifactId?: string): Promise<unknown>;
-  function artifactDbPatch(collection: string, id: string, patch: Record<string, unknown>, opts?: { sortKey?: string; expectedVersion?: number }, artifactId?: string): Promise<unknown>;
-  function artifactDbDelete(collection: string, id: string, artifactId?: string): Promise<unknown>;
-  function artifactMcpCall(server: string, tool: string, args?: Record<string, unknown>, artifactId?: string): Promise<unknown>;`;
+  function notify(title: string, body: string, urgency?: "low" | "normal" | "urgent"): Promise<{ delivered: boolean; queued: boolean; urgency: string }>;`;
 
 export const KIKO_CODEMODE_DTS = `declare namespace kiko {${KIKO_CODEMODE_METHODS}}`;
 
@@ -172,9 +156,6 @@ export interface DjsRunOptions {
   readonly readOnly?: boolean;
   readonly allowedMcp?: readonly string[] | null;
   readonly channelId?: string | null;
-  readonly artifactId?: string | null;
-  readonly artifactManifest?: ArtifactManifest;
-  readonly artifactTrusted?: boolean;
   readonly getAppOrigin?: () => string;
   readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
 }
@@ -248,12 +229,7 @@ const make = Effect.gen(function* () {
   const sessions = yield* DoSessions;
   const followups = yield* Followups;
   const mcp = yield* Mcp;
-  const artifacts = yield* Artifacts;
-  const artifactLive = yield* ArtifactLiveStore;
   const journal = yield* ScriptJournal;
-  const { sql } = yield* DoStorage;
-  const env = yield* DoEnv;
-  const artifactLocks = createArtifactLockManager();
   const scriptAuditCache = new Map<string, readonly string[]>();
 
   const redactCollectedLogs = async (logs: readonly string[]): Promise<string[]> => {
@@ -370,7 +346,6 @@ const make = Effect.gen(function* () {
     const mediaBudget = { totalBytes: 0 };
     const collectedImages = boundedMediaCollection<NormalizedImage>([], mediaBudget);
     const collectedBinaries = boundedMediaCollection<BinaryAttachment>([], mediaBudget);
-    const heldLocks = new Set<string>();
     const pushLog = (...args: unknown[]) => {
       if (logs.length >= 100) return;
       logs.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
@@ -389,12 +364,6 @@ const make = Effect.gen(function* () {
       sessions,
       followups,
       mcp,
-      artifacts,
-      artifactLive,
-      sql,
-      blobsBucket: env.FILES,
-      artifactLocks,
-      heldLocks,
       previewHtml,
       collectedImages,
       collectedBinaries,
@@ -431,8 +400,6 @@ const make = Effect.gen(function* () {
         ...(collectedBinaries.length > 0 ? { binaries: collectedBinaries } : {}),
       };
     } finally {
-      artifactLocks.releaseAllForRun(heldLocks);
-      heldLocks.clear();
       sb.dispose();
     }
   }
@@ -446,7 +413,6 @@ const make = Effect.gen(function* () {
     const mediaBudget = { totalBytes: 0 };
     const collectedImages = boundedMediaCollection<NormalizedImage>([], mediaBudget);
     const collectedBinaries = boundedMediaCollection<BinaryAttachment>([], mediaBudget);
-    const heldLocks = new Set<string>();
     const pushLog = (...args: unknown[]) => {
       if (logs.length >= 100) return;
       logs.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
@@ -466,12 +432,6 @@ const make = Effect.gen(function* () {
         sessions,
         followups,
         mcp,
-        artifacts,
-        artifactLive,
-        sql,
-        blobsBucket: env.FILES,
-        artifactLocks,
-        heldLocks,
         previewHtml,
         collectedImages,
         collectedBinaries,
@@ -588,8 +548,6 @@ const make = Effect.gen(function* () {
         logs: safeLogs,
       };
     } finally {
-      artifactLocks.releaseAllForRun(heldLocks);
-      heldLocks.clear();
       sb.dispose();
     }
   }

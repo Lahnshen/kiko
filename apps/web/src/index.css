@@ -1565,11 +1565,44 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   }
 }
 
-/* Reactions: the opaque badge on the bubble's outer corner, which scales in within the feedback speed when the
-   reaction is new (data-new), and the particle burst that leaves as the badge lands (restored from 4b8ef0a). */
-.tk-react-badge {
+/* Reactions ("Emoji pop"): pill fades in quietly (200ms), emoji inside pops once (0.3 -> 1.22 -> 1, 460ms),
+   soft radial glow in the emoji's hue (18% peak), and 3 Twemoji bits drift gently upward (1.5s, staggered). */
+.tk-react-emo {
+  display: inline-grid;
+  place-items: center;
+  line-height: 1;
+}
+.tk-react-emo img {
+  display: block;
+  width: 1em;
+  height: 1em;
+}
+
+.tk-react-pick-btn .tk-react-emo {
+  transition: transform 320ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .tk-react-pick-btn:hover .tk-react-emo {
+    transform: scale(1.12);
+  }
+}
+.tk-react-pick-btn:active .tk-react-emo {
+  transform: scale(0.96);
+  transition-duration: 160ms;
+}
+
+.tk-react-anchor {
   position: absolute;
   bottom: -13px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.tk-react-badge {
+  position: relative;
   z-index: 4;
   display: inline-flex;
   align-items: center;
@@ -1584,42 +1617,162 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   font-size: var(--text-reaction);
   line-height: 1;
   cursor: pointer;
-  transition:
-    scale var(--cds-dur-snap) var(--cds-ease-out),
-    background-color var(--cds-dur-snap) var(--cds-ease-out);
+  transition: background-color var(--cds-dur-snap) var(--cds-ease-out);
 }
 .tk-react-badge[data-new] {
-  animation: var(--animate-scale-in);
+  animation: tk-react-pill-in 200ms ease-out both;
+}
+.tk-react-badge[data-new] .tk-react-emo {
+  animation: tk-react-emo-pop 460ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+.tk-react-badge[data-leaving] {
+  pointer-events: none;
+  animation: tk-react-pill-out 150ms ease-in both;
 }
 @media (hover: hover) and (pointer: fine) {
   .tk-react-badge:hover {
     background: color-mix(in srgb, var(--cds-surface-panel) 88%, var(--cds-text-primary));
   }
 }
-.tk-react-badge:active {
-  scale: var(--kiko-scale-press);
+
+.tk-react-aura {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 3;
+  width: 96px;
+  height: 96px;
+  margin: -48px;
+  border-radius: var(--radius-full);
+  pointer-events: none;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--tk-react-hue) 80%, transparent) 0%,
+    color-mix(in srgb, var(--tk-react-hue) 33%, transparent) 38%,
+    transparent 100%
+  );
+  animation: tk-react-aura 1100ms cubic-bezier(0.2, 0.7, 0.3, 1) 180ms both;
 }
-.tk-react-burst {
+
+.tk-react-bits {
   position: absolute;
   inset: 0;
+  z-index: 6;
   overflow: visible;
   pointer-events: none;
 }
-.tk-react-burst i {
+
+.tk-react-bit {
   position: absolute;
-  top: 50%;
+  left: calc(50% + var(--ox));
+  top: calc(50% - 8px);
+  width: var(--sz);
+  height: var(--sz);
+  margin: calc(var(--sz) * -0.5);
+  display: grid;
+  place-items: center;
+  animation: tk-react-drift 1500ms cubic-bezier(0.22, 0.61, 0.36, 1) var(--delay) both;
+}
+.tk-react-bit .tk-react-emo,
+.tk-react-bit .tk-react-emo img {
+  width: 100%;
+  height: 100%;
+}
+
+.tk-react-ring {
+  position: absolute;
   left: 50%;
-  width: 4px;
-  height: 4px;
-  margin: -2px;
+  top: 50%;
+  width: 30px;
+  height: 30px;
+  margin: -15px;
   border-radius: var(--radius-full);
-  background: var(--tk-particle);
-  animation: var(--animate-burst);
-  animation-delay: var(--cds-dur-snap);
+  box-shadow: inset 0 0 0 1px var(--tk-react-hue);
+  animation: tk-react-ring 1200ms cubic-bezier(0.22, 0.61, 0.36, 1) 200ms both;
+}
+
+@keyframes tk-react-pill-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tk-react-pill-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes tk-react-emo-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tk-react-aura {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  20% {
+    opacity: 0.18;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+}
+
+@keyframes tk-react-drift {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.6);
+  }
+  33.33% {
+    opacity: 0.8;
+    transform: translate(calc(var(--dx) * 0.3 + var(--sway)), calc(var(--dy) * 0.35)) scale(0.9);
+  }
+  66.67% {
+    opacity: 0.56;
+    transform: translate(calc(var(--dx) * 0.65 - var(--sway)), calc(var(--dy) * 0.7)) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx), var(--dy)) scale(1);
+  }
+}
+
+@keyframes tk-react-ring {
+  from {
+    opacity: 0.7;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
 }
 
 /* Reduced motion keeps meaning (tokens.css stops the rest): words fade in, the live indicators pulse in place, and the
-   burst does not fire. */
+   reaction aura/bits stay quiet. */
 @media (prefers-reduced-motion: reduce) {
   .tk-viz-in {
     animation: tk-viz-fade var(--cds-dur-sheet) var(--cds-ease-out) !important;
@@ -1630,9 +1783,12 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   .tk-shim {
     animation: var(--animate-pulse) !important;
   }
-  .tk-react-burst i {
-    animation: none !important;
-    opacity: 0;
+  .tk-react-aura,
+  .tk-react-bits {
+    display: none;
+  }
+  .tk-react-badge[data-new] .tk-react-emo {
+    animation: tk-react-pill-in 200ms ease-out both !important;
   }
 }
 
@@ -1854,6 +2010,756 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
 
 .yk-pop-in {
   animation: yk-pop-in 160ms var(--yk-ease-out) both;
+}
+
+/* Composer horizontal attachment tray (Round 5): 60px-tall single scrollable row,
+   228px file chips with mono folded-page pictograms, 92px photo/video thumbnails showing their own
+   picture, drifting fog + specular shimmer while working, corner remove button, and 6px overlay scrollbar. */
+[data-chat-composer-form="true"] {
+  --tk-at-fade-bg: var(--yk-composer);
+}
+[data-chat-composer-form="true"]:focus-within {
+  --tk-at-fade-bg: var(--yk-composer-focus);
+}
+
+/* Shared mono folded-page file pictogram (36x46 viewBox). */
+.tk-pg-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.tk-pg-pp {
+  fill: color-mix(in srgb, var(--yk-text-primary) 4%, transparent);
+  stroke: color-mix(in srgb, var(--yk-text-primary) 26%, transparent);
+  stroke-width: 1.3;
+}
+.tk-pg-pf {
+  fill: none;
+  stroke: color-mix(in srgb, var(--yk-text-primary) 26%, transparent);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+.tk-pg-gl {
+  color: var(--yk-text-secondary);
+}
+.tk-pg-gl [fill="currentColor"] {
+  fill: currentColor;
+}
+.tk-pg-gl [fill="none"] {
+  fill: none !important;
+}
+.tk-pg-lb {
+  font-family: var(--cds-font-sans);
+  font-size: 6.8px; /* typography-ignore: SVG viewBox unit inside 36x46 folded-page pictogram */
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  fill: var(--yk-text-secondary);
+  opacity: 0.9;
+}
+
+.tk-at-trayw {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 280ms var(--yk-ease-snap);
+}
+.tk-at-trayw[data-open] {
+  grid-template-rows: 1fr;
+}
+
+.tk-at-trv {
+  position: relative;
+}
+.tk-at-tray {
+  display: flex;
+  gap: 8px;
+  padding: 14px 10px 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.tk-at-tray::-webkit-scrollbar {
+  display: none;
+}
+
+.tk-at-trv::before,
+.tk-at-trv::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 8px;
+  z-index: 5;
+  width: 40px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms var(--yk-ease-out);
+}
+.tk-at-trv::before {
+  left: 0;
+  border-top-left-radius: var(--yk-radius-composer);
+  background: linear-gradient(90deg, var(--tk-at-fade-bg) 10%, transparent);
+}
+.tk-at-trv::after {
+  right: 0;
+  border-top-right-radius: var(--yk-radius-composer);
+  background: linear-gradient(270deg, var(--tk-at-fade-bg) 10%, transparent);
+}
+.tk-at-trv[data-cl]::before,
+.tk-at-trv[data-cr]::after {
+  opacity: 1;
+}
+
+/* Overlay scrollbar: visible while scrolling or hovering a scrollable row. */
+.tk-at-tsb {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 6px;
+  z-index: 6;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 500ms var(--yk-ease-out);
+}
+.tk-at-tsb i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--sl, 0) * 100%);
+  width: calc(var(--sw, 1) * 100%);
+  border-radius: 3px;
+  background: var(--yk-text-muted);
+  opacity: 0.55;
+}
+.tk-at-trv[data-moving] .tk-at-tsb,
+.tk-at-trv[data-scroll]:hover .tk-at-tsb {
+  opacity: 1;
+  transition-duration: 120ms;
+}
+
+/* Attachment tile (Round 5: 60px tall, 228px file / 92px photo & video). */
+.tk-at-tl {
+  position: relative;
+  flex: none;
+  height: 60px;
+  border-radius: var(--yk-radius-card);
+  background: var(--yk-bg-raised);
+  cursor: pointer;
+  outline: none;
+  transition:
+    width 260ms var(--yk-ease-snap),
+    margin-right 260ms var(--yk-ease-snap),
+    opacity 200ms var(--yk-ease-out),
+    transform 300ms var(--yk-ease-snap),
+    filter 240ms var(--yk-ease-out),
+    background-color 240ms var(--yk-ease-out);
+}
+.tk-at-tl[data-k="file"] {
+  width: 228px;
+}
+.tk-at-tl[data-k="image"],
+.tk-at-tl[data-k="video"] {
+  width: 92px;
+}
+.tk-at-tl[data-s="rejected"],
+.tk-at-tl[data-s="preparing"] {
+  cursor: default;
+}
+.tk-at-tl:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--yk-a-400);
+}
+.tk-at-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+}
+.tk-at-tl[data-in] {
+  width: 0 !important;
+  margin-right: -8px;
+  opacity: 0;
+  transform: scale(0.9);
+  filter: blur(4px);
+}
+.tk-at-tl[data-out] {
+  opacity: 0;
+  transform: scale(0.9);
+  filter: blur(3px);
+  pointer-events: none;
+  transition:
+    opacity 150ms var(--yk-ease-out),
+    transform 200ms var(--yk-ease-out),
+    filter 150ms var(--yk-ease-out),
+    width 240ms var(--yk-ease-snap) 110ms,
+    margin-right 240ms var(--yk-ease-snap) 110ms;
+}
+.tk-at-tl[data-out][data-gone] {
+  width: 0 !important;
+  margin-right: -8px;
+}
+
+/* File chip inside the 228x60 tile: pictogram, middle-truncated name, one quiet line. */
+.tk-at-fc {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 10px;
+}
+.tk-at-pg {
+  flex: none;
+  width: 32px;
+  height: 41px;
+  color: var(--yk-text-secondary);
+  transition: filter 420ms var(--yk-ease-out), opacity 420ms var(--yk-ease-out);
+}
+.tk-at-tx {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tk-at-nm {
+  display: flex;
+  min-width: 0;
+  font-size: var(--cds-font-size-body);
+  line-height: 18px;
+  color: var(--yk-text-primary);
+  white-space: nowrap;
+}
+.tk-at-na {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tk-at-nb {
+  flex: none;
+  white-space: pre;
+}
+.tk-at-ln {
+  height: 16px;
+  font-size: var(--cds-font-size-footnote);
+  line-height: 16px;
+  color: var(--yk-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tk-at-ln .tk-at-hi {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+/* Photo and video thumbnails inside the 92x60 tile: sharpen as fog lifts. */
+.tk-at-th {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  filter: blur(calc((1 - var(--p, 1)) * 10px)) saturate(calc(0.4 + var(--p, 1) * 0.6));
+  transform: scale(calc(1.12 - var(--p, 1) * 0.12));
+  transition: filter 460ms var(--yk-ease-out), transform 460ms var(--yk-ease-out);
+}
+.tk-at-ply {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  margin: -11px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--yk-radius-full);
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  transition: opacity 260ms var(--yk-ease-out);
+}
+.tk-at-ply svg {
+  width: 8px;
+  height: 8px;
+  fill: var(--yk-white);
+  margin-left: 1px;
+}
+.tk-at-dur {
+  position: absolute;
+  right: 5px;
+  bottom: 4px;
+  z-index: 2;
+  font-size: var(--cds-font-size-3xs);
+  line-height: 14px;
+  color: var(--yk-white);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
+  pointer-events: none;
+  transition: opacity 260ms var(--yk-ease-out);
+}
+.tk-at-tl:is([data-s="preparing"], [data-s="uploading"], [data-s="waiting"]) :is(.tk-at-ply, .tk-at-dur) {
+  opacity: 0;
+}
+
+/* Drifting fog haze + specular shimmer while working (no spinner, no progress bar). */
+.tk-at-fog {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: calc(var(--f, 0) * 1);
+  transition: opacity 520ms var(--yk-ease-out);
+  border-radius: inherit;
+  overflow: hidden;
+}
+.tk-at-fog::before {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  background:
+    radial-gradient(40% 50% at 30% 40%, oklch(100% 0 0 / 0.16), transparent 70%),
+    radial-gradient(35% 45% at 70% 60%, oklch(100% 0 0 / 0.12), transparent 70%),
+    radial-gradient(30% 40% at 50% 20%, oklch(100% 0 0 / 0.10), transparent 70%);
+  filter: blur(6px);
+  animation: tk-at-fog 6s ease-in-out infinite alternate;
+}
+.tk-at-tl[data-k="file"] .tk-at-fog::before {
+  opacity: 0.55;
+}
+.tk-at-tl[data-s="waiting"] .tk-at-fog::before {
+  animation-play-state: paused;
+}
+
+.tk-at-shim {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  border-radius: inherit;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 360ms var(--yk-ease-out);
+}
+.tk-at-shim::after {
+  content: "";
+  position: absolute;
+  top: -30%;
+  bottom: -30%;
+  left: -60%;
+  width: 46%;
+  transform: skewX(-16deg);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    oklch(100% 0 0 / 0.06) 30%,
+    oklch(100% 0 0 / 0.17) 50%,
+    oklch(100% 0 0 / 0.06) 70%,
+    transparent
+  );
+  animation: tk-at-sweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.tk-at-tl:is([data-s="preparing"], [data-s="uploading"], [data-s="reading"]) .tk-at-shim {
+  opacity: 1;
+}
+
+@keyframes tk-at-fog {
+  0% {
+    transform: translate(-6%, -4%) scale(1);
+  }
+  50% {
+    transform: translate(5%, 3%) scale(1.08);
+  }
+  100% {
+    transform: translate(-3%, 5%) scale(1.02);
+  }
+}
+
+@keyframes tk-at-sweep {
+  0% {
+    left: -60%;
+  }
+  80%,
+  100% {
+    left: 125%;
+  }
+}
+
+/* File pictogram blurs softly while fogged and clears when it lands. */
+.tk-at-tl[data-k="file"]:is([data-s="preparing"], [data-s="uploading"], [data-s="waiting"], [data-s="reading"]) .tk-at-pg {
+  filter: blur(calc(var(--f, 0) * 2.5px));
+  opacity: calc(1 - var(--f, 0) * 0.45);
+}
+
+/* Shimmering step word on the quiet second line. */
+.tk-at-sh {
+  background: linear-gradient(
+    90deg,
+    var(--yk-text-muted) 0 35%,
+    var(--yk-text-primary) 50%,
+    var(--yk-text-muted) 65% 100%
+  );
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: tk-at-shimmer 1.8s linear infinite;
+}
+@keyframes tk-at-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+/* Quiet tactile settle when fog clears and tile lands ready. */
+.tk-at-tl[data-done] {
+  animation: tk-at-done 460ms var(--yk-ease-out);
+}
+@keyframes tk-at-done {
+  40% {
+    transform: scale(1.02);
+  }
+}
+.tk-at-tl[data-dup] {
+  animation: tk-at-dup 460ms var(--yk-ease-out);
+}
+@keyframes tk-at-dup {
+  30% {
+    transform: scale(0.93);
+  }
+}
+
+/* Round corner remove button (-6px overhang, cutout ring matching composer surface). */
+.tk-at-x {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--yk-radius-full);
+  background: var(--yk-bg-overlay);
+  box-shadow: 0 0 0 2px var(--tk-at-fade-bg), 0 1px 3px rgb(0 0 0 / 0.35);
+  color: var(--yk-text-secondary);
+  opacity: 0;
+  transform: scale(0.8);
+  cursor: pointer;
+  transition:
+    opacity 140ms var(--yk-ease-out),
+    transform 180ms var(--yk-ease-out),
+    color 140ms var(--yk-ease-out);
+}
+.tk-at-x:hover {
+  color: var(--yk-text-primary);
+}
+.tk-at-x .tk-at-hi {
+  width: 11px;
+  height: 11px;
+}
+.tk-at-tl:hover .tk-at-x,
+.tk-at-tl:focus-visible .tk-at-x,
+.tk-at-tl:focus-within .tk-at-x,
+.tk-at-tl[data-s="rejected"] .tk-at-x {
+  opacity: 1;
+  transform: none;
+}
+@media (pointer: coarse) {
+  .tk-at-tl .tk-at-x {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Failed & rejected tiles. */
+.tk-at-tl:is([data-s="failed"], [data-s="rejected"]) {
+  background: var(--yk-danger-soft);
+}
+.tk-at-tl:is([data-s="failed"], [data-s="rejected"]) .tk-at-ln {
+  color: var(--yk-text-primary);
+}
+.tk-at-tl[data-s="failed"] {
+  cursor: pointer;
+}
+.tk-at-tl[data-s="failed"] .tk-at-th {
+  filter: grayscale(1) brightness(0.45);
+  transform: none;
+}
+.tk-at-tl[data-s="failed"][data-k="file"] .tk-at-pg {
+  color: var(--yk-text-primary);
+}
+.tk-at-rt {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  color: var(--yk-white);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--yk-ease-out);
+}
+.tk-at-rt span {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--yk-radius-full);
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(6px);
+}
+.tk-at-rt .tk-at-hi {
+  width: 14px;
+  height: 14px;
+}
+.tk-at-tl[data-s="failed"]:is([data-k="image"], [data-k="video"]) .tk-at-rt {
+  opacity: 1;
+}
+.tk-at-tl[data-retrying] .tk-at-rt span {
+  animation: tk-at-spin 600ms var(--yk-ease-out);
+}
+@keyframes tk-at-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Sent user message attachments: t3code structure + Yuki surface + fog-to-crisp reveal. */
+.tk-sent-att {
+  position: relative;
+  overflow: hidden;
+  animation: tk-sent-reveal 440ms var(--yk-ease-out) var(--tk-sent-delay, 0ms) both;
+}
+@keyframes tk-sent-reveal {
+  0% {
+    opacity: 0;
+    filter: blur(9px);
+    transform: translateY(6px) scale(0.965);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+}
+
+.tk-sent-file {
+  transition: background-color var(--yk-dur-fast) var(--yk-ease-out);
+}
+.tk-sent-file:hover {
+  background: var(--yk-bg-raised);
+}
+.tk-sent-pg {
+  flex: none;
+  width: 26px;
+  height: 33px;
+  color: var(--yk-text-secondary);
+  transition: filter 420ms var(--yk-ease-out), opacity 420ms var(--yk-ease-out);
+}
+
+/* Passing luminous mist veil when a sent attachment lands, and soft drifting mist while sending. */
+.tk-sent-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  border-radius: inherit;
+  overflow: hidden;
+}
+.tk-sent-veil::before {
+  content: "";
+  position: absolute;
+  inset: -35%;
+  background:
+    radial-gradient(45% 55% at 32% 40%, oklch(100% 0 0 / 0.16), transparent 72%),
+    radial-gradient(40% 50% at 68% 62%, oklch(100% 0 0 / 0.12), transparent 72%);
+  filter: blur(8px);
+  opacity: 0;
+  animation: tk-sent-mist-lift 620ms var(--yk-ease-out) var(--tk-sent-delay, 0ms) both;
+}
+.tk-sent-veil::after {
+  content: "";
+  position: absolute;
+  top: -30%;
+  bottom: -30%;
+  left: -65%;
+  width: 48%;
+  transform: skewX(-16deg);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    oklch(100% 0 0 / 0.06) 30%,
+    oklch(100% 0 0 / 0.16) 50%,
+    oklch(100% 0 0 / 0.06) 70%,
+    transparent
+  );
+  animation: tk-sent-sweep-once 760ms cubic-bezier(0.22, 0.61, 0.36, 1) calc(var(--tk-sent-delay, 0ms) + 80ms) both;
+}
+@keyframes tk-sent-mist-lift {
+  0% {
+    opacity: 0.95;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@keyframes tk-sent-sweep-once {
+  0% {
+    left: -65%;
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    left: 130%;
+    opacity: 0;
+  }
+}
+
+/* Optimistic pending attachments keep a soft breathing fog until the turn lands. */
+.tk-sent-att[data-pending] .tk-sent-veil::before {
+  opacity: 0.75;
+  animation: tk-at-fog 5.5s ease-in-out infinite alternate;
+}
+.tk-sent-att[data-pending] .tk-sent-veil::after {
+  animation: tk-at-sweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.tk-sent-att[data-pending] .tk-sent-pg {
+  filter: blur(1.5px);
+  opacity: 0.65;
+}
+.tk-sent-att[data-pending] .tk-sent-img {
+  filter: blur(4px) saturate(0.75);
+  transform: scale(1.04);
+}
+
+/* Sent image blur-up on decode. */
+.tk-sent-img {
+  filter: blur(8px) saturate(0.75);
+  transform: scale(1.04);
+  transition: filter 420ms var(--yk-ease-out), transform 420ms var(--yk-ease-out);
+}
+.tk-sent-img-loaded {
+  filter: blur(0) saturate(1);
+  transform: none;
+}
+
+/* Sent video play circle & duration pill (matching Round 5 + composer). */
+.tk-sent-ply {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+  margin: -14px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--yk-radius-full);
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+.tk-sent-ply svg {
+  width: 10px;
+  height: 10px;
+  fill: var(--yk-white);
+  margin-left: 1px;
+}
+.tk-sent-dur {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  z-index: 2;
+  font-size: var(--cds-font-size-3xs);
+  line-height: 14px;
+  color: var(--yk-white);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.65);
+  pointer-events: none;
+}
+
+/* Queued send button progress fill. */
+.tk-at-send {
+  overflow: hidden;
+}
+.tk-at-send::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--q, 0) * 100%);
+  background: color-mix(in srgb, #fff 22%, transparent);
+  pointer-events: none;
+  transition: height 300ms var(--yk-ease-out);
+}
+.tk-at-send[data-held] {
+  background: color-mix(in srgb, var(--yk-a-500) 55%, var(--yk-composer)) !important;
+}
+
+/* Inline status + file summary in the under-composer bar. */
+.tk-at-ast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: var(--cds-font-size-footnote);
+  color: var(--yk-text-secondary);
+}
+.tk-at-ast button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--yk-text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tk-at-ast button:hover {
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tk-at-sh,
+  .tk-at-fog::before,
+  .tk-at-shim::after,
+  .tk-at-tl[data-done],
+  .tk-at-tl[data-dup],
+  .tk-at-tl[data-retrying] .tk-at-rt span,
+  .tk-sent-att,
+  .tk-sent-veil::before,
+  .tk-sent-veil::after {
+    animation: none !important;
+  }
+  .tk-at-sh {
+    background: none;
+    color: var(--yk-text-secondary) !important;
+  }
+  .tk-at-shim,
+  .tk-sent-veil {
+    display: none;
+  }
+  .tk-sent-img {
+    filter: none;
+    transform: none;
+  }
 }
 
 /* Zero focus rings or outlines on any interaction (pointer or keyboard). */

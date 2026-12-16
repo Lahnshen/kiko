@@ -219,7 +219,11 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
       const access = classifyAgentRpc(tag, validatedPayload);
 
       const sessionId = String(api.conversationId);
-      if (deps.isBackgroundSession(sessionId) && !isReadOnlyRpc(tag, validatedPayload)) {
+      const isQueuedOrEvictedHandoff =
+        !deps.isBackgroundSession(sessionId) && deps.getHandoffContext
+          ? (await runEffect(deps, deps.getHandoffContext(sessionId), context.abortSignal)) !== null
+          : false;
+      if ((deps.isBackgroundSession(sessionId) || isQueuedOrEvictedHandoff) && !isReadOnlyRpc(tag, validatedPayload)) {
         return errJson("background_read_only", {
           method: tag,
           detail: `backend_call "${tag}" is blocked during background turns`,
@@ -229,7 +233,14 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
       if (access === "destructive") {
         const state = await api.readSignal(OwnerAnswer, "answer", context);
         if (state?.kind !== "value") {
-          const { question, summary } = describeDestructiveRpc(tag, validatedPayload);
+          const resolvedLabels = deps.resolveDestructiveLabels
+            ? await runEffect(deps, deps.resolveDestructiveLabels(tag, validatedPayload), context.abortSignal)
+            : undefined;
+          const { question, summary, targetLabel } = describeDestructiveRpc(tag, validatedPayload, resolvedLabels);
+          const callId =
+            typeof (api as { callId?: unknown }).callId === "string"
+              ? (api as { callId: string }).callId
+              : undefined;
           await runEffect(
             deps,
             deps.onAsk(sessionId, api.taskId, {
@@ -237,18 +248,26 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
               question,
               summary,
               options: ["Approve", "Deny"],
+              method: tag,
+              groupKey: tag,
+              ...(targetLabel ? { targetLabel } : {}),
+              ...(callId ? { callId } : {}),
             }),
           );
           return { kind: "sleep" as const, signals: [OwnerAnswer.key("answer")] };
         }
         await runEffect(deps, deps.onAsk(sessionId, api.taskId, null));
         if (state.value.answer !== "Approve") {
-          return okJson({
-            ok: false,
-            approved: false,
-            method: tag,
-            reason: state.value.answer === "Deny" ? "owner_denied" : state.value.answer,
-          });
+          return {
+            ...okJson({
+              ok: false,
+              approved: false,
+              declined: true,
+              method: tag,
+              reason: state.value.answer === "Deny" ? "owner_denied" : state.value.answer,
+            }),
+            isError: true as const,
+          };
         }
       }
 

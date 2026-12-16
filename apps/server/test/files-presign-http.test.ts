@@ -1,8 +1,15 @@
 import { maxUploadBytes } from "@kiko/protocol";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vitest";
 import type { TockDO } from "../src/do/index.js";
-import { handleFileDownload, handleFilePresignComplete, handleFilePresignPut } from "../src/http/files.js";
+import {
+  handleFileDownload,
+  handleFileExtract,
+  handleFilePresignComplete,
+  handleFilePresignPut,
+  handleFileUpload,
+} from "../src/http/files.js";
 import { hashOwner } from "../src/storage/ArchiveD1.js";
 import type { FileMeta } from "../src/types.js";
 import type { WorkerEnv } from "../src/worker-env.js";
@@ -548,5 +555,102 @@ describe("handleFileDownload presigned 302 flow", () => {
     );
     expect(noCredentials.status).toBe(200);
     expect(await noCredentials.text()).toBe("streamed bytes");
+  });
+});
+
+describe("handleFileUpload inline pre-extraction & handleFileExtract", () => {
+  it("passes preExtractedText on plain text R2 uploads while leaving PDFs for structured extraction", async () => {
+    const calls: Array<{ name: string; preExtractedText?: string | null }> = [];
+    const r2 = {
+      put: async (_key: string, bytes: Uint8Array) => ({ size: bytes.byteLength }),
+    } as unknown as R2Bucket;
+    const stub = {
+      registerR2File: async (input: {
+        id: string;
+        name: string;
+        mime: string;
+        size: number;
+        r2Key: string;
+        sessionId?: string | null;
+        preExtractedText?: string | null;
+      }) => {
+        calls.push({ name: input.name, preExtractedText: input.preExtractedText });
+        return {
+          id: input.id,
+          name: input.name,
+          mime: input.mime,
+          size: input.size,
+          storageKind: "r2" as const,
+          r2Key: input.r2Key,
+          sessionId: input.sessionId ?? null,
+          createdAt: 1,
+        };
+      },
+    } as unknown as DurableObjectStub<TockDO>;
+
+    const txtRes = await Effect.runPromise(
+      handleFileUpload(
+        new Request("https://tock.local/api/files", {
+          method: "POST",
+          headers: { "content-type": "text/plain", "x-file-name": "notes.txt" },
+          body: "Hello inline extraction",
+        }),
+        new URL("https://tock.local/api/files"),
+        makeEnv({ FILES: r2 }),
+        stub,
+      ).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+    );
+    expect(txtRes.status).toBe(201);
+    expect(calls[0]).toEqual({ name: "notes.txt", preExtractedText: "Hello inline extraction" });
+
+    const pdfRes = await Effect.runPromise(
+      handleFileUpload(
+        new Request("https://tock.local/api/files", {
+          method: "POST",
+          headers: { "content-type": "application/pdf", "x-file-name": "deck.pdf" },
+          body: "%PDF-1.4 sample",
+        }),
+        new URL("https://tock.local/api/files"),
+        makeEnv({ FILES: r2 }),
+        stub,
+      ).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+    );
+    expect(pdfRes.status).toBe(201);
+    expect(calls[1]).toEqual({ name: "deck.pdf", preExtractedText: undefined });
+  });
+
+  it("extracts stored documents via handleFileExtract and returns 404 when absent", async () => {
+    const stub = {
+      extractFile: async (id: string) =>
+        id === "file_pdf"
+          ? {
+              meta: {
+                id: "file_pdf",
+                name: "deck.pdf",
+                mime: "application/pdf",
+                size: 1024,
+                storageKind: "r2" as const,
+                sessionId: null,
+                createdAt: 1,
+              },
+              kind: "pdf" as const,
+              text: "Slide 1 summary",
+              metadata: { pages: 1, extractedPages: 1 },
+            }
+          : null,
+    } as unknown as DurableObjectStub<TockDO>;
+
+    const ok = await Effect.runPromise(handleFileExtract("file_pdf", stub));
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({
+      ok: true,
+      id: "file_pdf",
+      kind: "pdf",
+      extracted: true,
+      metadata: { pages: 1, extractedPages: 1 },
+    });
+
+    const missing = await Effect.runPromise(handleFileExtract("file_missing", stub));
+    expect(missing.status).toBe(404);
   });
 });

@@ -1,0 +1,17 @@
+export const TDS_EXCLUDED_EXPORTS: ReadonlySet<string> = new Set([
+  "AddressCard",
+  "Amount",
+  "AmountInput",
+  "AssetChip",
+  "BadgedLogo",
+  "Hex",
+  "Identicon",
+  "NetworkLogo",
+  "Token",
+  "TokenLogo",
+  "TempoLogo",
+  "AgentLogo",
+  "GetStartedVisual",
+  "HeroVisual",
+  "SuccessHero",
+]);

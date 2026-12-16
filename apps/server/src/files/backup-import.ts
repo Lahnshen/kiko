@@ -1,16 +1,13 @@
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { parseFrontmatter } from "../memory/skill-frontmatter.js";
-import { ensureArtifactTablesOnce } from "../storage/artifact-schema.js";
 import {
-  ArtifactsArraySchema,
   invalidBackup,
   ManifestSchema,
   MemoryItemBackupSchema,
   RoutinesArraySchema,
   TasksArraySchema,
   WebhooksArraySchema,
-  type ArtifactBackup,
   type MemoryItemBackup,
   type RoutineBackup,
   type TaskBackup,
@@ -54,7 +51,6 @@ export interface ParsedBackupPayload {
   readonly routines: readonly RoutineBackup[];
   readonly tasks: readonly TaskBackup[];
   readonly webhooks: readonly WebhookBackup[];
-  readonly artifacts: readonly ArtifactBackup[];
 }
 
 function decodeSchema<S extends Schema.Codec<unknown, unknown, never, never>>(
@@ -202,7 +198,6 @@ export function parseBackupEntries(entries: Record<string, Uint8Array>, now: num
   const routines = readJsonEntry(entries, "routines.json", RoutinesArraySchema, "routines") ?? [];
   const tasks = readJsonEntry(entries, "tasks.json", TasksArraySchema, "tasks") ?? [];
   const webhooks = readJsonEntry(entries, "webhooks.json", WebhooksArraySchema, "webhooks") ?? [];
-  const artifacts = readJsonEntry(entries, "artifacts.json", ArtifactsArraySchema, "artifacts") ?? [];
 
   return {
     coreMemory,
@@ -213,7 +208,6 @@ export function parseBackupEntries(entries: Record<string, Uint8Array>, now: num
     routines,
     tasks,
     webhooks,
-    artifacts,
   };
 }
 
@@ -443,170 +437,6 @@ export function applyBackupRestore(
     );
   }
 
-  if (payload.artifacts.length > 0) {
-    ensureArtifactTablesOnce(sql);
-    for (const art of payload.artifacts) {
-      sql.exec(
-        `INSERT INTO tock_artifacts
-           (id, title, description, source_thread_id, provenance_json, draft_revision_id, active_revision_id,
-            revision_number, lifecycle, runtime_version, layout, created_at, updated_at)
-         VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           title = excluded.title,
-           description = excluded.description,
-           source_thread_id = excluded.source_thread_id,
-           active_revision_id = excluded.active_revision_id,
-           revision_number = excluded.revision_number,
-           lifecycle = excluded.lifecycle,
-           runtime_version = excluded.runtime_version,
-           layout = excluded.layout,
-           updated_at = excluded.updated_at`,
-        art.id,
-        art.title,
-        art.description ?? "",
-        art.sourceThreadId ?? null,
-        art.activeRevisionId ?? null,
-        art.revisionNumber,
-        art.lifecycle,
-        art.runtimeVersion,
-        art.layout,
-        art.createdAt,
-        art.updatedAt,
-      );
-
-      for (const blob of art.blobs ?? []) {
-        sql.exec(
-          `INSERT INTO tock_artifact_blobs (digest, bytes, media_type, r2_key, inline_content, created_at)
-           VALUES (?, ?, ?, NULL, ?, ?)
-           ON CONFLICT(digest) DO UPDATE SET
-             inline_content = COALESCE(tock_artifact_blobs.inline_content, excluded.inline_content)`,
-          blob.digest,
-          blob.bytes,
-          blob.mediaType,
-          blob.inlineContent,
-          blob.createdAt,
-        );
-      }
-
-      if (art.revision) {
-        const rev = art.revision;
-        sql.exec(
-          `INSERT INTO tock_artifact_revisions
-             (id, artifact_id, revision_number, parent_revision_id, manifest_digest, manifest_json, files_json,
-              entry, runtime_version, author, reason, file_count, total_bytes, created_at)
-           VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             manifest_digest = excluded.manifest_digest,
-             manifest_json = excluded.manifest_json,
-             files_json = excluded.files_json,
-             entry = excluded.entry,
-             runtime_version = excluded.runtime_version,
-             author = excluded.author,
-             reason = excluded.reason,
-             file_count = excluded.file_count,
-             total_bytes = excluded.total_bytes`,
-          rev.id,
-          art.id,
-          rev.revisionNumber,
-          rev.manifestDigest,
-          rev.manifestJson,
-          rev.filesJson,
-          rev.entry,
-          rev.runtimeVersion,
-          rev.author,
-          rev.reason,
-          rev.fileCount,
-          rev.totalBytes,
-          rev.createdAt,
-        );
-      }
-
-      for (const st of art.state ?? []) {
-        sql.exec(
-          `INSERT INTO tock_artifact_state (artifact_id, scope, principal, version, value_json, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(artifact_id, scope, principal) DO UPDATE SET
-             version = excluded.version,
-             value_json = excluded.value_json,
-             updated_at = excluded.updated_at`,
-          art.id,
-          st.scope,
-          st.principal,
-          st.version,
-          st.valueJson,
-          st.updatedAt,
-        );
-      }
-
-      for (const ds of art.datasets ?? []) {
-        sql.exec(
-          `INSERT INTO tock_artifact_datasets
-             (id, artifact_id, slot, schema_version, sequence, snapshot_json, cursor, freshness_ms, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(artifact_id, slot) DO UPDATE SET
-             schema_version = excluded.schema_version,
-             sequence = excluded.sequence,
-             snapshot_json = excluded.snapshot_json,
-             cursor = excluded.cursor,
-             freshness_ms = excluded.freshness_ms,
-             updated_at = excluded.updated_at`,
-          ds.id,
-          art.id,
-          ds.slot,
-          ds.schemaVersion,
-          ds.sequence,
-          ds.snapshotJson,
-          ds.cursor ?? null,
-          ds.freshnessMs ?? null,
-          ds.updatedAt,
-        );
-      }
-
-      for (const b of art.bindings ?? []) {
-        sql.exec(
-          `INSERT INTO tock_artifact_bindings
-             (id, artifact_id, dataset_slot, trigger_kind, trigger_ref, selected_fields_json, transform_script, enabled, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             dataset_slot = excluded.dataset_slot,
-             trigger_kind = excluded.trigger_kind,
-             trigger_ref = excluded.trigger_ref,
-             selected_fields_json = excluded.selected_fields_json,
-             transform_script = excluded.transform_script,
-             enabled = excluded.enabled,
-             updated_at = excluded.updated_at`,
-          b.id,
-          art.id,
-          b.datasetSlot,
-          b.triggerKind,
-          b.triggerRef ?? null,
-          b.selectedFieldsJson,
-          b.transformScript ?? null,
-          b.enabled ? 1 : 0,
-          b.createdAt,
-          b.updatedAt,
-        );
-      }
-
-      if (art.library) {
-        sql.exec(
-          `INSERT INTO tock_artifact_library (artifact_id, pinned, pin_order, last_opened_at, last_view)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(artifact_id) DO UPDATE SET
-             pinned = excluded.pinned,
-             pin_order = excluded.pin_order,
-             last_opened_at = excluded.last_opened_at,
-             last_view = excluded.last_view`,
-          art.id,
-          art.library.pinned ? 1 : 0,
-          art.library.pinOrder ?? null,
-          art.library.lastOpenedAt ?? null,
-          art.library.lastView ?? null,
-        );
-      }
-    }
-  }
-
   try {
     sql.exec("DELETE FROM tock_packed_blobs WHERE ns = 'mem_vec'");
   } catch {
@@ -622,6 +452,5 @@ export function applyBackupRestore(
     routines: payload.routines.length,
     tasks: payload.tasks.length,
     webhooks: payload.webhooks.length,
-    artifacts: payload.artifacts.length,
   };
 }

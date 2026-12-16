@@ -7,7 +7,7 @@ import { attachmentDisposition, inlineDisposition, parseByteRange, readCappedOr4
 import { sha256Hex } from "../lib/crypto.js";
 import type { FileMeta } from "../types.js";
 import { attempt } from "./boundary.js";
-import { mimeForWorkspacePath } from "../files/mime.js";
+import { DOCX_MIME, extensionOf, isExplicitBinary, mimeForWorkspacePath, normalizeMime, XLSX_MIME } from "../files/mime.js";
 import { normalizeWorkspacePath } from "../files/workspace-tree.js";
 import { parseR2S3Credentials, presignR2Url, safeDownloadContentType } from "../edge/r2-presign.js";
 import { createArchiveD1 } from "../storage/ArchiveD1.js";
@@ -70,6 +70,37 @@ function requestUrlOf(request: Request): URL | null {
   }
 }
 
+const MAX_INLINE_PRE_EXTRACT_BYTES = 256 * 1024;
+const MAX_INLINE_PRE_EXTRACT_CHARS = 128 * 1024;
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+const STRUCTURED_EXTRACT_EXTS = new Set(["pdf", "docx", "xlsx", "csv", "tsv", "ics"]);
+
+/** Decodes small plain-text uploads in the Worker so R2 registration indexes them without re-reading R2. */
+function inlinePreExtractedText(bytes: Uint8Array, name: string, mime: string): string | undefined {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_INLINE_PRE_EXTRACT_BYTES) return undefined;
+  const ext = extensionOf(name);
+  const cleanMime = normalizeMime(mime);
+  if (
+    STRUCTURED_EXTRACT_EXTS.has(ext) ||
+    cleanMime === "application/pdf" ||
+    cleanMime === DOCX_MIME ||
+    cleanMime === XLSX_MIME ||
+    cleanMime === "text/csv" ||
+    cleanMime === "text/tab-separated-values" ||
+    cleanMime === "text/calendar" ||
+    isExplicitBinary(ext, cleanMime)
+  ) {
+    return undefined;
+  }
+  if (bytes.includes(0)) return undefined;
+  try {
+    const decoded = STRICT_UTF8.decode(bytes);
+    return decoded.length > MAX_INLINE_PRE_EXTRACT_CHARS ? decoded.slice(0, MAX_INLINE_PRE_EXTRACT_CHARS) : decoded;
+  } catch {
+    return undefined;
+  }
+}
+
 export const handleFileUpload = Effect.fn("Files.upload")(function* (
   request: Request,
   url: URL,
@@ -90,9 +121,20 @@ export const handleFileUpload = Effect.fn("Files.upload")(function* (
     const id = yield* (yield* SecureRandom.SecureRandom).uuidV4();
     const safeName = (name.replace(/[^a-zA-Z0-9._-]/g, "_") || "upload.bin").slice(0, 200);
     const r2Key = `files/${id}/${safeName}`;
+    const preExtractedText = inlinePreExtractedText(capped.bytes, name, mime);
     const stored = yield* Effect.promise(() => r2.put(r2Key, capped.bytes, { httpMetadata: { contentType: mime } }));
     const size = stored?.size ?? capped.bytes.byteLength;
-    const meta = yield* Effect.promise(() => stub.registerR2File({ id, name, mime, size, r2Key, sessionId }));
+    const meta = yield* Effect.promise(() =>
+      stub.registerR2File({
+        id,
+        name,
+        mime,
+        size,
+        r2Key,
+        sessionId,
+        ...(preExtractedText === undefined ? {} : { preExtractedText }),
+      }),
+    );
     return Response.json(meta, { status: 201 });
   }
 
@@ -362,4 +404,21 @@ export const handleWorkspaceFileDownload = Effect.fn("Files.workspaceDownload")(
     return new Response(null, { headers });
   }
   return new Response(bytes, { headers });
+});
+
+export const handleFileExtract = Effect.fn("Files.extract")(function* (
+  fileId: string,
+  stub: DurableObjectStub<TockDO>,
+) {
+  const extracted = yield* Effect.promise(() => stub.extractFile(fileId));
+  if (!extracted) {
+    return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+  }
+  return Response.json({
+    ok: true,
+    id: extracted.meta.id,
+    kind: extracted.kind,
+    extracted: extracted.text !== null,
+    ...(extracted.metadata ? { metadata: extracted.metadata } : {}),
+  });
 });
