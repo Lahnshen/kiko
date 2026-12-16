@@ -25,15 +25,10 @@ import * as AccessVerifier from "./security/AccessVerifier.js";
 import { corsPreflight, withCors } from "./security/cors.js";
 import { workerRuntime } from "./security/runtime.js";
 import { attempt } from "./http/boundary.js";
-import { handleLink } from "./http/links.js";
-import { fixtureFetch } from "./http/link-fixtures.js";
 import { decodePathId, parseJsonBody, readCappedOr413 } from "./lib/http.js";
 import { collectServerTiming, formatServerTiming } from "./lib/server-timing.js";
 import { sha256Hex } from "./lib/crypto.js";
-import { handleInboundMcpRequest } from "./http/mcp.js";
 import { isInvalidBackupError } from "./files/backup-shared.js";
-import { verifyShareToken } from "./storage/Visuals.js";
-import { handleFileDownload, handleFileFastUploadRequest, handleFileUpload, handleWorkspaceFileDownload } from "./http/files.js";
 import {
   handleAuthenticatedPackageRequest,
   handlePublicPackageWebhook,
@@ -41,11 +36,6 @@ import {
   SAFE_MODE_HEADER,
   withSafeModeHeader,
 } from "./packages/edge.js";
-import {
-  extractDeliveryId,
-  normalizeHeaders,
-  verifyEdgeWebhookRequest,
-} from "./security/webhook-auth.js";
 import {
   WorkflowEntrypoint,
   type WorkflowEvent,
@@ -191,6 +181,7 @@ const upgradeWebSocket = Effect.fnUntraced(function* (request: Request, url: URL
 const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url: URL, env: Env, nowMs: number) {
   if (url.pathname.startsWith("/p/") && request.method === "GET") {
     const token = url.pathname.slice("/p/".length);
+    const { verifyShareToken } = yield* Effect.promise(() => import("./storage/Visuals.js"));
     const verified = yield* Effect.promise(() => verifyShareToken(token, env.VAULT_MASTER_KEY ?? "", nowMs));
     if (!verified) {
       return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
@@ -234,6 +225,9 @@ const handlePublic = Effect.fn("Worker.public")(function* (request: Request, url
     const channelId = url.searchParams.get("channel") ?? undefined;
     const capped = yield* readCappedOr413(request, MAX_WEBHOOK_BYTES);
     if (!capped.ok) return capped.response;
+    const { extractDeliveryId, normalizeHeaders, verifyEdgeWebhookRequest } = yield* Effect.promise(
+      () => import("./security/webhook-auth.js"),
+    );
     const edgeAuth = yield* Effect.promise(() => verifyEdgeWebhookRequest(request, capped.bytes, env, hookId, token));
     if (!edgeAuth.ok) {
       return Response.json({ ok: false, error: edgeAuth.error }, { status: edgeAuth.status });
@@ -408,17 +402,22 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
     return Response.json({ files: yield* Effect.promise(() => stub.listFiles(url.searchParams.get("sessionId") ?? undefined)) });
   }
   if (url.pathname === "/api/files" && request.method === "POST") {
+    const { handleFileUpload } = yield* Effect.promise(() => import("./http/files.js"));
     return yield* handleFileUpload(request, url, env, stub);
   }
   if (url.pathname.startsWith("/api/files/") && request.method === "POST") {
+    const { handleFileFastUploadRequest } = yield* Effect.promise(() => import("./http/files.js"));
     const fastUpload = yield* handleFileFastUploadRequest(request, url, env, owner, () => stub);
     if (fastUpload) return fastUpload;
   }
   if (url.pathname.startsWith("/api/files/") && (request.method === "GET" || request.method === "HEAD")) {
     const decoded = decodePathId(url.pathname, "/api/files/");
-    return decoded.ok ? yield* handleFileDownload(request, decoded.id, env, stub) : decoded.response;
+    if (!decoded.ok) return decoded.response;
+    const { handleFileDownload } = yield* Effect.promise(() => import("./http/files.js"));
+    return yield* handleFileDownload(request, decoded.id, env, stub);
   }
   if (url.pathname === "/api/workspace/raw" && (request.method === "GET" || request.method === "HEAD")) {
+    const { handleWorkspaceFileDownload } = yield* Effect.promise(() => import("./http/files.js"));
     return yield* handleWorkspaceFileDownload(request, url, stub);
   }
 
@@ -479,8 +478,15 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
   const asset = yield* serveAssets(request, url, env);
   if (asset) return asset;
 
-  const inboundMcp = yield* handleInboundMcpRequest(request, env);
-  if (inboundMcp) return inboundMcp;
+  if (
+    url.pathname === "/mcp" ||
+    url.pathname.startsWith("/oauth/") ||
+    url.pathname.startsWith("/.well-known/")
+  ) {
+    const { handleInboundMcpRequest } = yield* Effect.promise(() => import("./http/mcp.js"));
+    const inboundMcp = yield* handleInboundMcpRequest(request, env);
+    if (inboundMcp) return inboundMcp;
+  }
 
   if (url.pathname === "/api/health") return health(env);
 
@@ -519,12 +525,14 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
   }
 
   if ((url.pathname === "/api/link" || url.pathname === "/api/link/icon") && request.method === "GET") {
+    const { handleLink } = yield* Effect.promise(() => import("./http/links.js"));
     const cookieHeader = request.headers.get("cookie");
     const fixture =
       env.DEV_ALLOW_ANON === "1" && cookieHeader !== null && Cookies.parseHeader(cookieHeader)["kiko-link-fixture"] === "1";
     if (!fixture) {
       return yield* handleLink(url, (input, init) => fetch(input, init), caches.default, ctx ? (p) => ctx.waitUntil(p) : undefined);
     }
+    const { fixtureFetch } = yield* Effect.promise(() => import("./http/link-fixtures.js"));
     const response = yield* handleLink(url, fixtureFetch, null);
     return new Response(response.body, {
       status: response.status,
