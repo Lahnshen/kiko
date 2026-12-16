@@ -14,6 +14,7 @@ import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { allowedSpec, chatModelSpec, parseModelSpec, resolveModel } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
+import { createCasR2Store, type CasR2Bucket, type CasR2Store } from "../storage/CasR2.js";
 import { Settings } from "../storage/Settings.js";
 
 export interface PendingDoToolCall {
@@ -33,6 +34,35 @@ export interface TurnSliceToolResult {
 export const EDGE_COMMIT_TOKEN_PREFIX = "ect1.";
 export const MAX_TOOL_BATCH_CALLS = 16;
 export const MAX_TOOL_BATCH_DEDUPE_ENTRIES = 64;
+export const TOOL_OUTPUT_CAS_PREFIX = "__cas1__:";
+export const TOOL_OUTPUT_CAS_THRESHOLD_BYTES = 16 * 1024;
+const TOOL_CAS_PREFIX = "cas/tools/";
+const toolCasStores = new WeakMap<object, CasR2Store>();
+const toolOutputByteEncoder = new TextEncoder();
+
+/** Offloads oversized tool results to CasR2 as a `__cas1__:` pointer, or returns raw content when inline/unbound. */
+export async function offloadLargeToolOutput(
+  content: string,
+  filesBucket: CasR2Bucket | undefined,
+): Promise<string> {
+  if (!filesBucket) return content;
+  if (toolOutputByteEncoder.encode(content).byteLength < TOOL_OUTPUT_CAS_THRESHOLD_BYTES) return content;
+  let store = toolCasStores.get(filesBucket);
+  if (store === undefined) {
+    store = createCasR2Store(filesBucket, {
+      prefix: TOOL_CAS_PREFIX,
+      thresholdBytes: TOOL_OUTPUT_CAS_THRESHOLD_BYTES,
+    });
+    toolCasStores.set(filesBucket, store);
+  }
+  try {
+    const result = await store.offloadString(content, { previewChars: 0 });
+    if (!result.offloaded) return content;
+    return `${TOOL_OUTPUT_CAS_PREFIX}${JSON.stringify(result.pointer)}`;
+  } catch {
+    return content;
+  }
+}
 
 export interface CommitTokenPayload {
   readonly v: 1;
