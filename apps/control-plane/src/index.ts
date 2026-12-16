@@ -329,6 +329,25 @@ const isArtifactsHost = (url: URL, env: ControlPlaneEnv): boolean => {
   return host !== null && url.hostname === host;
 };
 
+/** Redirects top-level browser navigations to `/s/<slug>` on app.kiko.works into `/a/<slug>`. */
+const bareSlateRedirect = (request: Request, url: URL): Response | null => {
+  if (request.method !== "GET") return null;
+  const match = /^\/s\/([^/]+)\/?$/.exec(url.pathname);
+  if (!match) return null;
+  const fetchDest = request.headers.get("sec-fetch-dest");
+  const wantsHtml =
+    fetchDest === "document" ||
+    (fetchDest !== "iframe" && (request.headers.get("accept") ?? "").includes("text/html"));
+  if (!wantsHtml) return null;
+  try {
+    const slug = normalizeSlateSlug(decodeURIComponent(match[1]!));
+    if (!slug) return null;
+    return Response.redirect(new URL(`/a/${encodeURIComponent(slug)}${url.search}`, url.origin).href, 302);
+  } catch {
+    return null;
+  }
+};
+
 const route = Effect.fn("ControlPlane.fetch")(function* (
   request: Request,
   env: ControlPlaneEnv,
@@ -373,6 +392,9 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
       },
     });
   }
+
+  const slateRedirect = bareSlateRedirect(request, url);
+  if (slateRedirect) return slateRedirect;
 
   if (Gateway.isGatewayPath(url.pathname)) return yield* Gateway.forward(request, env, url);
   // Packaged backend bundles are read through the ASSETS binding by the deploy code and never served publicly.

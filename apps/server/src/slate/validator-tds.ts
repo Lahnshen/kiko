@@ -359,6 +359,55 @@ export const PREFER_COMPONENT_INPUTS: Readonly<Record<string, string>> = {
   password: "TextInput", radio: "RadioGroup", range: "Slider", reset: "Button", search: "TextInput",
   submit: "Button", tel: "TextInput", text: "TextInput", url: "TextInput",
 };
+/** Plain namespace objects in @tempoxyz/ds and @tempoxyz/ds/admin that crash React (#130) if rendered directly in JSX. */
+export const TDS_COMPOUND_PARTS: Readonly<Record<string, readonly string[]>> = {
+  Accordion: ["Item", "Panel", "Root", "Trigger"],
+  AdminShell: ["PageHeader", "Panel", "Root", "TableRegion", "Toolbar"],
+  AlertDialog: ["Body", "Close", "Description", "Header", "Popup", "Root", "Title", "Trigger"],
+  AmountInput: ["Control", "Root"],
+  AppShell: ["Header", "Main", "Root", "Sidebar", "SidebarBody", "SidebarFooter", "SidebarHeader", "Title", "Trigger"],
+  Autocomplete: ["Clear", "Collection", "Empty", "Group", "GroupLabel", "Input", "InputGroup", "Item", "List", "Popup", "Root", "Separator"],
+  BadgedLogo: ["Badge", "Root", "Tile"],
+  ChoiceGroup: ["Item", "ItemIcon", "Root"],
+  Choicebox: ["Button", "ButtonGroup", "Checkbox", "CheckboxGroup", "Description", "Icon", "Radio", "RadioGroup", "Title"],
+  Combobox: ["Chip", "ChipRemove", "Chips", "Clear", "Collection", "Empty", "Group", "GroupLabel", "Input", "InputGroup", "Item", "ItemPrefix", "ItemSuffix", "ItemText", "List", "Popup", "Prefix", "Root", "Separator", "Trigger", "Value"],
+  DatePicker: ["Calendar", "Popup", "Root", "Trigger"],
+  Dialog: ["Back", "Body", "Close", "Description", "Header", "Nav", "Popup", "Root", "Title", "Trigger"],
+  Drawer: ["Close", "Content", "Description", "Popup", "Root", "Title", "Trigger"],
+  Empty: ["Actions", "Art", "Description", "Icon", "Root", "Title"],
+  Field: ["Description", "Error", "Item", "Label", "Root", "SecondaryLabel"],
+  Fieldset: ["Legend", "Root"],
+  Menu: ["CheckboxItem", "Group", "GroupLabel", "Item", "LinkItem", "Popup", "RadioGroup", "RadioItem", "Root", "Separator", "Shortcut", "SubmenuRoot", "SubmenuTrigger", "Trigger"],
+  NumberField: ["Decrement", "Group", "Increment", "Input", "Root"],
+  OtpField: ["Input", "Root"],
+  Popover: ["Arrow", "Close", "Description", "Popup", "Root", "Title", "Trigger"],
+  Progress: ["Indicator", "Label", "Root", "Track", "Value"],
+  RadioGroup: ["Item", "Root"],
+  Select: ["Group", "GroupLabel", "Icon", "Item", "ItemPrefix", "ItemSuffix", "ItemText", "Popup", "Prefix", "Root", "Separator", "Trigger", "Value"],
+  SidebarMenu: ["Account", "AccountRow", "Group", "GroupLabel", "Item", "Logo", "Mark", "Promo", "Root", "Submenu", "SubmenuPanel", "SubmenuTrigger"],
+  Slider: ["Control", "Indicator", "Root", "Thumb", "Track", "Value"],
+  SplitButton: ["Action", "Root", "Trigger"],
+  Stepper: ["Root"],
+  Tabs: ["Indicator", "List", "Panel", "Root", "Tab"],
+  TextInput: ["Clear", "Control", "Group", "Prefix", "Suffix"],
+  Toast: ["Item", "Provider", "Viewport", "useToast"],
+  Tooltip: ["Popup", "Provider", "Root", "Trigger"],
+  VerificationCode: ["Label", "Root", "Value"],
+};
+const COMPOUND_USAGE_OVERRIDES: Readonly<Record<string, string>> = {
+  TextInput: "<TextInput.Group><TextInput.Control placeholder=\"...\" /></TextInput.Group>",
+  Tabs: "<Tabs.Root><Tabs.List><Tabs.Tab value=\"a\">Tab</Tabs.Tab></Tabs.List><Tabs.Panel value=\"a\">...</Tabs.Panel></Tabs.Root>",
+  Select: "<Select.Root><Select.Trigger><Select.Value /></Select.Trigger><Select.Popup><Select.Item value=\"a\">A</Select.Item></Select.Popup></Select.Root>",
+  Progress: "<Progress.Root value={50}><Progress.Track><Progress.Indicator /></Progress.Track></Progress.Root>",
+};
+export function compoundUsageHint(name: string): string {
+  const parts = TDS_COMPOUND_PARTS[name];
+  if (!parts) return `<${name} />`;
+  const custom = COMPOUND_USAGE_OVERRIDES[name];
+  if (custom) return `${custom} (parts: ${parts.join(", ")})`;
+  const primary = parts.includes("Root") ? `${name}.Root` : `${name}.${parts[0]}`;
+  return `<${primary}>...</${primary}> (parts: ${parts.join(", ")})`;
+}
 export const RAW_COLOR_RE = /#[\da-f]{3,8}\b|\b(?:color|hsla?|hwb|lab|lch|oklab|oklch|rgba?)\(/i;
 export const RAW_LENGTH_RE = /(?:^|[\s(,])-?(?:\d*\.)?\d+(?:em|pt|px|rem)\b/i;
 export const RAW_LENGTH_PROP_RE = /^(?:bottom|columnGap|end|flexBasis|fontSize|gap|height|inset\w*|left|margin\w*|maxHeight|maxWidth|minHeight|minWidth|padding\w*|right|rowGap|start|top|width|\w*Radius|\w*Width)$/;
@@ -546,7 +595,7 @@ export function checkProductImports(
     const statement = compiledSource.slice(entry.ss, entry.se);
     if (/^\s*import\s+type\b/.test(statement)) continue;
     const parsed = parseImportClause(statement);
-    if (specifier === "@tempoxyz/ds") {
+    if (specifier === "@tempoxyz/ds" || specifier === "@tempoxyz/ds/admin") {
       if (parsed.namespace) bindings.set(parsed.namespace, { imported: undefined });
       for (const item of parsed.named) bindings.set(item.local, { imported: item.imported });
     }

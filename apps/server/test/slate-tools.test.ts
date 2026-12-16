@@ -379,6 +379,8 @@ describe("slate_publish success", () => {
       expect(app.versionNumber).toBe(1);
       expect(result.data.versionNumber).toBe(1);
       expect(result.data.url).toBe(`/s/${asString(app.slug)}/`);
+      expect(result.data.appUrl).toBe(`/a/${asString(app.slug)}`);
+      expect(result.data.publicUrl).toBe(`https://a-${asString(app.slug)}.kiko.works/`);
       expect(result.data.warnings).toEqual([]);
       expect(events).toEqual([
         {

@@ -198,6 +198,13 @@ Allowed imports only: ${ALLOWED_PRODUCT_IMPORTS}. No other packages, CSS files, 
 
 TDS rules:
 - Compose \`@tempoxyz/ds\` components and layout primitives first. Do not rebuild buttons, inputs, dialogs, menus, tables, or charts from raw HTML.
+- Many \`@tempoxyz/ds\` exports are compound namespace objects (never render the bare namespace as \`<TextInput />\`, \`<Tabs />\`, \`<Dialog />\`, \`<Select />\`, \`<Progress />\`, \`<Field />\`, etc., which throws React #130). Always use their subcomponents:
+  - \`<TextInput.Group><TextInput.Control value={v} onChange={(e) => setV(e.target.value)} placeholder="..." /></TextInput.Group>\` (parts: \`Group, Control, Prefix, Suffix, Clear\`)
+  - \`<Tabs.Root defaultValue="a"><Tabs.List><Tabs.Tab value="a">Tab</Tabs.Tab></Tabs.List><Tabs.Panel value="a">...</Tabs.Panel></Tabs.Root>\`
+  - \`<Dialog.Root><Dialog.Trigger ... /><Dialog.Popup><Dialog.Header><Dialog.Title>...</Dialog.Title></Dialog.Header><Dialog.Body>...</Dialog.Body></Dialog.Popup></Dialog.Root>\`
+  - \`<Select.Root><Select.Trigger><Select.Value /></Select.Trigger><Select.Popup><Select.Item value="a">A</Select.Item></Select.Popup></Select.Root>\`
+  - \`<Progress.Root value={pct}><Progress.Track><Progress.Indicator /></Progress.Track></Progress.Root>\`
+  - \`<Field.Root><Field.Label>Label</Field.Label>...<Field.Error /></Field.Root>\`
 - Use \`style({...})\` for app-specific layout and typography. Write tokens without the category prefix: \`padding: "24"\`, \`color: "content.primary"\`, \`borderRadius: "xs"\`, \`boxShadow: "regular"\`, \`typography: "body.b2"\`. Use \`!custom\` for literal values such as \`"12px !custom"\`.
 - Do not use inline \`style\` with raw colors or lengths. Use \`style()\` and tokens.
 - Do not render \`<style>\` tags. Do not use \`asChild\`; use the \`render\` prop.

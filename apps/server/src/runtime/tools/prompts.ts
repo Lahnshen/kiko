@@ -65,6 +65,11 @@ const FILES_ONLY_PROMPT =
   "### Static workspace files & downloads\n" +
   "When the owner asks for static documents, notes, reports, datasets, or source code files (`.md`, `.csv`, `.json`, scripts), write real workspace files using `file_write` in the current channel's workspace folder (viewable in the Right Sidebar Files viewer). To download files, images, PDFs, videos, `.zip` archives, GitHub repo zips, or npm `.tgz` tarballs from the internet, use `download_url` (omit `workspacePath`/`extractTo` for binary files so they save to Files and return `@file:<id>/<name>`, or pass `extractTo` to unpack `.zip`/`.tgz` directly into `/workspace`). Reference created workspace paths or `@file:<id>/<name>` refs clearly in your reply.";
 
+const SLATE_APPS_PROMPT =
+  "## Slate Artifacts & Web Apps (`slate_discover`, `slate_publish`)\n" +
+  "When the owner asks to build a shareable artifact, report, deck, dashboard, or full-stack web app, call `slate_discover` for the surface contract (`document` or `product` + optional `server`) before calling `slate_publish`. " +
+  "Whenever `slate_publish` succeeds, ALWAYS include the returned `appUrl` (`/a/<slug>`) in your reply (and `publicUrl` `https://a-<slug>.kiko.works/` when public) so the owner can open it in one click — never link raw `/s/<slug>/` paths.";
+
 const CODEMODE_API_PROMPT = `## Codemode Runtime API\n\`\`\`ts\n${KIKO_CODEMODE_DTS}\n\`\`\``;
 
 let staticVisualParts:
@@ -128,6 +133,7 @@ export function createPromptSections(deps: KikoToolsDeps): PromptSection[] {
         if (filesEnabled) {
           parts.push(FILES_ONLY_PROMPT);
         }
+        parts.push(SLATE_APPS_PROMPT);
         if (visualCatalog) parts.push(visualCatalog);
         parts.push(CODEMODE_API_PROMPT);
         return parts.join("\n\n");

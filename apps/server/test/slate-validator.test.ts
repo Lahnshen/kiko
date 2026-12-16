@@ -537,4 +537,74 @@ export default {
       }
     }
   });
+
+  it("rejects rendering TDS compound namespace objects directly and unknown compound parts", () => {
+    const bareTextInput = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { TextInput, Surface } from "@tempoxyz/ds";
+export default function App() {
+  return <Surface><TextInput placeholder="Task" /></Surface>;
+}
+`,
+      },
+    });
+    expect(bareTextInput.ok).toBe(false);
+    const bareIssue = bareTextInput.issues.find((i) => i.rule === "tds/compound-namespace");
+    expect(bareIssue?.message).toContain("TextInput");
+    expect(bareIssue?.fix).toContain("<TextInput.Group><TextInput.Control");
+
+    const badPart = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { TextInput, Surface } from "@tempoxyz/ds";
+export default function App() {
+  return <Surface><TextInput.Group><TextInput.Input placeholder="Task" /></TextInput.Group></Surface>;
+}
+`,
+      },
+    });
+    expect(badPart.ok).toBe(false);
+    const partIssue = badPart.issues.find((i) => i.rule === "tds/unknown-compound-part");
+    expect(partIssue?.message).toContain("Input");
+    expect(partIssue?.message).toContain("Control");
+
+    const validCompound = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { TextInput, Surface } from "@tempoxyz/ds";
+import { AdminShell } from "@tempoxyz/ds/admin";
+export default function App() {
+  return (
+    <AdminShell.Root>
+      <Surface>
+        <TextInput.Group>
+          <TextInput.Control placeholder="Task" />
+        </TextInput.Group>
+      </Surface>
+    </AdminShell.Root>
+  );
+}
+`,
+      },
+    });
+    expect(validCompound.ok).toBe(true);
+
+    const bareAdminShell = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { AdminShell } from "@tempoxyz/ds/admin";
+export default function App() {
+  return <AdminShell>Hi</AdminShell>;
+}
+`,
+      },
+    });
+    expect(bareAdminShell.ok).toBe(false);
+    expect(bareAdminShell.issues.some((i) => i.rule === "tds/compound-namespace")).toBe(true);
+  });
 });
