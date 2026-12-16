@@ -36,27 +36,26 @@ export const ITEM_COLS =
   "id, kind, topic, content, keywords, source_session_id, channel_id, superseded_by, created_at";
 
 export type SearchArchiveHandle = {
-  readonly searchArchivedMemory: (
-    ownerHash: string,
-    query: string,
-    limit?: number,
-  ) => Promise<readonly ArchivedMemoryItem[]> | Effect.Effect<readonly ArchivedMemoryItem[]>;
+  readonly searchArchivedMemory: (ownerHash: string, query: string, limit?: number) =>
+    Promise<readonly ArchivedMemoryItem[]> | Effect.Effect<readonly ArchivedMemoryItem[]>;
 };
 
 export interface SearchWithArchiveOptions {
-  readonly channelId?: string | null;
-  readonly archive?: SearchArchiveHandle;
-  readonly archiveD1?: SearchArchiveHandle;
-  readonly archiveClient?: SearchArchiveHandle;
-  readonly ownerHash?: string;
-  readonly owner?: string;
-  readonly archiveLimit?: number;
+  readonly channelId?: string | null; readonly archive?: SearchArchiveHandle; readonly archiveD1?: SearchArchiveHandle;
+  readonly archiveClient?: SearchArchiveHandle; readonly ownerHash?: string; readonly owner?: string; readonly archiveLimit?: number;
 }
+export interface AddedHotVector { readonly id: string; readonly vector: Float32Array; }
 
-export interface AddedHotVector {
-  readonly id: string;
-  readonly vector: Float32Array;
+const HOT_SHARD_ENTRY_OVERHEAD_BYTES = 64;
+
+/** Approximate resident bytes for a decoded packed vector shard (typed arrays plus string ids). */
+export function estimateVectorShardBytes(shard: VectorMatrixShard, key = ""): number {
+  let bytes = HOT_SHARD_ENTRY_OVERHEAD_BYTES + key.length * 2 + shard.data.byteLength +
+    shard.scales.byteLength + shard.invNorms.byteLength;
+  for (const id of shard.ids) bytes += 16 + id.length * 2;
+  return bytes;
 }
+interface CachedHotShard { readonly key: string; readonly shard: VectorMatrixShard; readonly bytes: number; }
 
 export function formatRecallHits(hits: readonly MemoryItem[]): string {
   if (hits.length === 0) return "";
@@ -64,12 +63,7 @@ export function formatRecallHits(hits: readonly MemoryItem[]): string {
 }
 
 export function normalizeFact(text: string): string {
-  return text
-    .replace(/^\s*[-*]\s*/, "")
-    .replace(/\s+/g, " ")
-    .replace(/[.!]+$/, "")
-    .trim()
-    .toLowerCase();
+  return text.replace(/^\s*[-*]\s*/, "").replace(/\s+/g, " ").replace(/[.!]+$/, "").trim().toLowerCase();
 }
 
 export function channelFilter(
@@ -77,14 +71,7 @@ export function channelFilter(
   col = "channel_id",
   opts: { readonly exact?: boolean; readonly prioritize?: boolean } = {},
 ) {
-  if (!channelId) {
-    return {
-      clause: "",
-      orderPrefix: "",
-      whereParams: [] as SqlStorageValue[],
-      orderParams: [] as SqlStorageValue[],
-    };
-  }
+  if (!channelId) return { clause: "", orderPrefix: "", whereParams: [] as SqlStorageValue[], orderParams: [] as SqlStorageValue[] };
   return {
     clause: opts.exact ? ` AND ${col} = ?` : ` AND (${col} IS NULL OR ${col} = ?)`,
     orderPrefix: opts.prioritize ? `CASE WHEN ${col} = ? THEN 0 ELSE 1 END, ` : "",
@@ -96,62 +83,63 @@ export function channelFilter(
 export function mapMemoryItem(r: Record<string, SqlStorageValue>): MemoryItem {
   const t = String(r.topic ?? "other");
   return {
-    id: String(r.id),
-    kind: (String(r.kind) as MemoryItem["kind"]) || "fact",
-    topic: MEMORY_TOPIC_SET.has(t) ? (t as MemoryTopic) : "other",
-    content: String(r.content),
-    keywords: r.keywords ? String(r.keywords) : "",
-    sourceSessionId: r.source_session_id ? String(r.source_session_id) : null,
-    channelId: r.channel_id ? String(r.channel_id) : null,
-    supersededBy: r.superseded_by ? String(r.superseded_by) : null,
+    id: String(r.id), kind: (String(r.kind) as MemoryItem["kind"]) || "fact",
+    topic: MEMORY_TOPIC_SET.has(t) ? (t as MemoryTopic) : "other", content: String(r.content),
+    keywords: r.keywords ? String(r.keywords) : "", sourceSessionId: r.source_session_id ? String(r.source_session_id) : null,
+    channelId: r.channel_id ? String(r.channel_id) : null, supersededBy: r.superseded_by ? String(r.superseded_by) : null,
     createdAt: Number(r.created_at),
   };
 }
 
 export function makeMemoryVectorIndex(deps: {
-  readonly sql: SqlStorage;
-  readonly isEmbedderConfigured: () => boolean;
+  readonly sql: SqlStorage; readonly isEmbedderConfigured: () => boolean;
   readonly getQueryVector: (text: string) => Effect.Effect<Float32Array, EmbeddingFailed>;
-  readonly searchFts: (
-    query: string,
-    limit: number,
-    channelId?: string | null,
-  ) => Effect.Effect<MemoryItem[]>;
+  readonly searchFts: (query: string, limit: number, channelId?: string | null) => Effect.Effect<MemoryItem[]>;
   readonly recent: (limit?: number, channelId?: string | null) => Effect.Effect<MemoryItem[]>;
 }) {
   const { sql, isEmbedderConfigured, getQueryVector, searchFts, recent } = deps;
   /** Bounded LRU of encoded embedding BLOBs keyed by item id so warm searches skip vector reads. */
   const vectorCache = new Map<string, SqlStorageValue>();
-  const hotShardCache = new Map<number, { readonly key: string; readonly shard: VectorMatrixShard }>();
+  const hotShardCache = new Map<number, CachedHotShard>();
 
   function clearVectorCaches(): void {
     vectorCache.clear();
     hotShardCache.clear();
   }
 
+  function estimateShardCacheBytes(): number {
+    let bytes = 0;
+    for (const entry of hotShardCache.values()) bytes += entry.bytes;
+    return bytes;
+  }
+
+  /** Evicts coldest shards first (hot:7 -> hot:1, keeping hot:0 hottest until last); returns exact freed bytes. */
+  function evictShardCache(targetBytes: number): number {
+    if (!(targetBytes > 0)) return 0;
+    let freed = 0;
+    for (let i = MAX_HOT_SHARDS - 1; i >= 0 && freed < targetBytes; i--) {
+      const entry = hotShardCache.get(i);
+      if (!entry) continue;
+      hotShardCache.delete(i);
+      freed += entry.bytes;
+    }
+    return freed;
+  }
+
   async function loadHotShard(index: number): Promise<VectorMatrixShard | null> {
     try {
       ensurePackedBlobsTable(sql);
       const entry = await getPackedBlob(sql, HOT_VECTOR_NS, hotShardKey(index));
-      if (entry === undefined) {
-        hotShardCache.delete(index);
-        return null;
-      }
+      if (entry === undefined) { hotShardCache.delete(index); return null; }
       const key = `${entry.version}:${entry.crc32}:${entry.updatedAt}`;
       const cached = hotShardCache.get(index);
       if (cached?.key === key) return cached.shard;
       const shard = decodeVectorMatrixShard(entry.bytes);
-      if (!shard) {
-        hotShardCache.delete(index);
-        return null;
-      }
-      hotShardCache.set(index, { key, shard });
+      if (!shard) { hotShardCache.delete(index); return null; }
+      hotShardCache.set(index, { key, shard, bytes: estimateVectorShardBytes(shard, key) });
       return shard;
     } catch (cause) {
-      console.warn(
-        "memory_packed_shard_read_failed",
-        cause instanceof Error ? cause.message : String(cause),
-      );
+      console.warn("memory_packed_shard_read_failed", cause instanceof Error ? cause.message : String(cause));
       hotShardCache.delete(index);
       return null;
     }
@@ -160,8 +148,7 @@ export function makeMemoryVectorIndex(deps: {
   async function loadActiveShards(): Promise<VectorMatrixShard[]> {
     const shards: VectorMatrixShard[] = [];
     const known = knownHotShardCount.get(sql);
-    const probeLimit =
-      known !== undefined && known > 0 ? Math.min(known, MAX_HOT_SHARDS) : MAX_HOT_SHARDS;
+    const probeLimit = known !== undefined && known > 0 ? Math.min(known, MAX_HOT_SHARDS) : MAX_HOT_SHARDS;
     for (let i = 0; i < probeLimit; i++) {
       const shard = await loadHotShard(i);
       if (!shard) break;
@@ -175,47 +162,33 @@ export function makeMemoryVectorIndex(deps: {
   async function rebuildHotShardFromDb(): Promise<void> {
     try {
       ensurePackedBlobsTable(sql);
-      const rows = sql
-        .exec<{ id: string; embedding: SqlStorageValue }>(
-          `SELECT id, embedding FROM tock_memory_items
-           WHERE superseded_by IS NULL AND embedding IS NOT NULL
-           ORDER BY created_at DESC LIMIT ?`,
-          MAX_HOT_VECTORS,
-        )
-        .toArray();
-      const ids: string[] = [];
-      const vectors: Float32Array[] = [];
+      const rows = sql.exec<{ id: string; embedding: SqlStorageValue }>(
+        `SELECT id, embedding FROM tock_memory_items
+         WHERE superseded_by IS NULL AND embedding IS NOT NULL
+         ORDER BY created_at DESC LIMIT ?`,
+        MAX_HOT_VECTORS,
+      ).toArray();
+      const ids: string[] = [], vectors: Float32Array[] = [];
       let dims = 0;
       for (const row of rows) {
         const vec = decodeEmbedding(row.embedding);
         if (!vec || vec.length === 0) continue;
         if (dims === 0) dims = vec.length;
         if (vec.length !== dims) continue;
-        ids.push(String(row.id));
-        vectors.push(vec);
+        ids.push(String(row.id)); vectors.push(vec);
       }
       const shardCount = Math.ceil(ids.length / MAX_HOT_SHARD_VECTORS);
       for (let i = 0; i < MAX_HOT_SHARDS; i++) {
         hotShardCache.delete(i);
-        if (i >= shardCount) {
-          deletePackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i));
-          continue;
-        }
+        if (i >= shardCount) { deletePackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i)); continue; }
         const start = i * MAX_HOT_SHARD_VECTORS;
         const end = Math.min(ids.length, start + MAX_HOT_SHARD_VECTORS);
-        const bytes = encodeVectorMatrixShard({
-          dims,
-          ids: ids.slice(start, end),
-          vectors: vectors.slice(start, end),
-        });
+        const bytes = encodeVectorMatrixShard({ dims, ids: ids.slice(start, end), vectors: vectors.slice(start, end) });
         await putPackedBlob(sql, HOT_VECTOR_NS, hotShardKey(i), bytes);
       }
       knownHotShardCount.set(sql, shardCount);
     } catch (cause) {
-      console.warn(
-        "memory_packed_shard_rebuild_failed",
-        cause instanceof Error ? cause.message : String(cause),
-      );
+      console.warn("memory_packed_shard_rebuild_failed", cause instanceof Error ? cause.message : String(cause));
       hotShardCache.clear();
       knownHotShardCount.delete(sql);
     }
@@ -568,6 +541,8 @@ export function makeMemoryVectorIndex(deps: {
     syncHotShardMutation,
     enqueueHotShardWork,
     drainPendingHotShardWork,
+    estimateShardCacheBytes,
+    evictShardCache,
   };
 }
 
