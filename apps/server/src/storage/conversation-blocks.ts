@@ -1,4 +1,5 @@
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+import type { EntryRecord } from "@earendil-works/pi-durable";
 
 /** Entries packed into one cold block per work item. */
 export const DEFAULT_BLOCK_SIZE = 32;
@@ -9,6 +10,7 @@ export const RETIRED_ROW_THRESHOLD_BYTES = 4096;
 
 const DEFAULT_MIN_TOTAL_BYTES = RETIRED_ROW_THRESHOLD_BYTES * 2;
 const BLOCK_FORMAT_VERSION = 0x01;
+const COMPRESSED_BLOB_MAGIC = 0x01;
 
 const BLOCKS_TABLE = `CREATE TABLE IF NOT EXISTS pi_entry_blocks (
   conversation_id INTEGER NOT NULL,
@@ -52,6 +54,10 @@ export type CompactionResult = {
   readonly savedBytes: number;
 };
 
+export type CompactColdBlocksResult = CompactionResult & {
+  readonly conversationsCompacted: number;
+};
+
 export type ReadConversationEntriesOptions = {
   /** Exclusive lower bound on entry ID. */
   readonly afterId?: number;
@@ -72,6 +78,19 @@ export function ensureConversationBlocksSchema(sql: SqlStorage): void {
     if (!(error instanceof Error && error.message.includes("no such table"))) throw error;
   }
   sql.exec(BLOCKS_TABLE);
+}
+
+/**
+ * Detects live blocks without creating the table: missing tables bill zero rows and keep
+ * callers on their existing read-only SQLite path.
+ */
+export function probeConversationBlocks(sql: SqlStorage): boolean {
+  try {
+    return sql.exec("SELECT 1 FROM pi_entry_blocks LIMIT 1").toArray().length > 0;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("no such table")) return false;
+    throw error;
+  }
 }
 
 /**
@@ -156,6 +175,23 @@ export function findEntryInBlock(block: Uint8Array, entryId: number): PackedEntr
   return undefined;
 }
 
+/** Point lookup across cold blocks for one conversation after a hot-row miss. */
+export function findConversationBlockEntry(
+  sql: SqlStorage,
+  conversationId: number,
+  entryId: number,
+): PackedEntryItem | undefined {
+  const row = sql
+    .exec<{ block: ArrayBuffer }>(
+      "SELECT block FROM pi_entry_blocks WHERE conversation_id = ? AND first_id <= ? AND last_id >= ? LIMIT 1",
+      conversationId,
+      entryId,
+      entryId,
+    )
+    .toArray()[0];
+  return row === undefined ? undefined : findEntryInBlock(toBytes(row.block), entryId);
+}
+
 function emptyCompactionResult(): CompactionResult {
   return { blocksCreated: 0, entriesPacked: 0, rawBytes: 0, compressedBytes: 0, savedBytes: 0 };
 }
@@ -177,7 +213,11 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 function decodeStoredRecord(value: unknown): unknown {
-  return JSON.parse(decoder.decode(toBytes(value))) as unknown;
+  const bytes = toBytes(value);
+  if (bytes.byteLength > 0 && bytes[0] === COMPRESSED_BLOB_MAGIC) {
+    return JSON.parse(decoder.decode(inflateRawSync(bytes.subarray(1)))) as unknown;
+  }
+  return JSON.parse(decoder.decode(bytes)) as unknown;
 }
 
 type EntryRow = {
@@ -383,14 +423,8 @@ export function readConversationEntriesWithBlocks(
   const entries: PackedEntryItem[] = [];
   const blockClauses = ["conversation_id = ?"];
   const blockParams: SqlStorageValue[] = [conversationId];
-  if (afterId !== undefined) {
-    blockClauses.push("last_id > ?");
-    blockParams.push(afterId);
-  }
-  if (beforeId !== undefined) {
-    blockClauses.push("first_id < ?");
-    blockParams.push(beforeId);
-  }
+  if (afterId !== undefined) { blockClauses.push("last_id > ?"); blockParams.push(afterId); }
+  if (beforeId !== undefined) { blockClauses.push("first_id < ?"); blockParams.push(beforeId); }
   const blockRows = sql
     .exec<{ block: ArrayBuffer }>(
       `SELECT block FROM pi_entry_blocks WHERE ${blockClauses.join(" AND ")} ORDER BY first_id ASC`,
@@ -407,14 +441,8 @@ export function readConversationEntriesWithBlocks(
 
   const entryClauses = ["conversation_id = ?"];
   const entryParams: SqlStorageValue[] = [conversationId];
-  if (afterId !== undefined) {
-    entryClauses.push("id > ?");
-    entryParams.push(afterId);
-  }
-  if (beforeId !== undefined) {
-    entryClauses.push("id < ?");
-    entryParams.push(beforeId);
-  }
+  if (afterId !== undefined) { entryClauses.push("id > ?"); entryParams.push(afterId); }
+  if (beforeId !== undefined) { entryClauses.push("id < ?"); entryParams.push(beforeId); }
   const rows = sql
     .exec<EntryRow>(
       `SELECT id, commit_seq, head, record FROM pi_entries WHERE ${entryClauses.join(" AND ")} ORDER BY id ASC`,
@@ -422,14 +450,61 @@ export function readConversationEntriesWithBlocks(
     )
     .toArray();
   for (const row of rows) {
-    entries.push({
-      id: row.id,
-      commitSeq: row.commit_seq,
-      head: row.head,
-      record: decodeStoredRecord(row.record),
-    });
+    entries.push({ id: row.id, commitSeq: row.commit_seq, head: row.head, record: decodeStoredRecord(row.record) });
   }
 
   entries.sort((left, right) => left.id - right.id);
   return limit === undefined ? entries : entries.slice(0, limit);
+}
+
+/** Merges cold blocks and hot rows within an inclusive ID range in the requested order. */
+export function scanConversationEntriesWithBlocks(
+  sql: SqlStorage, conversationId: number, order: "ascending" | "descending",
+  limit: number, minId?: number, maxId?: number,
+): EntryRecord[] {
+  if (limit <= 0) return [];
+  const dir = order === "ascending" ? "ASC" : "DESC";
+  const entryClauses = ["conversation_id = ?"];
+  const entryParams: SqlStorageValue[] = [conversationId];
+  if (minId !== undefined) { entryClauses.push("id >= ?"); entryParams.push(minId); }
+  if (maxId !== undefined) { entryClauses.push("id <= ?"); entryParams.push(maxId); }
+  const hotRows = sql.exec<EntryRow>(
+    `SELECT id, commit_seq, head, record FROM pi_entries WHERE ${entryClauses.join(" AND ")} ORDER BY id ${dir} LIMIT ?`,
+    ...entryParams, limit,
+  ).toArray();
+  const hot: PackedEntryItem[] = hotRows.map((row) => ({
+    id: row.id, commitSeq: row.commit_seq, head: row.head, record: decodeStoredRecord(row.record),
+  }));
+  const blockClauses = ["conversation_id = ?"];
+  const blockParams: SqlStorageValue[] = [conversationId];
+  if (minId !== undefined) { blockClauses.push("last_id >= ?"); blockParams.push(minId); }
+  if (maxId !== undefined) { blockClauses.push("first_id <= ?"); blockParams.push(maxId); }
+  const blockRows = sql.exec<{ block: ArrayBuffer }>(
+    `SELECT block FROM pi_entry_blocks WHERE ${blockClauses.join(" AND ")} ORDER BY first_id ${dir}`,
+    ...blockParams,
+  ).toArray();
+  const cold: PackedEntryItem[] = [];
+  for (const row of blockRows) {
+    const unpacked = unpackEntriesBlock(toBytes(row.block));
+    for (let offset = 0; offset < unpacked.length; offset++) {
+      const item = unpacked[order === "ascending" ? offset : unpacked.length - 1 - offset]!;
+      if ((minId !== undefined && item.id < minId) || (maxId !== undefined && item.id > maxId)) continue;
+      cold.push(item);
+      if (cold.length >= limit) break;
+    }
+    if (cold.length >= limit) break;
+  }
+  const merged: PackedEntryItem[] = [];
+  let coldIndex = 0, hotIndex = 0;
+  while (merged.length < limit && (coldIndex < cold.length || hotIndex < hot.length)) {
+    const coldItem = cold[coldIndex], hotItem = hot[hotIndex];
+    if (coldItem !== undefined && hotItem !== undefined && coldItem.id === hotItem.id) {
+      merged.push(coldItem); coldIndex++; hotIndex++;
+      continue;
+    }
+    const takeCold = hotItem === undefined || (coldItem !== undefined &&
+      (order === "ascending" ? coldItem.id < hotItem.id : coldItem.id > hotItem.id));
+    if (takeCold) { merged.push(coldItem!); coldIndex++; } else { merged.push(hotItem!); hotIndex++; }
+  }
+  return merged.map((item) => item.record as EntryRecord);
 }
