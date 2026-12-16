@@ -1,3 +1,7 @@
+import {
+  createFetchAbortGuard, createIdleWatchdog, pipeStreamWithAbort, replayStreamWithFirstChunk, type FetchLimiter,
+} from "./fetch-limiter.js";
+
 export const DEFAULT_MAX_TOOL_ARGS_BYTES = 64 * 1024;
 export const DEFAULT_MAX_TOTAL_TOOL_ARGS_BYTES = 256 * 1024;
 export const DEFAULT_MAX_TOOL_CALLS = 64;
@@ -7,13 +11,13 @@ export const DEFAULT_MAX_SSE_LINE_BYTES = 512 * 1024;
 const utf8Encoder = new TextEncoder();
 
 export interface SseAccumulatorOptions {
-  readonly maxToolArgsBytes?: number; readonly maxTotalToolArgsBytes?: number;
-  readonly maxToolCalls?: number; readonly maxTextBytes?: number; readonly maxLineBytes?: number;
+  readonly maxToolArgsBytes?: number; readonly maxTotalToolArgsBytes?: number; readonly maxLineBytes?: number;
+  readonly maxToolCalls?: number; readonly maxTextBytes?: number;
 }
 
 export interface AccumulatedToolCall {
-  readonly index: number; readonly id: string; readonly name: string;
-  readonly arguments: string; readonly argumentsBytes: number; readonly truncated: boolean;
+  readonly index: number; readonly id: string; readonly name: string; readonly truncated: boolean;
+  readonly arguments: string; readonly argumentsBytes: number;
 }
 
 export interface LlmTokenUsage {
@@ -21,11 +25,10 @@ export interface LlmTokenUsage {
 }
 
 export interface LlmStreamSummary {
-  readonly text: string; readonly textTruncated: boolean; readonly reasoning: string;
-  readonly toolCalls: readonly AccumulatedToolCall[]; readonly toolArgsTruncated: boolean;
-  readonly finishReason: string | null; readonly usage: LlmTokenUsage | null;
+  readonly text: string; readonly textTruncated: boolean; readonly reasoning: string; readonly toolArgsTruncated: boolean;
+  readonly toolCalls: readonly AccumulatedToolCall[]; readonly finishReason: string | null; readonly usage: LlmTokenUsage | null;
   readonly chunkCount: number; readonly bytesForwarded: number; readonly dataEvents: number;
-  readonly aborted: boolean;
+  readonly aborted: boolean; readonly idleTimedOut?: boolean;
 }
 
 export interface SsePassThroughHandle {
@@ -40,20 +43,19 @@ export interface ResolveLlmUpstreamUrlInput {
 export interface ProxyLlmSseOptions {
   readonly upstreamUrl: string; readonly aiGatewayUrl?: string; readonly aiGatewayBaseUrl?: string;
   readonly method?: string; readonly headers?: HeadersInit; readonly body?: BodyInit | null;
-  readonly signal?: AbortSignal; readonly accumulator?: SseAccumulatorOptions;
-  readonly fetcher?: typeof fetch;
+  readonly signal?: AbortSignal; readonly accumulator?: SseAccumulatorOptions; readonly fetchLimiter?: FetchLimiter;
+  readonly fetcher?: typeof fetch; readonly firstByteTimeoutMs?: number; readonly streamIdleTimeoutMs?: number;
 }
 
 export type ProxyLlmSseResult =
   | {
-      readonly ok: true; readonly status: number; readonly headers: Headers;
-      readonly body: ReadableStream<Uint8Array>; readonly response: Response;
-      readonly upstreamUrl: string; readonly summary: Promise<LlmStreamSummary>;
+      readonly ok: true; readonly status: number; readonly headers: Headers; readonly response: Response;
+      readonly body: ReadableStream<Uint8Array>; readonly upstreamUrl: string; readonly summary: Promise<LlmStreamSummary>;
     }
   | {
-      readonly ok: false;
-      readonly reason: "invalid_url" | "aborted" | "upstream_error" | "network_error" | "redirect_blocked";
-      readonly status?: number; readonly message: string; readonly upstreamUrl?: string;
+      readonly ok: false; readonly status?: number; readonly message: string; readonly upstreamUrl?: string;
+      readonly reason: "invalid_url" | "aborted" | "upstream_error" | "network_error" | "redirect_blocked" | "first_byte_timeout";
+      readonly retryable?: boolean;
     };
 
 interface MutableToolCall {
@@ -124,7 +126,7 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-export function createSsePassThroughTransform(options?: SseAccumulatorOptions): SsePassThroughHandle {
+export function createSsePassThroughTransform(options?: SseAccumulatorOptions, onChunk?: () => void): SsePassThroughHandle {
   const maxToolArgsBytes = Math.max(0, options?.maxToolArgsBytes ?? DEFAULT_MAX_TOOL_ARGS_BYTES);
   const maxTotalToolArgsBytes = Math.max(0, options?.maxTotalToolArgsBytes ?? DEFAULT_MAX_TOTAL_TOOL_ARGS_BYTES);
   const maxToolCalls = Math.max(0, options?.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS);
@@ -539,6 +541,7 @@ export function createSsePassThroughTransform(options?: SseAccumulatorOptions): 
       controller.enqueue(chunk);
       chunkCount += 1;
       bytesForwarded += chunk.byteLength;
+      if (chunk.byteLength > 0) onChunk?.();
       ingestDecodedText(decoder.decode(chunk, { stream: true }));
     },
     flush() {
@@ -554,6 +557,13 @@ export function createSsePassThroughTransform(options?: SseAccumulatorOptions): 
   return { transform, done, markAborted };
 }
 
+function firstByteTimeoutResult(upstreamUrl: string, ms: number): ProxyLlmSseResult {
+  return {
+    ok: false, reason: "first_byte_timeout", status: 504, retryable: true,
+    message: `Upstream LLM first byte timed out after ${ms}ms`, upstreamUrl,
+  };
+}
+
 export async function proxyLlmSseStream(options: ProxyLlmSseOptions): Promise<ProxyLlmSseResult> {
   const upstreamUrl = resolveLlmUpstreamUrl({
     upstreamUrl: options.upstreamUrl,
@@ -565,66 +575,101 @@ export async function proxyLlmSseStream(options: ProxyLlmSseOptions): Promise<Pr
     return { ok: false, reason: "aborted", message: "Upstream LLM request aborted before dispatch", upstreamUrl };
   }
 
+  let releaseSlot: (() => void) | null = null;
+  if (options.fetchLimiter) {
+    try { releaseSlot = await options.fetchLimiter.acquire(options.signal); }
+    catch (err) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return { ok: false, reason: "aborted", message: "Upstream LLM request aborted while waiting for a fetch slot", upstreamUrl };
+      }
+      return { ok: false, reason: "network_error", message: err instanceof Error ? err.message : String(err), upstreamUrl };
+    }
+  }
+
   const fetcher = options.fetcher ?? globalThis.fetch;
   const headers = new Headers(options.headers);
   if (!headers.has("accept")) headers.set("accept", "text/event-stream");
 
+  const firstByteMs = options.firstByteTimeoutMs ?? 0;
+  const guard = createFetchAbortGuard(firstByteMs, options.signal);
+  const release = (): void => {
+    guard.dispose();
+    const slot = releaseSlot;
+    releaseSlot = null;
+    slot?.();
+  };
+
   let upstream: Response;
   try {
-    upstream = await fetcher(upstreamUrl, {
-      method: options.method ?? "POST",
-      headers,
-      body: options.body ?? null,
-      redirect: "manual",
-      ...(options.signal ? { signal: options.signal } : {}),
+    const request = fetcher(upstreamUrl, {
+      method: options.method ?? "POST", headers, body: options.body ?? null,
+      redirect: "manual", signal: guard.signal,
     });
+    upstream = guard.firstByteDeadline ? await Promise.race([request, guard.firstByteDeadline]) : await request;
   } catch (err) {
+    release();
+    if (guard.timedOut()) return firstByteTimeoutResult(upstreamUrl, firstByteMs);
     if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
       return { ok: false, reason: "aborted", message: "Upstream LLM request aborted", upstreamUrl };
     }
-    return {
-      ok: false,
-      reason: "network_error",
-      message: err instanceof Error ? err.message : String(err),
-      upstreamUrl,
-    };
+    return { ok: false, reason: "network_error", message: err instanceof Error ? err.message : String(err), upstreamUrl };
   }
 
   if (upstream.status >= 300 && upstream.status < 400) {
     await upstream.body?.cancel().catch(() => undefined);
+    release();
     return {
-      ok: false,
-      reason: "redirect_blocked",
-      status: upstream.status,
-      message: "Upstream LLM redirect refused to protect credentials",
-      upstreamUrl,
+      ok: false, reason: "redirect_blocked", status: upstream.status,
+      message: "Upstream LLM redirect refused to protect credentials", upstreamUrl,
     };
   }
 
   if (!upstream.ok) {
+    guard.clearFirstByte();
     let errorDetail = `upstream_http_${upstream.status}`;
-    try {
-      const text = await upstream.text();
-      if (text) errorDetail = text.slice(0, 1024);
-    } catch {
-      // Ignore error body read failures.
-    }
-    return {
-      ok: false,
-      reason: "upstream_error",
-      status: upstream.status,
-      message: errorDetail,
-      upstreamUrl,
-    };
+    try { const text = await upstream.text(); if (text) errorDetail = text.slice(0, 1024); } catch { /* ignore */ }
+    release();
+    return { ok: false, reason: "upstream_error", status: upstream.status, message: errorDetail, upstreamUrl };
   }
 
-  const handle = createSsePassThroughTransform(options.accumulator);
   const responseHeaders = new Headers(upstream.headers);
   if (!responseHeaders.has("content-type")) responseHeaders.set("content-type", "text/event-stream; charset=utf-8");
   responseHeaders.set("cache-control", "no-store");
 
-  if (!upstream.body) {
+  let streamBody = upstream.body;
+  if (streamBody && guard.firstByteDeadline) {
+    const reader = streamBody.getReader();
+    let first: Uint8Array | null = null;
+    let done = false;
+    try {
+      const read = await Promise.race([reader.read(), guard.firstByteDeadline]);
+      if (guard.timedOut()) throw new Error("first_byte_timeout");
+      if (read.done) done = true; else first = read.value;
+    } catch (err) {
+      await reader.cancel().catch(() => undefined); reader.releaseLock(); release();
+      if (guard.timedOut()) return firstByteTimeoutResult(upstreamUrl, firstByteMs);
+      if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return { ok: false, reason: "aborted", message: "Upstream LLM request aborted", upstreamUrl };
+      }
+      return { ok: false, reason: "network_error", message: err instanceof Error ? err.message : String(err), upstreamUrl };
+    }
+    guard.clearFirstByte();
+    streamBody = replayStreamWithFirstChunk(reader, first, done);
+  } else { guard.clearFirstByte(); }
+
+  let idleTimedOut = false;
+  let idleWatcher: ReturnType<typeof createIdleWatchdog> | null = null;
+  const handle = createSsePassThroughTransform(options.accumulator, () => idleWatcher?.touch());
+  const idleMs = options.streamIdleTimeoutMs ?? 0;
+  if (idleMs > 0) {
+    idleWatcher = createIdleWatchdog(idleMs, () => {
+      idleTimedOut = true; handle.markAborted(); guard.abort();
+    });
+  }
+
+  if (!streamBody) {
     handle.transform.writable.close().catch(() => undefined);
+    idleWatcher?.stop(); release();
     const response = new Response(handle.transform.readable, { status: upstream.status, headers: responseHeaders });
     return {
       ok: true, status: upstream.status, headers: responseHeaders, body: handle.transform.readable,
@@ -634,13 +679,13 @@ export async function proxyLlmSseStream(options: ProxyLlmSseOptions): Promise<Pr
 
   const onAbort = (): void => { handle.markAborted(); };
   options.signal?.addEventListener("abort", onAbort, { once: true });
-
-  const pipePromise = upstream.body
-    .pipeTo(handle.transform.writable, options.signal ? { signal: options.signal } : undefined)
+  const pipePromise = pipeStreamWithAbort(streamBody, handle.transform.writable, guard.signal)
     .catch(() => { handle.markAborted(); })
-    .finally(() => { options.signal?.removeEventListener("abort", onAbort); });
+    .finally(() => { idleWatcher?.stop(); options.signal?.removeEventListener("abort", onAbort); release(); });
 
-  const summary = Promise.all([handle.done, pipePromise]).then(([resolved]) => resolved);
+  const summary = Promise.all([handle.done, pipePromise]).then(([resolved]) =>
+    idleTimedOut ? { ...resolved, aborted: true, idleTimedOut: true } : resolved,
+  );
   const response = new Response(handle.transform.readable, { status: upstream.status, headers: responseHeaders });
   return {
     ok: true, status: upstream.status, headers: responseHeaders, body: handle.transform.readable,
