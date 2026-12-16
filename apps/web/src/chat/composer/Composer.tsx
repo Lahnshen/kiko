@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -760,6 +761,7 @@ export function Composer({
   const plainTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const plainTextRef = useRef("")
   const pendingFocusAfterBootRef = useRef(false)
+  const pendingFocusAfterMountRef = useRef(false)
   const pendingInsertAtRef = useRef(false)
   const pendingSlashCmdRef = useRef<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -1995,15 +1997,15 @@ export function Composer({
       }
       if (pendingInsertAtRef.current) {
         pendingInsertAtRef.current = false
-        ed.chain().focus("end").insertContent({ type: "text", text: ed.isEmpty ? "@" : " @" }).run()
+        ed.chain().insertContent({ type: "text", text: ed.isEmpty ? "@" : " @" }).run()
+        pendingFocusAfterMountRef.current = true
       } else if (pendingSlashCmdRef.current) {
         const cmd = pendingSlashCmdRef.current
         pendingSlashCmdRef.current = null
-        ed.chain().setMeta(PROGRAM_EDIT, true).focus("end").insertContent({ type: "text", text: `/${cmd} ` }).run()
+        ed.chain().setMeta(PROGRAM_EDIT, true).insertContent({ type: "text", text: `/${cmd} ` }).run()
+        pendingFocusAfterMountRef.current = true
       } else if (hadPlainFocus) {
-        requestAnimationFrame(() => {
-          editorRef.current?.commands.focus("end")
-        })
+        pendingFocusAfterMountRef.current = true
       }
       setEditorReady(true)
     }).catch((err) => {
@@ -2026,6 +2028,28 @@ export function Composer({
       setEditorReady(false)
     }
   }, [editorRequested])
+
+  // Hand off focus synchronously on the exact commit that unmounts the deferred
+  // textarea and reveals TipTap's host so rapid click -> type -> Enter never loses focus.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- imperative focus handoff to the mounted TipTap host
+  useLayoutEffect(() => {
+    if (!editorReady || !pendingFocusAfterMountRef.current) return
+    pendingFocusAfterMountRef.current = false
+    const ed = editorRef.current
+    if (!ed) return
+    const trailing = plainTextRef.current
+    if (trailing) {
+      plainTextRef.current = ""
+      setPlainText("")
+      programmaticAttachmentSyncRef.current = true
+      ed.chain()
+        .setMeta(PROGRAM_EDIT, true)
+        .insertContent({ type: "text", text: trailing })
+        .run()
+      programmaticAttachmentSyncRef.current = false
+    }
+    ed.commands.focus("end")
+  }, [editorReady])
 
   // Update TipTap placeholder when channel name changes.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- pushes the placeholder and aria-label into the TipTap view
@@ -2747,6 +2771,8 @@ export function Composer({
             {!editorReady && (
               <textarea
                 ref={plainTextareaRef}
+                role="textbox"
+                aria-multiline="true"
                 rows={1}
                 value={plainText}
                 placeholder={placeholderText}

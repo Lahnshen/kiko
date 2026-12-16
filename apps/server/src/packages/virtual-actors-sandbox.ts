@@ -5,22 +5,19 @@ import {
   layerWith as sandboxGovernorLayerWith,
   SandboxGovernor,
   type DisposableSandbox,
-  type SandboxGovernorService,
   type SandboxLease,
 } from "../runtime/SandboxGovernor.js";
 
-let isolateGovernorRuntime: ReturnType<typeof makeIsolateGovernorRuntime> | undefined;
-let isolateGovernor: SandboxGovernorService | undefined;
+export interface VirtualActorGovernorHandle {
+  readonly run: <A, E>(effect: Effect.Effect<A, E, SandboxGovernor>) => Promise<A>;
+}
 
-const makeIsolateGovernorRuntime = () => ManagedRuntime.make(sandboxGovernorLayerWith());
-
-/** Isolate-wide fallback governor used when sandbox code runs outside Effect DI. */
-export function getIsolateSandboxGovernor(): SandboxGovernorService {
-  if (!isolateGovernor) {
-    isolateGovernorRuntime = makeIsolateGovernorRuntime();
-    isolateGovernor = isolateGovernorRuntime.runSync(SandboxGovernor);
-  }
-  return isolateGovernor;
+/** Creates a DO-scoped governor runtime for virtual actors (no cross-DO sharing, no stale-closure sandbox pooling). */
+export function createVirtualActorGovernor(): VirtualActorGovernorHandle {
+  const runtime = ManagedRuntime.make(sandboxGovernorLayerWith({ maxPoolSize: 0 }));
+  return {
+    run: (effect) => runtime.runPromise(effect),
+  };
 }
 
 /** Free-tier virtual actors floor alarm delays at 60s unless overridden for tests. */
@@ -394,6 +391,7 @@ interface VirtualActorHostContext {
   readonly allowAlarmSchedule: () => boolean;
   readonly markDirty: () => void;
   readonly pendingAlarms: PendingAlarmSchedule[];
+  readonly governor?: VirtualActorGovernorHandle;
 }
 
 function buildVirtualActorHostFunctions(
@@ -544,6 +542,7 @@ interface SandboxExecutionInput {
   readonly minAlarmDelaySeconds: number;
   readonly markDirty: () => void;
   readonly pendingAlarms: PendingAlarmSchedule[];
+  readonly governor?: VirtualActorGovernorHandle;
 }
 
 export interface SandboxActionOutcome {
@@ -607,52 +606,53 @@ export async function executeVirtualActorExport(
     },
     asyncFunctions: hostFunctions,
   };
-  const governor = getIsolateSandboxGovernor();
-  if (!isolateGovernorRuntime) throw new Error("sandbox_governor_runtime_unavailable");
+  const governorHandle = input.governor ?? createVirtualActorGovernor();
   const key = `${input.state.meta.packageId}:${input.state.meta.actorId}:${input.action}`;
   let settled: SettledActorOutcome;
   try {
-    settled = await isolateGovernorRuntime.runPromise(
-      governor.withLease({
-        key,
-        tier: "action",
-        acquire: (limits) =>
-          Effect.promise(async (): Promise<DisposableSandbox> => {
-            try {
-              return await createGovernedActorSandbox(limits, sandboxOptions);
-            } catch (cause) {
-              throw cause instanceof Error ? cause : new Error(errorMessage(cause));
-            }
-          }),
-        run: (sandbox) =>
-          Effect.promise(async (): Promise<SettledActorOutcome> => {
-            try {
-              const script = buildActorInvokeScript(input.source, prepared.body, input.passActorOnly);
-              const raw = await (sandbox as Sandbox).runAsync(script, {
-                __meta: {
-                  actorId: input.state.meta.actorId,
-                  packageId: input.state.meta.packageId,
-                  label: input.state.meta.label,
-                  config: parseRecordJson(input.state.configJson),
-                },
-                __action: input.action,
-                __payload: input.payload,
-                __optional: input.optional,
-              });
-              const record = asPlainRecord(raw);
-              return {
-                ok: true,
-                outcome: {
-                  missing: record.__tock_missing__ === true,
-                  value: record.value,
-                  logs,
-                },
-              };
-            } catch (cause) {
-              return { ok: false, cause };
-            }
-          }),
-      }),
+    settled = await governorHandle.run(
+      Effect.flatMap(SandboxGovernor, (governor) =>
+        governor.withLease({
+          key,
+          tier: "action",
+          acquire: (limits) =>
+            Effect.promise(async (): Promise<DisposableSandbox> => {
+              try {
+                return await createGovernedActorSandbox(limits, sandboxOptions);
+              } catch (cause) {
+                throw cause instanceof Error ? cause : new Error(errorMessage(cause));
+              }
+            }),
+          run: (sandbox) =>
+            Effect.promise(async (): Promise<SettledActorOutcome> => {
+              try {
+                const script = buildActorInvokeScript(input.source, prepared.body, input.passActorOnly);
+                const raw = await (sandbox as Sandbox).runAsync(script, {
+                  __meta: {
+                    actorId: input.state.meta.actorId,
+                    packageId: input.state.meta.packageId,
+                    label: input.state.meta.label,
+                    config: parseRecordJson(input.state.configJson),
+                  },
+                  __action: input.action,
+                  __payload: input.payload,
+                  __optional: input.optional,
+                });
+                const record = asPlainRecord(raw);
+                return {
+                  ok: true,
+                  outcome: {
+                    missing: record.__tock_missing__ === true,
+                    value: record.value,
+                    logs,
+                  },
+                };
+              } catch (cause) {
+                return { ok: false, cause };
+              }
+            }),
+        }),
+      ),
     );
   } catch (cause) {
     throw cause instanceof Error ? cause : new Error(errorMessage(cause));

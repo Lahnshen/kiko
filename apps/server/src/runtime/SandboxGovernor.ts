@@ -413,7 +413,10 @@ const make = Effect.fn("SandboxGovernor.make")(function* (config: SandboxGoverno
     return SandboxGovernor.of({ withLease, stats, drainPool });
   });
 
+export const makeSandboxGovernor = (overrides: SandboxGovernorConfigInput = {}) =>
+  make(resolveSandboxGovernorConfig(overrides));
+
 export const layerWith = (overrides: SandboxGovernorConfigInput = {}) =>
-  Layer.effect(SandboxGovernor, make(resolveSandboxGovernorConfig(overrides)));
+  Layer.effect(SandboxGovernor, makeSandboxGovernor(overrides));
 
 export const layer = layerWith();

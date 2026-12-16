@@ -10,6 +10,7 @@ import { AdaptiveAlarmPolicy, ALARM_COALESCE_WINDOW_MS } from "../do/actor-sql.j
 import type { ActorDispatcher, ActorStub } from "./Actors.js";
 import { PackageActorError } from "./errors.js";
 import {
+  createVirtualActorGovernor,
   encodeConfigJson,
   errorMessage,
   executeVirtualActorExport,
@@ -122,6 +123,7 @@ export function createVirtualActorDispatcher(
       : MIN_VIRTUAL_ALARM_DELAY_SECONDS;
   const withActorLock = createActorLock();
   const alarmPolicy = new AdaptiveAlarmPolicy();
+  const governor = createVirtualActorGovernor();
 
   const applyPendingAlarmPolicy = (
     actorKey: string,
@@ -271,6 +273,7 @@ export function createVirtualActorDispatcher(
             minAlarmDelaySeconds,
             markDirty: () => undefined,
             pendingAlarms,
+            governor,
           });
         } catch (cause) {
           throw new PackageActorError({
@@ -349,6 +352,7 @@ export function createVirtualActorDispatcher(
               dirty = true;
             },
             pendingAlarms,
+            governor,
           });
         } catch (cause) {
           if (dirty) {
@@ -444,6 +448,7 @@ export function createVirtualActorDispatcher(
             minAlarmDelaySeconds,
             markDirty: () => undefined,
             pendingAlarms,
+            governor,
           });
         } catch {
           // `onDestroy` is best-effort, matching TockActorDO.
@@ -490,6 +495,7 @@ export function createVirtualActorDispatcher(
             dirty = true;
           },
           pendingAlarms,
+          governor,
         });
       } catch (cause) {
         actionError = cause;

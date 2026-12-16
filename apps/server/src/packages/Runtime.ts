@@ -11,9 +11,8 @@ import * as Option from "effect/Option";
 import * as CircuitBreaker from "effect/persistence/CircuitBreaker";
 import * as Predicate from "effect/Predicate";
 import * as Semaphore from "effect/Semaphore";
-import { SandboxGovernor, type DisposableSandbox, type SandboxLease, type SandboxTier } from "../runtime/SandboxGovernor.js";
+import { makeSandboxGovernor, SandboxGovernor, type DisposableSandbox, type SandboxLease, type SandboxTier } from "../runtime/SandboxGovernor.js";
 import { PackageCircuitOpen, PackageSandboxError } from "./errors.js";
-import { getIsolateSandboxGovernor } from "./virtual-actors-sandbox.js";
 import { compileGlobAllowlist, getCompiledHookMatcher, matchesHook } from "./HookMatcher.js";
 import { createRuntimeHostBridge, type HostCallHandler } from "./runtime-host.js";
 import type {
@@ -89,7 +88,11 @@ export {
 const make = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
   const governorOpt = yield* Effect.serviceOption(SandboxGovernor);
-  const governor = Option.isSome(governorOpt) ? governorOpt.value : getIsolateSandboxGovernor();
+  const governor = Option.isSome(governorOpt)
+    ? governorOpt.value
+    : yield* makeSandboxGovernor().pipe(
+        Effect.tap((local) => Effect.addFinalizer(() => local.drainPool())),
+      );
   const breaker = yield* CircuitBreaker.make({
     tripPolicy: CircuitBreaker.consecutive(PACKAGE_LIMITS.circuitBreakerConsecutiveFailures),
     openDuration: `${PACKAGE_LIMITS.circuitBreakerOpenMs} millis`,

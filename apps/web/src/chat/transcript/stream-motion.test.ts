@@ -154,7 +154,7 @@ describe("deterministic streaming motion & multi-segment stability", () => {
     }
   })
 
-  it("does zero querySelector or animate work for idle row-glide mutations", async () => {
+  it("does not animate idle row-glide mutations, then glides immediately on the first active upward move", async () => {
     const viewport = document.createElement("div")
     const container = document.createElement("div")
     container.style.position = "absolute"
@@ -164,17 +164,21 @@ describe("deterministic streaming motion & multi-segment stability", () => {
     viewport.appendChild(container)
     document.body.appendChild(viewport)
     container.getAnimations = () => []
-    const animate = vi.fn(() => ({}) as Animation)
+    const animate = vi.fn(() => ({ id: "tk-row-glide", cancel: vi.fn() }) as unknown as Animation)
     container.animate = animate
-    const querySelector = vi.spyOn(container, "querySelector")
-    const stop = installRowGlide(viewport, () => false)
+    let active = false
+    const stop = installRowGlide(viewport, () => active)
     try {
-      container.style.top = "10px"
+      container.style.top = "100px"
       await Promise.resolve()
-      container.style.top = "0px"
+      container.style.top = "80px"
       await Promise.resolve()
-      expect(querySelector).not.toHaveBeenCalled()
       expect(animate).not.toHaveBeenCalled()
+
+      active = true
+      container.style.top = "40px"
+      await Promise.resolve()
+      expect(animate).toHaveBeenCalledTimes(1)
     } finally {
       stop()
       viewport.remove()
