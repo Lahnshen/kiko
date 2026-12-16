@@ -49,6 +49,35 @@ function accessBuffersFor(sql: SqlStorage): Map<string, AccessBufferEntry> {
   return buffers;
 }
 
+export const MAX_RATE_LIMIT_BUCKETS = 512;
+export const RATE_LIMIT_PRUNE_INTERVAL_MS = 60_000;
+type RateLimitBucketEntry = { timestamps: number[]; lastPrunedAt: number; hydrated: boolean };
+const rateLimitBucketsBySql = new WeakMap<SqlStorage, Map<string, RateLimitBucketEntry>>();
+const rateLimitPrunedAtBySql = new WeakMap<SqlStorage, Map<string, number>>();
+
+function rateLimitBucketsFor(sql: SqlStorage): Map<string, RateLimitBucketEntry> {
+  let buckets = rateLimitBucketsBySql.get(sql);
+  if (!buckets) {
+    buckets = new Map();
+    rateLimitBucketsBySql.set(sql, buckets);
+  }
+  return buckets;
+}
+
+function rateLimitPrunedAtFor(sql: SqlStorage): Map<string, number> {
+  let prunedAt = rateLimitPrunedAtBySql.get(sql);
+  if (!prunedAt) {
+    prunedAt = new Map();
+    rateLimitPrunedAtBySql.set(sql, prunedAt);
+  }
+  return prunedAt;
+}
+
+/** Visible for tests: number of live rate-limit bucket entries cached for this SQL handle. */
+export function rateLimitBucketCacheSize(sql: SqlStorage): number {
+  return rateLimitBucketsBySql.get(sql)?.size ?? 0;
+}
+
 function normalizeCollections(raw?: readonly string[]): readonly string[] {
   if (!raw || raw.length === 0) return [];
   const out = new Set<string>();
@@ -276,46 +305,88 @@ export function makePublicationOps(deps: PublicationOpsDeps) {
     const ipHash = yield* Effect.promise(() => sha256Hex(clientIp.trim() || "unknown"));
     const ipBucket = `ip:${ipHash.slice(0, 32)}`;
     const pubBucket = "pub";
+    const cache = rateLimitBucketsFor(sql);
 
-    sql.exec(
-      `DELETE FROM tock_artifact_pub_rate_limits WHERE publication_id = ? AND created_at <= ?`,
-      publicationId,
-      cutoff,
-    );
+    const getBucketEntry = (bucket: string): RateLimitBucketEntry => {
+      const key = `${publicationId}\u0000${bucket}`;
+      let entry = cache.get(key);
+      if (entry) {
+        // Refresh LRU position on every access.
+        cache.delete(key);
+        cache.set(key, entry);
+      } else {
+        const rows = sql
+          .exec<{ created_at: number }>(
+            `SELECT created_at FROM tock_artifact_pub_rate_limits
+             WHERE publication_id = ? AND bucket_key = ? AND created_at > ?
+             ORDER BY created_at ASC`,
+            publicationId,
+            bucket,
+            cutoff,
+          )
+          .toArray();
+        entry = {
+          timestamps: rows.map((row) => Number(row.created_at)),
+          lastPrunedAt: rateLimitPrunedAtFor(sql).get(publicationId) ?? 0,
+          hydrated: true,
+        };
+        if (cache.size >= MAX_RATE_LIMIT_BUCKETS) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey !== undefined) cache.delete(oldestKey);
+        }
+        cache.set(key, entry);
+      }
+      // Drop timestamps that have fallen out of the current sliding window in memory.
+      let expired = 0;
+      while (expired < entry.timestamps.length && entry.timestamps[expired]! <= cutoff) expired += 1;
+      if (expired > 0) entry.timestamps.splice(0, expired);
+      return entry;
+    };
 
-    const checkBucket = (bucket: string, limit: number): number | null => {
-      const rows = sql
-        .exec<{ created_at: number }>(
-          `SELECT created_at FROM tock_artifact_pub_rate_limits
-           WHERE publication_id = ? AND bucket_key = ? AND created_at > ?
-           ORDER BY created_at ASC`,
-          publicationId,
-          bucket,
-          cutoff,
-        )
-        .toArray();
-      if (rows.length < limit) return null;
-      const oldest = Number(rows[0]!.created_at);
+    const retryAfterFor = (entry: RateLimitBucketEntry, limit: number): number | null => {
+      if (entry.timestamps.length < limit) return null;
+      const oldest = entry.timestamps[0]!;
       return Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
     };
 
-    const ipRetry = checkBucket(ipBucket, maxPerIp);
+    const ipEntry = getBucketEntry(ipBucket);
+    const ipRetry = retryAfterFor(ipEntry, maxPerIp);
     if (ipRetry !== null) {
       return { allowed: false, scope: "ip", retryAfterSeconds: ipRetry };
     }
-    const pubRetry = checkBucket(pubBucket, maxPerPublication);
+    const pubEntry = getBucketEntry(pubBucket);
+    const pubRetry = retryAfterFor(pubEntry, maxPerPublication);
     if (pubRetry !== null) {
       return { allowed: false, scope: "publication", retryAfterSeconds: pubRetry };
     }
 
+    // Throttle housekeeping deletes per publication; hydrated buckets already ignore expired rows.
+    const prunedAtByPublication = rateLimitPrunedAtFor(sql);
+    const lastPrunedAt = prunedAtByPublication.get(publicationId);
+    if (lastPrunedAt === undefined || now - lastPrunedAt >= RATE_LIMIT_PRUNE_INTERVAL_MS) {
+      sql.exec(
+        `DELETE FROM tock_artifact_pub_rate_limits WHERE publication_id = ? AND created_at <= ?`,
+        publicationId,
+        cutoff,
+      );
+      prunedAtByPublication.set(publicationId, now);
+      ipEntry.lastPrunedAt = now;
+      pubEntry.lastPrunedAt = now;
+    }
+
+    const appendTimestamp = (entry: RateLimitBucketEntry): void => {
+      const last = entry.timestamps[entry.timestamps.length - 1];
+      entry.timestamps.push(now);
+      if (last !== undefined && last > now) entry.timestamps.sort((a, b) => a - b);
+    };
+    appendTimestamp(ipEntry);
+    appendTimestamp(pubEntry);
+
     sql.exec(
-      `INSERT INTO tock_artifact_pub_rate_limits (publication_id, bucket_key, created_at) VALUES (?, ?, ?)`,
+      `INSERT INTO tock_artifact_pub_rate_limits (publication_id, bucket_key, created_at) VALUES (?, ?, ?), (?, ?, ?)`,
       publicationId,
       ipBucket,
       now,
-    );
-    sql.exec(
-      `INSERT INTO tock_artifact_pub_rate_limits (publication_id, bucket_key, created_at) VALUES (?, ?, ?)`,
       publicationId,
       pubBucket,
       now,
