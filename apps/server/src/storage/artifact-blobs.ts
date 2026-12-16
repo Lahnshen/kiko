@@ -1,3 +1,4 @@
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import * as Effect from "effect/Effect";
 import {
   normalizeArtifactPath,
@@ -6,7 +7,7 @@ import {
   type ArtifactRecord,
   type ArtifactRevisionSummary,
 } from "@kiko/protocol/artifacts";
-import { sha256Hex, toBytes } from "../lib/crypto.js";
+import { base64ToBytes, bytesToBase64, sha256Hex, toBytes } from "../lib/crypto.js";
 import { mapRevisionSummary, mediaTypeOf, parseJsonSafe } from "./artifact-mappers.js";
 
 /** Metadata locator for one file in an artifact revision: either inline content or an immutable R2 blob key. */
@@ -29,6 +30,39 @@ const R2_BLOB_THRESHOLD_BYTES = 8 * 1024;
 const R2_HYDRATE_CONCURRENCY = 4;
 const BLOB_CACHE_MAX_ENTRIES = 32;
 const BLOB_CACHE_MAX_BYTES = 2 * 1024 * 1024;
+const INLINE_DEFLATE_PREFIX = "__deflate1__:";
+const INLINE_DEFLATE_MIN_BYTES = 1024;
+const utf8Decoder = new TextDecoder();
+
+/** Compact inline blobs so one SQLite row bills fewer 4 KiB pages when R2 is unbound or below threshold. */
+function encodeInlineBlob(content: string, rawBytes: number): string {
+  if (rawBytes <= INLINE_DEFLATE_MIN_BYTES) return content;
+  try {
+    const compressed = toBytes(deflateRawSync(toBytes(content)));
+    const encoded = `${INLINE_DEFLATE_PREFIX}${bytesToBase64(compressed)}`;
+    return toBytes(encoded).byteLength < rawBytes ? encoded : content;
+  } catch {
+    return content;
+  }
+}
+
+/** Legacy plain strings pass through; compressed inline blobs are transparently restored to UTF-8 text. */
+function decodeInlineBlob(stored: string): string {
+  if (!stored.startsWith(INLINE_DEFLATE_PREFIX)) return stored;
+  try {
+    const compressed = base64ToBytes(stored.slice(INLINE_DEFLATE_PREFIX.length));
+    return utf8Decoder.decode(toBytes(inflateRawSync(compressed)));
+  } catch {
+    return stored;
+  }
+}
+
+export interface ArtifactBlobCacheStats {
+  readonly entries: number;
+  readonly bytes: number;
+  readonly maxEntries: number;
+  readonly maxBytes: number;
+}
 
 function resolveFileLocators(sql: SqlStorage, filesJson: string): Record<string, ArtifactFileLocator> {
   const parsed = parseJsonSafe<Record<string, string>>(filesJson, {});
@@ -48,7 +82,7 @@ function resolveFileLocators(sql: SqlStorage, filesJson: string): Record<string,
           path,
           digest,
           r2Key: hasInline || !blobRow.r2_key ? null : String(blobRow.r2_key),
-          inlineContent: hasInline ? String(blobRow.inline_content) : null,
+          inlineContent: hasInline ? decodeInlineBlob(String(blobRow.inline_content)) : null,
           bytes: Number(blobRow.bytes ?? 0),
           mediaType: String(blobRow.media_type ?? mediaTypeOf(path)),
         };
@@ -153,10 +187,13 @@ export function createArtifactBlobOps(
             r2Key = `artifacts/blobs/${digest}`;
             await bucket.put(r2Key, content, { httpMetadata: { contentType: mediaTypeOf(path) } });
             inlineContent = null;
+          } else {
+            inlineContent = encodeInlineBlob(content, byteLen);
           }
           sql.exec(
-            `INSERT OR IGNORE INTO tock_artifact_blobs (digest, bytes, media_type, r2_key, inline_content, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO tock_artifact_blobs (digest, bytes, media_type, r2_key, inline_content, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(digest) DO NOTHING`,
             digest,
             byteLen,
             mediaTypeOf(path),
@@ -171,36 +208,58 @@ export function createArtifactBlobOps(
 
   // Content-addressed SHA-256 blobs are immutable, so hydrated file contents can be cached per DO wake.
   // Repeated getRevision calls for the same revision then perform zero SQLite blob reads and zero R2 gets.
-  const blobCache = new Map<string, { readonly content: string; readonly bytes: number }>();
-  let blobCacheBytes = 0;
+  const blobCacheEntries = new Map<string, { readonly content: string; readonly bytes: number }>();
+  let blobCacheEntriesBytes = 0;
   const inFlightBlobs = new Map<string, Promise<string>>();
 
   const cacheGetBlob = (digest: string): string | undefined => {
-    const cached = blobCache.get(digest);
+    const cached = blobCacheEntries.get(digest);
     if (!cached) return undefined;
-    blobCache.delete(digest);
-    blobCache.set(digest, cached);
+    blobCacheEntries.delete(digest);
+    blobCacheEntries.set(digest, cached);
     return cached.content;
   };
 
   const cacheSetBlob = (digest: string, content: string) => {
     const bytes = toBytes(content).byteLength;
     if (bytes > BLOB_CACHE_MAX_BYTES) return;
-    const existing = blobCache.get(digest);
+    const existing = blobCacheEntries.get(digest);
     if (existing) {
-      blobCache.delete(digest);
-      blobCacheBytes -= existing.bytes;
+      blobCacheEntries.delete(digest);
+      blobCacheEntriesBytes -= existing.bytes;
     }
-    blobCache.set(digest, { content, bytes });
-    blobCacheBytes += bytes;
-    while (blobCache.size > BLOB_CACHE_MAX_ENTRIES || blobCacheBytes > BLOB_CACHE_MAX_BYTES) {
-      const oldest = blobCache.keys().next().value;
+    blobCacheEntries.set(digest, { content, bytes });
+    blobCacheEntriesBytes += bytes;
+    while (blobCacheEntries.size > BLOB_CACHE_MAX_ENTRIES || blobCacheEntriesBytes > BLOB_CACHE_MAX_BYTES) {
+      const oldest = blobCacheEntries.keys().next().value;
       if (oldest === undefined) break;
-      const evicted = blobCache.get(oldest);
-      blobCache.delete(oldest);
-      if (evicted) blobCacheBytes -= evicted.bytes;
+      const evicted = blobCacheEntries.get(oldest);
+      blobCacheEntries.delete(oldest);
+      if (evicted) blobCacheEntriesBytes -= evicted.bytes;
     }
-    if (blobCacheBytes < 0) blobCacheBytes = 0;
+    if (blobCacheEntriesBytes < 0) blobCacheEntriesBytes = 0;
+  };
+
+  const getBlobCacheStats = (): ArtifactBlobCacheStats => ({
+    entries: blobCacheEntries.size,
+    bytes: blobCacheEntriesBytes,
+    maxEntries: BLOB_CACHE_MAX_ENTRIES,
+    maxBytes: BLOB_CACHE_MAX_BYTES,
+  });
+
+  /** Evict least-recently-used hydrated blobs until the cache fits within targetBytes, returning freed bytes. */
+  const evictBlobCache = (targetBytes: number): number => {
+    const target = Number.isFinite(targetBytes) ? Math.max(0, Math.floor(targetBytes)) : 0;
+    const before = blobCacheEntriesBytes;
+    while (blobCacheEntriesBytes > target && blobCacheEntries.size > 0) {
+      const oldest = blobCacheEntries.keys().next().value;
+      if (oldest === undefined) break;
+      const evicted = blobCacheEntries.get(oldest);
+      blobCacheEntries.delete(oldest);
+      if (evicted) blobCacheEntriesBytes -= evicted.bytes;
+    }
+    if (blobCacheEntriesBytes < 0) blobCacheEntriesBytes = 0;
+    return Math.max(0, before - blobCacheEntriesBytes);
   };
 
   const readBlobContent = (digest: string): Promise<string> => {
@@ -214,7 +273,7 @@ export function createArtifactBlobOps(
         .toArray()[0];
       let content: string;
       if (blobRow?.inline_content !== null && blobRow?.inline_content !== undefined) {
-        content = String(blobRow.inline_content);
+        content = decodeInlineBlob(String(blobRow.inline_content));
       } else if (blobRow?.r2_key && bucket) {
         const obj = await bucket.get(String(blobRow.r2_key));
         content = obj ? await obj.text() : "";
@@ -280,5 +339,12 @@ export function createArtifactBlobOps(
       }
       return out;
     });
-  return { stageFileBlobs, hydrateFilesFromDigests };
+  const blobCache = { stats: getBlobCacheStats, evict: evictBlobCache };
+  return {
+    stageFileBlobs,
+    hydrateFilesFromDigests,
+    blobCache,
+    blobCacheStats: getBlobCacheStats,
+    evictBlobCache,
+  };
 }
