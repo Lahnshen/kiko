@@ -1,5 +1,4 @@
 import { classifyAgentRpc, decodeAgentRpcPayload, isAgentBlockedRpc, type UnaryTag } from "@kiko/protocol";
-import type { ArtifactManifest } from "@kiko/protocol/artifacts";
 import type { auditHtmlRender } from "@kiko/protocol/html-render";
 import type * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
@@ -17,19 +16,11 @@ import {
 } from "../mcp/mcp-result.js";
 import type { Memory } from "../memory/Memory.js";
 import type { Reports } from "../memory/Reports.js";
-import type { DoEnv } from "../platform/DoEnv.js";
 import type { DoSessions } from "../platform/DoSessions.js";
-import type { DoStorage } from "../platform/DoStorage.js";
 import type { DomainEvents } from "../platform/DomainEvents.js";
-import type { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
-import type { Artifacts } from "../storage/Artifacts.js";
 import type { Deliverables } from "../storage/Deliverables.js";
 import type { Settings } from "../storage/Settings.js";
 import type { Vault } from "../storage/Vault.js";
-import {
-  buildArtifactHostFunctions,
-  type ArtifactLockManager,
-} from "./artifact-host-fns.js";
 import type { SandboxOptions } from "./djs-wasm.js";
 import type { Guards } from "./Guards.js";
 import {
@@ -66,10 +57,6 @@ export type DjsHostRequirements =
   | Followups
   | Mcp
   | Settings
-  | Artifacts
-  | ArtifactLiveStore
-  | DoStorage
-  | DoEnv
   | HttpClient.HttpClient;
 
 export interface BuildBaseHostFunctionsInput {
@@ -84,12 +71,6 @@ export interface BuildBaseHostFunctionsInput {
   readonly sessions: DoSessions["Service"];
   readonly followups: Followups["Service"];
   readonly mcp: Mcp["Service"];
-  readonly artifacts: Artifacts["Service"];
-  readonly artifactLive: ArtifactLiveStore["Service"];
-  readonly sql: SqlStorage;
-  readonly blobsBucket: R2Bucket | undefined;
-  readonly artifactLocks: ArtifactLockManager;
-  readonly heldLocks: Set<string>;
   readonly previewHtml: (source: string) => Effect.Effect<unknown, never, DjsHostRequirements>;
   readonly collectedImages: NormalizedImage[];
   readonly collectedBinaries: BinaryAttachment[];
@@ -98,9 +79,6 @@ export interface BuildBaseHostFunctionsInput {
     readonly readOnly?: boolean;
     readonly allowedMcp?: readonly string[] | null;
     readonly channelId?: string | null;
-    readonly artifactId?: string | null;
-    readonly artifactManifest?: ArtifactManifest;
-    readonly artifactTrusted?: boolean;
     readonly getAppOrigin?: () => string;
     readonly callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
     readonly allowApprovedDestructiveRpc?: boolean;
@@ -122,12 +100,6 @@ export function buildBaseHostFunctions(
     sessions,
     followups,
     mcp,
-    artifacts,
-    artifactLive,
-    sql,
-    blobsBucket,
-    artifactLocks,
-    heldLocks,
     previewHtml,
     collectedImages,
     collectedBinaries,
@@ -394,20 +366,5 @@ export function buildBaseHostFunctions(
         return safe;
       }
     },
-    ...buildArtifactHostFunctions({
-      artifacts,
-      live: artifactLive,
-      events,
-      mcp,
-      sql,
-      blobsBucket,
-      locks: artifactLocks,
-      heldLocks,
-      defaultArtifactId: opts?.artifactId,
-      artifactManifest: opts?.artifactManifest,
-      trusted: opts?.artifactTrusted !== false && !opts?.readOnly,
-      readOnly: opts?.readOnly,
-      run,
-    }),
   };
 }

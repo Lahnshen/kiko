@@ -3,18 +3,10 @@
 /vendor/*
   Access-Control-Allow-Origin: *
   Cache-Control: public, max-age=31536000, immutable
-/artifact-runtime/*
+/slate-runtime/v2/*
   Access-Control-Allow-Origin: *
-  Cache-Control: no-cache
-/artifact-runtime/v1/*
-  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
-/artifact-runtime/v1/chunks/*
-  ! Cache-Control
-  Cache-Control: public, max-age=31536000, immutable
-/artifact-runtime/v1/fonts/*
-  ! Cache-Control
-  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
 /fonts/*
   Access-Control-Allow-Origin: *
   Cache-Control: public, max-age=31536000, immutable

@@ -7,7 +7,6 @@ import type { TockDO } from "../src/do/index.js";
 import { ensurePackageTablesOnce } from "../src/packages/schema.js";
 import { DoEnv } from "../src/platform/DoEnv.js";
 import { DoStorage } from "../src/platform/DoStorage.js";
-import { ensureArtifactTablesOnce } from "../src/storage/artifact-schema.js";
 import * as StorageSchema from "../src/storage/Schema.js";
 import type { WorkerEnv } from "../src/worker-env.js";
 
@@ -21,10 +20,6 @@ const withState = (body: (state: DurableObjectState) => Promise<void>) => {
 };
 
 const REMOVED_DUPLICATE_INDEXES = [
-  "idx_artifact_revisions_artifact",
-  "idx_artifact_datasets_artifact",
-  "idx_artifact_events_artifact_seq",
-  "idx_artifact_mcp_grants_artifact",
   "idx_tock_package_patches_scope",
 ] as const;
 
@@ -38,7 +33,6 @@ const REMOVED_UNUSED_INDEXES = [
   "idx_webhooks_created",
   "idx_plugins_updated",
   "idx_actor_log_seq",
-  "idx_artifact_cache_expires",
   "idx_tock_packages_enabled",
   "idx_tock_package_cache_expires",
 ] as const;
@@ -50,16 +44,11 @@ const PARTIAL_INDEXES = [
   "idx_routine_runs_operation",
   "idx_threads_parent",
   "idx_email_threads_message_id",
-  "idx_artifact_records_receipt",
 ] as const;
 
 const WITHOUT_ROWID_TABLES = [
   "tock_meta",
   "tock_script_journal",
-  "tock_artifact_state",
-  "tock_artifact_cache",
-  "tock_artifact_data_blobs",
-  "tock_artifact_migrations",
   "tock_package_state",
   "tock_package_cache",
   "tock_package_blobs",
@@ -107,7 +96,6 @@ describe("Schema.ensure cold-wake probe and duplicate index removal", () => {
   it("does not create the duplicate indexes and keeps lookups on UNIQUE/PRIMARY KEY autoindexes", async () => {
     await withState(async (state) => {
       const sql = state.storage.sql;
-      ensureArtifactTablesOnce(sql);
       ensurePackageTablesOnce(sql);
       ensureActorTablesOnce(sql);
 
@@ -127,30 +115,6 @@ describe("Schema.ensure cold-wake probe and duplicate index removal", () => {
           .join("\n");
 
       const plans: readonly [string, string, readonly unknown[], string][] = [
-        [
-          "artifact datasets by (artifact_id, slot)",
-          `SELECT * FROM tock_artifact_datasets WHERE artifact_id = ? AND slot = ?`,
-          ["a", "b"],
-          "sqlite_autoindex_tock_artifact_datasets_",
-        ],
-        [
-          "artifact revisions by (artifact_id, revision_number DESC)",
-          `SELECT * FROM tock_artifact_revisions WHERE artifact_id = ? ORDER BY revision_number DESC LIMIT ?`,
-          ["a", 10],
-          "sqlite_autoindex_tock_artifact_revisions_",
-        ],
-        [
-          "artifact events by (artifact_id, seq DESC)",
-          `SELECT * FROM tock_artifact_events WHERE artifact_id = ? ORDER BY seq DESC LIMIT ?`,
-          ["a", 10],
-          "sqlite_autoindex_tock_artifact_events_",
-        ],
-        [
-          "artifact MCP grants by (artifact_id, server)",
-          `SELECT * FROM tock_artifact_mcp_grants WHERE artifact_id = ? AND server = ?`,
-          ["a", "b"],
-          "sqlite_autoindex_tock_artifact_mcp_grants_",
-        ],
         [
           "package patches by scope",
           `SELECT patch_json FROM tock_package_patches WHERE scope = ?`,
@@ -216,12 +180,6 @@ describe("Schema.ensure cold-wake probe and duplicate index removal", () => {
           "idx_email_threads_message_id",
         ],
         [
-          "artifact record by receipt",
-          `SELECT id FROM tock_artifact_records WHERE artifact_id = ? AND collection = ? AND receipt_id = ?`,
-          ["a", "c", "r"],
-          "idx_artifact_records_receipt",
-        ],
-        [
           "script journal by run_id relies on PRIMARY KEY",
           `SELECT * FROM tock_script_journal WHERE run_id = ? ORDER BY seq ASC`,
           ["r"],
@@ -243,7 +201,6 @@ describe("Schema.ensure cold-wake probe and duplicate index removal", () => {
   it("declares WITHOUT ROWID and bills a single row write on hot composite/text-PK tables", async () => {
     await withState(async (state) => {
       const sql = state.storage.sql;
-      ensureArtifactTablesOnce(sql);
       ensurePackageTablesOnce(sql);
       ensureActorTablesOnce(sql);
 
@@ -267,18 +224,6 @@ describe("Schema.ensure cold-wake probe and duplicate index removal", () => {
           `INSERT INTO tock_meta (key, value) VALUES (?, ?)`,
           "write-count-test",
           "1",
-        ),
-      ).toBe(1);
-      expect(
-        insertWriteCount(
-          `INSERT INTO tock_artifact_state (artifact_id, scope, principal, version, value_json, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          "write-count-artifact",
-          "run",
-          "owner",
-          1,
-          "{}",
-          1,
         ),
       ).toBe(1);
       expect(
@@ -323,16 +268,6 @@ describe("Schema.ensure cold-wake probe and duplicate index removal", () => {
           `UPDATE tock_meta SET value = ? WHERE key = ?`,
           "2",
           "write-count-test",
-        ),
-      ).toBe(1);
-      expect(
-        insertWriteCount(
-          `UPDATE tock_artifact_state SET version = ?, value_json = ? WHERE artifact_id = ? AND scope = ? AND principal = ?`,
-          2,
-          `{"ok":true}`,
-          "write-count-artifact",
-          "run",
-          "owner",
         ),
       ).toBe(1);
     });

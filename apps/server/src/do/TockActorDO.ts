@@ -40,6 +40,29 @@ import {
   type InitActorResult,
   type RunAlarmResult,
 } from "./actor-sandbox.js";
+import {
+  slateActorApplyMigrations,
+  slateActorDestroyDb,
+  slateActorKvOp,
+  slateActorSqlQuery,
+  type SlateActorKvRequest,
+  type SlateActorSqlQueryResult,
+  type SlateMigrationResult,
+} from "./actor-slate-sql.js";
+import {
+  SlateActorRealtimeHub,
+  type SlatePresenceSnapshot,
+  type SlateRealtimeEvent,
+} from "./actor-slate-realtime.js";
+
+export { slateActorDoName } from "./actor-slate-sql.js";
+export type {
+  SlateActorKvListEntry,
+  SlateActorKvRequest,
+  SlateActorSqlQueryResult,
+  SlateMigrationResult,
+} from "./actor-slate-sql.js";
+export type { SlatePresenceSnapshot, SlateRealtimeEvent } from "./actor-slate-realtime.js";
 
 export {
   ACTOR_TABLE_STATEMENTS,
@@ -62,6 +85,20 @@ export {
   type InitActorResult,
   type RunAlarmResult,
 };
+
+export interface SlateActorRpcStub {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  slateApplyMigrations(migrations: readonly string[]): Promise<SlateMigrationResult>;
+  slateSqlQuery(
+    query: string,
+    bindings?: readonly (string | number | null)[],
+  ): Promise<SlateActorSqlQueryResult>;
+  slateKvOp(op: SlateActorKvRequest): Promise<unknown>;
+  slateDestroyDb(): Promise<{ readonly destroyed: true }>;
+  slateBroadcast(topic: string, payload: unknown): Promise<SlateRealtimeEvent>;
+  slatePresence(): Promise<SlatePresenceSnapshot>;
+  slateRecentEvents(sinceId?: number): Promise<readonly SlateRealtimeEvent[]>;
+}
 
 export interface ActorCore {
   readonly initActor: (input: InitActorInput) => Effect.Effect<InitActorResult, PackageActorError>;
@@ -434,10 +471,28 @@ export function createActorCore(
 export class TockActorDO extends DurableObject<Env> {
   private readonly runtime = ManagedRuntime.make(Layer.empty);
   private readonly core: ActorCore;
+  private readonly realtime: SlateActorRealtimeHub;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.core = createActorCore(ctx.storage, ctx);
+    this.realtime = new SlateActorRealtimeHub(ctx);
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    return this.realtime.handleFetch(request);
+  }
+
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.realtime.handleWebSocketMessage(ws, message);
+  }
+
+  override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    this.realtime.handleWebSocketClose(ws, code, reason);
+  }
+
+  override async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    this.realtime.handleWebSocketError(ws);
   }
 
   initActor(input: InitActorInput): Promise<InitActorResult> {
@@ -454,6 +509,37 @@ export class TockActorDO extends DurableObject<Env> {
 
   destroyActor(): Promise<DestroyActorResult> {
     return this.runtime.runPromise(this.core.destroyActor());
+  }
+
+  async slateApplyMigrations(migrations: readonly string[]): Promise<SlateMigrationResult> {
+    return await slateActorApplyMigrations(this.ctx.storage.sql, migrations);
+  }
+
+  async slateSqlQuery(
+    query: string,
+    bindings?: readonly (string | number | null)[],
+  ): Promise<SlateActorSqlQueryResult> {
+    return slateActorSqlQuery(this.ctx.storage.sql, query, bindings);
+  }
+
+  async slateKvOp(op: SlateActorKvRequest): Promise<unknown> {
+    return slateActorKvOp(this.ctx.storage.sql, op);
+  }
+
+  async slateDestroyDb(): Promise<{ destroyed: true }> {
+    return await slateActorDestroyDb(this.ctx.storage);
+  }
+
+  async slateBroadcast(topic: string, payload: unknown): Promise<SlateRealtimeEvent> {
+    return this.realtime.broadcast(topic, payload);
+  }
+
+  async slatePresence(): Promise<SlatePresenceSnapshot> {
+    return this.realtime.presence();
+  }
+
+  async slateRecentEvents(sinceId?: number): Promise<readonly SlateRealtimeEvent[]> {
+    return this.realtime.recentEvents(sinceId);
   }
 
   override async alarm(): Promise<void> {

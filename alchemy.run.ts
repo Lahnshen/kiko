@@ -78,7 +78,7 @@ export default Alchemy.Stack(
           "/api/*",
           "/ws",
           "/p/*",
-          "/a/pub/*",
+          "/s/*",
           "/mcp",
           "/mcp/*",
           "/oauth/*",

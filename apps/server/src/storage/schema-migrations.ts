@@ -1,19 +1,15 @@
 export const OBSOLETE_INDEXES: readonly string[] = [
   "idx_script_journal_run", "idx_html_visuals_share_token", "idx_memory_failures_created", "idx_reported_at",
   "idx_memory_items_topic", "idx_notif_queue_created", "idx_webhooks_created", "idx_plugins_updated",
-  "idx_actor_log_seq", "idx_artifact_cache_expires", "idx_tock_packages_enabled", "idx_tock_package_cache_expires",
-  "idx_artifact_revisions_artifact", "idx_artifact_datasets_artifact", "idx_artifact_events_artifact_seq",
-  "idx_artifact_mcp_grants_artifact", "idx_tock_package_patches_scope",
+  "idx_actor_log_seq", "idx_tock_packages_enabled", "idx_tock_package_cache_expires",
+  "idx_tock_package_patches_scope",
 ];
 
 /** Indexes converted from full to partial: drop the old full definition before creating the partial one. */
 export const PARTIAL_INDEX_NAMES: readonly string[] = [
   "idx_memory_items_active", "idx_memory_items_channel", "idx_routine_runs_session", "idx_routine_runs_operation",
-  "idx_threads_parent", "idx_email_threads_message_id", "idx_artifact_records_receipt",
+  "idx_threads_parent", "idx_email_threads_message_id",
 ];
-
-export const ARTIFACT_RECEIPT_INDEX_SQL =
-  "CREATE INDEX IF NOT EXISTS idx_artifact_records_receipt ON tock_artifact_records(artifact_id, collection, receipt_id) WHERE receipt_id IS NOT NULL";
 
 function ensureSettledMarkerColumn(sql: SqlStorage): void {
   try {
@@ -36,11 +32,6 @@ export function migrateV1ToV2(sql: SqlStorage, indexStatements: readonly string[
     ) {
       sql.exec(stmt);
     }
-  }
-  try {
-    sql.exec(ARTIFACT_RECEIPT_INDEX_SQL);
-  } catch {
-    /* artifact tables are created lazily */
   }
   sql.exec(`UPDATE tock_meta SET value = '2' WHERE key = 'schema_version'`);
 }

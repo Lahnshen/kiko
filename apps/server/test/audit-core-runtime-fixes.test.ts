@@ -29,7 +29,6 @@ import {
   layerWith as chatLogRingLayer,
   loadChatRingSnapshot,
 } from "../src/runtime/ChatLog.js";
-import { ensureArtifactTablesOnce } from "../src/storage/artifact-schema.js";
 import { ConversationSqliteStorage } from "../src/storage/conversation-storage.js";
 import * as StorageSchema from "../src/storage/Schema.js";
 import type { WorkerEnv as WorkerEnvType } from "../src/worker-env.js";
@@ -78,7 +77,6 @@ describe("core runtime and storage fixes", () => {
     const stub = freshStub("audit-schema-v1");
     await runInDurableObject(stub, async (_instance, state) => {
       const sql = state.storage.sql;
-      ensureArtifactTablesOnce(sql);
 
       // Simulate the v1 production database: no settled_marker, old full/obsolete indexes, version 1.
       sql.exec("ALTER TABLE tock_threads DROP COLUMN settled_marker");
@@ -89,14 +87,8 @@ describe("core runtime and storage fixes", () => {
       );
       sql.exec("DROP INDEX IF EXISTS idx_threads_parent");
       sql.exec("CREATE INDEX idx_threads_parent ON tock_threads(parent_thread_id)");
-      sql.exec("DROP INDEX IF EXISTS idx_artifact_records_receipt");
-      sql.exec(
-        "CREATE INDEX idx_artifact_records_receipt ON tock_artifact_records(artifact_id, collection, receipt_id)",
-      );
       sql.exec("CREATE INDEX idx_memory_items_topic ON tock_memory_items(topic, superseded_by)");
       sql.exec("CREATE INDEX idx_script_journal_run ON tock_script_journal(run_id, seq ASC)");
-      sql.exec("CREATE INDEX idx_artifact_revisions_artifact ON tock_artifact_revisions(artifact_id, revision_number DESC)");
-      sql.exec("CREATE INDEX idx_artifact_cache_expires ON tock_artifact_cache(expires_at)");
 
       await runSchemaEnsure(state);
 
@@ -125,15 +117,12 @@ describe("core runtime and storage fixes", () => {
         "idx_routine_runs_operation",
         "idx_threads_parent",
         "idx_email_threads_message_id",
-        "idx_artifact_records_receipt",
       ]) {
         expect(indexSql.get(partial), partial).toMatch(/\bWHERE\b/i);
       }
       for (const obsolete of [
         "idx_memory_items_topic",
         "idx_script_journal_run",
-        "idx_artifact_revisions_artifact",
-        "idx_artifact_cache_expires",
       ]) {
         expect(indexSql.has(obsolete), obsolete).toBe(false);
       }
@@ -188,60 +177,6 @@ describe("core runtime and storage fixes", () => {
       expect(() =>
         sql.exec("SELECT settled_marker FROM tock_threads WHERE id = 'chat-legacy-config'").toArray(),
       ).not.toThrow();
-    });
-  });
-
-  it("artifact schema cold wake detects and recreates any dropped non-records table in one query", async () => {
-    const stub = freshStub("audit-artifact-dropped-table");
-    await runInDurableObject(stub, async (_instance, state) => {
-      const sql = state.storage.sql;
-      ensureArtifactTablesOnce(sql);
-      sql.exec("DROP TABLE tock_artifact_state");
-      sql.exec("DROP TABLE tock_artifact_library");
-      expect(
-        sql
-          .exec<{ n: number }>(
-            "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('tock_artifact_state', 'tock_artifact_library')",
-          )
-          .one().n,
-      ).toBe(0);
-
-      const original = sql.exec.bind(sql);
-      const queries: string[] = [];
-      const coldHandle = {
-        exec: (query: string, ...bindings: unknown[]) => {
-          queries.push(query.replace(/\s+/g, " ").trim());
-          return original(query, ...bindings);
-        },
-      } as unknown as SqlStorage;
-      ensureArtifactTablesOnce(coldHandle);
-
-      const recreated = sql
-        .exec<{ n: number }>(
-          "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('tock_artifact_state', 'tock_artifact_library')",
-        )
-        .one().n;
-      expect(recreated).toBe(2);
-      expect(queries.some((query) => /^SELECT .*artifact_schema_v/i.test(query))).toBe(true);
-      expect(queries.some((query) => /\bCREATE TABLE IF NOT EXISTS tock_artifact_state\b/i.test(query))).toBe(true);
-      expect(queries.some((query) => /\bCREATE TABLE IF NOT EXISTS tock_artifact_library\b/i.test(query))).toBe(true);
-      expect(
-        sql
-          .exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = 'artifact_schema_v'")
-          .one().value,
-      ).toBe("1");
-
-      // An intact cold-wake handle still fast-paths with a single query and zero DDL.
-      const intactQueries: string[] = [];
-      const intactHandle = {
-        exec: (query: string, ...bindings: unknown[]) => {
-          intactQueries.push(query);
-          return original(query, ...bindings);
-        },
-      } as unknown as SqlStorage;
-      ensureArtifactTablesOnce(intactHandle);
-      expect(intactQueries).toHaveLength(1);
-      expect(intactQueries.filter((query) => /\b(CREATE|ALTER|DROP|PRAGMA)\b/i.test(query))).toEqual([]);
     });
   });
 

@@ -32,7 +32,6 @@ import { Models } from "../runtime/Models.js";
 import { PackageManager } from "../packages/Manager.js";
 import { PackageRegistry } from "../packages/Registry.js";
 import { Settings, type InvalidSetting } from "../storage/Settings.js";
-import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Vault } from "../storage/Vault.js";
 import type { WorkflowRunKind } from "../workflows/checkpoint.js";
 import { makeWorkflowBridgeService, WorkflowBridge, type WorkflowBinding } from "../workflows/WorkflowBridge.js";
@@ -135,7 +134,6 @@ export const layer = Layer.effect(
       const memory = yield* Memory;
       const skills = yield* Skills;
       const workspace = yield* Workspace;
-      const artifactLive = yield* ArtifactLiveStore;
       const vault = yield* Vault;
       const notes = yield* Notes;
       const push = yield* Push;
@@ -612,7 +610,6 @@ export const layer = Layer.effect(
           yield* memory.invalidateCaches();
           yield* skills.invalidateCache();
           yield* workspace.invalidateCache();
-          yield* artifactLive.clearOverrides();
           yield* routines.resyncAll((yield* settings.get()).timezone);
           return result;
         }),

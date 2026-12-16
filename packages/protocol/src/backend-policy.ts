@@ -95,9 +95,6 @@ export function isDestructiveRpc(method: string, payload?: Readonly<Record<strin
   if (method === "package.checkUpdates") {
     return payload?.marketplaceIndexUrl !== undefined || payload?.npmRegistryUrl !== undefined
   }
-  if (method === "artifact.mcpGrants.approve") {
-    return true
-  }
   return DESTRUCTIVE_SEGMENT_RE.test(method)
 }
 

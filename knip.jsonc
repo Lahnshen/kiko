@@ -13,8 +13,10 @@
       "ignoreBinaries": ["agent-browser"]
     },
     "apps/server": {
-      // The Worker entry, and the miniflare suite (the Cloudflare vitest plugin hides tests from knip).
-      "entry": ["src/split.ts", "test/**/*.test.ts"]
+      // The Worker entry, the server pack builder, and the miniflare suite (the Cloudflare vitest plugin hides tests from knip).
+      "entry": ["src/split.ts", "scripts/build-server-packs.ts", "test/**/*.test.ts"],
+      // build-server-packs.ts passes these specifiers as strings to esbuild stdin, so knip cannot see the imports.
+      "ignoreDependencies": ["defu", "es-toolkit", "rou3", "ufo", "valibot"]
     },
     "apps/control-plane": {
       // The miniflare suite and the real-Cloudflare canary, and the fixture bundle the suite serves as assets.
@@ -25,49 +27,55 @@
       "entry": [
         "src/**/*.test.ts",
         "src/fixtures/connection.ts",
-        "src/artifacts/ArtifactFrame.tsx",
-        "src/artifacts/artifact-api.ts",
         "public/vendor/rough.js",
         "public/vendor/echarts.min.js"
       ],
-      "ignore": ["public/artifact-runtime/**"],
+      "ignore": ["public/slate-runtime/**"],
       // Keep the registry's public API intact. Unused files and dependencies are still checked.
       "ignoreIssues": { "vendor/bklit/**": ["exports", "nsExports"] },
       // vite.config.ts reads @pierre/words by path; allo-font is read by scripts/subset-fonts.py and a CSS url().
       "ignoreDependencies": ["@pierre/words", "allo-font"]
     },
-    "packages/artifact-runtime": {
+    "packages/slate-runtime": {
       "entry": [
         "scripts/build-runtime.ts",
-        "scripts/sync-yuki-tokens.ts",
-        "src/bootstrap.ts",
-        "src/runtime-entry.ts",
-        "src/register-ui-sdk.ts",
-        "src/charts/index.ts",
-        "src/icons/index.ts",
-        "src/ui/index.ts",
-        "src/**/*.test.ts",
-        "src/**/*.test.tsx"
+        "src/style-shim.ts",
+        "src/probe.ts",
+        "src/lazy-packs.ts",
+        "src/**/*.test.ts"
       ],
-      // Bundled via esbuild stdin entries in scripts/build-runtime.ts into /artifact-runtime/v1/*.js.
+      // Bundled via esbuild stdin entries in scripts/build-runtime.ts into /slate-runtime/v2/*.js.
       "ignoreDependencies": [
-        "happy-dom",
-        "@dagrejs/dagre",
-        "@tanstack/table-core",
-        "@tanstack/virtual-core",
+        "@dnd-kit/core",
+        "@dnd-kit/sortable",
+        "@dnd-kit/utilities",
+        "@kiko/protocol",
+        "@tanstack/react-query",
+        "@tanstack/react-table",
+        "@tanstack/react-virtual",
+        "cmdk",
         "d3-dsv",
         "dayjs",
+        "diff",
         "dompurify",
-        "jszip",
-        "katex",
+        "es-toolkit",
+        "fflate",
+        "fractional-indexing",
+        "hotkeys-js",
+        "idb-keyval",
+        "immer",
         "marked",
         "minisearch",
-        "qrcode",
-        "rrule",
-        "sortablejs",
-        "sugar-high",
-        "three",
-        "valibot"
+        "modern-screenshot",
+        "motion",
+        "nanoid",
+        "react",
+        "react-dom",
+        "react-hook-form",
+        "react-resizable-panels",
+        "swr",
+        "zod",
+        "zustand"
       ]
     },
     "packages/*": { "includeEntryExports": true },

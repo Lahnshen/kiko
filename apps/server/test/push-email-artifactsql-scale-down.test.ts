@@ -5,8 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import * as Push from "../src/automation/Push.js";
 import { Email } from "../src/channels/Email.js";
 import { SCRIPT_SCHEMA_STATEMENTS, ensureScriptSchema } from "../src/runtime/script-journal.js";
-import { artifactCacheGet, artifactCacheSet } from "../src/storage/ArtifactSql.js";
-import { ensureArtifactTablesOnce } from "../src/storage/artifact-schema.js";
 import type { WorkerEnv } from "../src/worker-env.js";
 import { makeDomainRuntime, manualClock, testSeed } from "./support/domain.js";
 
@@ -281,52 +279,6 @@ describe("W60 Email scale-down fixes", () => {
         );
         expect(second.duplicate).toBe(true);
         expect(scans).toBe(2);
-      } finally {
-        sql.exec = original as typeof sql.exec;
-      }
-    });
-  });
-});
-
-describe("W60 ArtifactSql scale-down fixes", () => {
-  it("runs expired cache cleanup every 32nd write while keeping lazy get deletion", async () => {
-    await withState(async (state) => {
-      const sql = state.storage.sql;
-      ensureArtifactTablesOnce(sql);
-      const original = sql.exec.bind(sql);
-      const deletes: Array<{ query: string; rowsWritten: number }> = [];
-      sql.exec = ((query: string, ...bindings: unknown[]) => {
-        const cursor = original(query, ...bindings);
-        if (/DELETE FROM tock_artifact_cache/.test(query)) {
-          deletes.push({ query: query.replace(/\s+/g, " ").trim(), rowsWritten: cursor.rowsWritten });
-        }
-        return cursor;
-      }) as typeof sql.exec;
-      try {
-        const now = 1_700_000_000_000;
-        for (let i = 1; i <= 31; i += 1) {
-          expect(artifactCacheSet(sql, "art-1", `k${i}`, { i }, 300, now).ok).toBe(true);
-        }
-        expect(deletes).toEqual([]);
-
-        expect(artifactCacheSet(sql, "art-1", "k32", { i: 32 }, 300, now).ok).toBe(true);
-        expect(deletes).toHaveLength(1);
-        expect(deletes[0]!.query).toContain("expires_at > 0 AND expires_at <= ?");
-
-        for (let i = 33; i <= 63; i += 1) {
-          expect(artifactCacheSet(sql, "art-1", `k${i}`, { i }, 300, now).ok).toBe(true);
-        }
-        expect(deletes).toHaveLength(1);
-
-        expect(artifactCacheSet(sql, "art-1", "k64", { i: 64 }, 300, now).ok).toBe(true);
-        expect(deletes).toHaveLength(2);
-
-        expect(artifactCacheSet(sql, "art-1", "expiring", "v", 1, now).ok).toBe(true);
-        const beforeGet = deletes.length;
-        const miss = artifactCacheGet(sql, "art-1", "expiring", now + 1_001);
-        expect(miss.hit).toBe(false);
-        expect(deletes).toHaveLength(beforeGet + 1);
-        expect(deletes.at(-1)!.query).toContain("WHERE artifact_id = ? AND key = ?");
       } finally {
         sql.exec = original as typeof sql.exec;
       }
