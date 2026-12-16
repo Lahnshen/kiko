@@ -17,7 +17,7 @@ import {
   type TranscriptHit, type TranscriptTurn,
 } from "./conversation-codec.js";
 import {
-  appendTranscriptRows, bufferTranscriptTurn, collectPersistedBufferedTurns,
+  appendTranscriptRows, bufferTranscriptTurn, catchUpBlockTranscriptFts, collectPersistedBufferedTurns,
   ConversationRecordOwnerIndex, drainBufferedTranscript, flushAllTranscript,
   flushPendingTranscriptForSearch, indexTranscriptTurns, type RecordOwnerKind, searchTranscriptFts,
   settleRawTranscriptTurn, shouldFlushTranscript, type TranscriptFlushDeps, type TranscriptSqlRead,
@@ -506,6 +506,7 @@ export class ConversationSqliteStorage implements Storage {
   searchTranscript(query: string, channelId?: string, limit = 10): TranscriptHit[] {
     this.#assertOpen();
     flushPendingTranscriptForSearch(this.#transcriptFlushDeps);
+    if (this.#hasEntryBlocks) catchUpBlockTranscriptFts(this.#store.sql, this.#transcriptFlushDeps);
     return searchTranscriptFts(this.#transcriptRead, query, channelId, limit, this.#options);
   }
 

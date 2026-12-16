@@ -1,5 +1,6 @@
-import type { ConversationId, EntryId } from "@earendil-works/pi-durable";
+import type { ConversationId, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { sanitizeFtsQuery as sanitizeSharedFts } from "../lib/sql.js";
+import { unpackEntriesBlock } from "./conversation-blocks.js";
 import {
   type CachedConvState,
   type ConversationSqliteStorageOptions,
@@ -480,5 +481,62 @@ export function flushPendingTranscriptForSearch(deps: TranscriptFlushDeps): void
       ]);
     }
     for (const state of dirty) deps.persistState(state);
+  });
+}
+
+/**
+ * Lazily indexes any `pi_entry_blocks` turns newer than the highest FTS entry ID per conversation.
+ * Eliminates search lag after an abrupt DO eviction without adding any writes to hot chat turns.
+ */
+export function catchUpBlockTranscriptFts(sql: SqlStorage, deps: TranscriptFlushDeps): void {
+  const indexedRows = deps.read<{ conversation_id: number; max_id: number | null }>(
+    "SELECT CAST(conversation_id AS INTEGER) AS conversation_id, MAX(CAST(entry_id AS INTEGER)) AS max_id FROM tock_transcript_fts GROUP BY conversation_id",
+    [],
+  );
+  const maxByConv = new Map<number, number>();
+  for (const row of indexedRows) {
+    if (row.max_id !== null) maxByConv.set(Number(row.conversation_id), Number(row.max_id));
+  }
+  let headers: Array<{ conversation_id: number; first_id: number; last_id: number }>;
+  try {
+    headers = sql
+      .exec<{ conversation_id: number; first_id: number; last_id: number }>(
+        "SELECT conversation_id, first_id, last_id FROM pi_entry_blocks ORDER BY conversation_id ASC, first_id ASC",
+      )
+      .toArray();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("no such table")) return;
+    throw error;
+  }
+  const pending = headers.filter((h) => Number(h.last_id) > (maxByConv.get(Number(h.conversation_id)) ?? 0));
+  if (pending.length === 0) return;
+
+  const turns: TranscriptTurn[] = [];
+  for (const header of pending) {
+    const convId = Number(header.conversation_id);
+    const maxIndexed = maxByConv.get(convId) ?? 0;
+    const row = sql
+      .exec<{ block: ArrayBuffer }>(
+        "SELECT block FROM pi_entry_blocks WHERE conversation_id = ? AND first_id = ? LIMIT 1",
+        convId,
+        header.first_id,
+      )
+      .toArray()[0];
+    if (!row) continue;
+    const items = unpackEntriesBlock(new Uint8Array(row.block));
+    const extracted: PendingTranscriptRow[] = [];
+    for (const item of items) {
+      if (item.id <= maxIndexed) continue;
+      for (const line of extractTranscriptRows(item.record as EntryRecord)) {
+        extracted.push({ ...line, entryId: item.id });
+      }
+    }
+    if (extracted.length === 0) continue;
+    turns.push(transcriptTurnFromRows(convId, extracted));
+    maxByConv.set(convId, Math.max(maxIndexed, extracted[extracted.length - 1]!.entryId));
+  }
+  if (turns.length === 0) return;
+  deps.transactionSync(() => {
+    indexTranscriptTurns(deps.write, turns);
   });
 }

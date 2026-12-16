@@ -21,7 +21,7 @@ import type { TockDO } from "../src/do/index.js";
 import { lookupTurnPackDedupe } from "../src/storage/conversation-blocks.js";
 import { ConversationSqliteStorage } from "../src/storage/conversation-storage.js";
 import type { WorkerEnv as Env } from "../src/worker-env.js";
-import { billedRowsForBytes } from "./helpers/cf-billing-meter.js";
+import { billedRowsForBytes, wrapSqlWithBillingMeter } from "./helpers/cf-billing-meter.js";
 
 const testEnv = env as unknown as Env;
 const encoder = new TextEncoder();
@@ -593,5 +593,56 @@ describe("W5-1 single-row TurnPack GateLog parity", () => {
     expect(outcome.texts.join("\n")).toContain("legacy second");
     expect(outcome.blockCount).toBe(1);
     expect(outcome.legacyCount).toBe(2);
+  });
+
+  it("lazily catches up FTS from pi_entry_blocks after an abrupt cold DO eviction with zero hot-turn writes and zero duplicates", async () => {
+    const stub = freshDoStub("turnpack-cold-fts-catchup");
+    const outcome = await runInDurableObject(stub, async (_instance, state) => {
+      const storage = ConversationSqliteStorage.open(state.storage);
+      await commitWrites(
+        storage,
+        [{ type: "conversation", value: { id: CONVERSATION_ID } }],
+        BACKGROUND_CONTEXT,
+      );
+
+      storage.appendTurnPack({
+        conversationId: CONVERSATION_ID,
+        dedupeKey: "edge_turn:cold:fts:1",
+        entries: [
+          userDraft("Remember ZEPHYR_COLD_EVICTION_TOKEN alpha", 5_000),
+          assistantDraft("Saved ZEPHYR_COLD_EVICTION_TOKEN response.", 5_001),
+        ],
+      });
+
+      // Intentionally DO NOT call storage.close() — simulate abrupt DO eviction before 8-turn flush.
+      const ftsBeforeEvict = Number(
+        state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tock_transcript_fts").one().n,
+      );
+
+      const reopened = ConversationSqliteStorage.open(state.storage);
+      const firstHits = reopened.searchTranscript("ZEPHYR_COLD_EVICTION_TOKEN");
+      const ftsAfterFirst = Number(
+        state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tock_transcript_fts").one().n,
+      );
+
+      const meter = wrapSqlWithBillingMeter(state.storage.sql);
+      meter.reset();
+      const secondHits = reopened.searchTranscript("ZEPHYR_COLD_EVICTION_TOKEN");
+      const secondWrites = meter.rowsWritten();
+      const ftsAfterSecond = Number(
+        state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tock_transcript_fts").one().n,
+      );
+      await reopened.close(BACKGROUND_CONTEXT);
+
+      return { ftsBeforeEvict, firstHits, ftsAfterFirst, secondHits, secondWrites, ftsAfterSecond };
+    });
+
+    expect(outcome.ftsBeforeEvict).toBe(0);
+    expect(outcome.firstHits).toHaveLength(1);
+    expect(outcome.firstHits[0]?.text).toContain("ZEPHYR_COLD_EVICTION_TOKEN");
+    expect(outcome.ftsAfterFirst).toBe(1);
+    expect(outcome.secondHits).toHaveLength(1);
+    expect(outcome.secondWrites).toBe(0);
+    expect(outcome.ftsAfterSecond).toBe(1);
   });
 });
