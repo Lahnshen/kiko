@@ -6,7 +6,7 @@ export const MAX_CHECKPOINT_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 export const MAX_CHECKPOINT_COMPRESSED_BYTES = 512 * 1024;
 export const MAX_R2_DELETE_BATCH = 1000;
 
-export const WORKFLOW_RUN_KINDS = ["subagent", "routine", "script", "package_loop"] as const;
+export const WORKFLOW_RUN_KINDS = ["subagent", "routine", "script", "package_loop", "webhook", "email", "followup"] as const;
 export type WorkflowRunKind = (typeof WORKFLOW_RUN_KINDS)[number];
 
 export const WorkflowRunKindSchema = Schema.Literals(WORKFLOW_RUN_KINDS);
