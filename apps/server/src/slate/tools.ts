@@ -205,7 +205,12 @@ TDS rules:
   - \`<Select.Root><Select.Trigger><Select.Value /></Select.Trigger><Select.Popup><Select.Item value="a">A</Select.Item></Select.Popup></Select.Root>\`
   - \`<Progress.Root value={pct}><Progress.Track><Progress.Indicator /></Progress.Track></Progress.Root>\`
   - \`<Field.Root><Field.Label>Label</Field.Label>...<Field.Error /></Field.Root>\`
-- Use \`style({...})\` for app-specific layout and typography. Write tokens without the category prefix: \`padding: "24"\`, \`color: "content.primary"\`, \`borderRadius: "xs"\`, \`boxShadow: "regular"\`, \`typography: "body.b2"\`. Use \`!custom\` for literal values such as \`"12px !custom"\`.
+- Use \`style({...})\` for app-specific layout and typography. Write real TDS tokens without the category prefix:
+  - Colors: \`background.primary | background.secondary | background.elevated | container.regular | container.subtle | container.strong | content.primary | content.secondary | content.tertiary | content.accent | content.positive | content.negative | content.warning | line.primary | line.secondary | line.card\`
+  - Radii: \`none | 3xs | 2xs | xs | sm | md | lg | xl | 2xl | full\` (not \`s\`, \`m\`, or \`max\`)
+  - Typography: \`display.d1..d2 | heading.h1..h4 | body.b1..b3 | body.b1Strong..b3Strong | label.l2..l3 | mono.m1 | value.v1..v3\`
+  - Spacing: \`0 | 4 | 8 | 12 | 16 | 20 | 24 | 32 | 40 | 48\`, Shadows: \`small | regular | large\`, Borders: \`thin | regular | thick\`. Use \`!custom\` for literal values such as \`"12px !custom"\`.
+- Icons from \`@tempoxyz/ds/icons\` use bare PascalCase names without an \`Icon\` suffix (e.g. \`Plus\`, \`Check\`, \`Delete\`, \`Search\`, \`Settings\`, \`Refresh\`, \`Edit\`, \`ExternalLink\`).
 - Do not use inline \`style\` with raw colors or lengths. Use \`style()\` and tokens.
 - Do not render \`<style>\` tags. Do not use \`asChild\`; use the \`render\` prop.
 - Label icon-only controls with \`aria-label\`. Give every element returned from \`.map()\` a stable \`key\`.

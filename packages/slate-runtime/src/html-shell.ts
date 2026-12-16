@@ -93,6 +93,40 @@ function colorSchemeFor(theme: SlateTheme | undefined): string {
   return "light dark";
 }
 
+function productBootstrapScript(entryUrl: string): string {
+  const spec = serializeForScript(entryUrl);
+  return `<script type="module">
+import * as React from "react";
+import { createRoot } from "react-dom/client";
+class SlateErrorBoundary extends React.Component {
+  constructor(p) { super(p); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { console.error(error); window.__SLATE_CRASH__?.(error); }
+  render() {
+    if (this.state.error) {
+      return React.createElement("div", { role: "alert", "data-slate-crash": "1", style: { maxWidth: 560, margin: "48px auto", padding: "20px 24px", borderRadius: 12, border: "1px solid rgba(248,113,113,0.35)", background: "rgba(248,113,113,0.08)", fontFamily: "system-ui, sans-serif", lineHeight: 1.5 } },
+        React.createElement("h2", { style: { margin: "0 0 8px", fontSize: 16, fontWeight: 600 } }, "This app failed to render"),
+        React.createElement("pre", { style: { margin: "0 0 8px", padding: "10px 12px", borderRadius: 8, background: "rgba(0,0,0,0.25)", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word" } }, String(this.state.error?.message || this.state.error)),
+        React.createElement("p", { style: { margin: 0, fontSize: 12, opacity: 0.75 } }, "This error was logged automatically. Ask Yuki to fix and republish this app.")
+      );
+    }
+    return this.props.children;
+  }
+}
+import(${spec}).then((mod) => {
+  const rootEl = document.getElementById("root");
+  if (!rootEl) return;
+  const mounted = rootEl.childElementCount > 0 || Object.keys(rootEl).some((k) => k.startsWith("__reactContainer$"));
+  if (!mounted && typeof mod?.default === "function") {
+    createRoot(rootEl).render(React.createElement(SlateErrorBoundary, null, React.createElement(mod.default)));
+  }
+}).catch((err) => {
+  console.error(err);
+  window.__SLATE_CRASH__?.(err);
+});
+</script>`;
+}
+
 export function buildProductHtml(options: SlateProductHtmlOptions): string {
   const assets = runtimeAssets(options.runtimeBaseUrl);
   const theme: SlateTheme = options.theme ?? "system";
@@ -131,7 +165,7 @@ export function buildProductHtml(options: SlateProductHtmlOptions): string {
 </head>
 <body class="z-theme-tds_2f_web-theme z-theme-tds_2f_web_2f_variables-variables">
 <div id="root"></div>
-<script type="module" src="${escapeAttribute(options.entryUrl)}"></script>
+${productBootstrapScript(options.entryUrl)}
 </body>
 </html>
 `;

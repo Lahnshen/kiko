@@ -607,4 +607,25 @@ export default function App() {
     expect(bareAdminShell.ok).toBe(false);
     expect(bareAdminShell.issues.some((i) => i.rule === "tds/compound-namespace")).toBe(true);
   });
+
+  it("rejects hallucinated @tempoxyz/ds and @tempoxyz/ds/icons exports by default with suggestions", () => {
+    const hallucinated = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { Card, Input } from "@tempoxyz/ds";
+import { PlusIcon } from "@tempoxyz/ds/icons";
+export default function App() {
+  return <Card><Input /><PlusIcon /></Card>;
+}
+`,
+      },
+    });
+    expect(hallucinated.ok).toBe(false);
+    const badExports = hallucinated.issues.filter((i) => i.rule === "imports/disallowed-export");
+    expect(badExports.map((i) => i.message).join("\n")).toContain('"Card"');
+    expect(badExports.map((i) => i.message).join("\n")).toContain("Surface");
+    expect(badExports.map((i) => i.message).join("\n")).toContain('"PlusIcon"');
+    expect(badExports.map((i) => i.message).join("\n")).toContain('Use "Plus"');
+  });
 });

@@ -550,6 +550,34 @@ export function parseStyleEntries(expr: string, baseOffset: number): StyleEntry[
   return entries;
 }
 
+const COMMON_EXPORT_HINTS: Readonly<Record<string, string>> = {
+  Card: "Surface",
+  Input: "TextInput (<TextInput.Group><TextInput.Control /></TextInput.Group>)",
+  Modal: "Dialog (<Dialog.Root>...)",
+  Heading: "style({ typography: 'heading.h2' })",
+  Text: "style({ typography: 'body.b2' })",
+  Box: "Surface or <div {...style(...)}>",
+  Flex: "Stack or Inline",
+  Divider: "Separator",
+  Dropdown: "Menu or Select",
+  Chip: "Badge or StatusChip",
+  Tag: "Badge",
+};
+
+function suggestExport(name: string, allowed: ReadonlySet<string>): string | undefined {
+  const mapped = COMMON_EXPORT_HINTS[name];
+  if (mapped) return `Use ${mapped} instead.`;
+  const stripped = name.replace(/Icon$/, "");
+  if (stripped !== name && allowed.has(stripped)) {
+    return `Use "${stripped}" (icons do not use an "Icon" suffix).`;
+  }
+  const lower = stripped.toLowerCase();
+  const matches = [...allowed]
+    .filter((entry) => entry.toLowerCase().includes(lower) || lower.includes(entry.toLowerCase()))
+    .slice(0, 5);
+  return matches.length > 0 ? `Closest exports: ${matches.join(", ")}.` : undefined;
+}
+
 export function checkProductImports(
   compiledPath: string,
   sourcePath: string,
@@ -609,7 +637,15 @@ export function checkProductImports(
       if (excludedExports.has(name)) {
         issues.push(makeIssue(compiledSource, sourcePath, "tds/excluded-export", offset, `Export "${name}" from "${specifier}" is excluded from the Slate runtime.`));
       } else if (allowed !== undefined && !allowed.has(name)) {
-        issues.push(makeIssue(compiledSource, sourcePath, "imports/disallowed-export", offset, `Export "${name}" from "${specifier}" is not available in this runtime.`));
+        const hint = suggestExport(name, allowed);
+        issues.push(makeIssue(
+          compiledSource,
+          sourcePath,
+          "imports/disallowed-export",
+          offset,
+          `Export "${name}" from "${specifier}" does not exist in this runtime.${hint ? ` ${hint}` : ""}`,
+          hint,
+        ));
       }
     };
     if (parsed.defaultName !== undefined) checkName("default", entry.ss);

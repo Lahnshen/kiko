@@ -17,6 +17,7 @@ import {
 } from "./compiler.js";
 import { extractServerMeta } from "./server-meta.js";
 import { lintDocumentHtml } from "./validator-document.js";
+import { DEFAULT_TDS_ALLOWED_EXPORTS } from "./validator-tds-exports.js";
 import {
   checkProductImports,
   compoundUsageHint,
@@ -485,6 +486,9 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
 
     const excluded = new Set<string>(DEFAULT_EXCLUDED_EXPORTS);
     if (input.excludedExports) for (const name of input.excludedExports) excluded.add(name);
+    const allowedExports: Readonly<Record<string, ReadonlySet<string>>> = input.allowedExports
+      ? { ...DEFAULT_TDS_ALLOWED_EXPORTS, ...input.allowedExports }
+      : DEFAULT_TDS_ALLOWED_EXPORTS;
     const compiledToSource = new Map<string, string>();
     for (const sourcePath of paths) {
       const compiledPath = sourcePath === "server.ts" ? "server.js" : /\.(?:tsx?|jsx)$/i.test(sourcePath) ? sourcePath.replace(/\.(?:tsx?|jsx)$/i, ".js") : sourcePath;
@@ -495,7 +499,7 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
       if (compiledPath === "server.js" || !/\.(?:js|mjs)$/i.test(compiledPath)) continue;
       const sourcePath = compiledToSource.get(compiledPath) ?? compiledPath;
       const compiledSource = compiledFiles[compiledPath] ?? "";
-      const result = checkProductImports(compiledPath, sourcePath, compiledSource, compiledFiles, input.allowedExports, excluded);
+      const result = checkProductImports(compiledPath, sourcePath, compiledSource, compiledFiles, allowedExports, excluded);
       issues.push(...result.issues);
       if (result.bindings.size > 0) bindingsBySource.set(sourcePath, result.bindings);
     }

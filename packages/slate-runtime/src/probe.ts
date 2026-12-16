@@ -658,6 +658,12 @@ export function installSlateProbe(): void {
   nativeFetch = window.fetch.bind(window);
   installScopedTransports();
   installErrorCapture();
+  (window as unknown as { __SLATE_CRASH__?: (err: unknown) => void }).__SLATE_CRASH__ = (err: unknown) => {
+    const error = err instanceof Error ? err : undefined;
+    const msg = error ? `${error.name}: ${error.message}` : String(err);
+    reportError("load", msg, error?.stack);
+    scheduleCrashOverlay(msg);
+  };
   window.addEventListener("message", (event) => {
     const data = event.data as { type?: unknown } | null;
     if (!data || typeof data !== "object") return;

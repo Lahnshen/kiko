@@ -211,6 +211,25 @@ function tokenReference(category: string, key: string): string {
   return `var(${tokenVariable(`${category}.${key}`)})`;
 }
 
+const COLOR_TOKEN_ALIASES: Readonly<Record<string, string>> = {
+  "surface.primary": "background.primary",
+  "surface.secondary": "background.secondary",
+  "surface.elevated": "background.elevated",
+  "surface.sidebar": "background.sidebar",
+  "surface.menu": "background.menu",
+  "border.primary": "line.primary",
+  "border.secondary": "line.secondary",
+  "border.tertiary": "line.tertiary",
+  "border.card": "line.card",
+};
+
+const RADIUS_TOKEN_ALIASES: Readonly<Record<string, string>> = {
+  s: "sm",
+  m: "md",
+  l: "lg",
+  max: "full",
+};
+
 function resolveValue(property: string, raw: string): string {
   const trimmed = raw.trim();
   if (CUSTOM_SUFFIX.test(trimmed)) return trimmed.replace(CUSTOM_SUFFIX, "");
@@ -222,7 +241,11 @@ function resolveValue(property: string, raw: string): string {
   if (!SAFE_TOKEN_KEY.test(key)) return trimmed;
   if (category === "color") {
     if (!key.includes(".")) return trimmed;
-    return tokenReference(category, key);
+    const mapped = COLOR_TOKEN_ALIASES[key] ?? key;
+    return tokenReference(category, mapped);
+  }
+  if (category === "radius") {
+    key = RADIUS_TOKEN_ALIASES[key] ?? key;
   }
   const pattern = TOKEN_KEY_PATTERNS.get(category);
   if (!pattern || !pattern.test(key)) return trimmed;
