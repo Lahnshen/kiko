@@ -219,6 +219,7 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
   let height = contentOf()?.offsetHeight ?? 0
   let input = Number.NEGATIVE_INFINITY
   let lastActive = Number.NEGATIVE_INFINITY
+  let wasActive = false
   let slideGen = 0
 
   const touched = (event: Event) => {
@@ -243,7 +244,9 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
     if (parts.length === 0) return
     const existing = currentTranslateY(parts[0]!)
     const nextOffset = clamp(existing + moved, -MAX_COLUMN_SLIDE_PX, MAX_COLUMN_SLIDE_PX)
-    lastColumnSlideAt.set(viewport, performance.now())
+    // Only suppress row-glide during the shrinking/clamping case (moved < 0), where column slide
+    // already compensates for the upward shift; downward growth (moved > 0) must not block row-glide.
+    if (moved < 0) lastColumnSlideAt.set(viewport, performance.now())
     const gen = ++slideGen
     if (Math.abs(nextOffset) < 2) {
       for (const part of parts) {
@@ -278,7 +281,10 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
     }
     height = nextHeight
     const now = performance.now()
-    if (active()) lastActive = now
+    const isActive = active()
+    if (isActive && !wasActive) input = Number.NEGATIVE_INFINITY
+    wasActive = isActive
+    if (isActive) lastActive = now
     if (now - lastActive > TURN_TAIL_MS || now - input < 1000 || still()) return
     const distance = viewport.scrollHeight - nextTop - viewport.clientHeight
     // Tolerates LegendList's 2-step estimate-then-measure scroll when growing at the end so step 1 never snaps.

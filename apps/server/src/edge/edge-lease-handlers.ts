@@ -279,6 +279,8 @@ export const handleEdgeChatWarmRequest = Effect.fn("Worker.edgeChatWarm")(functi
   });
 });
 
+const IN_PROCESS_PROVIDERS = new Set(["kiko", "demo", "faux"]);
+
 /** Handles authenticated `POST /api/chat/stream` via stateless edge SSE streaming with DO fallback. */
 export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(function* (
   request: Request,
@@ -306,6 +308,12 @@ export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(fu
           : {}),
         ...(parsed.value.secretNames !== undefined ? { secretNames: parsed.value.secretNames } : {}),
       });
+      if (IN_PROCESS_PROVIDERS.has((lease.providerRequest.providerId ?? "").toLowerCase())) {
+        return Response.json(
+          { ok: false, fallback: true, reason: "in_process_provider" },
+          { status: 501, headers: { "x-kiko-edge-stream": "fallback", "cache-control": "no-store" } },
+        );
+      }
       const multiStep =
         typeof leaseStub.executeEdgeToolBatch === "function" ||
         typeof leaseStub.executeDoToolBatch === "function" ||
@@ -420,6 +428,7 @@ export async function runStatelessEdgeTurn(input: StatelessEdgeTurnInput): Promi
       ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel as ThinkingLevel } : {}),
     });
     if (!lease || typeof lease.leaseId !== "string" || typeof lease.turnId !== "string" || !isEdgeRecord(lease.providerRequest)) return fallback("invalid_lease");
+    if (IN_PROCESS_PROVIDERS.has(String(lease.providerRequest.providerId ?? "").toLowerCase())) return fallback("in_process_provider");
     const response = await runStatelessMultiStepLoop({
       owner: input.owner, env: input.env, lease, leaseStub,
       requestBody: {
