@@ -53,6 +53,7 @@ function buildStreamingMessage(
   tools: readonly MutableToolBlock[],
   timestamp: number,
   model?: string,
+  errorMessage?: string,
 ): AssistantMessage {
   const content: AssistantMessage["content"][number][] = []
   if (reasoning.length > 0) content.push({ type: "thinking", thinking: reasoning })
@@ -74,6 +75,7 @@ function buildStreamingMessage(
     content,
     timestamp,
     ...(model ? { model } : {}),
+    ...(errorMessage ? { errorMessage } : {}),
   } as AssistantMessage
 }
 
@@ -114,28 +116,63 @@ export function createEdgeSendBridge(options?: {
 
     let text = ""
     let reasoning = ""
+    let errorMessage: string | undefined
+    let pendingTextSeparator = false
+    // StreamChatViaEdge offsets tool-call indices per hop, so indices stay unique across hops.
     const toolMap = new Map<number, MutableToolBlock>()
 
     const emit = () => {
       const tools = [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1])
-      input.onMessage(buildStreamingMessage(reasoning, text, tools, input.timestamp, input.model))
+      input.onMessage(buildStreamingMessage(reasoning, text, tools, input.timestamp, input.model, errorMessage))
     }
 
     const onDelta = (delta: EdgeChatStreamDelta) => {
-      if (delta.type === "text") {
-        text += delta.text
-        emit()
-      } else if (delta.type === "reasoning") {
-        reasoning += delta.reasoning
-        emit()
-      } else if (delta.type === "tool_call_start") {
-        toolMap.set(delta.index, { id: delta.id, name: delta.name, args: "" })
-        emit()
-      } else if (delta.type === "tool_call_delta") {
-        const existing = toolMap.get(delta.index) ?? { id: delta.id, name: delta.name, args: "" }
-        existing.args += delta.argumentsDelta
-        toolMap.set(delta.index, existing)
-        emit()
+      switch (delta.type) {
+        case "text": {
+          if (
+            pendingTextSeparator &&
+            text.length > 0 &&
+            !/\s$/.test(text) &&
+            delta.text.length > 0 &&
+            !/^\s/.test(delta.text)
+          ) {
+            text += "\n"
+          }
+          pendingTextSeparator = false
+          text += delta.text
+          emit()
+          break
+        }
+        case "reasoning":
+          reasoning += delta.reasoning
+          emit()
+          break
+        case "tool_call_start":
+          toolMap.set(delta.index, { id: delta.id, name: delta.name, args: "" })
+          emit()
+          break
+        case "tool_call_delta": {
+          const existing = toolMap.get(delta.index) ?? { id: delta.id, name: delta.name, args: "" }
+          existing.args += delta.argumentsDelta
+          toolMap.set(delta.index, existing)
+          emit()
+          break
+        }
+        case "hop":
+          if (text.length > 0) pendingTextSeparator = true
+          break
+        case "tool_result":
+          break
+        case "circuit_breaker":
+          errorMessage = `circuit_breaker: ${delta.reason}`
+          emit()
+          break
+        case "error":
+          errorMessage = delta.message ?? delta.error
+          emit()
+          break
+        default:
+          break
       }
     }
 
