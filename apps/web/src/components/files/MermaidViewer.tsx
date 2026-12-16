@@ -184,7 +184,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
     }
 
     let cancelled = false
-    let mounted: { destroy: () => void } | undefined
+    let mounted: { destroy: () => void; refresh?: () => void } | undefined
     setStatus("loading")
     setErrorMessage(null)
     mount.replaceChildren()
@@ -207,12 +207,18 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
       }
 
       const fontSize = variant === "inline" ? 12 : 13
+      const cs = getComputedStyle(mountRef.current)
+      const fontFamily = cs.getPropertyValue("--pele-font").trim() || cs.fontFamily
+      const fontFamilyMono = cs.getPropertyValue("--pele-font-mono").trim() || undefined
       mounted = loaded.pele.mount(mountRef.current, trimmed, {
         links: false,
         images: false,
         zoom: false,
         autoDirection: false,
         fontSize,
+        padding: 16,
+        ...(fontFamily ? { fontFamily } : {}),
+        ...(fontFamilyMono ? { fontFamilyMono } : {}),
         sanitize: sanitizeDiagramSvg,
         onRender: () => {
           if (cancelled) return
@@ -227,6 +233,11 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
           )
         },
       })
+      if (typeof document !== "undefined" && document.fonts && document.fonts.status !== "loaded") {
+        void document.fonts.ready.then(() => {
+          if (!cancelled) mounted?.refresh?.()
+        })
+      }
     }).catch(() => {
       if (!cancelled) setStatus("error")
     })
@@ -261,6 +272,23 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
 
     if (!isLightboxOpen()) {
       const objectUrl = serializeSvgToBlobUrl(svg, mount)
+      const vb = svg.getAttribute("viewBox")?.trim().split(/[\s,]+/).map(Number)
+      const pad = 24
+      const box =
+        vb && vb.length === 4 && vb.every((n) => Number.isFinite(n)) && vb[2]! > 0 && vb[3]! > 0
+          ? { x: vb[0]! - pad, y: vb[1]! - pad, width: Math.ceil(vb[2]! + pad * 2), height: Math.ceil(vb[3]! + pad * 2) }
+          : (() => {
+              const rect = svg.getBoundingClientRect()
+              const w = Math.max(1, Math.ceil(rect.width || 640))
+              const h = Math.max(1, Math.ceil(rect.height || 400))
+              return { x: -pad, y: -pad, width: w + pad * 2, height: h + pad * 2 }
+            })()
+      const inlineClone = svg.cloneNode(true) as SVGSVGElement
+      inlineClone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
+      inlineClone.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`)
+      inlineClone.setAttribute("width", String(box.width))
+      inlineClone.setAttribute("height", String(box.height))
+      inlineClone.setAttribute("preserveAspectRatio", "xMidYMid meet")
       const opened = openLightbox(
         [
           {
@@ -268,6 +296,9 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
             name: `${title?.replace(/\.(mmd|mermaid)$/i, "") || "Mermaid diagram"}.svg`,
             src: objectUrl,
             mime: "image/svg+xml",
+            svgMarkup: new XMLSerializer().serializeToString(inlineClone),
+            svgClassName: "tk-pele",
+            svgSize: { width: box.width, height: box.height },
             revokeOnClose: true,
           },
         ],
@@ -458,7 +489,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
                 handleExpand(event.currentTarget)
               }
             }}
-            className="tk-pele flex w-full cursor-zoom-in justify-center rounded-lg bg-surface-panel p-4 shadow-card-ring outline-none focus-visible:shadow-focus [&_*]:animate-none! [&_svg]:h-auto [&_svg]:w-full [&_svg]:max-w-none"
+            className="tk-pele flex w-full cursor-zoom-in justify-center rounded-lg bg-surface-panel p-4 shadow-card-ring outline-none focus-visible:shadow-focus [&_*]:animate-none! [&_svg]:h-auto [&_svg]:w-auto [&_svg]:max-w-full"
           />
         </div>
       </div>

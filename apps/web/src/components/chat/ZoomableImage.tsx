@@ -57,6 +57,9 @@ export interface ZoomableImageProps {
   readonly src: string
   readonly name: string
   readonly mimeType?: string | undefined
+  readonly svgMarkup?: string | undefined
+  readonly svgClassName?: string | undefined
+  readonly svgSize?: { readonly width: number; readonly height: number } | undefined
   readonly onError: () => void
   readonly onNaturalSize?: (size: { readonly width: number; readonly height: number }) => void
   /** Covers the image at its fitted size; zoom and pan are off while it is shown. */
@@ -68,13 +71,16 @@ export function ZoomableImage({
   src,
   name,
   mimeType,
+  svgMarkup,
+  svgClassName,
+  svgSize,
   onError,
   onNaturalSize,
   overlay,
   ref,
 }: ZoomableImageProps) {
   const viewportRef = useRef<HTMLDivElement>(null)
-  const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 })
+  const [naturalSize, setNaturalSize] = useState(() => svgSize ?? { width: 0, height: 0 })
   const currentViewerSize = useSyncExternalStore(
     subscribeViewerSize,
     getViewerSize,
@@ -107,9 +113,42 @@ export function ZoomableImage({
   const fittedHeight = Math.min(currentViewerSize.height * 0.86, availableHeight + toolbarOffset)
   const maxHeight = Math.max(1, fittedHeight)
 
-  // A vector scales without loss, and an SVG without width and height reports a tiny default size.
+  // Report intrinsic SVG dimensions once mounted so Lightbox caption metadata stays in sync.
+  const reportNaturalSize = useEffectEvent(
+    (size: { readonly width: number; readonly height: number }) => {
+      onNaturalSize?.(size)
+    },
+  )
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- notifies Lightbox caption with intrinsic SVG viewBox dimensions
+  useEffect(() => {
+    if (svgMarkup && svgSize && svgSize.width > 0 && svgSize.height > 0) {
+      setNaturalSize(svgSize)
+      reportNaturalSize(svgSize)
+    }
+  }, [svgMarkup, svgSize])
+
+  // Mount sanitized inline SVG markup without dangerouslySetInnerHTML so page CSS tokens & @font-face apply.
+  const mountInlineSvg = (host: HTMLDivElement | null) => {
+    if (!host || !svgMarkup) return
+    const parsed = new DOMParser().parseFromString(svgMarkup, "image/svg+xml")
+    const svg = parsed.documentElement
+    if (svg && svg.nodeName.toLowerCase() === "svg") {
+      const imported = document.importNode(svg, true)
+      if (imported instanceof SVGSVGElement) {
+        imported.style.width = "100%"
+        imported.style.height = "100%"
+        imported.style.maxWidth = "none"
+        imported.style.display = "block"
+        host.replaceChildren(imported)
+        return
+      }
+    }
+    onError()
+  }
+
+  // A vector scales cleanly, capped at 2.2x so compact diagrams stay crisp without blowing up past comfort.
   const fit = Math.min(
-    mimeType === "image/svg+xml" ? Infinity : 1,
+    mimeType === "image/svg+xml" || svgMarkup ? 2.2 : 1,
     (currentViewerSize.width * 0.92 - (currentViewerSize.width >= 640 ? 96 : 0)) /
       (naturalSize.width || 1),
     maxHeight / (naturalSize.height || 1),
@@ -298,27 +337,39 @@ export function ZoomableImage({
         }}
       >
         <div style={naturalSize.width ? { width, height } : undefined}>
-          <AttachmentImage
-            name={name}
-            mimeType={mimeType}
-            src={src}
-            alt={name}
-            dataPicture
-            className={
-              naturalSize.width
-                ? "block size-full max-w-none select-none"
-                : "block max-h-[var(--zoom-max-h)] max-w-[var(--media-width)] select-none"
-            }
-            onLoad={(event) => {
-              const nextSize = {
-                width: event.currentTarget.naturalWidth,
-                height: event.currentTarget.naturalHeight,
+          {svgMarkup ? (
+            <div
+              ref={mountInlineSvg}
+              data-picture=""
+              aria-label={name}
+              className={cn(
+                "block size-full select-none bg-page",
+                svgClassName,
+              )}
+            />
+          ) : (
+            <AttachmentImage
+              name={name}
+              mimeType={mimeType}
+              src={src}
+              alt={name}
+              dataPicture
+              className={
+                naturalSize.width
+                  ? "block size-full max-w-none select-none"
+                  : "block max-h-[var(--zoom-max-h)] max-w-[var(--media-width)] select-none"
               }
-              setNaturalSize(nextSize)
-              if (nextSize.width && nextSize.height) onNaturalSize?.(nextSize)
-            }}
-            onError={onError}
-          />
+              onLoad={(event) => {
+                const nextSize = {
+                  width: event.currentTarget.naturalWidth,
+                  height: event.currentTarget.naturalHeight,
+                }
+                setNaturalSize(nextSize)
+                if (nextSize.width && nextSize.height) onNaturalSize?.(nextSize)
+              }}
+              onError={onError}
+            />
+          )}
         </div>
       </div>
       <span className="sr-only" aria-live="polite">

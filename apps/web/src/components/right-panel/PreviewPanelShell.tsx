@@ -201,6 +201,22 @@ function PreviewPanelShellFrame(
       })
     }
   }, [restoreFocusOnUnmount, hostRef])
+  // Pause transcript ResizeObserver forced layout sync while the panel's width transition runs.
+  const prevOpenRef = useRef(open)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- marks html[data-right-panel-transition] for 200ms while the inline panel animates
+  useLayoutEffect(() => {
+    if (!collapsible || prevOpenRef.current === open) return
+    prevOpenRef.current = open
+    const root = document.documentElement
+    root.dataset.rightPanelTransition = "1"
+    const timer = window.setTimeout(() => {
+      delete root.dataset.rightPanelTransition
+    }, 200)
+    return () => {
+      window.clearTimeout(timer)
+      delete root.dataset.rightPanelTransition
+    }
+  }, [collapsible, open])
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus out of the host and sets inert on it before a collapse paints
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- moves DOM focus out before the collapsed panel goes inert
   useLayoutEffect(() => {
@@ -239,9 +255,11 @@ function PreviewPanelShellFrame(
           ? maximized
             ? // Maximizing meets the sidebar border or window edge; omit the duplicate border.
               "flex-1"
-            : "shrink-0 border-l border-hairline"
+            : collapsible && !open
+              ? "shrink-0 border-l-0"
+              : "shrink-0 border-l border-hairline"
           : "w-full",
-        collapsible && "transition-[width] duration-200 ease-out",
+        collapsible && "transition-[width] duration-[180ms] ease-snap will-change-[width]",
         collapsible && open && "starting:w-0!",
         collapsible && !open && "pointer-events-none",
       )}
@@ -291,7 +309,7 @@ function PreviewPanelShellFrame(
         <div
           className={cn(
             "flex h-full min-h-0 min-w-0 flex-col",
-            collapsible && !maximized && "shrink-0 [--resizable-width:inherit]",
+            collapsible && !maximized && "shrink-0 [--resizable-width:inherit] [contain:layout_paint]",
           )}
           style={
             collapsible && !maximized

@@ -13,10 +13,18 @@ import * as Predicate from "effect/Predicate"
  * - `outbox`: string keys -> pending sends (ALWAYS written with `{ durability: "strict" }`)
  */
 export const DB_NAME = "tock"
-export const DB_VERSION = 5
+export const DB_VERSION = 6
 export const CACHE_SCHEMA_VERSION = 5
 
-export type StoreName = "sessions" | "threads" | "thread_meta" | "thread_entries" | "meta" | "drafts" | "outbox"
+export type StoreName =
+  | "sessions"
+  | "threads"
+  | "thread_meta"
+  | "thread_entries"
+  | "meta"
+  | "drafts"
+  | "outbox"
+  | "workspace_files"
 
 export interface ThreadStreamCursor {
   readonly streamId: string
@@ -118,6 +126,7 @@ function openDb(): Promise<IDBDatabase | null> {
       if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta")
       if (!db.objectStoreNames.contains("drafts")) db.createObjectStore("drafts")
       if (!db.objectStoreNames.contains("outbox")) db.createObjectStore("outbox")
+      if (!db.objectStoreNames.contains("workspace_files")) db.createObjectStore("workspace_files")
 
       req.transaction?.objectStore("meta").put(CACHE_SCHEMA_VERSION, "schemaVersion")
     }
@@ -235,7 +244,7 @@ async function readThreadTailFromStore(
 }
 
 /** Every cached row belongs to one backend and user. Another owner's cache is dropped before anything is read from it. */
-const OWNED_STORES = ["sessions", "thread_meta", "thread_entries", "drafts", "outbox"] as const
+const OWNED_STORES = ["sessions", "thread_meta", "thread_entries", "drafts", "outbox", "workspace_files"] as const
 
 async function adoptOwner(db: IDBDatabase, owner: string): Promise<void> {
   const read = createTx(db, "meta", "readonly")

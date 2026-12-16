@@ -159,9 +159,16 @@ export function ThreadScreen({ sessionId }: { readonly sessionId: string }) {
         fallback={
           <div
             aria-hidden="true"
-            className="mx-auto flex h-[90px] w-full max-w-[calc(var(--chat-max-w)+2*var(--chat-gutter))] items-end px-(--chat-gutter) pb-3"
+            data-l0-hold=""
+            className="chat-composer-lane w-full pb-[calc(12px+env(safe-area-inset-bottom,0px))]"
           >
-            <div className="h-[78px] w-full rounded-3xl border border-hairline bg-surface-panel/90" />
+            <div className="mx-auto w-full max-w-[var(--chat-content-max-width)]">
+              <div className="flex h-[44px] w-full items-center justify-between rounded-[22px] bg-composer ps-4 pe-[7px]">
+                <span className="text-body text-muted">Message Yuki</span>
+                <span className="size-[30px] rounded-full bg-control" />
+              </div>
+              <div className="mt-1.5 h-7 px-1.5" />
+            </div>
           </div>
         }
       >

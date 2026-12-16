@@ -129,7 +129,7 @@ let persistTimer: ReturnType<typeof setTimeout> | undefined
 const bucketOf = (width: number): number => Math.round(width / WIDTH_BUCKET_PX)
 const compositeKey = (key: string, bucket: number): string => `${key}\u0001${bucket}`
 
-const storedHeights = storedJson(STORAGE_KEY, Schema.Array(Schema.Unknown), [], "session")
+const storedHeights = storedJson(STORAGE_KEY, Schema.Array(Schema.Unknown), [], "local")
 
 function loadHeightsOnce(): void {
   if (heightsLoaded) return
@@ -239,6 +239,8 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame({
   const modalFrameRef = useRef<HTMLIFrameElement | null>(null)
   const awaitingHeightRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const widthRef = useRef(0)
+  const everStreamedRef = useRef(streaming)
+  if (streaming) everStreamedRef.current = true
 
   const [frames, setFrames] = useState<readonly FrameSlot[]>(() =>
     streaming ? [] : [{ key: slotKey, src: buildFrameUrl(id, version, true) }],
@@ -490,7 +492,9 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame({
                 }}
                 className={
                   isActive
-                    ? "tk-viz-in relative z-1 block size-full border-0 bg-transparent opacity-100 transition-opacity duration-base ease-out"
+                    ? everStreamedRef.current
+                      ? "tk-viz-in relative z-1 block size-full border-0 bg-transparent opacity-100 transition-opacity duration-base ease-out"
+                      : "relative z-1 block size-full border-0 bg-transparent opacity-100"
                     : "pointer-events-none absolute inset-0 z-0 block size-full border-0 bg-transparent opacity-0"
                 }
               />

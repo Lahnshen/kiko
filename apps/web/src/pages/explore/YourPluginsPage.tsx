@@ -647,7 +647,7 @@ export function YourPluginsPage(): ReactElement {
                 className="w-full min-w-0 bg-transparent text-base pointer-fine:text-body text-primary outline-none placeholder:text-muted"
               />
             </label>
-            <div className="inline-flex h-9 items-center rounded-pill bg-field p-0.5 text-body">
+            <div className="inline-flex h-8 items-center gap-0.5 rounded-[var(--yk-radius-card)] bg-control p-0.5">
               {(
                 [
                   { id: "all", label: "All" },
@@ -661,8 +661,10 @@ export function YourPluginsPage(): ReactElement {
                   type="button"
                   onClick={() => setSegment(seg.id)}
                   className={cn(
-                    "h-8 cursor-pointer rounded-pill px-3 text-body transition-colors duration-fast",
-                    segment === seg.id ? "bg-selected text-primary" : "text-secondary hover:text-primary",
+                    "inline-flex h-7 cursor-pointer items-center justify-center rounded-[var(--yk-radius-card)] px-2.5 font-sans text-footnote font-medium transition-[background-color,color] duration-fast ease-out",
+                    segment === seg.id
+                      ? "bg-selected text-primary [box-shadow:var(--yk-edge-top)] hover:bg-selected-hover"
+                      : "text-secondary hover:bg-hover hover:text-primary",
                   )}
                 >
                   {seg.label}

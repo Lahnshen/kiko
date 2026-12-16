@@ -1,4 +1,5 @@
 import type { AppEvent, SyncDomain } from "@kiko/protocol"
+import { markWorkspacePathDirty } from "~/components/files/fileContentCache"
 import { toastManager } from "~/components/ui/toast"
 import { invalidateAllQueries, invalidateQueries } from "~/state/query-atoms"
 import * as Predicate from "effect/Predicate"
@@ -213,6 +214,12 @@ export function createLiveSyncHub(queries: QueryInvalidation): LiveSyncHub {
   }
 
   const dispatchDomain = (change: DomainChangeEvent): void => {
+    if (change.domain === "workspace" && change.id) {
+      const payload = Predicate.isObject(change.payload)
+        ? (change.payload as { readonly action?: string; readonly toPath?: string })
+        : undefined
+      markWorkspacePathDirty(change.id, payload?.action ?? change.action, payload?.toPath)
+    }
     // Central TanStack Query invalidation: every query keyed by [domain, ...] auto-refreshes.
     queries.invalidate([change.domain])
     // A models change also reshapes the provider list, so refresh both query families.

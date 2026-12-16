@@ -198,7 +198,7 @@ textarea.viz-field {
   box-shadow: 0 1px 4px color-mix(in srgb, var(--yk-black) 48%, transparent);
 }
 
-.viz-panel {
+[data-streaming="true"] .viz-panel {
   animation: tk-viz-fade var(--yk-dur-base) var(--yk-ease-out);
 }
 

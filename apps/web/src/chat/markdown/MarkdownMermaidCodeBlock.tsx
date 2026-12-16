@@ -9,7 +9,12 @@ import { useFlash } from "~/hooks/useFlash"
 import { writeTextToClipboard } from "~/lib/clipboard"
 import { cn } from "~/lib/utils"
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock"
-import { diagramImageUrl, MermaidDiagram, preloadDiagram } from "./MermaidDiagram"
+import {
+  MermaidDiagram,
+  preloadDiagram,
+  prepareDiagramExpand,
+  type ExpandedDiagramPayload,
+} from "./MermaidDiagram"
 
 /**
  * A ```mermaid block: its code while the fence streams, the diagram once it closes, and a switch between the two. The
@@ -26,7 +31,7 @@ export default function MarkdownMermaidCodeBlock({
   readonly code: string
   readonly fenceTitle: string | null
   readonly isStreaming: boolean
-  readonly onExpand: (imageUrl: string) => void
+  readonly onExpand: (payload: ExpandedDiagramPayload) => void
   readonly standalone?: boolean
   readonly children: ReactNode
 }) {
@@ -52,7 +57,7 @@ export default function MarkdownMermaidCodeBlock({
 
   const handleExpand = () => {
     const svg = bodyRef.current?.querySelector("svg")
-    if (svg) onExpand(diagramImageUrl(svg))
+    if (svg) onExpand(prepareDiagramExpand(svg))
   }
 
   if (standalone) {

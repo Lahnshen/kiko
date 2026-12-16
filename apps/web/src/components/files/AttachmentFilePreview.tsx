@@ -932,6 +932,7 @@ function TextBackedBody({
   mode,
   delimiter,
   blob,
+  textContent,
   view,
   wrap,
   onFail,
@@ -943,24 +944,38 @@ function TextBackedBody({
   readonly mode: RenderedMode | null
   readonly delimiter: "," | "\t" | null
   readonly blob: Blob
+  readonly textContent?: string | undefined
   readonly view: "preview" | "source"
   readonly wrap: boolean
   readonly onFail: (message: string) => void
   readonly onText: (text: string, truncated: boolean) => void
 }) {
-  const [content, setContent] = useState<{
+  type TextBackedContent = {
     readonly text: string
     readonly truncated: boolean
     readonly sceneText?: string
     readonly sceneTooLarge?: boolean
-  } | null>(null)
+  }
+  const [blobContent, setBlobContent] = useState<TextBackedContent | null>(null)
   const reportText = useEffectEvent((text: string, truncated: boolean) => onText(text, truncated))
   const reportFail = useEffectEvent((message: string) => onFail(message))
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- reads the Blob as text, dropping a stale read when the file changes
+  const inlineContent = useMemo<TextBackedContent | null>(() => {
+    if (textContent === undefined) return null
+    if (mode === "excalidraw") {
+      return { text: textContent, truncated: false, sceneText: textContent }
+    }
+    return { text: textContent, truncated: false }
+  }, [mode, textContent])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- reads the Blob as text when no synchronous textContent is provided, dropping stale reads
   useEffect(() => {
+    if (textContent !== undefined) {
+      reportText(textContent, false)
+      return
+    }
     let cancelled = false
-    setContent(null)
+    setBlobContent(null)
     void blob
       .arrayBuffer()
       .then((buffer) => {
@@ -971,16 +986,16 @@ function TextBackedBody({
         if (mode === "excalidraw") {
           const MAX_EXCALIDRAW_BYTES = 10 * 1024 * 1024
           if (bytes.byteLength <= MAX_EXCALIDRAW_BYTES) {
-            setContent({
+            setBlobContent({
               ...decoded,
               sceneText: decoded.truncated ? new TextDecoder("utf-8").decode(bytes) : decoded.text,
             })
           } else {
-            setContent({ ...decoded, sceneTooLarge: true })
+            setBlobContent({ ...decoded, sceneTooLarge: true })
           }
           return
         }
-        setContent(decoded)
+        setBlobContent(decoded)
       })
       .catch((cause: unknown) => {
         if (!cancelled) reportFail(cause instanceof Error ? cause.message : "Could not load this file.")
@@ -988,7 +1003,9 @@ function TextBackedBody({
     return () => {
       cancelled = true
     }
-  }, [blob, mode])
+  }, [blob, mode, textContent])
+
+  const content = inlineContent ?? blobContent
 
   const formattedCode = useMemo(() => {
     if (!content) return ""
@@ -1064,6 +1081,8 @@ export interface AttachmentFilePreviewProps {
   readonly mimeType?: string
   readonly sizeBytes?: number
   readonly blob: Blob
+  /** Optional already-decoded UTF-8 text so text/markdown/code switches render synchronously with zero LoadingBand flash. */
+  readonly textContent?: string | undefined
   readonly url: string
   readonly origin?: string
   readonly actionsTarget?: HTMLElement | null | undefined
@@ -1086,6 +1105,7 @@ export function AttachmentFilePreview({
   mimeType,
   sizeBytes,
   blob,
+  textContent,
   url,
   origin,
   actionsTarget,
@@ -1111,16 +1131,17 @@ export function AttachmentFilePreview({
   }
   const [failure, setFailure] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const [content, setContent] = useState<string | null>(null)
+  const [content, setContent] = useState<string | null>(() => textContent ?? null)
   const [copied, flashCopied] = useFlash(behavior.ackMs)
   const [saving, setSaving] = useState(false)
 
-  const [shown, setShown] = useState({ name, url, blob })
-  if (shown.name !== name || shown.url !== url || shown.blob !== blob) {
-    setShown({ name, url, blob })
-    setRendered(true)
+  const [shown, setShown] = useState({ name, url, blob, textContent })
+  if (shown.name !== name || shown.url !== url || shown.blob !== blob || shown.textContent !== textContent) {
+    const fileChanged = shown.name !== name || shown.url !== url
+    setShown({ name, url, blob, textContent })
+    if (fileChanged) setRendered(true)
     setFailure(null)
-    setContent(null)
+    setContent(textContent ?? null)
   }
 
   const handleFail = useCallback((message: string) => {
@@ -1338,6 +1359,7 @@ export function AttachmentFilePreview({
           mode={mode}
           delimiter={delimiter}
           blob={blob}
+          textContent={textContent}
           view={rendered ? "preview" : "source"}
           wrap={wrap}
           onFail={handleFail}

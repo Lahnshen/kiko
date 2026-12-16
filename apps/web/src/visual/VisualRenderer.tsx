@@ -411,7 +411,11 @@ export function VisualRenderer({
         </div>
 
         {isStreaming ? (
-          <VisualPending className={repairedCode ? "mt-3 pb-0" : "py-1"} />
+          repairedCode ? (
+            <VisualPending className="pointer-events-none absolute inset-x-4 bottom-2 pb-0 sm:inset-x-5" />
+          ) : (
+            <VisualPending className="py-1" />
+          )
         ) : null}
 
         {showEmptyFallback ? (

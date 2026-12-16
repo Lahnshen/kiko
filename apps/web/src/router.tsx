@@ -57,7 +57,7 @@ function PageSuspense({ children }: { readonly children: ReactNode }) {
     <ErrorBoundary variant="page" resetKey={pathname} label="page">
       {/* A route's chunk is prefetched while the shell idles, so this is rarely seen; it holds the page's place
           without text: a skeleton for a load this short would only flash. */}
-      <Suspense fallback={<div className="h-full" aria-busy="true" aria-label="Loading page" />}>
+      <Suspense fallback={<div className="h-full" data-l0-hold="" aria-busy="true" aria-label="Loading page" />}>
         {children}
       </Suspense>
     </ErrorBoundary>
@@ -193,7 +193,7 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
                 )}
               >
                 <Suspense fallback={<YukiBootSplash />}>
-                  <LazyAppShell onNavigateThread={handleNavigateThread}>
+                  <LazyAppShell pathname={pathname} onNavigateThread={handleNavigateThread}>
                     <Outlet />
                   </LazyAppShell>
                 </Suspense>

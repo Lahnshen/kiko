@@ -9,6 +9,7 @@ import * as Stream from "effect/Stream"
 import * as SubscriptionRef from "effect/SubscriptionRef"
 import { clearHotSnapshot } from "~/lib/hot-snapshot"
 import { forgetRememberedScreen } from "~/lib/l0"
+import { clearFileContentMemoryCache } from "~/components/files/fileContentCache"
 import { clearPersistedQueries } from "~/lib/query-cache"
 import { AuthSession, type AuthState, type AuthUnavailable } from "./AuthSession"
 import { BackendConfig, type StoredBackend } from "./BackendConfig"
@@ -101,6 +102,7 @@ export const layer = Layer.effect(
         clearHotSnapshot()
         forgetRememberedScreen()
         clearPersistedQueries()
+        clearFileContentMemoryCache()
       })
     })
 

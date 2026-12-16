@@ -214,7 +214,7 @@ function FilterPopover({
         aria-haspopup="dialog"
         onClick={() => onOpenChange(!open)}
         className={cn(
-          "inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-pill px-2.5 text-body transition-colors duration-fast ease-out",
+          "inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--yk-radius-card)] px-2.5 font-sans text-footnote font-medium transition-[background-color,color] duration-fast ease-out",
           open || active
             ? "bg-hover text-primary"
             : "text-secondary hover:bg-hover hover:text-primary",
@@ -962,7 +962,7 @@ export function ExplorePage(): ReactElement {
           <header className="flex flex-wrap items-end justify-between gap-4">
             <div className="min-w-0">
               <h1 className="m-0 font-title text-display font-normal text-primary">Explore</h1>
-              <p className="mt-1 mb-0 text-base text-secondary">
+              <p className="mt-1 mb-0 text-body text-secondary">
                 Apps, skills and plugins for Yuki
               </p>
             </div>
@@ -1054,7 +1054,7 @@ export function ExplorePage(): ReactElement {
 
           {/* Tabs + Filter */}
           <div className="mt-6 flex items-center justify-between gap-3">
-            <div role="tablist" aria-label="Explore sections" className="flex items-center gap-0.5">
+            <div role="tablist" aria-label="Explore sections" className="inline-flex items-center gap-0.5">
               {TABS.map((t) => {
                 const selected = tab === t.id
                 return (
@@ -1065,10 +1065,10 @@ export function ExplorePage(): ReactElement {
                     aria-selected={selected}
                     onClick={() => handleTabChange(t.id)}
                     className={cn(
-                      "h-8 cursor-pointer rounded-pill px-3 text-base transition-colors duration-fast ease-out",
+                      "inline-flex h-8 cursor-pointer items-center justify-center whitespace-nowrap rounded-[var(--yk-radius-card)] px-3 font-sans text-footnote font-medium transition-[background-color,color] duration-fast ease-out",
                       selected
-                        ? "bg-selected text-primary"
-                        : "text-secondary hover:text-primary",
+                        ? "bg-selected text-primary [box-shadow:var(--yk-edge-top)] hover:bg-selected-hover"
+                        : "text-secondary hover:bg-hover hover:text-primary",
                     )}
                   >
                     {t.label}

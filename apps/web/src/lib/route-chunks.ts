@@ -8,6 +8,8 @@ export const loadRoutineDetail = () => import("~/pages/scheduled/RoutineDetailPa
 export const loadCommandPalette = () => import("~/shell/CommandPalette")
 export const loadSettings = () => import("~/shell/SettingsDialog")
 export const loadComposer = () => import("~/chat/composer/Composer")
+export const loadChatRightPanel = () => import("~/components/right-panel/ChatRightPanel")
+export const loadFilePreviewPanel = () => import("~/components/files/FilePreviewPanel")
 
 /** Chunks a user is likely to open next, fetched once the shell is idle (B7). Failures never reload the page. */
 export function prefetchWhenIdle(): () => void {
@@ -21,7 +23,16 @@ export function prefetchWhenIdle(): () => void {
         ? undefined
         : (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection
     if (connection?.saveData) return
-    for (const load of [loadCommandPalette, loadSettings, loadRoutines, loadExplore]) preloadChunk(load)
+    for (const load of [
+      loadChatRightPanel,
+      loadFilePreviewPanel,
+      loadCommandPalette,
+      loadSettings,
+      loadRoutines,
+      loadExplore,
+    ]) {
+      preloadChunk(load)
+    }
   }
   const schedule = () => {
     timer = undefined

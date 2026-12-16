@@ -4,11 +4,11 @@ import { lazyChunk } from "~/lib/chunkReloadGuard"
 import type { ChartProps } from "./chart-utils"
 import type { SparklineProps } from "./sparkline"
 
-const ChartSkeleton = ({ height = 180 }: { readonly height?: number }) => (
+const ChartSkeleton = ({ height = 260 }: { readonly height?: number }) => (
   <div style={{ height }} className="w-full animate-skeleton rounded-panel" aria-busy="true" />
 )
 
-function lazyWrap<P extends object>(loader: () => Promise<{ default: ComponentType<P> }>, fallbackHeight = 190) {
+function lazyWrap<P extends object>(loader: () => Promise<{ default: ComponentType<P> }>, fallbackHeight = 260) {
   const LazyComp = lazyChunk(loader)
   return function WrappedLazyChart(props: P) {
     return (

@@ -1639,6 +1639,8 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
 .tk-pele {
   --pele-bg: var(--yk-n-2);
   --pele-fg: var(--yk-text-primary);
+  --pele-fg-on-dark: var(--yk-text-primary);
+  --pele-fg-on-light: #141414;
   --pele-muted: var(--yk-text-secondary);
   --pele-accent: var(--yk-a-400);
   --pele-critical: var(--yk-tint-orange);
@@ -1648,9 +1650,9 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   --pele-radius: var(--yk-radius-panel);
   --pele-bold-weight: 500;
   --pele-surface: var(--yk-bg-field);
-  --pele-surface-alt: var(--yk-n-5);
-  --pele-border: var(--yk-line-subtle);
-  --pele-line: var(--yk-n-8);
+  --pele-surface-alt: #272727;
+  --pele-border: rgba(255, 255, 255, 0.12);
+  --pele-line: #767676;
   --pele-series-1: var(--cds-chart-categorical-1);
   --pele-series-2: var(--cds-chart-categorical-2);
   --pele-series-3: var(--cds-chart-categorical-3);
@@ -1660,9 +1662,41 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   --pele-series-7: var(--cds-chart-categorical-7);
   --pele-series-8: var(--cds-chart-categorical-8);
 }
+.tk-pele svg { font-family: var(--font-sans); }
 .tk-pele .pele-label tspan:not([font-weight]) { fill: var(--yk-text-secondary); }
-.tk-pele .pele-edge-label text { fill: var(--yk-text-muted); }
+.tk-pele .pele-edge-label text { fill: var(--yk-text-secondary); }
 .tk-pele .pele-node text { fill: var(--yk-text-primary); }
+/* Sequence diagrams: crisp primary message labels, high-contrast autonumber badges, cleaner note cards & tinted rect bands. */
+.tk-pele svg:has(.pele-lifelines) .pele-edge-label text { fill: var(--yk-text-primary); }
+.tk-pele .pele-actor rect,
+.tk-pele .pele-actor-footer rect {
+  fill: var(--yk-bg-field);
+  stroke: rgba(255, 255, 255, 0.14);
+}
+.tk-pele .pele-actor text,
+.tk-pele .pele-actor-footer text { fill: var(--yk-text-primary); }
+.tk-pele .pele-lifeline { stroke: rgba(255, 255, 255, 0.16); }
+.tk-pele .pele-note rect,
+.tk-pele .pele-note path {
+  fill: rgba(26, 26, 26, 0.9);
+  stroke: rgba(255, 255, 255, 0.15);
+}
+.tk-pele .pele-note text,
+.tk-pele .pele-note tspan { fill: var(--yk-text-primary); }
+.tk-pele .pele-rect {
+  fill-opacity: 0.72;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1px;
+}
+.tk-pele .pele-sequence-number rect {
+  fill: #2f2f2f;
+  stroke: rgba(255, 255, 255, 0.2);
+  stroke-width: 1px;
+}
+.tk-pele .pele-sequence-number text {
+  fill: var(--yk-text-primary);
+  font-weight: 500;
+}
 .tk-pele .pele-node.ok { --tk-tone: var(--yk-tint-green); }
 .tk-pele .pele-node.warn { --tk-tone: var(--yk-tint-yellow); }
 .tk-pele .pele-node.fail { --tk-tone: var(--yk-tint-orange); }

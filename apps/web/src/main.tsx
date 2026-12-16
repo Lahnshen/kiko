@@ -32,7 +32,7 @@ import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
 import { isStandaloneArtifactPath, router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
-import { bootApp, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
+import { bootApp, getThreadStreamCursor, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
 import { reloadPage } from "~/lib/reload"
 
@@ -90,6 +90,9 @@ function hydrateFromHotSnapshot(): void {
       icon: item.icon && isChannelIcon(item.icon) ? item.icon : null,
       tone: item.tone && isChannelTone(item.tone) ? item.tone : null,
       unread: item.unread === true,
+      pinned: item.pinned === true,
+      archived: item.archived === true,
+      folder: typeof item.folder === "string" ? item.folder : null,
     },
   }))
   useAppStore.setState((s) => (s.sessionsLoaded ? s : { sessions, sessionsLoaded: true }))
@@ -113,12 +116,14 @@ function installHotSnapshotSync(): void {
     const owner = getBackendConfig()?.backendOrigin
     const activeId = state.activeThreadId
     const activeCommitted = activeId ? state.committed[activeId] : undefined
+    const activeStream = activeId ? getThreadStreamCursor(activeId) : null
     const activeThread =
       activeId && activeCommitted?.loaded && activeCommitted.entries.length > 0
         ? {
             id: activeId,
             entries: activeCommitted.entries,
             hasOlder: activeCommitted.hasOlder,
+            ...(activeStream ? { stream: activeStream } : {}),
           }
         : undefined
     return {

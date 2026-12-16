@@ -54,6 +54,45 @@ function prefersReducedMotion(): boolean {
 
 const READY_TIMEOUT_MS = 12_000
 
+const ARTIFACT_HEIGHT_STORAGE_KEY = "kiko:heights:artifact:v1"
+const artifactHeightCache = new Map<string, number>()
+let artifactHeightsLoaded = false
+
+function readCachedArtifactHeight(artifactId: string): number | null {
+  if (!artifactHeightsLoaded && typeof localStorage !== "undefined") {
+    artifactHeightsLoaded = true
+    try {
+      const raw = localStorage.getItem(ARTIFACT_HEIGHT_STORAGE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === "number" && Number.isFinite(v) && v > 0) artifactHeightCache.set(k, v)
+          }
+        }
+      }
+    } catch {}
+  }
+  return artifactHeightCache.get(artifactId) ?? null
+}
+
+function rememberArtifactHeight(artifactId: string, height: number): void {
+  if (!(height > 0) || !Number.isFinite(height)) return
+  if (artifactHeightCache.get(artifactId) === height) return
+  artifactHeightCache.delete(artifactId)
+  artifactHeightCache.set(artifactId, height)
+  while (artifactHeightCache.size > 64) {
+    const oldest = artifactHeightCache.keys().next().value
+    if (oldest === undefined) break
+    artifactHeightCache.delete(oldest)
+  }
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(ARTIFACT_HEIGHT_STORAGE_KEY, JSON.stringify(Object.fromEntries(artifactHeightCache)))
+    } catch {}
+  }
+}
+
 export function ArtifactFrame({
   artifactId,
   revision,
@@ -83,19 +122,21 @@ export function ArtifactFrame({
   if (!localDbRef.current) localDbRef.current = new LazyLocalDbHandler()
   const localDb = localDbRef.current
 
-  const [height, setHeight] = useState<number>(minHeight)
+  const [height, setHeight] = useState<number>(() => {
+    const cached = readCachedArtifactHeight(artifactId)
+    return cached !== null ? Math.max(minHeight, cached) : minHeight
+  })
   const [stopped, setStopped] = useState(false)
   const [runtimeError, setRuntimeError] = useState<{ readonly message: string; readonly phase: string } | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
 
-  // Reset error/stopped/height whenever the artifact revision changes (e.g. live agent fix pushed over WS).
+  // Reset error/stopped when the artifact revision changes, keeping the previous measured height so it never collapses to 280px.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- resets sandbox lifecycle state cleanly when a new artifact revision mounts
   useEffect(() => {
     setRuntimeError(null)
     setStopped(false)
-    setHeight(minHeight)
     lastPushedSeqRef.current.clear()
-  }, [revision.id, minHeight])
+  }, [revision.id])
 
   const frameMeta = useMemo(() => {
     const nonce = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `n_${Date.now()}`
@@ -177,6 +218,8 @@ export function ArtifactFrame({
   handleRpcRef.current = handleRpc
   const minHeightRef = useRef(minHeight)
   minHeightRef.current = minHeight
+  const artifactIdRef = useRef(artifactId)
+  artifactIdRef.current = artifactId
 
   const closeActivePort = useCallback(() => {
     window.clearTimeout(readyTimerRef.current)
@@ -237,13 +280,17 @@ export function ArtifactFrame({
           window.clearTimeout(readyTimerRef.current)
           readyTimerRef.current = undefined
           if (!isStandalone && parsed.height && parsed.height > 0) {
-            setHeight(Math.max(minHeightRef.current, parsed.height))
+            const next = Math.max(minHeightRef.current, parsed.height)
+            rememberArtifactHeight(artifactIdRef.current, next)
+            setHeight(next)
           }
           setRuntimeError(null)
           break
         case "resize":
           if (!isStandalone) {
-            setHeight(Math.max(minHeightRef.current, parsed.height))
+            const next = Math.max(minHeightRef.current, parsed.height)
+            rememberArtifactHeight(artifactIdRef.current, next)
+            setHeight(next)
           }
           break
         case "report_error": {

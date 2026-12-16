@@ -17,7 +17,7 @@ import { Button } from "~/components/ui/button"
 import { ScrollArea } from "~/components/ui/scroll-area"
 import { toastManager } from "~/components/ui/toast"
 import { writeTextToClipboard } from "~/lib/clipboard"
-import { backendBlob, downloadBackendFile } from "~/lib/backend-config"
+import { downloadBackendFile } from "~/lib/backend-config"
 import { cn } from "~/lib/utils"
 import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
 import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
@@ -30,6 +30,14 @@ import {
 } from "./AttachmentFilePreview"
 import { FileBreadcrumbs } from "./FileBreadcrumbs"
 import { FileBrowserPanel, type FileOpenTarget } from "./FileBrowserPanel"
+import {
+  getCachedStoredBlobSync,
+  getCachedWorkspaceFileSync,
+  hydrateWorkspaceFileFromIdb,
+  markWorkspacePathDirty,
+  readStoredBlobWithCache,
+  subscribeWorkspaceFileCache,
+} from "./fileContentCache"
 import { FileExplorerPane } from "./FileExplorerPane"
 import {
   type FileBreadcrumbEntry,
@@ -232,17 +240,45 @@ export function FilePreviewPanel({
 
   const [explorerOpen, setExplorerOpen] = useState<boolean>(readExplorerOpen)
   const [wordWrap, setWordWrap] = useState<boolean>(false)
-  const [draft, setDraft] = useState<string>("")
+  const [localEdit, setLocalEdit] = useState<{ readonly path: string; readonly content: string } | null>(null)
+  const [cacheTick, setCacheTick] = useState<number>(0)
   const [pendingSave, setPendingSave] = useState<boolean>(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [copied, flashCopied] = useFlash(1600)
   const [revealId, setRevealId] = useState<number>(0)
   const [revealedFolderPath, setRevealedFolderPath] = useState<string | null>(null)
-  const [storedBlob, setStoredBlob] = useState<Blob | null>(null)
+  const [storedBlobState, setStoredBlobState] = useState<{ readonly fileId: string; readonly blob: Blob } | null>(null)
   const [storedLoading, setStoredLoading] = useState<boolean>(false)
   const [storedError, setStoredError] = useState<string | null>(null)
   const [storedReloadTick, setStoredReloadTick] = useState<number>(0)
   const [previewActionsSlot, setPreviewActionsSlot] = useState<HTMLDivElement | null>(null)
+
+  // Hydrate workspace file from IDB on RAM miss and re-render when cache updates for the active path.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to L1/L2 file cache hydration for the active path
+  useEffect(() => {
+    if (!filePath) return
+    const unsub = subscribeWorkspaceFileCache((changedPath) => {
+      if (changedPath === filePath) setCacheTick((n) => n + 1)
+    })
+    if (!getCachedWorkspaceFileSync(filePath)) {
+      void hydrateWorkspaceFileFromIdb(filePath)
+    }
+    return unsub
+  }, [filePath])
+
+  const cachedWorkspace = useMemo(
+    () => (cacheTick >= 0 ? getCachedWorkspaceFileSync(filePath) : null),
+    [cacheTick, filePath],
+  )
+  const effectiveWorkspaceData =
+    cachedWorkspace &&
+    (!workspaceReadQuery.data || cachedWorkspace.updatedAt >= workspaceReadQuery.data.updatedAt)
+      ? cachedWorkspace
+      : (workspaceReadQuery.data ?? cachedWorkspace ?? undefined)
+  const draft =
+    (localEdit && localEdit.path === filePath ? localEdit.content : undefined) ??
+    effectiveWorkspaceData?.content ??
+    ""
 
   const coordinatorRef = useRef<FileSaveCoordinator | null>(null)
   const activeFilePathRef = useRef<string | null>(filePath)
@@ -286,6 +322,7 @@ export function FilePreviewPanel({
       onConfirmed: () => {
         if (activeFilePathRef.current === currentPath) {
           setSaveError(null)
+          setLocalEdit((prev) => (prev && prev.path === currentPath ? null : prev))
         }
         return true
       },
@@ -311,28 +348,28 @@ export function FilePreviewPanel({
     }
   }, [filePath])
 
-  // Sync loaded server contents into draft when there is no unconfirmed local edit.
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- adopts server contents only while the save coordinator holds no unconfirmed edit
-  useEffect(() => {
-    if (!filePath || workspaceReadQuery.data === undefined) return
-    if (coordinatorRef.current?.unconfirmedContents !== null && coordinatorRef.current !== null) {
-      return
-    }
-    setDraft(workspaceReadQuery.data.content)
-  }, [filePath, workspaceReadQuery.data])
-
-  // Fetch stored binary file blob when viewing a stored file. Depend on
-  // primitive fields only so a fresh storedFile object identity from a
-  // parent re-render does not abort and restart the download.
+  // Fetch stored binary file blob when viewing a stored file, serving L1 RAM cache synchronously when warm.
   const storedFileId = storedFile?.fileId ?? null
   const storedUrl = storedFile
     ? storedFile.url ?? `/api/files/${encodeURIComponent(storedFile.fileId)}`
     : null
+  const cachedStoredBlob = !filePath && storedFileId ? getCachedStoredBlobSync(storedFileId) : null
+  const storedBlob =
+    (storedBlobState && storedBlobState.fileId === storedFileId ? storedBlobState.blob : null) ??
+    cachedStoredBlob
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- downloads the stored file blob, aborting on change
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- downloads the stored file blob on cache miss or manual reload, aborting on change
   useEffect(() => {
     if (!storedFileId || !storedUrl || filePath) {
-      setStoredBlob(null)
+      setStoredBlobState(null)
+      setStoredLoading(false)
+      setStoredError(null)
+      return
+    }
+    const forceNetwork = storedReloadTick > 0
+    const syncHit = !forceNetwork ? getCachedStoredBlobSync(storedFileId) : null
+    if (syncHit) {
+      setStoredBlobState({ fileId: storedFileId, blob: syncHit })
       setStoredLoading(false)
       setStoredError(null)
       return
@@ -340,15 +377,15 @@ export function FilePreviewPanel({
     const controller = new AbortController()
     setStoredLoading(true)
     setStoredError(null)
-    void backendBlob(storedUrl, controller.signal)
+    void readStoredBlobWithCache(storedFileId, storedUrl, controller.signal, { forceNetwork })
       .then((blob) => {
         if (controller.signal.aborted) return
-        setStoredBlob(blob)
+        setStoredBlobState({ fileId: storedFileId, blob })
         setStoredLoading(false)
       })
       .catch((error) => {
         if (controller.signal.aborted) return
-        setStoredBlob(null)
+        setStoredBlobState(null)
         setStoredError(errorMessage(error, "Could not load file."))
         setStoredLoading(false)
       })
@@ -435,9 +472,9 @@ export function FilePreviewPanel({
     : ""
 
   const workspaceBlob = useMemo(() => {
-    if (!filePath || workspaceReadQuery.data === undefined) return null
+    if (!filePath || effectiveWorkspaceData === undefined) return null
     return new Blob([draft], { type: workspaceMime })
-  }, [draft, filePath, workspaceMime, workspaceReadQuery.data])
+  }, [draft, effectiveWorkspaceData, filePath, workspaceMime])
 
   const toggleExplorer = () => {
     setExplorerOpen((prev) => {
@@ -449,7 +486,7 @@ export function FilePreviewPanel({
   }
 
   const handleDraftChange = (nextValue: string) => {
-    setDraft(nextValue)
+    if (filePath) setLocalEdit({ path: filePath, content: nextValue })
     onKeepFileRef.current?.()
     coordinatorRef.current?.change(nextValue)
   }
@@ -500,6 +537,7 @@ export function FilePreviewPanel({
 
   const handleRefresh = useCallback(() => {
     if (filePath) {
+      markWorkspacePathDirty(filePath)
       void workspaceReadQuery.refetch()
     } else if (storedFile) {
       setStoredReloadTick((tick) => tick + 1)
@@ -587,7 +625,7 @@ export function FilePreviewPanel({
             </button>
           ) : null}
 
-          {isWorkspaceFile && workspaceReadQuery.data !== undefined ? (
+          {isWorkspaceFile && effectiveWorkspaceData !== undefined ? (
             <Button
               type="button"
               variant={editing ? "secondary" : "ghost-muted"}
@@ -650,11 +688,11 @@ export function FilePreviewPanel({
           )}
         >
           {filePath ? (
-            workspaceReadQuery.isPending && workspaceReadQuery.data === undefined ? (
+            workspaceReadQuery.isPending && effectiveWorkspaceData === undefined ? (
               <div className="flex flex-1 items-center justify-center p-6 text-caption text-secondary">
                 Loading {fileName}…
               </div>
-            ) : workspaceReadQuery.error && workspaceReadQuery.data === undefined ? (
+            ) : workspaceReadQuery.error && effectiveWorkspaceData === undefined ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                 <p className="text-body text-danger">
                   {errorMessage(workspaceReadQuery.error, `Could not read ${fileName}.`)}
@@ -702,8 +740,9 @@ export function FilePreviewPanel({
                 <AttachmentFilePreview
                   name={fileName}
                   mimeType={workspaceMime}
-                  sizeBytes={workspaceReadQuery.data?.size ?? workspaceBlob.size}
+                  sizeBytes={effectiveWorkspaceData?.size ?? workspaceBlob.size}
                   blob={workspaceBlob}
+                  textContent={draft}
                   url={workspaceRawUrl}
                   actionsTarget={previewActionsSlot}
                   wordWrap={wordWrap}
@@ -715,16 +754,17 @@ export function FilePreviewPanel({
                   name={fileName}
                   filePath={filePath}
                   mimeType={workspaceMime}
-                  sizeBytes={workspaceReadQuery.data?.size ?? workspaceBlob.size}
+                  sizeBytes={effectiveWorkspaceData?.size ?? workspaceBlob.size}
                   blob={workspaceBlob}
                   url={workspaceRawUrl}
-                  content={workspaceReadQuery.data?.content}
+                  content={draft}
                   fallback={
                     <AttachmentFilePreview
                       name={fileName}
                       mimeType={workspaceMime}
-                      sizeBytes={workspaceReadQuery.data?.size ?? workspaceBlob.size}
+                      sizeBytes={effectiveWorkspaceData?.size ?? workspaceBlob.size}
                       blob={workspaceBlob}
+                      textContent={draft}
                       url={workspaceRawUrl}
                       actionsTarget={previewActionsSlot}
                       wordWrap={wordWrap}
@@ -735,11 +775,11 @@ export function FilePreviewPanel({
               )
             ) : null
           ) : storedFile ? (
-            storedLoading ? (
+            storedLoading && !storedBlob ? (
               <div className="flex flex-1 items-center justify-center p-6 text-caption text-secondary">
                 Loading {storedFile.name}…
               </div>
-            ) : storedError || !storedBlob ? (
+            ) : (storedError && !storedBlob) || !storedBlob ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                 <p className="text-body text-danger">
                   {storedError ?? `Could not load ${storedFile.name}.`}
@@ -786,7 +826,11 @@ export function FilePreviewPanel({
           ) : null}
         </div>
 
-        {!hasTarget || explorerOpen ? (
+        <div
+          className={!hasTarget || explorerOpen ? "contents" : "hidden"}
+          hidden={hasTarget && !explorerOpen}
+          inert={hasTarget && !explorerOpen}
+        >
           <FileExplorerPane resizable={hasTarget}>
             <FileBrowserPanel
               currentChannelId={currentChannelId}
@@ -801,7 +845,7 @@ export function FilePreviewPanel({
               onPathDeleted={onPathDeleted}
             />
           </FileExplorerPane>
-        ) : null}
+        </div>
       </div>
     </div>
   )

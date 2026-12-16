@@ -1052,7 +1052,7 @@ export function DetailHeader({
             <p
               ref={ledeRef}
               className={cn(
-                "mt-1 mb-0 max-w-[68ch] text-base text-secondary",
+                "mt-1 mb-0 max-w-[68ch] text-body text-secondary",
                 !expanded && "line-clamp-2",
               )}
             >
@@ -1097,7 +1097,7 @@ export function ExploreDetailSkeleton({
                   <h1 className="m-0 font-title text-display font-normal text-primary">
                     {detail.name}
                   </h1>
-                  <p className="mt-1 mb-0 max-w-[68ch] text-base text-secondary">{detail.subtitle}</p>
+                  <p className="mt-1 mb-0 max-w-[68ch] text-body text-secondary">{detail.subtitle}</p>
                 </div>
                 <div className="pt-1.5">
                   <span className={PRIMARY_PILL_BUTTON_CLASS}>Connect</span>

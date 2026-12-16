@@ -22,6 +22,7 @@ import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
 import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 import { useWorkspaceStore } from "~/state/workspace-store"
 
+import { warmWorkspaceFilesInBackground } from "~/components/files/fileContentCache"
 import { RightPanelSheet } from "./RightPanelSheet"
 import { RightPanelSurfaceContent } from "./RightPanelSurfaceContent"
 import {
@@ -49,6 +50,7 @@ export interface ChatRightPanelProps {
   readonly onDragHideChatChange?: (willHide: boolean) => void
   readonly widthStorageKey?: string
   readonly sheetAnimationDurationMs?: number
+  readonly hiddenOnRoute?: boolean
 }
 
 function useNarrowRightPanelSheet(): boolean {
@@ -79,10 +81,22 @@ export function ChatRightPanel({
   onDragHideChatChange,
   widthStorageKey = DEFAULT_WIDTH_STORAGE_KEY,
   sheetAnimationDurationMs = DEFAULT_SHEET_ANIMATION_MS,
+  hiddenOnRoute = false,
 }: ChatRightPanelProps) {
-  const open = useWorkspaceStore((s) => s.rightSidebarOpen)
-  const maximized = useWorkspaceStore((s) => s.rightSidebarExpanded)
+  const storeOpen = useWorkspaceStore((s) => s.rightSidebarOpen)
+  const open = storeOpen && !hiddenOnRoute
+  const maximized = useWorkspaceStore((s) => s.rightSidebarExpanded) && !hiddenOnRoute
   const tabs = useWorkspaceStore((s) => s.rightTabs)
+
+  // Warm currently open file tabs in the background when the panel opens so tab switches are instant even on 2G.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- prefetches open workspace tabs into L1/L2 cache when the panel opens
+  useEffect(() => {
+    if (!open) return
+    const openPaths = tabs
+      .map((t) => t.filePath)
+      .filter((p): p is string => typeof p === "string" && p.length > 0)
+    if (openPaths.length > 0) warmWorkspaceFilesInBackground(openPaths, 12)
+  }, [open, tabs])
   const activeTabId = useWorkspaceStore((s) => s.activeRightTabId)
   const pendingFilePaths = useWorkspaceStore((s) => s.pendingFilePaths)
 

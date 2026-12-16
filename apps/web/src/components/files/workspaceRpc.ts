@@ -2,6 +2,13 @@ import { invalidateQueries, useBackendMutation, useBackendQuery } from "~/state/
 import { callBackend } from "~/backend/calls"
 import { queryKeys } from "~/state/queries"
 import type { WorkspacePathEntry } from "~/state/workspace-source"
+import {
+  evictWorkspaceFileCache,
+  moveWorkspaceFileCache,
+  readWorkspaceFileWithCache,
+  syncWorkspaceTreeMetadata,
+  writeWorkspaceFileCache,
+} from "./fileContentCache"
 
 export interface WorkspaceFolderEntry {
   readonly path: string
@@ -51,28 +58,29 @@ async function workspaceListTreeData(): Promise<WorkspaceTreeData> {
     path: entry.path,
     createdAt: entry.createdAt,
   }))
+  syncWorkspaceTreeMetadata(files)
   return { files, folders }
 }
 
 async function workspaceReadFile(path: string): Promise<WorkspaceReadData> {
-  const res = await callBackend("workspace.read", { path })
-  if (res.content === null) {
-    throw new Error(`File not found: ${path}`)
-  }
-  return {
-    path: res.path,
-    content: res.content,
-    size: res.size ?? 0,
-    updatedAt: res.updatedAt ?? 0,
-  }
+  return await readWorkspaceFileWithCache(path)
 }
 
 async function workspaceWriteFile(path: string, content: string): Promise<WorkspacePathEntry> {
   const res = await callBackend("workspace.write", { path, content })
+  const savedPath = typeof res.path === "string" && res.path ? res.path : path
+  const savedSize = typeof res.size === "number" ? res.size : content.length
+  const savedUpdatedAt = typeof res.updatedAt === "number" ? res.updatedAt : Date.now()
+  writeWorkspaceFileCache({
+    path: savedPath,
+    content,
+    size: savedSize,
+    updatedAt: savedUpdatedAt,
+  })
   return {
-    path: res.path,
-    size: res.size,
-    updatedAt: res.updatedAt,
+    path: savedPath,
+    size: savedSize,
+    updatedAt: savedUpdatedAt,
   }
 }
 
@@ -80,7 +88,9 @@ async function workspaceMovePath(
   fromPath: string,
   toPath: string,
 ): Promise<WorkspaceMoveResult> {
-  return await callBackend("workspace.move", { fromPath, toPath })
+  const res = await callBackend("workspace.move", { fromPath, toPath })
+  if (Array.isArray(res.moved)) moveWorkspaceFileCache(res.moved)
+  return res
 }
 
 async function workspaceMkdirPath(path: string): Promise<WorkspaceFolderEntry> {
@@ -91,10 +101,12 @@ async function workspaceDeletePath(
   path: string,
   recursive?: boolean,
 ): Promise<WorkspaceDeleteResult> {
-  return await callBackend(
+  const res = await callBackend(
     "workspace.delete",
     recursive ? { path, recursive: true } : { path },
   )
+  evictWorkspaceFileCache(path, Boolean(recursive))
+  return res
 }
 
 async function storedFileDelete(fileId: string): Promise<void> {
@@ -113,6 +125,7 @@ export function useWorkspaceTreeDataQuery() {
   return useBackendQuery({
     queryKey: workspaceTreeQueryKey,
     queryFn: workspaceListTreeData,
+    persist: true,
   })
 }
 
@@ -128,8 +141,9 @@ export function useWorkspaceWriteMutation() {
   return useBackendMutation({
     mutationFn: ({ path, content }: { readonly path: string; readonly content: string }) =>
       workspaceWriteFile(path, content),
-    onSuccess: () => {
-      invalidateQueries(workspaceTreeQueryKey)
+    onSuccess: (_result, variables) => {
+      // Refresh the read query synchronously from the write-through L1 cache (0 network RPCs).
+      invalidateQueries(workspaceFileQueryKey(variables.path))
     },
   })
 }

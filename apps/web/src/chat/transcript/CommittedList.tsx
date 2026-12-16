@@ -41,7 +41,6 @@ import { forwardWheelToTimeline } from "~/components/chat/timelineMinimapWheel"
 import { OAuthConnectCard } from "~/chat/cards/OAuthConnectCard"
 import { SecretRequestCard } from "~/chat/cards/SecretRequestCard"
 import { registerQuotedMessageScroller } from "~/chat/quote"
-import { SkeletonLine } from "~/components/ui/skeleton"
 import { L0_HOLD_ATTRIBUTE, retireL0Paint } from "~/lib/l0"
 import { installColumnSlide, installRowGlide } from "./stream-motion"
 import { cn } from "~/lib/utils"
@@ -227,43 +226,15 @@ const HISTORY_AHEAD_ENTRIES = 120
 const DRAW_DISTANCE_PX = 1_200
 
 /**
- * Pixel-matched transcript loading skeleton sized to the real measured chat rows:
- * Desktop (744px lane): user pill (~68px) + assistant multi-line (~148px) alternating.
- * Mobile (366px lane): full-lane bubbles with matching spacing, zero TimelineRowContent mount cost.
+ * Quiet, zero-jump loading placeholder (no fake chat bubbles that flash and jump away on hydrate).
  */
 function TranscriptSkeleton({ label }: { readonly label: string }) {
   return (
     <div
       aria-busy="true"
       aria-label={label}
-      className="mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-col gap-5 py-3"
-    >
-      <div className="flex justify-end">
-        <div className="flex w-[min(68%,380px)] flex-col gap-2.5 rounded-2xl bg-[rgba(255,255,255,0.03)] px-4 py-3.5">
-          <SkeletonLine className="h-3.5 w-full" />
-          <SkeletonLine className="h-3.5 w-[64%]" />
-        </div>
-      </div>
-      <div className="flex justify-start">
-        <div className="flex w-[min(86%,560px)] flex-col gap-2.5 rounded-2xl px-1 py-2">
-          <SkeletonLine className="h-3.5 w-[94%]" />
-          <SkeletonLine className="h-3.5 w-full" />
-          <SkeletonLine className="h-3.5 w-[82%]" />
-          <SkeletonLine className="h-3.5 w-[62%]" />
-        </div>
-      </div>
-      <div className="flex justify-end">
-        <div className="flex w-[min(54%,290px)] flex-col gap-2 rounded-2xl bg-[rgba(255,255,255,0.03)] px-4 py-3.5">
-          <SkeletonLine className="h-3.5 w-full" />
-        </div>
-      </div>
-      <div className="flex justify-start">
-        <div className="flex w-[min(78%,480px)] flex-col gap-2.5 rounded-2xl px-1 py-2">
-          <SkeletonLine className="h-3.5 w-[92%]" />
-          <SkeletonLine className="h-3.5 w-[76%]" />
-        </div>
-      </div>
-    </div>
+      className="mx-auto h-6 w-full max-w-[var(--chat-content-max-width)]"
+    />
   )
 }
 
@@ -862,7 +833,7 @@ export const CommittedList = memo(function CommittedList({
           keyExtractor={keyExtractor}
           getItemType={getItemType}
           renderItem={renderItem}
-          estimatedItemSize={90}
+          estimatedItemSize={120}
           initialScrollAtEnd
           drawDistance={DRAW_DISTANCE_PX}
           onStartReached={loadAhead}

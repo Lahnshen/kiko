@@ -1098,6 +1098,11 @@ function adoptCachedThread(sessionId: string, cached: CachedThread, flushNow = f
  * Synchronously adopts compact cached entries for the active thread from the synchronous hot snapshot, so
  * Frame 0 can paint its messages. Never overwrites a thread that already has entries in memory.
  */
+export function getThreadStreamCursor(sessionId: string): SessionStream | null {
+  const chat = chats.get(sessionId)
+  return chat?.streamId ? { streamId: chat.streamId, seq: chat.seq } : null
+}
+
 export function hydrateHotThread(
   sessionId: string,
   rawEntries: readonly unknown[],

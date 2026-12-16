@@ -253,4 +253,19 @@ describe("workspace-store multi-tabbing", () => {
     expect(mergedEmpty.activeRightTabId).toBeNull()
     expect(mergedEmpty.rightSidebarOpen).toBe(false)
   })
+
+  it("un-expands maximized file view and closes mobile sheet on navigation", () => {
+    const store = useWorkspaceStore.getState()
+    store.openFile("/workspace/channels/main/a.md", "kept")
+    store.toggleRightSidebarExpanded(true)
+
+    store.revealMainForNavigation({ closeSheet: false })
+    expect(useWorkspaceStore.getState().rightSidebarExpanded).toBe(false)
+    expect(useWorkspaceStore.getState().rightSidebarOpen).toBe(true)
+
+    store.toggleRightSidebarExpanded(true)
+    store.revealMainForNavigation({ closeSheet: true })
+    expect(useWorkspaceStore.getState().rightSidebarExpanded).toBe(false)
+    expect(useWorkspaceStore.getState().rightSidebarOpen).toBe(false)
+  })
 })

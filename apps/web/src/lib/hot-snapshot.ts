@@ -22,6 +22,9 @@ export interface HotSessionSummary {
   readonly updatedAt: number
   readonly messageCount?: number
   readonly unread?: boolean
+  readonly pinned?: boolean
+  readonly archived?: boolean
+  readonly folder?: string | null
   readonly busy?: boolean
   readonly icon?: string | null
   readonly tone?: string | null
@@ -91,6 +94,9 @@ export function toHotSessionSummary(session: unknown): HotSessionSummary | null 
       ? { messageCount: Math.max(0, Math.floor(session.messageCount)) }
       : {}),
     ...(meta?.unread === true ? { unread: true } : {}),
+    ...(meta?.pinned === true ? { pinned: true } : {}),
+    ...(meta?.archived === true ? { archived: true } : {}),
+    ...(typeof meta?.folder === "string" && meta.folder.trim() ? { folder: clip(meta.folder.trim(), MAX_TITLE_CHARS) } : {}),
     ...(session.busy === true ? { busy: true } : {}),
     ...(typeof meta?.icon === "string" ? { icon: meta.icon } : {}),
     ...(typeof meta?.tone === "string" ? { tone: meta.tone } : {}),
@@ -192,15 +198,17 @@ const compactStream = (stream: HotThreadSnapshot["stream"]): HotThreadSnapshot["
 
 function compactActiveThread(thread: HotThreadSnapshot): HotThreadSnapshot | null {
   if (typeof thread.id !== "string" || !Array.isArray(thread.entries)) return null
+  const sliced = thread.entries.length > HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES
   const entries = thread.entries
     .slice(-HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES)
     .map(compactEntry)
     .filter((entry) => entry !== undefined)
-  const stream = compactStream(thread.stream)
+  const stream = sliced ? undefined : compactStream(thread.stream)
+  const hasOlder = sliced ? true : thread.hasOlder
   return {
     id: thread.id,
     entries,
-    ...(typeof thread.hasOlder === "boolean" ? { hasOlder: thread.hasOlder } : {}),
+    ...(typeof hasOlder === "boolean" ? { hasOlder } : {}),
     ...(stream !== undefined ? { stream } : {}),
   }
 }
@@ -228,7 +236,8 @@ export function serializeHotSnapshot(input: HotSnapshotInput): string {
 
   // 1. Shrink the active thread from the front, keeping at least the 4 newest entries.
   while (activeThread && activeThread.entries.length > HOT_SNAPSHOT_MIN_ACTIVE_ENTRIES) {
-    activeThread = { ...activeThread, entries: activeThread.entries.slice(1) }
+    const { stream: _droppedStream, ...rest } = activeThread
+    activeThread = { ...rest, entries: activeThread.entries.slice(1), hasOlder: true }
     serialized = JSON.stringify(build())
     if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
   }

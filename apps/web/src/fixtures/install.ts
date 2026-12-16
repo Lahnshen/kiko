@@ -232,6 +232,12 @@ class FixtureRpcTransport {
           revisions: [],
         })
       }
+      case "workspace.write": {
+        const { path, content } = payload as unknown as { path: string; content: string }
+        const updatedAt = Date.now()
+        fixtureWorkspaceContents.set(path, { content, updatedAt })
+        return answer({ path, size: content.length, updatedAt })
+      }
       case "workspace.delete": {
         const { path } = payload as unknown as { path: string }
         return answer({ deleted: fixtureWorkspaceContents.delete(path) })
