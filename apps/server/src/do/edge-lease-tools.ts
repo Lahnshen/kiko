@@ -1,6 +1,7 @@
 import { ROOT_SESSION } from "agents/harness/pi";
 import { BACKGROUND_CONTEXT, awaitWithContext, withAbortSignal } from "@earendil-works/chord/context";
-import type { Extension, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
+import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
+import { AssistantEntry, UserEntry, type Conversation, type ConversationId, type EntryRecord, type Extension, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
 import { MAIN_THREAD_ID } from "@kiko/protocol";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -10,12 +11,15 @@ import * as Schema from "effect/Schema";
 import type { Threads } from "../channels/Threads.js";
 import { summarizeEntries } from "../channels/summary.js";
 import { createHmacTokenCodec } from "../lib/crypto.js";
+import type { AccumulatedToolCall, LlmStreamSummary, LlmTokenUsage } from "../edge/llm-proxy.js";
 import { DoEnv } from "../platform/DoEnv.js";
 import { DoStorage } from "../platform/DoStorage.js";
 import { allowedSpec, chatModelSpec, parseModelSpec, resolveModel } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
 import { createCasR2Store, type CasR2Bucket, type CasR2Store } from "../storage/CasR2.js";
+import { TURN_PACK_SYNC_KIND } from "../storage/conversation-blocks.js";
 import { Settings } from "../storage/Settings.js";
+import { setMetaValue } from "./session-meta.js";
 
 export interface PendingDoToolCall {
   readonly id: string;
@@ -29,6 +33,30 @@ export interface TurnSliceToolResult {
   readonly ok: boolean;
   readonly output?: unknown;
   readonly error?: string;
+}
+
+export interface TurnSliceEntry {
+  readonly role: "user" | "assistant" | "tool";
+  readonly content: string;
+  readonly reasoning?: string;
+  readonly toolCallId?: string;
+  readonly toolName?: string;
+  readonly toolCalls?: readonly AccumulatedToolCall[];
+  readonly finishReason?: string | null;
+  readonly usage?: LlmTokenUsage | null;
+}
+
+export interface TurnSliceCommit {
+  readonly leaseId: string;
+  readonly turnId: string;
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly entries: readonly TurnSliceEntry[];
+  readonly pendingDoTools?: readonly PendingDoToolCall[];
+  readonly commitToken: string;
+  readonly aborted?: boolean;
+  readonly partialText?: string;
+  readonly summary?: LlmStreamSummary;
 }
 
 export const EDGE_COMMIT_TOKEN_PREFIX = "ect1.";
@@ -62,6 +90,129 @@ export async function offloadLargeToolOutput(
   } catch {
     return content;
   }
+}
+
+export interface EdgeTurnPackSink {
+  readonly appendTurnPack: (input: {
+    readonly conversationId: ConversationId;
+    readonly entries: ReadonlyArray<Omit<EntryRecord, "id" | "conversationId">>;
+    readonly dedupeKey?: string;
+  }) => {
+    readonly deduplicated: boolean;
+    readonly entriesAppended: number;
+    readonly lastId?: number;
+  };
+}
+
+export interface CommitEdgeSliceEntriesInput {
+  readonly commit: TurnSliceCommit;
+  readonly conv: Conversation;
+  readonly sql: SqlStorage;
+  readonly files: CasR2Bucket | undefined;
+  readonly at: number;
+  readonly dedupeKey: string;
+  readonly storage?: unknown;
+}
+
+export interface CommitEdgeSliceEntriesResult {
+  readonly count: number;
+  readonly deduplicated: boolean;
+}
+
+const parseToolArgs = (raw: string): JsonObject => { try { const value = JSON.parse(raw || "{}") as unknown; return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {}; } catch { return {}; } };
+
+type EdgeSliceDraft = Omit<EntryRecord, "id" | "conversationId">;
+
+function buildEdgeSliceDraft(entry: TurnSliceEntry, at: number): EdgeSliceDraft {
+  if (entry.role === "assistant") {
+    const blocks: AssistantMessage["content"] = [];
+    if (entry.reasoning) blocks.push({ type: "thinking", thinking: entry.reasoning });
+    if (entry.content) blocks.push({ type: "text", text: entry.content });
+    for (const call of entry.toolCalls ?? []) {
+      blocks.push({ type: "toolCall", id: call.id, name: call.name, arguments: parseToolArgs(call.arguments) });
+    }
+    const usage = entry.usage ?? {};
+    const stopReason =
+      entry.finishReason === "length" ? ("length" as const)
+        : entry.finishReason === "tool_calls" || entry.finishReason === "tool_use" ? ("toolUse" as const)
+          : ("stop" as const);
+    return {
+      kind: AssistantEntry.kind,
+      model: [{
+        role: "assistant",
+        content: blocks,
+        api: "openai-completions",
+        provider: "kiko",
+        model: "edge",
+        usage: {
+          input: usage.inputTokens ?? 0,
+          output: usage.outputTokens ?? 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0),
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason,
+        timestamp: at,
+      }],
+    };
+  }
+  if (entry.role === "user") {
+    return { kind: UserEntry.kind, model: [{ role: "user", content: entry.content, timestamp: at }] };
+  }
+  return {
+    kind: "pi.tool-result",
+    model: [{
+      role: "toolResult",
+      toolCallId: entry.toolCallId ?? "tool",
+      toolName: entry.toolName ?? "tool",
+      content: [{ type: "text", text: entry.content }],
+      isError: false,
+      timestamp: at,
+    }],
+  };
+}
+
+/** Persists a complete stateless edge slice as one TurnPack block when available, else legacy pi_entries. */
+export async function commitEdgeSliceEntries(input: CommitEdgeSliceEntriesInput): Promise<CommitEdgeSliceEntriesResult> {
+  const { commit, conv, sql, files, at, dedupeKey } = input;
+  const sink = input.storage as Partial<EdgeTurnPackSink> | undefined;
+  const turnPack = typeof sink?.appendTurnPack === "function" && commit.entries.some((entry) => entry.role !== "tool") ? sink.appendTurnPack.bind(sink) : undefined;
+  if (turnPack === undefined) {
+    const existing = sql.exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = ?", dedupeKey).toArray()[0];
+    if (existing !== undefined) return { count: Number(existing.value) || commit.entries.length, deduplicated: true };
+  }
+  const entries = await Promise.all(
+    commit.entries.map(async (entry) =>
+      entry.role === "tool"
+        ? { ...entry, content: await offloadLargeToolOutput(entry.content, files) }
+        : entry,
+    ),
+  );
+  const drafts = entries.map((entry) => buildEdgeSliceDraft(entry, at));
+  if (turnPack !== undefined) {
+    const result = turnPack({ conversationId: conv.id, entries: drafts, dedupeKey });
+    const lastId = result.lastId;
+    if (!result.deduplicated && lastId !== undefined && lastId > 0) {
+      // Storage wrote one block directly; tell pi-durable's Session a newer entry ID exists without a row write.
+      await conv.commit(async (tx) => {
+        await tx.appendEntry(conv.id, { kind: TURN_PACK_SYNC_KIND, data: { lastId } });
+      }, BACKGROUND_CONTEXT);
+    }
+    return { count: result.entriesAppended, deduplicated: result.deduplicated };
+  }
+  const count = await conv.commit(async (tx) => {
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]!;
+      const draft = drafts[index]! as never;
+      if (entry.role === "assistant") await tx.appendEntry(AssistantEntry, conv.id, draft);
+      else if (entry.role === "user") await tx.appendEntry(UserEntry, conv.id, draft);
+      else await tx.appendEntry(conv.id, draft);
+    }
+    return entries.length;
+  }, BACKGROUND_CONTEXT);
+  setMetaValue(sql, dedupeKey, String(count));
+  return { count, deduplicated: false };
 }
 
 export interface CommitTokenPayload {

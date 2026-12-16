@@ -1,6 +1,3 @@
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
-import { AssistantEntry, UserEntry } from "@earendil-works/pi-durable";
 import { ROOT_SESSION } from "agents/harness/pi";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -10,11 +7,6 @@ import {
   EDGE_IO_TICKET_VERSION, EdgeIoTicketError, MAX_EDGE_IO_SUBREQUESTS, MAX_EDGE_IO_TICKET_TTL_MS,
   createSealedSecretGrant, sealEdgeIoTicket, type EdgeIoTicketPayload, type SealedSecretGrant,
 } from "../edge/io-ticket.js";
-import type {
-  AccumulatedToolCall,
-  LlmStreamSummary,
-  LlmTokenUsage,
-} from "../edge/llm-proxy.js";
 import { Conversations } from "../channels/Conversations.js";
 import { Threads } from "../channels/Threads.js";
 import { Memory } from "../memory/Memory.js";
@@ -32,7 +24,7 @@ import {
 } from "../storage/Vault.js";
 import type { ThinkingLevelOption } from "../types.js";
 import { DoInstance } from "./DoInstance.js";
-import { buildEdgeProviderPayload, buildEdgeSystemPrompt, compactEdgeTranscriptBlocks, edgeHistoryMessages, edgeTranscriptEntryCount, foldEdgeThreadMeta, offloadLargeToolOutput, signCommitToken, verifyCommitToken } from "./edge-lease-tools.js";
+import { buildEdgeProviderPayload, buildEdgeSystemPrompt, commitEdgeSliceEntries, compactEdgeTranscriptBlocks, edgeHistoryMessages, edgeTranscriptEntryCount, foldEdgeThreadMeta, signCommitToken, verifyCommitToken, type TurnSliceCommit } from "./edge-lease-tools.js";
 import type {
   EdgeToolBatchRequest, EdgeToolBatchResult, EdgeToolSchemaInput, ExecuteEdgeToolBatchDeps,
   PendingDoToolCall, TurnSliceToolResult, WarmTurnContextRequest, WarmTurnContextResult,
@@ -87,30 +79,6 @@ export interface TurnLeaseResponse {
   readonly warmedContext?: { readonly modelId?: string; readonly providerId?: string; readonly systemPromptDigest?: string };
 }
 
-export interface TurnSliceEntry {
-  readonly role: "user" | "assistant" | "tool";
-  readonly content: string;
-  readonly reasoning?: string;
-  readonly toolCallId?: string;
-  readonly toolName?: string;
-  readonly toolCalls?: readonly AccumulatedToolCall[];
-  readonly finishReason?: string | null;
-  readonly usage?: LlmTokenUsage | null;
-}
-
-export interface TurnSliceCommit {
-  readonly leaseId: string;
-  readonly turnId: string;
-  readonly sessionId: string;
-  readonly seq: number;
-  readonly entries: readonly TurnSliceEntry[];
-  readonly pendingDoTools?: readonly PendingDoToolCall[];
-  readonly commitToken: string;
-  readonly aborted?: boolean;
-  readonly partialText?: string;
-  readonly summary?: LlmStreamSummary;
-}
-
 export type TurnSliceCommitResult =
   | {
       readonly ok: true;
@@ -119,6 +87,7 @@ export type TurnSliceCommitResult =
       readonly seq: number;
       readonly committedEntries: number;
       readonly toolResults: readonly TurnSliceToolResult[];
+      readonly deduplicated?: boolean;
       readonly refreshedTicket?: string;
       readonly expiresAt?: number;
       readonly aborted: boolean;
@@ -215,7 +184,7 @@ export interface CommitTurnSliceDeps {
   readonly owner: string;
   readonly masterKey: string;
   readonly vault?: EdgeVaultPort;
-  readonly persistEntries: (commit: TurnSliceCommit) => Effect.Effect<number>;
+  readonly persistEntries: (commit: TurnSliceCommit) => Effect.Effect<number | { readonly count: number; readonly deduplicated?: boolean }>;
   readonly executeDoTools?: (
     tools: readonly PendingDoToolCall[],
     ctx: {
@@ -444,7 +413,9 @@ export const commitTurnSlice = Effect.fn("EdgeLease.commitTurnSlice")(function* 
     } satisfies TurnSliceCommitResult;
   }
 
-  const committedEntries = yield* deps.persistEntries(commit);
+  const persisted = yield* deps.persistEntries(commit);
+  const committedEntries = typeof persisted === "number" ? persisted : persisted.count;
+  const deduplicated = typeof persisted === "number" ? false : persisted.deduplicated === true;
   const aborted = commit.aborted === true;
   const pendingTools = !aborted && commit.pendingDoTools ? commit.pendingDoTools : [];
 
@@ -499,6 +470,7 @@ export const commitTurnSlice = Effect.fn("EdgeLease.commitTurnSlice")(function* 
     seq: commit.seq,
     committedEntries,
     toolResults,
+    ...(deduplicated ? { deduplicated: true } : {}),
     ...(refreshedTicket !== undefined ? { refreshedTicket } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     aborted,
@@ -559,7 +531,6 @@ export const commitLivingDelta = Effect.fn("EdgeLease.commitLivingDelta")(functi
 
 export type MintEdgeIoTicketOptions = Omit<MintEdgeIoTicketInput, "masterKey" | "owner"> & { readonly owner?: string };
 const leaseCache = new Map<string, TurnLeaseResponse>();
-const parseToolArgs = (raw: string): JsonObject => { try { const value = JSON.parse(raw || "{}") as unknown; return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {}; } catch { return {}; } };
 
 /** Builds and records a turn lease on TockDO from the live model, vault and settings without starting the lifecycle. */
 export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(function* (request: TurnLeaseRequest, env: Env, edgeTools?: EdgeToolSchemaInput) {
@@ -601,40 +572,19 @@ export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(
 /** Verifies the commit token and idempotently appends the streamed slice into the session's pi transcript. */
 export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(function* (commit: TurnSliceCommit, env: Env) {
   const instance = yield* DoInstance; const threads = yield* Threads; const sql = instance.ctx.storage.sql; const masterKey = env.VAULT_MASTER_KEY ?? "";
+  const storage = yield* Effect.serviceOption(Conversations).pipe(Effect.flatMap((opt) => Option.isSome(opt) ? opt.value.storage() : Effect.undefined));
   const now = yield* Clock.currentTimeMillis;
   const verified = yield* Effect.promise(() => verifyCommitToken(commit.commitToken, masterKey, now));
   const owner = verified?.owner ?? instance.owner();
   let newlyPersisted = false;
-  const persistEntries = (c: TurnSliceCommit): Effect.Effect<number> => Effect.promise(async () => {
+  const persistEntries = (c: TurnSliceCommit): Effect.Effect<number | { readonly count: number; readonly deduplicated: boolean }> => Effect.promise(async () => {
     const key = `edge_turn:${c.leaseId}:${c.turnId}:${c.seq}`;
-    const existing = sql.exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = ?", key).toArray()[0];
-    if (existing) return Number(existing.value) || c.entries.length;
-    newlyPersisted = true;
     const requested = !c.sessionId.trim() || c.sessionId === "root" ? ROOT_SESSION : c.sessionId;
     const resolveConv = async () => { try { return await instance.harness.conversation(requested); } catch { return instance.harness.conversation((await instance.harness.sessions.create()).id); } };
-    const conv = await resolveConv(); const at = now;
-    const files = env.FILES as unknown as Parameters<typeof offloadLargeToolOutput>[1];
-    const entries = await Promise.all(c.entries.map(async (e) => (e.role === "tool" ? { ...e, content: await offloadLargeToolOutput(e.content, files) } : e)));
-    const count = await conv.commit(async (tx) => {
-      for (const e of entries) {
-        if (e.role === "assistant") {
-          const blocks: AssistantMessage["content"] = [];
-          if (e.reasoning) blocks.push({ type: "thinking", thinking: e.reasoning });
-          if (e.content) blocks.push({ type: "text", text: e.content });
-          for (const call of e.toolCalls ?? []) blocks.push({ type: "toolCall", id: call.id, name: call.name, arguments: parseToolArgs(call.arguments) });
-          const usage = e.usage ?? {};
-          const stopReason = e.finishReason === "length" ? "length" as const : e.finishReason === "tool_calls" || e.finishReason === "tool_use" ? "toolUse" as const : "stop" as const;
-          await tx.appendEntry(AssistantEntry, conv.id, { model: [{ role: "assistant", content: blocks, api: "openai-completions", provider: "kiko", model: "edge", usage: { input: usage.inputTokens ?? 0, output: usage.outputTokens ?? 0, cacheRead: 0, cacheWrite: 0, totalTokens: usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason, timestamp: at }] });
-        } else if (e.role === "user") {
-          await tx.appendEntry(UserEntry, conv.id, { model: [{ role: "user", content: e.content, timestamp: at }] });
-        } else {
-          await tx.appendEntry(conv.id, { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: e.toolCallId ?? "tool", toolName: e.toolName ?? "tool", content: [{ type: "text", text: e.content }], isError: false, timestamp: at }] });
-        }
-      }
-      return c.entries.length;
-    }, BACKGROUND_CONTEXT);
-    setMetaValue(sql, key, String(count));
-    return count;
+    const conv = await resolveConv(); const files = env.FILES as unknown as Parameters<typeof commitEdgeSliceEntries>[0]["files"];
+    const result = await commitEdgeSliceEntries({ commit: c, conv, sql, files, at: now, dedupeKey: key, storage });
+    newlyPersisted = !result.deduplicated;
+    return result.deduplicated ? { count: result.count, deduplicated: true } : result.count;
   });
   return yield* commitTurnSlice(commit, {
     owner,
