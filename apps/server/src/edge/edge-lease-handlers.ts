@@ -256,7 +256,7 @@ export const handleEdgeChatWarmRequest = Effect.fn("Worker.edgeChatWarm")(functi
     let warmed = false;
     if (typeof warmStub.warmTurnContext === "function") {
       try {
-        const result = await warmStub.warmTurnContext({ owner, sessionId });
+        const result: unknown = await warmStub.warmTurnContext({ owner, sessionId });
         if (result === undefined || result === true) {
           warmed = true;
         } else if (typeof result === "object" && result !== null) {
