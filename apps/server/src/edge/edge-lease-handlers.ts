@@ -27,6 +27,10 @@ import {
   createD1PollerStateAdapter,
   pollLivingSource,
 } from "./living-poller.js";
+import {
+  createSsePassThroughTransform,
+  type LlmStreamSummary,
+} from "./llm-proxy.js";
 import { parseJsonBody } from "../lib/http.js";
 import type { WorkerEnv } from "../worker-env.js";
 
@@ -339,6 +343,138 @@ export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(fu
       "x-kiko-edge-stream": "fallback",
     },
   });
+});
+
+export interface StatelessEdgeTurnInput {
+  readonly env: WorkerEnv; readonly owner: string; readonly stub: DurableObjectStub<import("../do/index.js").TockDO> | EdgeLoopStub;
+  readonly text: string; readonly sessionId?: string; readonly threadId?: string; readonly model?: string;
+  readonly thinkingLevel?: string; readonly operationId?: string; readonly nowMs?: number;
+}
+export type StatelessEdgeTurnResult =
+  | { readonly ok: true; readonly reply: string; readonly sessionId: string; readonly turnId: string; readonly leaseId: string; readonly model: string; readonly providerId: string; readonly edge: true; readonly hops: number; readonly aborted: boolean }
+  | { readonly ok: false; readonly fallback: true; readonly reason: string };
+export interface EdgeChatJsonRequest { readonly text: string; readonly sessionId?: string; readonly model?: string; readonly thinkingLevel?: ThinkingLevel }
+interface EdgeSseMeta { readonly edgeHop: number; readonly breakerHops: number; readonly completedHops: number; readonly aborted: boolean; readonly error?: string; readonly circuitBreaker?: string }
+const isEdgeRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const edgeString = (value: unknown) => (typeof value === "string" ? value : undefined);
+const edgeNumber = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+function scanEdgeSseMeta(body: string): EdgeSseMeta {
+  let edgeHop = 0, breakerHops = 0, doneHops = 0, typedStops = 0, aborted = false;
+  let error: string | undefined, circuitBreaker: string | undefined, eventName = "";
+  let dataLines: string[] = [];
+  const handle = (payload: string): void => {
+    if (payload === "[DONE]") { doneHops += 1; return; }
+    let parsed: unknown;
+    try { parsed = JSON.parse(payload); } catch { return; }
+    if (!isEdgeRecord(parsed)) return;
+    const type = edgeString(parsed.type) ?? "";
+    if (type === "message_stop" || type === "response.completed") typedStops += 1;
+    if (eventName === "edge_hop" || type === "edge_hop" || type === "kiko.hop") edgeHop = Math.max(edgeHop, edgeNumber(parsed.hop) ?? 0);
+    else if (eventName === "edge_error" || type === "edge_error" || type === "kiko.error") {
+      error = edgeString(parsed.error) ?? edgeString(parsed.message) ?? "edge_error";
+      if (error === "aborted" || parsed.error === "aborted") aborted = true;
+    } else if (eventName === "edge_circuit_breaker" || type === "edge_circuit_breaker" || type === "kiko.circuit_breaker") {
+      circuitBreaker = edgeString(parsed.circuitBreaker) ?? edgeString(parsed.reason) ?? edgeString(parsed.error) ?? "circuit_breaker";
+      breakerHops = Math.max(breakerHops, edgeNumber(parsed.hops) ?? 0);
+    }
+  };
+  const flush = (): void => { if (dataLines.length > 0) handle(dataLines.join("\n")); dataLines = []; eventName = ""; };
+  for (const rawLine of body.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (line === "") flush();
+    else if (line.startsWith("event:")) eventName = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5));
+    else if (line === "data") dataLines.push("");
+  }
+  flush();
+  return { edgeHop, breakerHops, completedHops: Math.max(doneHops, typedStops), aborted, ...(error !== undefined ? { error } : {}), ...(circuitBreaker !== undefined ? { circuitBreaker } : {}) };
+}
+
+async function summarizeEdgeSse(body: string): Promise<LlmStreamSummary> {
+  const handle = createSsePassThroughTransform();
+  const drained = handle.transform.readable.pipeTo(new WritableStream());
+  const writer = handle.transform.writable.getWriter();
+  try { if (body) await writer.write(new TextEncoder().encode(body)); await writer.close(); }
+  catch { handle.markAborted(); await writer.abort().catch(() => undefined); }
+  await drained.catch(() => undefined);
+  return handle.done;
+}
+
+/** Runs a complete non-streaming stateless edge turn, awaiting commitTurnSlice before reporting the reply. */
+export async function runStatelessEdgeTurn(input: StatelessEdgeTurnInput): Promise<StatelessEdgeTurnResult> {
+  const leaseStub = input.stub as unknown as EdgeLoopStub;
+  const prepare = leaseStub.prepareTurnLease;
+  const fallback = (reason: string): StatelessEdgeTurnResult => ({ ok: false, fallback: true, reason });
+  if (typeof prepare !== "function" || typeof leaseStub.commitTurnSlice !== "function") return fallback("rpc_unavailable");
+  const tasks: Promise<unknown>[] = [];
+  const ctx = { waitUntil: (promise: Promise<unknown>) => { tasks.push(promise); }, passThroughOnException: () => {} } as unknown as ExecutionContext;
+  const nowMs = input.nowMs ?? Date.now();
+  try {
+    const lease = await prepare({
+      owner: input.owner, sessionId: input.sessionId ?? "root",
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      text: input.text,
+      ...(input.operationId !== undefined ? { clientOpId: input.operationId } : {}),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel as ThinkingLevel } : {}),
+    });
+    if (!lease || typeof lease.leaseId !== "string" || typeof lease.turnId !== "string" || !isEdgeRecord(lease.providerRequest)) return fallback("invalid_lease");
+    const response = await runStatelessMultiStepLoop({
+      owner: input.owner, env: input.env, lease, leaseStub,
+      requestBody: {
+        text: input.text,
+        ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+        ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+        ...(input.operationId !== undefined ? { clientOpId: input.operationId } : {}),
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
+      },
+      nowMs, ctx,
+    });
+    let body = "";
+    let streamFailed = false;
+    try { body = await response.text(); } catch { streamFailed = true; }
+    await Promise.allSettled(tasks);
+    if (streamFailed) return fallback("stream_error");
+    if (!response.ok) {
+      let reason = `http_${response.status}`;
+      try { const parsed: unknown = JSON.parse(body); if (isEdgeRecord(parsed)) reason = edgeString(parsed.error) ?? edgeString(parsed.reason) ?? reason; } catch { /* ignore */ }
+      return fallback(reason);
+    }
+    const meta = scanEdgeSseMeta(body);
+    const summary = await summarizeEdgeSse(body);
+    if (meta.error !== undefined && (!meta.aborted || summary.text.length === 0)) return fallback(`edge_error:${meta.error}`);
+    if (meta.circuitBreaker !== undefined && summary.text.length === 0) return fallback(`circuit_breaker:${meta.circuitBreaker}`);
+    let bodyModel: string | undefined;
+    try { const providerBody: unknown = JSON.parse(lease.providerRequest.body); if (isEdgeRecord(providerBody)) bodyModel = edgeString(providerBody.model); } catch { /* ignore */ }
+    const model = lease.warmedContext?.modelId ?? lease.providerRequest.modelId ?? bodyModel ?? input.model ?? "";
+    const providerId = lease.warmedContext?.providerId ?? lease.providerRequest.providerId ?? "";
+    const hops = Math.max(meta.breakerHops, meta.completedHops, meta.edgeHop + (summary.text.length > 0 ? 1 : 0));
+    return { ok: true, reply: summary.text, sessionId: lease.sessionId, turnId: lease.turnId, leaseId: lease.leaseId, model, providerId, edge: true, hops, aborted: meta.aborted || summary.aborted };
+  } catch (error) {
+    await Promise.allSettled(tasks);
+    return fallback(error instanceof Error && error.message ? error.message : "edge_turn_failed");
+  }
+}
+
+export const handleEdgeChatJsonRequest = Effect.fn("Worker.edgeChatJson")(function* (
+  parsed: EdgeChatJsonRequest, env: WorkerEnv, owner: string,
+  stub: DurableObjectStub<import("../do/index.js").TockDO>, nowMs: number,
+) {
+  const result = yield* Effect.promise(() => runStatelessEdgeTurn({
+    env, owner, stub, text: parsed.text,
+    ...(parsed.sessionId !== undefined ? { sessionId: parsed.sessionId } : {}),
+    ...(parsed.model !== undefined ? { model: parsed.model } : {}),
+    ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
+    nowMs,
+  }));
+  if (result.ok) {
+    return Response.json({ reply: result.reply, sessionId: result.sessionId, model: result.model, edge: true }, {
+      headers: { "x-kiko-edge-stream": "1", "x-kiko-turn-id": result.turnId },
+    });
+  }
+  return Response.json(yield* Effect.promise(() => stub.chatPrompt(parsed.text, parsed.sessionId, { model: parsed.model, thinkingLevel: parsed.thinkingLevel })));
 });
 
 /** Polls `watch:manifest:*` manifests via stateless ETag 304 checks, collecting unique owners for compaction. */
