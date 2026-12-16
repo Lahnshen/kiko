@@ -9,6 +9,118 @@ import { McpCallError, McpServerError } from "./mcp-errors.js";
 
 const FAILURE_NOTIFY_COOLDOWN_MS = 60_000;
 
+export const MCP_FAILURE_BACKOFF_MS = 300_000;
+export const MCP_LISTING_TTL_MS = 300_000;
+export const MCP_LISTING_CACHE_MAX_SERVERS = 32;
+
+export interface McpFailureBackoffRecord {
+  readonly failedAt: number;
+  readonly error: string;
+}
+
+export interface McpFailureBackoff {
+  recordFailure(serverId: string, error: string, now: number): void;
+  failure(serverId: string): McpFailureBackoffRecord | undefined;
+  isBackedOff(serverId: string, now: number): boolean;
+  clearFailureBackoff(serverId: string): void;
+  recordSuccess(serverId: string): void;
+}
+
+export function makeMcpFailureBackoff(): McpFailureBackoff {
+  const failures = new Map<string, McpFailureBackoffRecord>();
+  return {
+    recordFailure(serverId, error, now) {
+      failures.set(serverId, { failedAt: now, error });
+    },
+    failure(serverId) {
+      return failures.get(serverId);
+    },
+    isBackedOff(serverId, now) {
+      const entry = failures.get(serverId);
+      return entry !== undefined && now - entry.failedAt < MCP_FAILURE_BACKOFF_MS;
+    },
+    clearFailureBackoff(serverId) {
+      failures.delete(serverId);
+    },
+    recordSuccess(serverId) {
+      failures.delete(serverId);
+    },
+  };
+}
+
+export interface McpCachedListing {
+  readonly tools: McpToolDef[];
+  readonly cachedAt: number;
+}
+
+export type McpListingLookup =
+  | { readonly state: "fresh"; readonly tools: McpToolDef[] }
+  | { readonly state: "expired"; readonly tools: McpToolDef[] }
+  | { readonly state: "miss" };
+
+export interface McpListingCache {
+  get(serverId: string, now: number): McpListingLookup;
+  set(serverId: string, tools: McpToolDef[], now: number): void;
+  invalidate(serverId: string): void;
+  clear(): void;
+  size(): number;
+}
+
+export function makeMcpListingCache(maxServers = MCP_LISTING_CACHE_MAX_SERVERS): McpListingCache {
+  const listings = new Map<string, McpCachedListing>();
+  return {
+    get(serverId, now) {
+      const entry = listings.get(serverId);
+      if (!entry) return { state: "miss" };
+      listings.delete(serverId);
+      if (now - entry.cachedAt >= MCP_LISTING_TTL_MS) {
+        return { state: "expired", tools: entry.tools };
+      }
+      listings.set(serverId, entry);
+      return { state: "fresh", tools: entry.tools };
+    },
+    set(serverId, tools, now) {
+      listings.delete(serverId);
+      listings.set(serverId, { tools, cachedAt: now });
+      while (listings.size > maxServers) {
+        const oldest = listings.keys().next().value;
+        if (oldest === undefined) break;
+        listings.delete(oldest);
+      }
+    },
+    invalidate(serverId) {
+      listings.delete(serverId);
+    },
+    clear() {
+      listings.clear();
+    },
+    size() {
+      return listings.size;
+    },
+  };
+}
+
+export interface McpToolState {
+  readonly backoff: McpFailureBackoff;
+  readonly listings: McpListingCache;
+}
+
+const MCP_TOOL_STATE = Symbol("mcp.toolState");
+type ToolCacheWithState = Map<string, McpToolDef[]> & { [MCP_TOOL_STATE]?: McpToolState };
+
+/** Per-DO state attached to that instance's tool cache, so discovery and failure reporting share it without a global singleton. */
+export function mcpToolStateFor(toolCache: Map<string, McpToolDef[]>): McpToolState {
+  const cache = toolCache as ToolCacheWithState;
+  const existing = cache[MCP_TOOL_STATE];
+  if (existing) return existing;
+  const created: McpToolState = {
+    backoff: makeMcpFailureBackoff(),
+    listings: makeMcpListingCache(),
+  };
+  cache[MCP_TOOL_STATE] = created;
+  return created;
+}
+
 export function makeFailureReporting({
   sql,
   events,
@@ -27,6 +139,7 @@ export function makeFailureReporting({
   readonly evictConnection: (server: McpServerRecord) => Effect.Effect<void>;
 }) {
   const lastFailureNotifiedAt = new Map<string, number>();
+  const { backoff, listings } = mcpToolStateFor(toolCache);
 
   function recordCheck(
     name: string,
@@ -54,6 +167,8 @@ export function makeFailureReporting({
   }
 
   function clearFailureCooldown(serverId: string): void {
+    backoff.clearFailureBackoff(serverId);
+    listings.invalidate(serverId);
     const prefix = `${serverId}:`;
     for (const key of lastFailureNotifiedAt.keys()) {
       if (key.startsWith(prefix)) {
@@ -65,7 +180,13 @@ export function makeFailureReporting({
   function clearLastError(name: string): void {
     const cached = cachedServer(name);
     if (cached) {
+      const sid = cached.managerServerId ?? cached.id;
       clearFailureCooldown(cached.id);
+      backoff.recordSuccess(cached.id);
+      if (sid !== cached.id) {
+        clearFailureCooldown(sid);
+        backoff.recordSuccess(sid);
+      }
     }
     if (cached && cached.lastError === null && cached.lastFailureKind === null) {
       return;
@@ -134,6 +255,7 @@ export function makeFailureReporting({
       if (kind === "auth") {
         toolCache.delete(server.name);
         index.clear(server.name);
+        listings.invalidate(server.managerServerId ?? server.id);
       }
     }
     const clipped = message.slice(0, 300);
@@ -152,5 +274,12 @@ export function makeFailureReporting({
     return yield* Effect.die(rawErr);
   });
 
-  return { recordCheck, clearFailureCooldown, clearLastError, handleToolFailure };
+  return {
+    recordCheck,
+    clearFailureCooldown,
+    clearLastError,
+    handleToolFailure,
+    clearFailureBackoff: (serverId: string): void => backoff.clearFailureBackoff(serverId),
+    recordSuccess: (serverId: string): void => backoff.recordSuccess(serverId),
+  };
 }
