@@ -410,7 +410,9 @@ export function ComposerAttachmentTray({
   const prevKeysRef = useRef<Set<string>>(new Set())
   const batchDelayRef = useRef<Map<string, number>>(new Map())
 
-  const [leavingKeys, setLeavingKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const [leavingGhosts, setLeavingGhosts] = useState<ReadonlyArray<{ readonly item: Attachment; readonly index: number }>>([])
+  const itemsRef = useRef(items)
+  itemsRef.current = items
   const [canScroll, setCanScroll] = useState(false)
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(false)
@@ -507,20 +509,17 @@ export function ComposerAttachmentTray({
   const requestRemove = useCallback(
     (key: string) => {
       if (leaveTimersRef.current.has(key)) return
-      setLeavingKeys((prev) => {
-        const next = new Set(prev)
-        next.add(key)
-        return next
-      })
+      const index = itemsRef.current.findIndex((entry) => entry.key === key)
+      const target = index >= 0 ? itemsRef.current[index] : undefined
+      // Remove from the composer store immediately so sending during the exit animation never includes it.
+      onRemove(key)
+      if (!target) return
+      setLeavingGhosts((prev) =>
+        prev.some((g) => g.item.key === key) ? prev : [...prev, { item: target, index }],
+      )
       const timer = window.setTimeout(() => {
         leaveTimersRef.current.delete(key)
-        setLeavingKeys((prev) => {
-          if (!prev.has(key)) return prev
-          const next = new Set(prev)
-          next.delete(key)
-          return next
-        })
-        onRemove(key)
+        setLeavingGhosts((prev) => prev.filter((g) => g.item.key !== key))
       }, LEAVE_ANIM_MS)
       leaveTimersRef.current.set(key, timer)
     },
@@ -551,7 +550,18 @@ export function ComposerAttachmentTray({
     [requestRemove],
   )
 
-  const open = items.length > 0
+  const liveKeys = new Set(items.map((item) => item.key))
+  const displayEntries: Array<{ readonly item: Attachment; readonly leaving: boolean }> = items.map((item) => ({
+    item,
+    leaving: false,
+  }))
+  for (const ghost of leavingGhosts) {
+    if (liveKeys.has(ghost.item.key)) continue
+    const insertAt = Math.min(ghost.index, displayEntries.length)
+    displayEntries.splice(insertAt, 0, { item: ghost.item, leaving: true })
+  }
+
+  const open = displayEntries.length > 0
   const sbStyle: ScrollbarStyle = {
     "--sl": String(scrollMetrics.sl),
     "--sw": String(scrollMetrics.sw),
@@ -578,13 +588,13 @@ export function ComposerAttachmentTray({
             aria-label="Attachments"
             onScroll={handleScroll}
           >
-            {items.map((item) => (
+            {displayEntries.map(({ item, leaving }) => (
               <AttachmentTile
                 key={item.key}
                 item={item}
                 allItems={items}
                 enterDelayMs={batchDelayRef.current.get(item.key) ?? 0}
-                leaving={leavingKeys.has(item.key)}
+                leaving={leaving}
                 onRemove={requestRemove}
                 onRetry={onRetry}
                 onExpandImage={onExpandImage}

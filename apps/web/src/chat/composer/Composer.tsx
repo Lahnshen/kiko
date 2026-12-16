@@ -1118,6 +1118,7 @@ export function Composer({
       }
       const lengthErr = getComposerPromptLengthValidationMessage(plainTextRef.current, limits["prompt-chars"])
       if ((!body && live.length === 0) || lengthErr) {
+        if (heldRef.current) setHeld(false)
         return
       }
       const broken = live.filter((item) => item.status === "failed")
@@ -1162,6 +1163,7 @@ export function Composer({
     }
     const lengthErr = getComposerPromptLengthValidationMessage(ed.getText(), limits["prompt-chars"])
     if ((!body && live.length === 0) || lengthErr) {
+      if (heldRef.current) setHeld(false)
       return
     }
     const broken = live.filter((item) => item.status === "failed")

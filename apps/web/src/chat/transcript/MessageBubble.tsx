@@ -18,6 +18,7 @@ import {
 } from "@hugeicons/core-free-icons"
 import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
 import { isImage, isVideo } from "~/chat/composer/attachments"
+import { downloadBackendFile } from "~/lib/backend-config"
 import { knownFileSize } from "~/lib/uploaded-file-cache"
 import {
   isBreakoutSegment,
@@ -799,6 +800,10 @@ function SentUserFileCard({
   const handleDownload = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
     if (isPending) return
+    if (resolvedUrl.startsWith("/")) {
+      downloadBackendFile(resolvedUrl, attachment.name)
+      return
+    }
     void downloadMedia(resolvedUrl, attachment.name).catch((error: unknown) => {
       pushAppToast({
         type: "error",
