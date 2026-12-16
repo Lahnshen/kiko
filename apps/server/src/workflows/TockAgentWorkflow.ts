@@ -82,6 +82,8 @@ export interface WorkflowCommitPayload {
   readonly finalOutput: string | null;
   readonly error: string | null;
   readonly committedAt: number;
+  readonly conversationId?: string;
+  readonly prompt?: string;
 }
 
 export interface WorkflowDlqPayload {
@@ -487,6 +489,8 @@ export async function runAgentWorkflowOrchestration(
       finalOutput: finalState?.finalOutput ?? null,
       error: finalState?.error ?? terminalReceipt.errorCode ?? null,
       committedAt: now(),
+      ...(params.conversationId ? { conversationId: params.conversationId } : {}),
+      ...(params.prompt ? { prompt: params.prompt } : {}),
     };
 
     await runtime.onCommit(payload);

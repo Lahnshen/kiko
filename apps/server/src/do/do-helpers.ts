@@ -1,4 +1,6 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
+import { AssistantEntry, UserEntry, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import type { CredentialStore } from "@earendil-works/pi-ai";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -32,6 +34,7 @@ import type { Scripts } from "../runtime/Scripts.js";
 import { isSafeModeRequest } from "../packages/edge.js";
 import type { ArtifactDoCommand } from "./artifact-ops.js";
 import type { KikoContext } from "./context.js";
+import { DoInstance } from "./DoInstance.js";
 import type { DoRuntime, DoServices } from "./runtime.js";
 import type { SessionList } from "./SessionList.js";
 import { SAFE_MODE_WS_TAG } from "./session-package-loop.js";
@@ -188,7 +191,21 @@ export interface WorkflowInternalHost {
   readonly stream: () => StreamHub["Service"];
   readonly vault: () => KikoContext["vault"];
   readonly runReadOnly: <A, E>(effect: Effect.Effect<A, E, DoServices>) => Promise<A>;
+  readonly instance?: { readonly harness?: unknown };
 }
+
+type WorkflowHarness = { readonly conversation?: (session: string) => Promise<{ readonly id: ConversationId; readonly commit: (change: (tx: Tx) => Promise<void>, context: typeof BACKGROUND_CONTEXT) => Promise<unknown> }> };
+const appendWorkflowResult = async (harness: unknown, payload: WorkflowCommitPayload): Promise<void> => {
+  const conversation = (harness as WorkflowHarness | undefined)?.conversation;
+  if (typeof conversation !== "function" || !payload.conversationId || !payload.finalOutput) return; // nothing to append
+  try {
+    const conv = await conversation.call(harness, payload.conversationId); const at = payload.committedAt;
+    await conv.commit(async (tx) => {
+      if (payload.prompt) await tx.appendEntry(UserEntry, conv.id, { model: [{ role: "user", content: payload.prompt, timestamp: at }] });
+      await tx.appendEntry(AssistantEntry, conv.id, { model: [{ role: "assistant", content: [{ type: "text", text: payload.finalOutput ?? "" }], api: "openai-completions", provider: "kiko", model: "workflow", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: at }] });
+    }, BACKGROUND_CONTEXT);
+  } catch { /* Best-effort: the workflow commit stays durable when the harness is unavailable. */ }
+};
 
 const errorMessageOf = (cause: Cause.Cause<unknown>): string => {
   const err = Cause.squash(cause);
@@ -393,12 +410,7 @@ export const createWorkflowInternal = (host: WorkflowInternalHost) => ({
         );
         if (payload.kind === "subagent") {
           yield* subagents.listActive();
-          const status =
-            payload.status === "completed"
-              ? "completed"
-              : payload.status === "cancelled"
-                ? "cancelled"
-                : "failed";
+          const status = payload.status === "completed" ? "completed" : payload.status === "cancelled" ? "cancelled" : "failed";
           const summary = payload.finalOutput ?? payload.error ?? undefined;
           yield* subagents.release(payload.runId, {
             status,
@@ -413,6 +425,10 @@ export const createWorkflowInternal = (host: WorkflowInternalHost) => ({
             error: payload.error,
             summary: payload.finalOutput,
           });
+        }
+        if (payload.status === "completed" && payload.kind !== "subagent" && payload.conversationId && payload.finalOutput) {
+          const harness = host.instance?.harness ?? (yield* Effect.map(Effect.serviceOption(DoInstance), (o) => ("value" in o ? o.value.harness : undefined)));
+          yield* Effect.promise(() => appendWorkflowResult(harness, payload));
         }
         yield* host.stream().announce("workflow.committed", payload);
       }),

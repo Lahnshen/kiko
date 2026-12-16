@@ -8,7 +8,9 @@ import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Push } from "../automation/Push.js";
 import { Routines } from "../automation/Routines.js";
 import { isWithinQuietHours } from "../automation/schedule.js";
@@ -32,6 +34,8 @@ import { PackageRegistry } from "../packages/Registry.js";
 import { Settings, type InvalidSetting } from "../storage/Settings.js";
 import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import { Vault } from "../storage/Vault.js";
+import type { WorkflowRunKind } from "../workflows/checkpoint.js";
+import { makeWorkflowBridgeService, WorkflowBridge, type WorkflowBinding } from "../workflows/WorkflowBridge.js";
 import type { ModelSpec, NotificationUrgency, NotifyResult, OwnerSettings, ThinkingLevelOption, WakeSessionOptions } from "../types.js";
 import { DoSessions } from "../platform/DoSessions.js";
 import { DoInstance, pi, type PiError } from "./DoInstance.js";
@@ -137,6 +141,7 @@ export const layer = Layer.effect(
       const push = yield* Push;
       const backup = yield* Backup;
       const mcpIdle = yield* McpIdle;
+      const random = yield* SecureRandom.SecureRandom;
 
       // What resolving a session and reading its attached files need, for the helpers outside this layer.
       const turnContext = yield* Effect.context<DoInstance | DoStorage | Threads | Files>();
@@ -261,6 +266,59 @@ export const layer = Layer.effect(
         );
         state.wakingSessions.add(live);
         return yield* Effect.gen(function* () {
+          if (opts.background) {
+            const kind: WorkflowRunKind =
+              opts.entry?.kind === "kiko.routine"
+                ? "routine"
+                : opts.entry?.kind === "kiko.webhook"
+                  ? "webhook"
+                  : opts.entry?.kind === "kiko.email"
+                    ? "email"
+                    : opts.entry?.kind === "kiko.script"
+                      ? "script"
+                      : "followup";
+            const provided = yield* Effect.serviceOption(WorkflowBridge);
+            const bridge = Option.isSome(provided)
+              ? provided.value
+              : env.AGENT_WORKFLOW
+                ? makeWorkflowBridgeService({
+                    AGENT_WORKFLOW: env.AGENT_WORKFLOW as unknown as WorkflowBinding,
+                    WORKFLOW_MODES: env.WORKFLOW_MODES,
+                  })
+                : undefined;
+            if (bridge && (yield* bridge.isEnabled(kind))) {
+              const entryData =
+                opts.entry?.data && typeof opts.entry.data === "object" && !Array.isArray(opts.entry.data)
+                  ? (opts.entry.data as Record<string, unknown>)
+                  : undefined;
+              const routineRunId =
+                kind === "routine" && typeof entryData?.runId === "string" && entryData.runId.trim().length > 0
+                  ? entryData.runId
+                  : undefined;
+              const runId = routineRunId ?? opts.operationId ?? (yield* random.uuidV4());
+              let modelSpec = opts.model ? `${opts.model.provider}/${opts.model.id}` : undefined;
+              if (!modelSpec && opts.useBackgroundModel) {
+                const cfg = yield* settings.get();
+                modelSpec = chatModelSpec(env, cfg.backgroundModel || env.BACKGROUND_MODEL || cfg.model);
+              }
+              const threadId = opts.threadId ?? (yield* threads.threadOfSession(live));
+              const started = yield* bridge.startRun({
+                runId,
+                ownerHash: owner(),
+                kind,
+                prompt: opts.text,
+                conversationId: live,
+                ...(threadId ? { threadId } : {}),
+                ...(modelSpec ? { model: modelSpec } : {}),
+                ...(opts.entry ? { metadata: { entryKind: opts.entry.kind, ...entryData } } : {}),
+              });
+              if (started.ok && started.started) {
+                state.backgroundSessions.add(live);
+                state.lastOperationId.set(live, runId);
+                return { operationId: runId, session: live, accepted: true, sessionId: live };
+              }
+            }
+          }
           yield* prepareWake({ ...opts, sessionId: live }, true);
           if (!opts.background) {
             const channelId = opts.threadId ?? (yield* threads.threadOfSession(live)) ?? null;

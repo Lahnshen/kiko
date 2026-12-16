@@ -11,7 +11,8 @@ import {
   type WorkflowRunKind,
 } from "./checkpoint.js";
 
-export const DEFAULT_WORKFLOW_MODES = "subagent,routine,script,package_loop";
+export const DEFAULT_WORKFLOW_MODES = "subagent,routine,script,package_loop,webhook,email,followup";
+const WILDCARD_MODES = ["subagent", "routine", "script", "package_loop"] as const satisfies readonly WorkflowRunKind[];
 export const WORKFLOW_INTERRUPT_EVENT_TYPE = "interrupt_resolved" as const;
 
 export interface WorkflowInstanceHandle {
@@ -114,7 +115,7 @@ export function parseWorkflowModes(raw: string | undefined): ReadonlySet<Workflo
     return new Set();
   }
   if (ALL_MODE_TOKENS.has(lower)) {
-    return new Set(WORKFLOW_RUN_KINDS);
+    return new Set(WILDCARD_MODES);
   }
   const enabled = new Set<WorkflowRunKind>();
   for (const token of trimmed.split(",")) {
@@ -184,7 +185,9 @@ export class WorkflowBridge extends Context.Service<WorkflowBridge, WorkflowBrid
 
 export function makeWorkflowBridgeService(bindings: WorkflowBridgeBindings): WorkflowBridgeService {
   const workflow = bindings.AGENT_WORKFLOW;
-  const enabledModes = workflow ? parseWorkflowModes(bindings.WORKFLOW_MODES) : new Set<WorkflowRunKind>();
+  const rawModes = bindings.WORKFLOW_MODES;
+  const wildcard = rawModes !== undefined && ALL_MODE_TOKENS.has(rawModes.trim().toLowerCase());
+  const enabledModes = workflow ? (wildcard ? new Set(WORKFLOW_RUN_KINDS) : parseWorkflowModes(rawModes)) : new Set<WorkflowRunKind>();
 
   const isEnabled = Effect.fn("WorkflowBridge.isEnabled")((kind: WorkflowRunKind) =>
     Effect.succeed(workflow !== undefined && enabledModes.has(kind)),
