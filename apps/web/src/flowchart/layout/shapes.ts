@@ -96,9 +96,9 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
     case "subproc": {
       const inset = 12
       return {
-        outline: roundedRectPath(0, 0, w, h, 7),
+        outline: roundedRectPath(0, 0, w, h, 4),
         details: [`M ${inset} 0.5 V ${h - 0.5}`, `M ${w - inset} 0.5 V ${h - 0.5}`],
-        sheenPath: roundedRectPath(1, 1, w - 2, h - 2, 6),
+        sheenPath: roundedRectPath(1, 1, w - 2, h - 2, 3),
         ports: defaultPorts,
         textOffsetX: 0,
         textOffsetY: 0,
@@ -109,9 +109,9 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
       const waveY = h - 8
       return {
         outline:
-          `M 6 0 H ${w - 6} Q ${w} 0 ${w} 6 V ${waveY} ` +
+          `M 4 0 H ${w - 4} Q ${w} 0 ${w} 4 V ${waveY} ` +
           `C ${w * 0.72} ${h - 16} ${w * 0.35} ${h + 4} 0 ${waveY - 2} ` +
-          `V 6 Q 0 0 6 0 Z`,
+          `V 4 Q 0 0 4 0 Z`,
         details: [],
         ports: {
           top: { x: cx, y: 0 },
@@ -131,11 +131,11 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
       const waveY = fh - 7
       return {
         outline:
-          `M 5 ${off} H ${fw - 5} Q ${fw} ${off} ${fw} ${off + 5} V ${off + waveY} ` +
+          `M 4 ${off} H ${fw - 4} Q ${fw} ${off} ${fw} ${off + 4} V ${off + waveY} ` +
           `C ${fw * 0.72} ${h - 14} ${fw * 0.35} ${h + 3} 0 ${off + waveY - 2} ` +
-          `V ${off + 5} Q 0 ${off} 5 ${off} Z`,
+          `V ${off + 4} Q 0 ${off} 4 ${off} Z`,
         details: [
-          `M ${off} ${off} V 4 Q ${off} 0 ${off + 5} 0 H ${w - 5} Q ${w} 0 ${w} 5 V ${fh - 4} Q ${w} ${fh} ${fw} ${fh}`,
+          `M ${off} ${off} V 4 Q ${off} 0 ${off + 4} 0 H ${w - 4} Q ${w} 0 ${w} 4 V ${fh - 4} Q ${w} ${fh} ${fw} ${fh}`,
         ],
         ports: {
           top: { x: cx, y: 0 },
@@ -152,10 +152,10 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
       const inset = Math.min(13, w * 0.1)
       return {
         outline:
-          `M 6 0 H ${w - 6} Q ${w} 0 ${w - 1} 6 ` +
-          `L ${w - inset} ${h - 5} Q ${w - inset - 1} ${h} ${w - inset - 6} ${h} ` +
-          `H ${inset + 6} Q ${inset + 1} ${h} ${inset} ${h - 5} ` +
-          `L 1 6 Q 0 0 6 0 Z`,
+          `M 4 0 H ${w - 4} Q ${w} 0 ${w - 1} 4 ` +
+          `L ${w - inset} ${h - 4} Q ${w - inset - 1} ${h} ${w - inset - 4} ${h} ` +
+          `H ${inset + 4} Q ${inset + 1} ${h} ${inset} ${h - 4} ` +
+          `L 1 4 Q 0 0 4 0 Z`,
         details: [],
         ports: {
           top: { x: cx, y: 0 },
@@ -171,7 +171,7 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
     case "manual-input": {
       const slant = 11
       return {
-        outline: `M 0 ${slant} L ${w} 0 V ${h - 6} Q ${w} ${h} ${w - 6} ${h} H 6 Q 0 ${h} 0 ${h - 6} Z`,
+        outline: `M 0 ${slant} L ${w} 0 V ${h - 4} Q ${w} ${h} ${w - 4} ${h} H 4 Q 0 ${h} 0 ${h - 4} Z`,
         details: [],
         ports: {
           top: { x: cx, y: slant / 2 },
@@ -199,7 +199,7 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
       const r = h / 2
       const flatW = Math.max(12, w - r)
       return {
-        outline: `M 6 0 H ${flatW} A ${r} ${r} 0 0 1 ${flatW} ${h} H 6 Q 0 ${h} 0 ${h - 6} V 6 Q 0 0 6 0 Z`,
+        outline: `M 4 0 H ${flatW} A ${r} ${r} 0 0 1 ${flatW} ${h} H 4 Q 0 ${h} 0 ${h - 4} V 4 Q 0 0 4 0 Z`,
         details: [],
         ports: defaultPorts,
         textOffsetX: -4,
@@ -236,7 +236,7 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
     case "offpage": {
       const tip = Math.min(14, h * 0.28)
       return {
-        outline: `M 6 0 H ${w - 6} Q ${w} 0 ${w} 6 V ${h - tip} L ${cx} ${h} L 0 ${h - tip} V 6 Q 0 0 6 0 Z`,
+        outline: `M 4 0 H ${w - 4} Q ${w} 0 ${w} 4 V ${h - tip} L ${cx} ${h} L 0 ${h - tip} V 4 Q 0 0 4 0 Z`,
         details: [],
         ports: defaultPorts,
         textOffsetX: 0,
@@ -325,8 +325,8 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
       const fold = 12
       return {
         outline:
-          `M 5 0 H ${w - fold} L ${w} ${fold} V ${h - 5} ` +
-          `Q ${w} ${h} ${w - 5} ${h} H 5 Q 0 ${h} 0 ${h - 5} V 5 Q 0 0 5 0 Z`,
+          `M 4 0 H ${w - fold} L ${w} ${fold} V ${h - 4} ` +
+          `Q ${w} ${h} ${w - 4} ${h} H 4 Q 0 ${h} 0 ${h - 4} V 4 Q 0 0 4 0 Z`,
         details: [`M ${w - fold} 0 V ${fold} H ${w}`],
         ports: defaultPorts,
         textOffsetX: 0,
@@ -336,9 +336,9 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
 
     case "actor": {
       return {
-        outline: roundedRectPath(0, 0, w, h, 10),
+        outline: roundedRectPath(0, 0, w, h, 4),
         details: [],
-        sheenPath: roundedRectPath(1, 1, w - 2, h - 2, 9),
+        sheenPath: roundedRectPath(1, 1, w - 2, h - 2, 3),
         ports: defaultPorts,
         textOffsetX: 0,
         textOffsetY: 0,
@@ -347,9 +347,9 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
 
     case "card": {
       return {
-        outline: roundedRectPath(0, 0, w, h, 9),
+        outline: roundedRectPath(0, 0, w, h, 4),
         details: [],
-        sheenPath: roundedRectPath(1, 1, w - 2, h - 2, 8),
+        sheenPath: roundedRectPath(1, 1, w - 2, h - 2, 3),
         ports: defaultPorts,
         textOffsetX: 0,
         textOffsetY: 0,
@@ -359,9 +359,9 @@ export function buildShapeGeometry(shape: FlowShape, w: number, h: number): Shap
     case "process":
     default: {
       return {
-        outline: roundedRectPath(0, 0, w, h, 8),
+        outline: roundedRectPath(0, 0, w, h, 4),
         details: [],
-        sheenPath: roundedRectPath(1, 1, w - 2, h - 2, 7),
+        sheenPath: roundedRectPath(1, 1, w - 2, h - 2, 3),
         ports: defaultPorts,
         textOffsetX: 0,
         textOffsetY: 0,

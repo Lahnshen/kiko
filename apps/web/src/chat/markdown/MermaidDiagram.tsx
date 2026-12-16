@@ -226,12 +226,105 @@ const PELE_EXPORT_VARIABLES = [
   "--pele-font-mono",
   "--pele-radius",
   "--pele-bold-weight",
+  "--dg-group",
+  "--dg-blue",
+  "--dg-aqua",
+  "--dg-green",
+  "--dg-yellow",
+  "--dg-orange",
+  "--dg-pink",
+  "--dg-violet",
   ...Array.from({ length: 8 }, (_, index) => `--pele-series-${index + 1}`),
 ]
 
 const EXPORT_PAD_PX = 24
-const DIAGRAM_FONT_SIZE = 13
 const DIAGRAM_PADDING = 16
+const SEQUENCE_PADDING = 8
+const SEQUENCE_FONT_SIZE = 16
+const DEFAULT_FONT_SIZE = 14
+
+/** Shared pele config for all Mermaid diagrams: render sequence actors once at the top. */
+export const MERMAID_PELE_CONFIG = {
+  sequence: {
+    mirrorActors: false,
+  },
+} as const
+
+/**
+ * Tags sequence diagram `Note` elements positioned inside a `rect` phase band so CSS drops the redundant inner box
+ * and colors each phase label in its band's Yuki tint (`data-in-rect` + `data-tone`).
+ */
+export function annotateSequencePhases(root: Element | null): void {
+  if (!root) return
+  const rects = [...root.querySelectorAll<SVGRectElement>(".pele-rect")]
+  if (rects.length === 0) return
+
+  const bands = rects
+    .map((el) => {
+      const x = Number.parseFloat(el.getAttribute("x") ?? "")
+      const y = Number.parseFloat(el.getAttribute("y") ?? "")
+      const width = Number.parseFloat(el.getAttribute("width") ?? "")
+      const height = Number.parseFloat(el.getAttribute("height") ?? "")
+      if (![x, y, width, height].every(Number.isFinite)) return null
+      const style = el.getAttribute("style") ?? ""
+      const toneMatch = /var\(--dg-(blue|aqua|green|yellow|orange|pink|violet|group)\)/.exec(style)
+      return {
+        x,
+        y,
+        right: x + width,
+        bottom: y + height,
+        tone: toneMatch?.[1] ?? "group",
+        area: width * height,
+      }
+    })
+    .filter((b): b is NonNullable<typeof b> => b !== null)
+    // Prefer the tightest enclosing band if rects are nested.
+    .sort((a, b) => a.area - b.area)
+
+  for (const note of root.querySelectorAll<SVGGElement>(".pele-note")) {
+    const box = note.querySelector<SVGRectElement>("rect")
+    if (!box) continue
+    const nx = Number.parseFloat(box.getAttribute("x") ?? "")
+    const ny = Number.parseFloat(box.getAttribute("y") ?? "")
+    const nw = Number.parseFloat(box.getAttribute("width") ?? "")
+    const nh = Number.parseFloat(box.getAttribute("height") ?? "")
+    if (![nx, ny, nw, nh].every(Number.isFinite)) continue
+    const cx = nx + nw / 2
+    const cy = ny + nh / 2
+    const match = bands.find((b) => cx >= b.x && cx <= b.right && cy >= b.y && cy <= b.bottom)
+    if (match) {
+      note.setAttribute("data-in-rect", "true")
+      if (match.tone !== "group") {
+        note.setAttribute("data-tone", match.tone)
+      } else {
+        note.removeAttribute("data-tone")
+      }
+    } else {
+      note.removeAttribute("data-in-rect")
+      note.removeAttribute("data-tone")
+    }
+  }
+}
+
+/** Triggers Allo webfont loading if not yet ready and refreshes pele text measurements once available. */
+export function ensureAlloFontThenRefresh(refresh: () => void, isDisposed: () => boolean): void {
+  if (typeof document === "undefined" || !document.fonts) return
+  const checkReady = () => {
+    try {
+      return document.fonts.check('400 14px "Allo"') && document.fonts.check('500 14px "Allo"')
+    } catch {
+      return document.fonts.status === "loaded"
+    }
+  }
+  if (checkReady()) return
+  void Promise.all([
+    document.fonts.load('400 14px "Allo"').catch(() => []),
+    document.fonts.load('500 14px "Allo"').catch(() => []),
+    document.fonts.ready,
+  ]).then(() => {
+    if (!isDisposed()) refresh()
+  })
+}
 
 export interface ExpandedDiagramPayload {
   readonly src: string
@@ -361,29 +454,33 @@ export function MermaidDiagram({
     const cs = getComputedStyle(container)
     const fontFamily = cs.getPropertyValue("--pele-font").trim() || cs.fontFamily
     const fontFamilyMono = cs.getPropertyValue("--pele-font-mono").trim() || undefined
-    const fontSize = DIAGRAM_FONT_SIZE
+    const fontSize = type === "sequence" ? SEQUENCE_FONT_SIZE : DEFAULT_FONT_SIZE
+    const padding = type === "sequence" ? SEQUENCE_PADDING : DIAGRAM_PADDING
     const mounted = load.pele.mount(container, trimmedSource, {
       links: false,
       images: false,
       zoom: false,
       fontSize,
-      padding: DIAGRAM_PADDING,
+      padding,
+      // Let responsive SVG scaling fit the panel instead of pele's narrow compact mode wrapping message lines.
+      maxWidth: 0,
+      config: MERMAID_PELE_CONFIG,
       ...(fontFamily ? { fontFamily } : {}),
       ...(fontFamilyMono ? { fontFamilyMono } : {}),
       // Keep the author's direction; a wide diagram scales down to fit instead of turning vertical.
       autoDirection: false,
       ...(math ? { math, sanitize: sanitizeMathDiagramSvg } : { sanitize: sanitizeDiagramSvg }),
-      onRender: () => setRenderError(null),
+      onRender: () => {
+        annotateSequencePhases(container)
+        setRenderError(null)
+      },
       onError: (error) =>
         setRenderError(
           error instanceof Error ? error.message : "The diagram could not be rendered.",
         ),
     })
-    if (typeof document !== "undefined" && document.fonts && document.fonts.status !== "loaded") {
-      void document.fonts.ready.then(() => {
-        if (!disposed) mounted.refresh()
-      })
-    }
+    annotateSequencePhases(container)
+    ensureAlloFontThenRefresh(() => mounted.refresh(), () => disposed)
     return () => {
       disposed = true
       mounted.destroy()
@@ -423,7 +520,7 @@ export function MermaidDiagram({
       >
         <span
           ref={mountDiagram}
-          className="flex w-full justify-center [&_svg]:h-auto [&_svg]:max-h-[460px] [&_svg]:w-auto [&_svg]:max-w-full"
+          className="flex w-full justify-center [&_svg]:h-auto [&_svg]:max-h-[600px] [&_svg]:w-auto [&_svg]:max-w-full"
         />
       </button>
     </div>

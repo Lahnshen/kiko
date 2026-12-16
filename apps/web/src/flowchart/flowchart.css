@@ -138,6 +138,11 @@
   }
 }
 
+.tk-flow svg {
+  font-family: var(--font-sans);
+  letter-spacing: var(--cds-tracking-footnote);
+  -webkit-font-smoothing: antialiased;
+}
 .tk-flow-title {
   fill: var(--fc-ink);
   font-size: var(--cds-font-size-footnote);
