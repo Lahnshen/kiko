@@ -406,9 +406,15 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
     return yield* handleFileUpload(request, url, env, stub);
   }
   if (url.pathname.startsWith("/api/files/") && request.method === "POST") {
-    const { handleFileFastUploadRequest } = yield* Effect.promise(() => import("./http/files.js"));
+    const { handleFileExtract, handleFileFastUploadRequest } = yield* Effect.promise(() => import("./http/files.js"));
     const fastUpload = yield* handleFileFastUploadRequest(request, url, env, owner, () => stub);
     if (fastUpload) return fastUpload;
+    const extractMatch = url.pathname.match(/^\/api\/files\/([^/]+)\/extract$/);
+    if (extractMatch) {
+      const decoded = decodeSegment(extractMatch[1]!);
+      if (Option.isNone(decoded)) return Response.json({ ok: false, error: "invalid_file_id" }, { status: 400 });
+      return yield* handleFileExtract(decoded.value, stub);
+    }
   }
   if (url.pathname.startsWith("/api/files/") && (request.method === "GET" || request.method === "HEAD")) {
     const decoded = decodePathId(url.pathname, "/api/files/");

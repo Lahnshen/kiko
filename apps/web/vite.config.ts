@@ -164,7 +164,7 @@ export default defineConfig(({ command }) => {
                     res: {
                       statusCode: number
                       setHeader: (k: string, v: string) => void
-                      end: (b: string) => void
+                      end: (b: string | Uint8Array) => void
                     },
                     next: () => void,
                   ) => void,
@@ -172,6 +172,7 @@ export default defineConfig(({ command }) => {
               }
             }) {
               let uploadSeq = 0
+              const uploadedFixtures = new Map<string, { readonly mime: string; readonly bytes: Uint8Array }>()
               server.middlewares.use((req, res, next) => {
                 if (req.url === "/api/sessions") {
                   res.setHeader("content-type", "application/json")
@@ -183,10 +184,43 @@ export default defineConfig(({ command }) => {
                   res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#888" stroke-width="1.5"/></svg>')
                   return
                 }
+                if ((req.method === "GET" || req.method === "HEAD") && req.url?.startsWith("/api/files/")) {
+                  const pathname = new URL(req.url, "http://localhost").pathname
+                  const id = decodeURIComponent(pathname.slice("/api/files/".length))
+                  const stored = uploadedFixtures.get(id)
+                  if (stored) {
+                    res.statusCode = 200
+                    res.setHeader("content-type", stored.mime)
+                    res.end(req.method === "HEAD" ? "" : stored.bytes)
+                    return
+                  }
+                }
                 if (req.method === "POST" && req.url?.startsWith("/api/files")) {
+                  const pathname = new URL(req.url, "http://localhost").pathname
+                  if (
+                    pathname === "/api/files/presign-put" ||
+                    pathname === "/api/files/presign-batch" ||
+                    pathname === "/api/files/multipart/start"
+                  ) {
+                    res.statusCode = 501
+                    res.setHeader("content-type", "application/json")
+                    res.end(JSON.stringify({ ok: false, error: "presign_unavailable" }))
+                    return
+                  }
+                  const extractMatch = pathname.match(/^\/api\/files\/([^/]+)\/extract$/)
+                  if (extractMatch) {
+                    res.statusCode = 200
+                    res.setHeader("content-type", "application/json")
+                    res.end(JSON.stringify({ ok: true, id: decodeURIComponent(extractMatch[1]!), kind: "text", extracted: true }))
+                    return
+                  }
+                  const chunks: Uint8Array[] = []
                   let total = 0
                   req.on?.("data", (chunk) => {
-                    total += chunk?.length ?? 0
+                    if (chunk) {
+                      chunks.push(chunk)
+                      total += chunk.length
+                    }
                   })
                   req.on?.("end", () => {
                     const rawName = req.headers?.["x-file-name"]
@@ -194,11 +228,19 @@ export default defineConfig(({ command }) => {
                     const name = nameHeader ? decodeURIComponent(nameHeader) : "attachment"
                     const rawMime = req.headers?.["content-type"]
                     const mime = (Array.isArray(rawMime) ? rawMime[0] : rawMime) || "application/octet-stream"
+                    const id = `fx-upload-${++uploadSeq}`
+                    const bytes = new Uint8Array(total)
+                    let offset = 0
+                    for (const chunk of chunks) {
+                      bytes.set(chunk, offset)
+                      offset += chunk.length
+                    }
+                    uploadedFixtures.set(id, { mime, bytes })
                     res.statusCode = 201
                     res.setHeader("content-type", "application/json")
                     res.end(
                       JSON.stringify({
-                        id: `fx-upload-${++uploadSeq}`,
+                        id,
                         name,
                         mime,
                         size: total,

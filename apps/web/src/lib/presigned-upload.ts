@@ -92,6 +92,109 @@ export function preconnectUploadOrigin(url: string): void {
 
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
+/** Origins that answered 404/501 to presign-put; skipped on later uploads to avoid wasted RTTs. */
+const presignUnavailableOrigins = new Set<string>()
+
+export function isNativeBrowserUploadTransport(fetchImpl?: typeof fetch): boolean {
+  if (fetchImpl !== undefined) return false
+  if (typeof XMLHttpRequest !== "function" || typeof window === "undefined") return false
+  if ("__vitest_worker__" in globalThis) return false
+  return true
+}
+
+export function isPresignUnavailable(baseUrl: string, fetchImpl?: typeof fetch): boolean {
+  if (!isNativeBrowserUploadTransport(fetchImpl)) return false
+  return presignUnavailableOrigins.has(baseUrl.replace(/\/+$/, ""))
+}
+
+export function markPresignUnavailable(baseUrl: string, fetchImpl?: typeof fetch): void {
+  if (!isNativeBrowserUploadTransport(fetchImpl)) return
+  presignUnavailableOrigins.add(baseUrl.replace(/\/+$/, ""))
+}
+
+export function resetUploadCapabilityCache(): void {
+  presignUnavailableOrigins.clear()
+}
+
+export async function performXhrUpload(input: {
+  readonly stage: PresignedUploadStage
+  readonly method: "POST" | "PUT"
+  readonly url: string
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: Blob
+  readonly signal: AbortSignal | undefined
+  readonly onBytes?: (loaded: number, total: number) => void
+}): Promise<Response> {
+  const { stage, method, url, headers, body, signal, onBytes } = input
+  throwIfAborted(stage, signal)
+  return new Promise<Response>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    let settled = false
+    const finish = (cb: () => void) => {
+      if (settled) return
+      settled = true
+      signal?.removeEventListener("abort", onAbort)
+      cb()
+    }
+    const onAbort = () => {
+      xhr.abort()
+      finish(() => reject(abortError(stage, signal)))
+    }
+    if (signal) {
+      if (signal.aborted) {
+        finish(() => reject(abortError(stage, signal)))
+        return
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+    }
+    xhr.open(method, url)
+    for (const [name, value] of Object.entries(headers)) {
+      // Browsers forbid setting Content-Length on XHR; the runtime supplies the exact Blob byte length.
+      if (name.toLowerCase() === "content-length") continue
+      xhr.setRequestHeader(name, value)
+    }
+    if (onBytes) {
+      xhr.upload.onprogress = (event) => {
+        const total = event.lengthComputable && event.total > 0 ? event.total : body.size
+        if (total > 0) onBytes(Math.min(event.loaded, total), total)
+      }
+    }
+    xhr.onload = () => {
+      const responseHeaders = new Headers()
+      const rawHeaders = xhr.getAllResponseHeaders().trim()
+      if (rawHeaders) {
+        for (const line of rawHeaders.split(/\r?\n/)) {
+          const sep = line.indexOf(":")
+          if (sep <= 0) continue
+          const headerName = line.slice(0, sep).trim()
+          const headerValue = line.slice(sep + 1).trim()
+          if (HEADER_NAME.test(headerName)) {
+            responseHeaders.append(headerName, headerValue)
+          }
+        }
+      }
+      const status = xhr.status || 200
+      const responseBody = status === 204 || status === 304 ? null : xhr.responseText
+      finish(() => resolve(new Response(responseBody, { status, headers: responseHeaders })))
+    }
+    xhr.onerror = () => {
+      finish(() =>
+        reject(
+          new PresignedUploadError({
+            code: "network_error",
+            stage,
+            message: `Could not reach the server (${stage})`,
+          }),
+        ),
+      )
+    }
+    xhr.onabort = () => {
+      finish(() => reject(abortError(stage, signal)))
+    }
+    xhr.send(body)
+  })
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -353,8 +456,41 @@ export async function uploadFileDirectOrFallback(input: UploadFileDirectOrFallba
     onProgress(clamped)
   }
 
+  const useXhr = isNativeBrowserUploadTransport(input.fetchImpl)
+
+  const uploadViaLegacyEndpoint = async (): Promise<FileMeta> => {
+    const query = sessionId === undefined ? "" : `?sessionId=${encodeURIComponent(sessionId)}`
+    const url = `${baseUrl}/api/files${query}`
+    const headers = serverHeaders(authHeaders, {
+      "content-type": mime,
+      "x-file-name": encodeURIComponent(file.name),
+    })
+    const legacyResponse = useXhr
+      ? await performXhrUpload({
+          stage: "fallback",
+          method: "POST",
+          url,
+          headers,
+          body: file,
+          signal,
+          onBytes: (loaded, total) => report((loaded / total) * 98),
+        })
+      : await performFetch(fetchFn, "fallback", url, { method: "POST", headers, body: file }, signal)
+    if (!isOkResponse(legacyResponse)) {
+      const detail = await errorDetail(legacyResponse, signal, "fallback")
+      throw httpFailure("fallback", "fallback_failed", "Upload failed", responseStatus(legacyResponse), detail)
+    }
+    const meta = parseFileMeta(await readJson(legacyResponse, signal, "fallback"), "fallback")
+    report(100)
+    return meta
+  }
+
   throwIfAborted("presign", signal)
   report(0)
+
+  if (isPresignUnavailable(baseUrl, input.fetchImpl)) {
+    return uploadViaLegacyEndpoint()
+  }
 
   const presignBody: Record<string, unknown> = {
     name: file.name,
@@ -376,28 +512,8 @@ export async function uploadFileDirectOrFallback(input: UploadFileDirectOrFallba
   )
 
   if (responseStatus(presignResponse) === 404 || responseStatus(presignResponse) === 501) {
-    const query = sessionId === undefined ? "" : `?sessionId=${encodeURIComponent(sessionId)}`
-    const legacyResponse = await performFetch(
-      fetchFn,
-      "fallback",
-      `${baseUrl}/api/files${query}`,
-      {
-        method: "POST",
-        headers: serverHeaders(authHeaders, {
-          "content-type": mime,
-          "x-file-name": encodeURIComponent(file.name),
-        }),
-        body: file,
-      },
-      signal,
-    )
-    if (!isOkResponse(legacyResponse)) {
-      const detail = await errorDetail(legacyResponse, signal, "fallback")
-      throw httpFailure("fallback", "fallback_failed", "Upload failed", responseStatus(legacyResponse), detail)
-    }
-    const meta = parseFileMeta(await readJson(legacyResponse, signal, "fallback"), "fallback")
-    report(100)
-    return meta
+    markPresignUnavailable(baseUrl, input.fetchImpl)
+    return uploadViaLegacyEndpoint()
   }
 
   if (!isOkResponse(presignResponse)) {
@@ -420,17 +536,27 @@ export async function uploadFileDirectOrFallback(input: UploadFileDirectOrFallba
 
   if (presign.kind === "put") {
     preconnectUploadOrigin(presign.putUrl)
-    const putResponse = await performFetch(
-      fetchFn,
-      "put",
-      presign.putUrl,
-      {
-        method: "PUT",
-        headers: { ...presign.requiredHeaders },
-        body: file,
-      },
-      signal,
-    )
+    const putResponse = useXhr
+      ? await performXhrUpload({
+          stage: "put",
+          method: "PUT",
+          url: presign.putUrl,
+          headers: { ...presign.requiredHeaders },
+          body: file,
+          signal,
+          onBytes: (loaded, total) => report(10 + (loaded / total) * 70),
+        })
+      : await performFetch(
+          fetchFn,
+          "put",
+          presign.putUrl,
+          {
+            method: "PUT",
+            headers: { ...presign.requiredHeaders },
+            body: file,
+          },
+          signal,
+        )
     if (!isOkResponse(putResponse)) {
       const detail = await errorDetail(putResponse, signal, "put")
       throw httpFailure("put", "put_failed", "Direct upload failed", responseStatus(putResponse), detail)

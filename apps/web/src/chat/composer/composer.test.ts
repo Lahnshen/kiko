@@ -11,6 +11,15 @@ import { parseQuote, withQuote, type Quote } from "~/chat/quote"
 import { ICON_COLORS, resolvePierreIconForEntry, documentChipKindForFileName } from "~/components/chat/pierreIcons"
 import { loadPierreIcons } from "~/components/chat/PierreEntryIcon"
 import { codeRanges } from "~/lib/code-highlight"
+import {
+  formatAttachmentByteProgress,
+  formatCompactAttachmentSize,
+} from "~/components/chat/ComposerAttachmentStrip"
+import {
+  attachmentExtOf,
+  attachmentPictogramFamily,
+  splitMiddleAttachmentName,
+} from "~/components/chat/AttachmentPictogram"
 import { createAttachments, isImage, isMedia, isVideo, splitFiles, withFiles } from "./attachments"
 import { extractSentPromptHistory, sourceContent, storableDraft } from "./Composer"
 import {
@@ -448,6 +457,66 @@ describe("Attachments lifecycle, dedup, XHR % progress & 2-way chip sync", () =>
     }
     expect(store.items().length).toBe(0)
   })
+
+  it("keeps rejected files as visible tiles excluded from send, tracks reading extraction, pulses duplicates, and restores at index", async () => {
+    let resolveExtract: (() => void) | undefined
+    const store = createAttachments({
+      uploader: (file) => ({
+        xhr: { abort: () => {} },
+        done: Promise.resolve({
+          id: `id-${file.name}`,
+          name: file.name,
+          mime: file.type || "application/octet-stream",
+          size: file.size,
+          sessionId: null,
+          createdAt: Date.now(),
+        }),
+      }),
+      extractFile: (_fileId) =>
+        new Promise<void>((resolve) => {
+          resolveExtract = resolve
+        }),
+    })
+
+    // Empty file and oversized file become rejected tiles and are excluded from files()
+    const emptyCsv = new File([], "empty.csv", { type: "text/csv" })
+    const bigZip = new File([new Uint8Array(10)], "big.zip", { type: "application/zip" })
+    Object.defineProperty(bigZip, "size", { value: 39 * 1024 * 1024 })
+    const rejections = store.add([emptyCsv, bigZip])
+    expect(rejections).toHaveLength(2)
+    expect(store.items().map((i) => [i.name, i.status, i.shortError])).toEqual([
+      ["empty.csv", "rejected", "Empty file"],
+      ["big.zip", "rejected", "Over 30 MB"],
+    ])
+    expect(store.files()).toEqual([])
+
+    // PDF moves uploading -> reading -> ready via extractFile
+    const pdf = new File([new Uint8Array(2048)], "deck.pdf", { type: "application/pdf" })
+    store.add([pdf])
+    await new Promise((r) => setTimeout(r, 15))
+    expect(store.items().find((i) => i.name === "deck.pdf")?.status).toBe("reading")
+    expect(store.files()).toEqual([])
+
+    resolveExtract?.()
+    await new Promise((r) => setTimeout(r, 15))
+    expect(store.items().find((i) => i.name === "deck.pdf")?.status).toBe("ready")
+    expect(store.files()).toEqual([{ name: "deck.pdf", id: "id-deck.pdf" }])
+
+    // Snapshot + restore puts tile back at original index for Undo
+    const pdfKey = store.items().find((i) => i.name === "deck.pdf")!.key
+    const snap = store.snapshot(pdfKey)!
+    expect(snap.index).toBe(2)
+    store.remove(pdfKey)
+    expect(store.items().some((i) => i.name === "deck.pdf")).toBe(false)
+    expect(store.restore(snap)).toBe(true)
+    expect(store.items()[2]?.name).toBe("deck.pdf")
+
+    // Compact size and byte-progress formatting match prototype
+    expect(formatCompactAttachmentSize(6.4 * 1048576)).toBe("6.4 MB")
+    expect(formatCompactAttachmentSize(184 * 1024)).toBe("184 KB")
+    expect(formatAttachmentByteProgress(2.1 * 1048576, 6.4 * 1048576)).toBe("2.1 / 6.4 MB")
+    expect(formatAttachmentByteProgress(92 * 1024, 184 * 1024)).toBe("92 / 184 KB")
+  })
 })
 
 describe("Pierre file-type icon resolution & ContextChip spec", () => {
@@ -533,6 +602,29 @@ describe("Prompt history extraction, quotes & sourceContent", () => {
         type: "paragraph",
         content: [{ type: "text", text: "para2" }],
       },
+    ])
+  })
+})
+
+describe("Round 5 mono file pictograms & middle-name splitting", () => {
+  it("classifies file families and splits long basenames while keeping their end", () => {
+    expect(attachmentExtOf("Q3 board deck.pdf")).toBe("pdf")
+    expect(attachmentPictogramFamily("Q3 board deck.pdf")).toBe("doc")
+    expect(attachmentPictogramFamily("attendees-final.csv")).toBe("sheet")
+    expect(attachmentPictogramFamily("Run of show.key")).toBe("slides")
+    expect(attachmentPictogramFamily("Reactions, final Emoji pop-html.zip")).toBe("zip")
+    expect(attachmentPictogramFamily("voice-note-friday.m4a")).toBe("audio")
+    expect(attachmentPictogramFamily("server.ts")).toBe("code")
+    expect(attachmentPictogramFamily("schedule.json")).toBe("data")
+    expect(attachmentPictogramFamily("landing-hero.fig")).toBe("design")
+    expect(attachmentPictogramFamily("Inter-Display.otf")).toBe("font")
+    expect(attachmentPictogramFamily("book.epub")).toBe("book")
+    expect(attachmentPictogramFamily("unknown.xyz")).toBe("other")
+
+    expect(splitMiddleAttachmentName("Q3 board deck.pdf")).toEqual(["Q3 board deck", ""])
+    expect(splitMiddleAttachmentName("Reactions, final Emoji pop-html.zip")).toEqual([
+      "Reactions, final…",
+      "-html",
     ])
   })
 })

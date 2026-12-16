@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type DragEvent as ReactDragEvent,
   type FormEvent,
 } from "react"
@@ -48,6 +49,7 @@ import {
 } from "@kiko/protocol"
 import {
   Add01Icon,
+  AlertCircleIcon,
   ArrowUp02Icon,
   AtIcon,
   Attachment01Icon,
@@ -73,12 +75,8 @@ import {
   withQuote,
 } from "~/chat/quote"
 import {
-  ComposerAttachmentFileList,
-  ComposerAttachmentMediaRow,
-  ComposerChipUploadStatus,
-  fileAttachments,
-  mediaAttachments,
-  videoAttachments,
+  ComposerAttachmentTray,
+  formatCompactAttachmentSize,
 } from "~/components/chat/ComposerAttachmentStrip"
 import {
   ComposerCommandMenu,
@@ -95,7 +93,6 @@ import {
   ComposerReplyBanner,
 } from "~/components/chat/composer-banner"
 import { usePierreIcons } from "~/components/chat/PierreEntryIcon"
-import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle } from "~/components/ui/alert-dialog"
 import { Button } from "~/components/ui/button"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "~/components/ui/menu"
 import { behavior } from "~/lib/behavior"
@@ -138,19 +135,16 @@ import {
   extension,
   getAttachmentsForSession,
   isImage,
-  isMedia,
-  isVideo,
   nextPastedTextFileName,
   useAttachmentItems,
   withFiles,
+  type AddFilesOptions,
   type Attachment,
   type AttachmentSnapshot,
   type AttachmentsStore,
-  type Rejection,
 } from "./attachments"
 import type { MentionAttrs } from "./editor-kit"
 import {
-  buildExpandedImagePreview,
   revokeExpandedImagePreview,
   type ExpandedImagePreview,
 } from "./ExpandedImagePreview"
@@ -192,16 +186,11 @@ type EditableLightboxItem = LightboxItem & {
   readonly edit?: LightboxEditSpec
 }
 
-interface PendingChipInsertion {
-  readonly draftKey: string
-  readonly order: number
-  from: number
-  to: number
-  lost: boolean
-  readonly wasEmpty: boolean
+type QueueSendStyle = CSSProperties & {
+  "--q": string
 }
 
-const CHIP_INSERTION_META = "kiko:chip-insertion"
+const UNDO_REMOVE_MS = 5_000
 
 function isPasteAsTextKey(event: KeyboardEvent): boolean {
   const key = event.key.toLowerCase()
@@ -281,7 +270,6 @@ const keepDraft = (key: string, json: JSONContent) => {
 }
 
 const PENDING_REF = "pending:"
-const pendingRefId = (key: string) => `${PENDING_REF}${key}`
 const isPendingChip = (node: JSONContent) =>
   node.type === "mention" &&
   node.attrs?.kind === "file" &&
@@ -646,16 +634,19 @@ const ComposerSubmitActions = memo(function ComposerSubmitActions({
   blank,
   tooLong,
   held,
+  queueProgress,
   pendingQuestionActions,
 }: {
   readonly sessionId: string
   readonly blank: boolean
   readonly tooLong: boolean
   readonly held: boolean
+  readonly queueProgress: number
   readonly pendingQuestionActions?: PendingQuestionPrimaryActionsState | undefined
 }) {
   const runActive = useThreadRunActive(sessionId)
   const canSend = !blank && !tooLong
+  const sendStyle: QueueSendStyle = { "--q": held ? queueProgress.toFixed(3) : "0" }
 
   if (pendingQuestionActions) {
     return (
@@ -672,12 +663,13 @@ const ComposerSubmitActions = memo(function ComposerSubmitActions({
           {canSend ? (
             <button
               type="submit"
+              style={sendStyle}
               aria-label={held ? "Sending when files finish" : "Queue follow-up message"}
               title={held ? "Sending when files finish" : "Queue follow-up (Enter)"}
               data-held={held ? "" : undefined}
-              className="hit-coarse relative inline-flex size-[30px] cursor-pointer items-center justify-center rounded-full border-0 [background:var(--yk-btn-primary)] text-white transition-colors duration-fast hover:[background:var(--yk-btn-primary-hover)] active:[background:var(--yk-btn-primary-pressed)]"
+              className="tk-at-send hit-coarse relative inline-flex size-[30px] cursor-pointer items-center justify-center rounded-full border-0 [background:var(--yk-btn-primary)] text-white transition-colors duration-fast hover:[background:var(--yk-btn-primary-hover)] active:[background:var(--yk-btn-primary-pressed)]"
             >
-              <AppIcon icon={ArrowUp02Icon} size={16} strokeWidth={1.75} />
+              <AppIcon icon={ArrowUp02Icon} size={16} strokeWidth={1.75} className="relative z-1" />
             </button>
           ) : null}
           <button
@@ -694,20 +686,21 @@ const ComposerSubmitActions = memo(function ComposerSubmitActions({
         <button
           type="submit"
           disabled={!canSend}
+          style={sendStyle}
           data-empty={!canSend ? "" : undefined}
           data-held={held ? "" : undefined}
           aria-label={held ? "Sending when files finish" : "Send message"}
           title={held ? "Sending when files finish" : "Send message (Enter)"}
           className={cn(
-            "hit-coarse relative inline-flex size-[30px] cursor-pointer items-center justify-center rounded-full border-0 transition-colors duration-fast",
+            "tk-at-send hit-coarse relative inline-flex size-[30px] cursor-pointer items-center justify-center rounded-full border-0 transition-colors duration-fast",
             held
-              ? "[background:var(--yk-btn-primary)] text-white opacity-80"
+              ? "[background:var(--yk-btn-primary)] text-white"
               : canSend
                 ? "[background:var(--yk-btn-primary)] text-white hover:[background:var(--yk-btn-primary-hover)] active:[background:var(--yk-btn-primary-pressed)]"
                 : "pointer-events-none bg-control text-muted",
           )}
         >
-          <AppIcon icon={ArrowUp02Icon} size={16} strokeWidth={1.75} />
+          <AppIcon icon={ArrowUp02Icon} size={16} strokeWidth={1.75} className="relative z-1" />
         </button>
       )}
     </div>
@@ -752,10 +745,7 @@ export function Composer({
   const [editorRequested, setEditorRequested] = useState(() => drafts.has(sessionId))
   const [editorReady, setEditorReady] = useState(false)
   const [plainText, setPlainText] = useState("")
-  const [pendingRemoveImage, setPendingRemoveImage] = useState<{
-    readonly key: string
-    readonly name: string
-  } | null>(null)
+  const [undoEntry, setUndoEntry] = useState<AttachmentSnapshot | null>(null)
 
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const editorHostRef = useRef<HTMLDivElement | null>(null)
@@ -771,6 +761,7 @@ export function Composer({
   const adapterRef = useRef<EditorAdapter | undefined>(undefined)
   const noteTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const menuControllerRef = useRef<ComposerMenuController>({
     isOpen: () => false,
     close: () => {},
@@ -791,31 +782,12 @@ export function Composer({
   const storedFilesRef = useRef(storedFiles)
   storedFilesRef.current = storedFiles
   const shownKeyRef = useRef("")
-  const insertedAttachmentsRef = useRef<Set<string>>(new Set())
-  const submittedAttachmentKeysRef = useRef<Set<string>>(new Set())
-  const resolvedAttachmentsRef = useRef<Set<string>>(new Set())
-  const prevInlineIdsRef = useRef<Set<string>>(new Set())
   const programmaticAttachmentSyncRef = useRef(false)
-  const retainedFilesRef = useRef<Map<string, AttachmentSnapshot>>(new Map())
-  const pendingInsertionsRef = useRef<Map<string, PendingChipInsertion>>(new Map())
-  const insertionOrderRef = useRef(0)
   const pasteAsTextRef = useRef(0)
   const pastedTextNamesRef = useRef<{ targetKey: string; names: Set<string> }>({
     targetKey: "",
     names: new Set(),
   })
-  const attachmentMetaRef = useRef<
-    Map<
-      string,
-      {
-        readonly fileId: string | null
-        readonly preview: string | null
-        readonly name: string
-        readonly size: number
-        readonly file: File | null
-      }
-    >
-  >(new Map())
   const handleChipClickRef = useRef<(attrs: MentionAttrs, element: HTMLElement) => void>(() => {})
 
   const activeQuote = useQuote(sessionId)
@@ -878,15 +850,52 @@ export function Composer({
   const placeholderRef = useRef(placeholderText)
   placeholderRef.current = placeholderText
 
+  const liveItems = useMemo(
+    () => attachmentItems.filter((item) => item.status !== "rejected"),
+    [attachmentItems],
+  )
   const pendingItems = useMemo(
-    () => attachmentItems.filter((item) => item.status === "preparing" || item.status === "uploading"),
+    () =>
+      attachmentItems.filter(
+        (item) =>
+          item.status === "preparing" ||
+          item.status === "uploading" ||
+          item.status === "reading" ||
+          item.status === "waiting",
+      ),
+    [attachmentItems],
+  )
+  const waitingItems = useMemo(
+    () => attachmentItems.filter((item) => item.status === "waiting"),
     [attachmentItems],
   )
   const failedItems = useMemo(
     () => attachmentItems.filter((item) => item.status === "failed"),
     [attachmentItems],
   )
-  const blank = empty && attachmentItems.length === 0
+  const liveTotalBytes = useMemo(
+    () => liveItems.reduce((sum, item) => sum + item.size, 0),
+    [liveItems],
+  )
+  const queueProgress = useMemo(() => {
+    if (liveItems.length === 0) return 0
+    const total = liveTotalBytes || 1
+    const done = liveItems.reduce(
+      (sum, item) =>
+        sum +
+        item.size *
+          (item.status === "ready"
+            ? 1
+            : item.status === "reading"
+              ? 0.95
+              : item.status === "uploading" || item.status === "waiting"
+                ? item.progress * 0.9
+                : 0),
+      0,
+    )
+    return Math.max(0, Math.min(1, done / total))
+  }, [liveItems, liveTotalBytes])
+  const blank = empty && liveItems.length === 0
 
   const noteComposer = useCallback((text: string, tone: "failed" | "mono" = "failed") => {
     setNote({ text, tone })
@@ -894,44 +903,17 @@ export function Composer({
     noteTimerRef.current = setTimeout(() => setNote(null), tone === "failed" ? C.noteErrorMs : C.noteMs)
   }, [])
 
-  const refuse = useCallback(
-    (rejected: readonly Rejection[]) => {
-      if (rejected.length === 0) return
-      const first = rejected[0]!
-      noteComposer(
-        rejected.length > 1 ? `${first.title}, and ${rejected.length - 1} more. ${first.hint}` : `${first.title}. ${first.hint}`,
-      )
-    },
-    [noteComposer],
-  )
+  const clearUndo = useCallback(() => {
+    clearTimeout(undoTimerRef.current)
+    setUndoEntry(null)
+  }, [])
 
-  const addFiles = useCallback(
-    (files: Iterable<File>) => {
-      const list = Array.from(files)
-      if (list.length === 0) return
-      const ed = editorRef.current
-      const capturedFrom = ed ? ed.state.selection.from : null
-      const capturedTo = ed ? ed.state.selection.to : null
-      const wasEmpty = ed ? ed.isEmpty : true
-      const beforeKeys = new Set(attachmentsRef.current.items().map((entry) => entry.key))
-      refuse(attachmentsRef.current.add(list))
-      if (capturedFrom !== null && capturedTo !== null) {
-        const added = attachmentsRef.current.items().filter((entry) => !beforeKeys.has(entry.key))
-        const hasNonMediaInBatch = added.some((entry) => !isMedia(entry.name, entry.mime))
-        for (const entry of added) {
-          pendingInsertionsRef.current.set(entry.key, {
-            draftKey: sessionIdRef.current,
-            order: ++insertionOrderRef.current,
-            from: capturedFrom,
-            to: capturedTo,
-            lost: false,
-            wasEmpty: wasEmpty && !hasNonMediaInBatch,
-          })
-        }
-      }
-    },
-    [refuse],
-  )
+  const addFiles = useCallback((files: Iterable<File>, addOptions?: AddFilesOptions) => {
+    const list = Array.from(files)
+    if (list.length === 0) return
+    // Oversized or empty files stay visible as rejected tiles in the horizontal tray.
+    attachmentsRef.current.add(list, addOptions)
+  }, [])
 
   const activateEditor = useCallback((focusAfter = false) => {
     if (focusAfter) pendingFocusAfterBootRef.current = true
@@ -962,7 +944,7 @@ export function Composer({
     setTooLong(getComposerPromptLengthValidationMessage(value, limits["prompt-chars"]))
   }, [])
 
-  const scanInlineFiles = useCallback((syncDeletions = false) => {
+  const scanInlineFiles = useCallback(() => {
     const ed = editorRef.current
     const ids = new Set<string>()
     ed?.state.doc.descendants((node) => {
@@ -971,58 +953,6 @@ export function Composer({
         if (id) ids.add(id)
       }
     })
-    if (syncDeletions && !programmaticAttachmentSyncRef.current) {
-      const prevIds = prevInlineIdsRef.current
-      for (const oldId of prevIds) {
-        if (ids.has(oldId)) continue
-        const target = attachmentsRef.current
-          .items()
-          .find((entry) => pendingRefId(entry.key) === oldId || entry.fileId === oldId)
-        if (!target) continue
-        // Asymmetric image deletion (matches t3code): deleting an inline image chip keeps the image
-        // attached in ComposerAttachmentMediaRow until explicitly removed from the strip.
-        if (isImage(target.name, target.mime)) continue
-        const snap = attachmentsRef.current.snapshot(target.key)
-        if (snap) {
-          retainedFilesRef.current.set(pendingRefId(target.key), snap)
-          if (target.fileId) retainedFilesRef.current.set(target.fileId, snap)
-        }
-        insertedAttachmentsRef.current.delete(target.key)
-        resolvedAttachmentsRef.current.delete(target.key)
-        pendingInsertionsRef.current.delete(target.key)
-        attachmentMetaRef.current.delete(target.key)
-        attachmentsRef.current.remove(target.key)
-      }
-      // Undo restoration: if Cmd/Ctrl+Z brings back a previously deleted non-image file chip,
-      // restore its retained AttachmentSnapshot without losing its File or uploaded fileId.
-      for (const id of ids) {
-        const live = attachmentsRef.current
-          .items()
-          .some((entry) => pendingRefId(entry.key) === id || entry.fileId === id)
-        if (live) continue
-        const retained = retainedFilesRef.current.get(id)
-        if (!retained) continue
-        if (attachmentsRef.current.restore(retained)) {
-          insertedAttachmentsRef.current.add(retained.key)
-          if (retained.fileId && id === retained.fileId) {
-            resolvedAttachmentsRef.current.add(retained.key)
-          }
-          const restored = attachmentsRef.current.items().find((entry) => entry.key === retained.key)
-          if (restored) {
-            rememberFileSize(id, restored.size, restored.preview)
-            if (restored.fileId) rememberFileSize(restored.fileId, restored.size, restored.preview)
-            attachmentMetaRef.current.set(restored.key, {
-              fileId: restored.fileId,
-              preview: restored.preview,
-              name: restored.name,
-              size: restored.size,
-              file: restored.file,
-            })
-          }
-        }
-      }
-    }
-    prevInlineIdsRef.current = ids
     setInlineFileIds(ids)
     return ids
   }, [])
@@ -1051,7 +981,7 @@ export function Composer({
       programmaticAttachmentSyncRef.current = true
       ed.chain().setMeta(PROGRAM_EDIT, true).focus("end").insertContent(nodes).run()
       programmaticAttachmentSyncRef.current = false
-      scanInlineFiles(false)
+      scanInlineFiles()
     },
     [scanInlineFiles],
   )
@@ -1132,27 +1062,6 @@ export function Composer({
     void idb.put("drafts", forKey, storableDraft(json))
   }, [])
 
-  const adoptInlineAttachments = useCallback(() => {
-    const ids = scanInlineFiles(false)
-    insertedAttachmentsRef.current.clear()
-    resolvedAttachmentsRef.current.clear()
-    attachmentMetaRef.current.clear()
-    for (const item of attachmentsRef.current.items()) {
-      if (ids.has(pendingRefId(item.key))) insertedAttachmentsRef.current.add(item.key)
-      if (item.fileId && ids.has(item.fileId)) {
-        insertedAttachmentsRef.current.add(item.key)
-        resolvedAttachmentsRef.current.add(item.key)
-      }
-      attachmentMetaRef.current.set(item.key, {
-        fileId: item.fileId,
-        preview: item.preview,
-        name: item.name,
-        size: item.size,
-        file: item.file,
-      })
-    }
-  }, [scanInlineFiles])
-
   const loadDraftDoc = useCallback(
     (content: JSONContent | undefined) => {
       const ed = editorRef.current
@@ -1172,9 +1081,9 @@ export function Composer({
       menuControllerRef.current.close()
       setTrigger(null)
       syncEditorMetrics()
-      adoptInlineAttachments()
+      scanInlineFiles()
     },
-    [adoptInlineAttachments, syncEditorMetrics],
+    [scanInlineFiles, syncEditorMetrics],
   )
 
   const setText = useCallback(
@@ -1196,184 +1105,43 @@ export function Composer({
     [activateEditor, updatePlainDraft],
   )
 
-  const removeInlineFileChip = useCallback(
-    (fileId: string | null | undefined, pendingKey?: string) => {
-      const ed = editorRef.current
-      if (!ed) return
-      const prefixes = [fileId ? `${fileId}/` : null, pendingKey ? `${pendingRefId(pendingKey)}/` : null].filter(
-        (p): p is string => p !== null,
-      )
-      if (prefixes.length === 0) return
-      const { state } = ed
-      let tr = state.tr
-      const ranges: Array<[number, number]> = []
-      state.doc.descendants((node, pos) => {
-        if (
-          node.type.name === "mention" &&
-          node.attrs.kind === "file" &&
-          typeof node.attrs.value === "string" &&
-          prefixes.some((prefix) => node.attrs.value.startsWith(prefix))
-        ) {
-          ranges.push([pos, pos + node.nodeSize])
-        }
-      })
-      for (let i = ranges.length - 1; i >= 0; i -= 1) {
-        const [from, to] = ranges[i]!
-        const end = state.doc.textBetween(to, Math.min(to + 1, state.doc.content.size), "", "") === " " ? to + 1 : to
-        tr = tr.delete(from, end)
-      }
-      if (tr.docChanged) {
-        programmaticAttachmentSyncRef.current = true
-        ed.view.dispatch(tr.setMeta(PROGRAM_EDIT, true))
-        programmaticAttachmentSyncRef.current = false
-        scanInlineFiles(false)
-      }
-    },
-    [scanInlineFiles],
-  )
-
-  const insertInlineAttachment = useCallback(
-    (refId: string, name: string, size?: number, preview?: string | null, attachmentKey?: string) => {
-      const ed = editorRef.current
-      if (!ed) return false
-      if (size || preview) rememberFileSize(refId, size ?? 0, preview)
-      const value = `${refId}/${name}`
-      const tracker = attachmentKey ? pendingInsertionsRef.current.get(attachmentKey) : undefined
-      if (attachmentKey) pendingInsertionsRef.current.delete(attachmentKey)
-
-      const mentionType = ed.state.schema.nodes.mention
-      if (tracker && !tracker.lost && tracker.draftKey === sessionIdRef.current && mentionType) {
-        const { state } = ed
-        const docSize = state.doc.content.size
-        const from = Math.max(0, Math.min(tracker.from, docSize))
-        const to = Math.max(from, Math.min(tracker.to, docSize))
-        const $from = state.doc.resolve(from)
-        if ($from.parent.type.contentMatch.matchType(mentionType) !== null) {
-          const content = [mentionType.create({ kind: "file", value, label: name }), state.schema.text(" ")]
-          const textBefore =
-            $from.parentOffset > 0 ? $from.parent.textBetween($from.parentOffset - 1, $from.parentOffset, "", "\ufffc") : ""
-          if (textBefore && !/\s/.test(textBefore)) {
-            content.unshift(state.schema.text(" "))
-          }
-          const tr = state.tr.replaceWith(from, to, content)
-          const end = tr.mapping.map(to, 1)
-          tr.setMeta(PROGRAM_EDIT, true).setMeta(CHIP_INSERTION_META, { order: tracker.order, from, end })
-          programmaticAttachmentSyncRef.current = true
-          ed.view.dispatch(tr)
-          programmaticAttachmentSyncRef.current = false
-          scanInlineFiles(false)
-          return true
-        }
-      }
-
-      programmaticAttachmentSyncRef.current = true
-      ed.chain()
-        .setMeta(PROGRAM_EDIT, true)
-        .focus()
-        .insertContent([
-          { type: "mention", attrs: { kind: "file", value, label: name } },
-          { type: "text", text: " " },
-        ])
-        .run()
-      programmaticAttachmentSyncRef.current = false
-      scanInlineFiles(false)
-      return true
-    },
-    [scanInlineFiles],
-  )
-
-  const resolveInlineAttachment = useCallback(
-    (key: string, fileId: string, name: string, size?: number, preview?: string | null) => {
-      const ed = editorRef.current
-      if (!ed) return
-      if (size || preview) rememberFileSize(fileId, size ?? 0, preview)
-      const oldPrefix = `${pendingRefId(key)}/`
-      const nextValue = `${fileId}/${name}`
-      const { state } = ed
-      let tr = state.tr
-      state.doc.descendants((node, pos) => {
-        if (
-          node.type.name === "mention" &&
-          node.attrs.kind === "file" &&
-          typeof node.attrs.value === "string" &&
-          node.attrs.value.startsWith(oldPrefix)
-        ) {
-          tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, value: nextValue, label: name })
-        }
-      })
-      if (tr.docChanged) {
-        programmaticAttachmentSyncRef.current = true
-        ed.view.dispatch(tr.setMeta(PROGRAM_EDIT, true))
-        programmaticAttachmentSyncRef.current = false
-        scanInlineFiles(false)
-      }
-    },
-    [scanInlineFiles],
-  )
-
-  const updateInlineAttachmentChip = useCallback(
-    (key: string, oldFileId: string | null, item: Attachment) => {
-      const ed = editorRef.current
-      if (!ed) return
-      const refId = item.fileId ?? pendingRefId(key)
-      if (item.size || item.preview) {
-        rememberFileSize(pendingRefId(key), item.size, item.preview)
-        if (item.fileId) rememberFileSize(item.fileId, item.size, item.preview)
-      }
-      const prefixes = [`${pendingRefId(key)}/`, ...(oldFileId ? [`${oldFileId}/`] : [])]
-      const nextValue = `${refId}/${item.name}`
-      const { state } = ed
-      let tr = state.tr
-      state.doc.descendants((node, pos) => {
-        if (
-          node.type.name === "mention" &&
-          node.attrs.kind === "file" &&
-          typeof node.attrs.value === "string" &&
-          prefixes.some((prefix) => node.attrs.value.startsWith(prefix)) &&
-          (node.attrs.value !== nextValue || node.attrs.label !== item.name)
-        ) {
-          tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, value: nextValue, label: item.name })
-        }
-      })
-      if (tr.docChanged) {
-        programmaticAttachmentSyncRef.current = true
-        ed.view.dispatch(tr.setMeta(PROGRAM_EDIT, true))
-        programmaticAttachmentSyncRef.current = false
-        scanInlineFiles(false)
-      } else if (item.preview && editorHostRef.current) {
-        for (const chip of editorHostRef.current.querySelectorAll<HTMLElement>('[data-mention][data-kind="file"]')) {
-          if (!prefixes.some((prefix) => chip.dataset.value?.startsWith(prefix))) continue
-          const thumb = chip.querySelector<HTMLImageElement>("img")
-          if (thumb) thumb.src = item.preview
-        }
-      }
-    },
-    [scanInlineFiles],
-  )
-
   const submit = useCallback(() => {
     const ed = editorRef.current
+    const currentAttachments = attachmentsRef.current
+    const items = currentAttachments.items()
+    const live = items.filter((item) => item.status !== "rejected")
+
     if (!ed) {
       const body = plainTextRef.current.trim()
       if (questionControllerRef.current.onComposerSubmit(body)) {
         return
       }
-      const currentAttachments = attachmentsRef.current
-      const items = currentAttachments.items()
       const lengthErr = getComposerPromptLengthValidationMessage(plainTextRef.current, limits["prompt-chars"])
-      if ((!body && items.length === 0) || lengthErr) {
+      if ((!body && live.length === 0) || lengthErr) {
+        if (heldRef.current) setHeld(false)
         return
       }
-      const broken = items.filter((item) => item.status === "failed")
-      for (const item of broken) currentAttachments.retry(item.key)
-      const waiting = currentAttachments
-        .items()
-        .filter((item) => item.status === "preparing" || item.status === "uploading")
-      if (waiting.length > 0) {
-        setHeld(true)
+      const broken = live.filter((item) => item.status === "failed")
+      const waiting = live.filter(
+        (item) =>
+          item.status === "preparing" ||
+          item.status === "uploading" ||
+          item.status === "reading" ||
+          item.status === "waiting",
+      )
+      if (waiting.length > 0 || broken.length > 0) {
+        if (heldRef.current && broken.length === 0) {
+          setHeld(false)
+        } else {
+          setHeld(true)
+        }
         return
       }
       setHeld(false)
+      clearUndo()
+      for (const item of currentAttachments.items()) {
+        if (item.status === "ready" && item.fileId) rememberFileSize(item.fileId, item.size)
+      }
       const uploadedFiles = currentAttachments.files()
       const expandedBody = expandPluginSlashCommand(body, pluginsData)
       const bodyText = withFiles(expandedBody, uploadedFiles)
@@ -1382,46 +1150,46 @@ export function Composer({
       edgeWarmer.noteActivity(sessionIdRef.current)
       void sendMessage(sessionIdRef.current, outgoing)
       if (quote) clearQuote(sessionIdRef.current)
-      for (const item of items) submittedAttachmentKeysRef.current.add(item.key)
       currentAttachments.clear()
       updatePlainDraft("")
       if (sheetRef.current) setSheet(false)
       plainTextareaRef.current?.focus()
       return
     }
-    // Resolve ready `pending:` chips to their uploaded file ids synchronously,
-    // before reading the body: the attachment-sync effect may not have swapped
-    // them yet, and a missed swap would send the literal `pending:<key>` ref.
-    for (const item of attachmentsRef.current.items()) {
-      if (item.status === "ready" && item.fileId) {
-        resolveInlineAttachment(item.key, item.fileId, item.name, item.size, item.preview)
-      }
-    }
+
     const body = readMarkdown()
     if (questionControllerRef.current.onComposerSubmit(body)) {
       return
     }
-    const currentAttachments = attachmentsRef.current
-    const items = currentAttachments.items()
     const lengthErr = getComposerPromptLengthValidationMessage(ed.getText(), limits["prompt-chars"])
-    if ((!body && items.length === 0) || lengthErr) {
+    if ((!body && live.length === 0) || lengthErr) {
+      if (heldRef.current) setHeld(false)
       return
     }
-    const broken = items.filter((item) => item.status === "failed")
-    for (const item of broken) currentAttachments.retry(item.key)
-    const waiting = currentAttachments
-      .items()
-      .filter((item) => item.status === "preparing" || item.status === "uploading")
-    if (waiting.length > 0) {
-      setHeld(true)
+    const broken = live.filter((item) => item.status === "failed")
+    const waiting = live.filter(
+      (item) =>
+        item.status === "preparing" ||
+        item.status === "uploading" ||
+        item.status === "reading" ||
+        item.status === "waiting",
+    )
+    if (waiting.length > 0 || broken.length > 0) {
+      if (heldRef.current && broken.length === 0) {
+        setHeld(false)
+      } else {
+        setHeld(true)
+      }
       return
     }
     setHeld(false)
-    const inline = scanInlineFiles(false)
+    clearUndo()
+    for (const item of currentAttachments.items()) {
+      if (item.status === "ready" && item.fileId) rememberFileSize(item.fileId, item.size)
+    }
     const uploadedFiles = currentAttachments.files()
-    const unreferenced = uploadedFiles.filter((file) => !inline.has(file.id) || isMedia(file.name))
     const expandedBody = expandPluginSlashCommand(body, pluginsData)
-    const bodyText = withFiles(expandedBody, unreferenced)
+    const bodyText = withFiles(expandedBody, uploadedFiles)
     const quote = quoteFor(sessionIdRef.current)
     const outgoing = withQuote(quote, bodyText)
 
@@ -1429,14 +1197,6 @@ export function Composer({
     void sendMessage(sessionIdRef.current, outgoing)
 
     if (quote) clearQuote(sessionIdRef.current)
-    // From here the keys are sent: the attachment-sync effect must never
-    // re-insert their chips into the fresh draft.
-    for (const item of items) submittedAttachmentKeysRef.current.add(item.key)
-    insertedAttachmentsRef.current.clear()
-    resolvedAttachmentsRef.current.clear()
-    retainedFilesRef.current.clear()
-    pendingInsertionsRef.current.clear()
-    attachmentMetaRef.current.clear()
     pastedTextNamesRef.current = { targetKey: sessionIdRef.current, names: new Set() }
     currentAttachments.clear()
     historyRef.current = null
@@ -1445,97 +1205,15 @@ export function Composer({
     saveDraft(sessionIdRef.current)
     if (sheetRef.current) setSheet(false)
     ed.view.focus()
-  }, [edgeWarmer, loadDraftDoc, pluginsData, readMarkdown, resolveInlineAttachment, saveDraft, scanInlineFiles, updatePlainDraft])
+  }, [clearUndo, edgeWarmer, loadDraftDoc, pluginsData, readMarkdown, saveDraft, updatePlainDraft])
   const submitLatest = useStableCallback(submit)
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- sends the held message once the uploads it waits on settle in the attachment store
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- sends the held message once all queued attachments settle cleanly
   useEffect(() => {
     if (!held || pendingItems.length > 0) return
-    if (failedItems.length > 0) {
-      setHeld(false)
-    } else {
-      submit()
-    }
+    if (failedItems.length > 0) return
+    submit()
   }, [held, pendingItems.length, failedItems.length, submit])
-
-  // Sync attachments into inline TipTap chips, update chips on in-place replacements,
-  // and swap pending:<key> -> fileId on upload completion.
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- mirrors the attachment store into the TipTap document as inline chips
-  useEffect(() => {
-    if (!editorReady || !editorRef.current) return
-    if (shownKeyRef.current !== sessionId) return
-    const ed = editorRef.current
-    const liveKeys = new Set(attachmentItems.map((item) => item.key))
-    for (const key of pendingInsertionsRef.current.keys()) {
-      if (!liveKeys.has(key)) pendingInsertionsRef.current.delete(key)
-    }
-    for (const key of attachmentMetaRef.current.keys()) {
-      if (!liveKeys.has(key)) attachmentMetaRef.current.delete(key)
-    }
-    // Process non-media files before media files when dropped together so non-media chips insert cleanly.
-    const ordered = [
-      ...attachmentItems.filter((item) => !isMedia(item.name, item.mime)),
-      ...attachmentItems.filter((item) => isMedia(item.name, item.mime)),
-    ]
-    for (const item of ordered) {
-      // A submitted key whose clear has not landed yet must not be re-inserted.
-      if (submittedAttachmentKeysRef.current.has(item.key)) continue
-      if (item.status === "failed") {
-        pendingInsertionsRef.current.delete(item.key)
-        continue
-      }
-      const prevMeta = attachmentMetaRef.current.get(item.key)
-      if (!insertedAttachmentsRef.current.has(item.key)) {
-        // Wait for raster images to finish preparing so HEIC conversion & duplicate dedup settle
-        // before inserting an inline chip (paste-time caret tracking preserves the exact paste spot).
-        if (isImage(item.name, item.mime) && item.status === "preparing") continue
-        insertedAttachmentsRef.current.add(item.key)
-        const tracker = pendingInsertionsRef.current.get(item.key)
-        // t3code (useComposerAttachmentIntake): a photo or video gets an inline chip when the prompt already holds
-        // text or another inline chip; on its own in an empty composer it is just the thumbnail tile.
-        if (isMedia(item.name, item.mime) && (tracker ? tracker.wasEmpty : ed.isEmpty)) {
-          pendingInsertionsRef.current.delete(item.key)
-          attachmentMetaRef.current.set(item.key, {
-            fileId: item.fileId,
-            preview: item.preview,
-            name: item.name,
-            size: item.size,
-            file: item.file,
-          })
-          continue
-        }
-        const refId = item.fileId ?? pendingRefId(item.key)
-        if (item.fileId) resolvedAttachmentsRef.current.add(item.key)
-        insertInlineAttachment(refId, item.name, item.size, item.preview, item.key)
-      } else if (
-        prevMeta &&
-        (prevMeta.file !== item.file ||
-          prevMeta.preview !== item.preview ||
-          prevMeta.name !== item.name ||
-          prevMeta.size !== item.size)
-      ) {
-        if (!item.fileId) resolvedAttachmentsRef.current.delete(item.key)
-        updateInlineAttachmentChip(item.key, prevMeta.fileId, item)
-      } else if (item.fileId && !resolvedAttachmentsRef.current.has(item.key)) {
-        resolvedAttachmentsRef.current.add(item.key)
-        resolveInlineAttachment(item.key, item.fileId, item.name, item.size, item.preview)
-      }
-      attachmentMetaRef.current.set(item.key, {
-        fileId: item.fileId,
-        preview: item.preview,
-        name: item.name,
-        size: item.size,
-        file: item.file,
-      })
-    }
-  }, [
-    attachmentItems,
-    editorReady,
-    sessionId,
-    insertInlineAttachment,
-    resolveInlineAttachment,
-    updateInlineAttachmentChip,
-  ])
 
   // Upgrade any inline Pierre chips once the Pierre icons chunk finishes loading.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- upgrades chip icons in the editor DOM once the Pierre icon chunk loads
@@ -1560,17 +1238,13 @@ export function Composer({
     setStashed(res.entries)
     // Stashing takes the text only: attachments and a pending quote must not
     // linger into the next draft (the restored prompt is plain text).
+    clearUndo()
     attachmentsRef.current.clear()
-    insertedAttachmentsRef.current.clear()
-    resolvedAttachmentsRef.current.clear()
-    retainedFilesRef.current.clear()
-    pendingInsertionsRef.current.clear()
-    attachmentMetaRef.current.clear()
     clearQuote(sessionIdRef.current)
     loadDraftDoc(undefined)
     saveDraft(sessionIdRef.current)
     editorRef.current?.view.focus()
-  }, [loadDraftDoc, noteComposer, readMarkdown, saveDraft, stashed.length])
+  }, [clearUndo, loadDraftDoc, noteComposer, readMarkdown, saveDraft, stashed.length])
 
   const restoreStash = useCallback(
     (entry: PromptStashEntry) => {
@@ -1610,7 +1284,9 @@ export function Composer({
       for (const entry of attachmentsRef.current.items()) existingNames.add(entry.name)
       const fileName = nextPastedTextFileName(existingNames)
       pastedTextNamesRef.current.names.add(fileName)
-      addFiles([new File([value], fileName, { type: "text/plain;charset=utf-8" })])
+      const pastedFile = new File([value], fileName, { type: "text/plain;charset=utf-8" })
+      const snippet = value.replace(/\s+/g, " ").trim().slice(0, 140)
+      addFiles([pastedFile], { pastedSnippets: new Map([[pastedFile, snippet || fileName]]) })
       const shortcut = isMacPlatform() ? "⌘⇧V" : "Ctrl+Shift+V"
       noteComposer(`Large paste attached as ${fileName} (use ${shortcut} to paste inline)`, "mono")
       return true
@@ -1693,9 +1369,6 @@ export function Composer({
     const host = editorHostRef.current
     if (!host) return
     let cancelled = false
-    const retainedFiles = retainedFilesRef.current
-    const pendingInsertions = pendingInsertionsRef.current
-    const attachmentMeta = attachmentMetaRef.current
 
     void import("./editor-kit").then((kit) => {
       if (cancelled || !host.isConnected) return
@@ -1946,41 +1619,18 @@ export function Composer({
         onFocus: () => onFocusEvent(),
         onTransaction: ({ editor: next, transaction }) => {
           adapterRef.current?.transaction(transaction, transaction.before, next.state.doc)
-          if (transaction.docChanged && pendingInsertionsRef.current.size > 0) {
-            const insertionMeta = transaction.getMeta(CHIP_INSERTION_META) as
-              | { readonly order: number; readonly from: number; readonly end: number }
-              | undefined
-            const activeSession = sessionIdRef.current
-            for (const tracker of pendingInsertionsRef.current.values()) {
-              if (tracker.lost || tracker.draftKey !== activeSession) continue
-              const followsEarlier = insertionMeta !== undefined && insertionMeta.order < tracker.order
-              const start = transaction.mapping.mapResult(tracker.from, followsEarlier ? 1 : -1)
-              const end = transaction.mapping.mapResult(tracker.to, followsEarlier ? 1 : -1)
-              if (followsEarlier && tracker.from === tracker.to && tracker.from === insertionMeta.from) {
-                tracker.from = insertionMeta.end
-                tracker.to = insertionMeta.end
-              } else {
-                if (start.deletedAcross || end.deletedAcross) tracker.lost = true
-                tracker.from = start.pos
-                tracker.to = start.deletedAfter || end.deletedBefore ? start.pos : end.pos
-              }
-            }
-          }
         },
         onUpdate: ({ editor: next, transaction }) => {
           if (historyRef.current && !recallingRef.current && next.getMarkdown() !== recalledRef.current) {
             historyRef.current = null
           }
-          // A held send is cancelled by the user typing, not by our own
-          // programmatic chip swaps (pending: -> fileId) landing mid-upload.
           const isProgrammaticEdit =
             Boolean(transaction.getMeta(PROGRAM_EDIT)) ||
             programmaticAttachmentSyncRef.current ||
             recallingRef.current
           if (heldRef.current && !isProgrammaticEdit) setHeld(false)
           if (transaction.docChanged) {
-            const isProgram = Boolean(transaction.getMeta(PROGRAM_EDIT))
-            scanInlineFilesEvent(!isProgram)
+            scanInlineFilesEvent()
             if (!isProgrammaticEdit) {
               maybeWarmEvent(next.getText())
             }
@@ -2012,8 +1662,6 @@ export function Composer({
         programmaticAttachmentSyncRef.current = false
       }
       if (pendingInsertAtRef.current) {
-        pendingInsertAtRef.current = false
-        ed.chain().insertContent({ type: "text", text: ed.isEmpty ? "@" : " @" }).run()
         pendingFocusAfterMountRef.current = true
       } else if (pendingSlashCmdRef.current) {
         const cmd = pendingSlashCmdRef.current
@@ -2034,9 +1682,7 @@ export function Composer({
       saveDraftEvent(sessionIdRef.current)
       clearTimeout(saveTimerRef.current)
       clearTimeout(noteTimerRef.current)
-      retainedFiles.clear()
-      pendingInsertions.clear()
-      attachmentMeta.clear()
+      clearTimeout(undoTimerRef.current)
       editorRef.current?.destroy()
       editorRef.current = null
       adapterRef.current = undefined
@@ -2065,6 +1711,12 @@ export function Composer({
       programmaticAttachmentSyncRef.current = false
     }
     ed.commands.focus("end")
+    if (pendingInsertAtRef.current) {
+      pendingInsertAtRef.current = false
+      requestAnimationFrame(() => {
+        ed.chain().focus().insertContent({ type: "text", text: ed.isEmpty ? "@" : " @" }).run()
+      })
+    }
   }, [editorReady])
 
   // Update TipTap placeholder when channel name changes.
@@ -2089,15 +1741,13 @@ export function Composer({
       saveDraft(prevKey)
     }
     setHeld(false)
-    setPendingRemoveImage(null)
+    clearUndo()
     historyRef.current = null
     stashDraftTextRef.current = ""
-    retainedFilesRef.current.clear()
-    pendingInsertionsRef.current.clear()
     pastedTextNamesRef.current = { targetKey: sessionId, names: new Set() }
     shownKeyRef.current = sessionId
     const cached = drafts.get(sessionId)
-    if (editorRef.current.isEmpty || prevKey !== sessionId) {
+    if (editorRef.current.isEmpty || (prevKey !== "" && prevKey !== sessionId)) {
       loadDraftDoc(cached)
     }
     if (!cached) {
@@ -2108,7 +1758,7 @@ export function Composer({
         loadDraftDoc(stored)
       })
     }
-  }, [sessionId, editorReady, loadDraftDoc, saveDraft, activateEditor, updatePlainDraft])
+  }, [sessionId, editorReady, clearUndo, loadDraftDoc, saveDraft, activateEditor, updatePlainDraft])
 
   // Global composer interactions: type-to-focus, paste-to-focus, Paste-as-Text shortcut, PageUp/PageDown, Mod+S stash, custom fill event.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- document-level keyboard, paste and fill listeners for the composer while mounted
@@ -2347,48 +1997,45 @@ export function Composer({
     workspaceFolders,
   ])
 
-  const mediaList = useMemo(() => mediaAttachments(attachmentItems), [attachmentItems])
-  const videoList = useMemo(() => videoAttachments(attachmentItems), [attachmentItems])
-  const uninlinedFiles = useMemo(
-    () =>
-      fileAttachments(attachmentItems).filter(
-        (f) => !inlineFileIds.has(pendingRefId(f.key)) && (!f.fileId || !inlineFileIds.has(f.fileId)),
-      ),
-    [attachmentItems, inlineFileIds],
-  )
-  const showAttachmentStrip = mediaList.length > 0 || videoList.length > 0 || uninlinedFiles.length > 0
+  const hasAttachments = attachmentItems.length > 0
 
   const handleRemoveAttachment = useCallback(
     (key: string) => {
-      const target = attachments.items().find((entry) => entry.key === key)
-      insertedAttachmentsRef.current.delete(key)
-      resolvedAttachmentsRef.current.delete(key)
-      pendingInsertionsRef.current.delete(key)
-      attachmentMetaRef.current.delete(key)
-      retainedFilesRef.current.delete(pendingRefId(key))
-      if (target?.fileId) retainedFilesRef.current.delete(target.fileId)
-      removeInlineFileChip(target?.fileId, key)
+      const snap = attachments.snapshot(key)
       attachments.remove(key)
+      if (snap && snap.status !== "rejected") {
+        setUndoEntry(snap)
+        clearTimeout(undoTimerRef.current)
+        undoTimerRef.current = setTimeout(() => setUndoEntry(null), UNDO_REMOVE_MS)
+      }
     },
-    [attachments, removeInlineFileChip],
+    [attachments],
   )
 
-  const handleRemoveImage = useCallback(
-    (key: string) => {
-      const target = attachments.items().find((entry) => entry.key === key)
-      if (!target) return
-      const inlineIds = scanInlineFiles(false)
-      const isReferenced =
-        inlineIds.has(pendingRefId(target.key)) ||
-        (target.fileId !== null && inlineIds.has(target.fileId))
-      if (!isReferenced) {
-        handleRemoveAttachment(key)
-        return
-      }
-      setPendingRemoveImage({ key: target.key, name: target.name })
-    },
-    [attachments, handleRemoveAttachment, scanInlineFiles],
-  )
+  const handleUndoRemove = useCallback(() => {
+    if (!undoEntry) return
+    const saved = undoEntry
+    clearUndo()
+    attachments.restore(saved)
+  }, [attachments, clearUndo, undoEntry])
+
+  const handleSendWithoutFailed = useCallback(() => {
+    const failed = attachments.items().filter((item) => item.status === "failed")
+    for (const item of failed) attachments.remove(item.key)
+    const remainingPending = attachments
+      .items()
+      .filter(
+        (item) =>
+          item.status === "preparing" ||
+          item.status === "uploading" ||
+          item.status === "reading" ||
+          item.status === "waiting",
+      )
+    if (remainingPending.length === 0) {
+      setHeld(false)
+      window.setTimeout(() => submitLatest(), 0)
+    }
+  }, [attachments, submitLatest])
 
   const buildLightboxEdit = useCallback((attachment: Attachment | undefined): LightboxEditSpec | undefined => {
     if (!attachment?.file || !isImage(attachment.name, attachment.mime)) return undefined
@@ -2504,24 +2151,6 @@ export function Composer({
     }
     if (attrs.kind !== "file" || !attrs.value) return
     const { id: refId, name } = fileParts(attrs.value)
-    const allItems = attachmentsRef.current.items()
-    const matched = allItems.find(
-      (entry) => pendingRefId(entry.key) === refId || entry.fileId === refId || entry.key === refId,
-    )
-    if (matched) {
-      if (isImage(matched.name, matched.mime)) {
-        const preview = buildExpandedImagePreview(mediaAttachments(allItems), matched.key)
-        if (preview) handleExpandPreview(preview, element)
-        return
-      }
-      if (isVideo(matched.name, matched.mime)) {
-        const preview = buildExpandedImagePreview([matched], matched.key)
-        if (preview) handleExpandPreview(preview, element)
-        return
-      }
-      handlePreviewFile(matched.key, element)
-      return
-    }
     const stored = storedFilesRef.current.find((f) => f.id === refId)
     if (stored) {
       openLightbox(
@@ -2612,20 +2241,6 @@ export function Composer({
         onMatchChange={handleMatchChange}
       />
 
-      {held && pendingItems.length > 0 ? (
-        <ComposerBannerAttachment>
-          <ComposerNotice
-            icon={<AppIcon icon={Attachment01Icon} className="size-3.5" aria-hidden="true" />}
-            title={`Waiting for ${pendingItems.length === 1 ? "attachment" : `${pendingItems.length} attachments`} to finish uploading…`}
-            actions={
-              <Button type="button" variant="ghost-muted" size="xs" onClick={() => setHeld(false)}>
-                Cancel
-              </Button>
-            }
-          />
-        </ComposerBannerAttachment>
-      ) : null}
-
       {tooLong ? (
         <p className="mb-2 text-caption text-primary" role="alert">
           {tooLong}
@@ -2689,20 +2304,28 @@ export function Composer({
         className={cn(
           "group/row relative grid grid-cols-[minmax(0,1fr)_auto] items-end gap-0",
           activeQuote
-            ? "[grid-template-areas:'reply_reply'_'field_send'_'plus_plus']"
-            : "[grid-template-areas:'field_send'_'plus_plus']",
+            ? "[grid-template-areas:'reply_reply'_'tray_tray'_'field_send'_'plus_plus']"
+            : "[grid-template-areas:'tray_tray'_'field_send'_'plus_plus']",
         )}
       >
         <div
           aria-hidden="true"
           className={cn(
             "pointer-events-none min-h-[44px] self-stretch rounded-[var(--yk-radius-composer)] bg-[var(--yk-composer)] transition-colors duration-base group-focus-within/row:bg-[var(--yk-composer-focus)]",
-            activeQuote ? "[grid-area:1/1/3/3]" : "[grid-area:1/1/2/3]",
+            activeQuote ? "[grid-area:1/1/4/3]" : "[grid-area:1/1/3/3]",
             (dragging || draggingMention || composerMentionDragOver) && "bg-[var(--yk-composer-focus)]",
           )}
         />
 
         <ReplyBar sessionId={sessionId} onCancel={handleCancelReply} />
+
+        <ComposerAttachmentTray
+          items={attachmentItems}
+          onRemove={handleRemoveAttachment}
+          onRetry={(key) => attachments.retry(key)}
+          onExpandImage={handleExpandPreview}
+          onPreviewFile={handlePreviewFile}
+        />
 
         <input
           ref={fileInputRef}
@@ -2713,29 +2336,75 @@ export function Composer({
         />
 
         <div className="mt-1.5 flex items-center justify-between gap-2 px-1.5 [grid-area:plus]">
-          <Menu open={plusOpen} onOpenChange={setPlusOpen}>
-            <MenuTrigger
-              type="button"
-              data-composer-plus=""
-              aria-label="Add context"
-              title="Add"
-              className="hit-coarse relative inline-flex size-7 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-secondary transition-colors duration-fast outline-none hover:bg-hover hover:text-primary active:bg-pressed aria-expanded:bg-hover aria-expanded:text-primary"
-            >
-              <AppIcon icon={Add01Icon} size={16} strokeWidth={1.5} />
-            </MenuTrigger>
-            <MenuContent side="top" align="start" sideOffset={C.menuOffset}>
-              <MenuItem onClick={() => fileInputRef.current?.click()}>
-                <AppIcon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
-                <span>Add files</span>
-              </MenuItem>
-              <MenuItem onClick={handleInsertAt}>
-                <AppIcon icon={AtIcon} className="size-4" aria-hidden="true" />
-                <span>Mention</span>
-              </MenuItem>
-            </MenuContent>
-          </Menu>
-          <AdditiveSlot name="composer.action" props={{ sessionId, empty }} />
-          <ComposerModelPicker sessionId={sessionId} />
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <Menu open={plusOpen} onOpenChange={setPlusOpen}>
+              <MenuTrigger
+                type="button"
+                data-composer-plus=""
+                aria-label="Add context"
+                title="Add"
+                className="hit-coarse relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-secondary transition-colors duration-fast outline-none hover:bg-hover hover:text-primary active:bg-pressed aria-expanded:bg-hover aria-expanded:text-primary"
+              >
+                <AppIcon icon={Add01Icon} size={16} strokeWidth={1.5} />
+              </MenuTrigger>
+              <MenuContent side="top" align="start" sideOffset={C.menuOffset}>
+                <MenuItem onClick={() => fileInputRef.current?.click()}>
+                  <AppIcon icon={Attachment01Icon} className="size-4" aria-hidden="true" />
+                  <span>Add files</span>
+                </MenuItem>
+                <MenuItem onClick={handleInsertAt}>
+                  <AppIcon icon={AtIcon} className="size-4" aria-hidden="true" />
+                  <span>Mention</span>
+                </MenuItem>
+              </MenuContent>
+            </Menu>
+            <AdditiveSlot name="composer.action" props={{ sessionId, empty }} />
+            <div className="tk-at-ast" role="status" aria-live="polite">
+              {held && failedItems.length > 0 ? (
+                <>
+                  <AppIcon icon={AlertCircleIcon} size={14} className="shrink-0 text-muted" aria-hidden="true" />
+                  <span className="truncate">
+                    {`${failedItems.length} ${failedItems.length === 1 ? "file" : "files"} didn’t upload`}
+                  </span>
+                  <button type="button" onClick={() => attachments.retryAllFailed()}>
+                    Retry
+                  </button>
+                  <button type="button" onClick={handleSendWithoutFailed}>
+                    {`Send without ${failedItems.length === 1 ? "it" : "them"}`}
+                  </button>
+                </>
+              ) : held && pendingItems.length > 0 ? (
+                <>
+                  <span className="truncate">
+                    {`Sends when ${pendingItems.length} ${pendingItems.length === 1 ? "file finishes" : "files finish"}`}
+                  </span>
+                  <button type="button" onClick={() => setHeld(false)}>
+                    Cancel
+                  </button>
+                </>
+              ) : (!online || waitingItems.length > 0) && pendingItems.length > 0 ? (
+                <>
+                  <AppIcon icon={WifiOff01Icon} size={14} className="shrink-0 text-muted" aria-hidden="true" />
+                  <span className="truncate">Offline. Uploads carry on when you’re back.</span>
+                </>
+              ) : undoEntry ? (
+                <>
+                  <span className="truncate text-secondary">{`Removed ${undoEntry.name}`}</span>
+                  <button type="button" onClick={handleUndoRemove}>
+                    Undo
+                  </button>
+                </>
+              ) : null}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {liveItems.length > 1 ? (
+              <span className="text-caption whitespace-nowrap text-muted tabular-nums">
+                {`${liveItems.length} files, ${formatCompactAttachmentSize(liveTotalBytes)}`}
+              </span>
+            ) : null}
+            <ComposerModelPicker sessionId={sessionId} />
+          </div>
         </div>
 
         <button
@@ -2752,37 +2421,9 @@ export function Composer({
         <div
           data-sheet={sheet ? "" : undefined}
           data-invalid={tooLong ? "" : undefined}
-          data-tall={showAttachmentStrip || sheet ? "" : undefined}
+          data-tall={hasAttachments || sheet ? "" : undefined}
           className="group/field relative z-1 my-2 ms-0 flex min-w-0 flex-col items-stretch justify-end overflow-hidden [grid-area:field]"
         >
-          {attachmentItems.map((item) => (
-            <ComposerChipUploadStatus
-              key={item.key}
-              item={item}
-              refId={item.fileId ?? pendingRefId(item.key)}
-              root={editorHostRef.current}
-            />
-          ))}
-
-          {showAttachmentStrip ? (
-            <div className="flex-none px-3.25 pt-2" data-composer-attachments="">
-              <ComposerAttachmentMediaRow
-                images={mediaList}
-                videos={videoList}
-                onRemoveFile={handleRemoveAttachment}
-                onExpandImage={handleExpandPreview}
-                onRemoveImage={handleRemoveImage}
-                onRetry={(key) => attachments.retry(key)}
-              />
-              <ComposerAttachmentFileList
-                files={uninlinedFiles}
-                onPreviewFile={handlePreviewFile}
-                onRemoveFile={handleRemoveAttachment}
-                onRetry={(key) => attachments.retry(key)}
-              />
-            </div>
-          ) : null}
-
           <div className="flex min-w-0 flex-1 items-end ps-4 pe-1.5 pt-0 group-data-sheet/field:min-h-0 group-data-sheet/field:items-stretch">
             {!editorReady && (
               <textarea
@@ -2856,45 +2497,10 @@ export function Composer({
           blank={blank}
           tooLong={Boolean(tooLong)}
           held={held}
+          queueProgress={queueProgress}
           pendingQuestionActions={questionController.primaryActions ?? undefined}
         />
       </form>
-
-      <AlertDialog
-        open={pendingRemoveImage !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingRemoveImage(null)
-        }}
-      >
-        <AlertDialogPopup>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {pendingRemoveImage
-                ? `Remove ${pendingRemoveImage.name} from the message?`
-                : "Remove this image from the message?"}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              It is referenced in your text; removing it also removes every reference.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose render={<Button type="button" variant="secondary" />}>Cancel</AlertDialogClose>
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => {
-                if (!pendingRemoveImage) return
-                const targetKey = pendingRemoveImage.key
-                setPendingRemoveImage(null)
-                handleRemoveAttachment(targetKey)
-                editorRef.current?.view.focus()
-              }}
-            >
-              Remove
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
 
       {dragging && mainEl
         ? createPortal(

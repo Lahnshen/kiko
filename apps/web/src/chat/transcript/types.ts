@@ -40,6 +40,7 @@ export interface MessageAttachment {
   readonly mimeType?: string
   readonly url?: string
   readonly path?: string
+  readonly size?: number
 }
 
 export interface PendingSecretRequest {
