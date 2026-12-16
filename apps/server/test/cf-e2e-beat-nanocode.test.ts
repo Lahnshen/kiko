@@ -152,7 +152,6 @@ describe("W2-7 integrated end-to-end beat-nanocode cost and hibernation proofs",
     const commits: EdgeLease.TurnSliceCommit[] = [];
     let totalDoAwakeMs = 0;
     let prepareCount = 0;
-    let activeCommitToken = "";
     const track = async <T,>(name: string, fn: () => Promise<T>): Promise<T> => {
       const started = performance.now();
       try {
@@ -174,21 +173,11 @@ describe("W2-7 integrated end-to-end beat-nanocode cost and hibernation proofs",
     const wrappedStub = {
       prepareTurnLease: async (request: EdgeLease.TurnLeaseRequest) => {
         prepareCount += 1;
-        const lease = await track("prepareTurnLease", () => realRpc.prepareTurnLease(request));
-        activeCommitToken = lease.commitToken;
-        return lease;
+        return track("prepareTurnLease", () => realRpc.prepareTurnLease(request));
       },
       executeEdgeToolBatch: async (request: EdgeToolBatchRequest) => {
         batches.push(request);
-        const doRequest: EdgeLease.EdgeToolBatchRequest = {
-          leaseId: request.leaseId,
-          turnId: request.turnId,
-          sessionId: request.sessionId,
-          commitToken: activeCommitToken,
-          batchSeq: request.hop,
-          calls: request.tools.map((tool) => ({ id: tool.id, name: tool.name, arguments: tool.arguments })),
-        };
-        return track("executeEdgeToolBatch", () => realRpc.executeEdgeToolBatch(doRequest));
+        return track("executeEdgeToolBatch", () => realRpc.executeEdgeToolBatch(request));
       },
       commitTurnSlice: async (commit: EdgeLease.TurnSliceCommit) => {
         commits.push(commit);
@@ -248,7 +237,11 @@ describe("W2-7 integrated end-to-end beat-nanocode cost and hibernation proofs",
     expect(waits.map((wait) => wait.kind)).toEqual(["llm-hop-0", "web_fetch", "llm-hop-2"]);
     expect(prepareCount).toBe(1);
     expect(batches).toHaveLength(1);
-    expect(batches[0]?.tools.map((tool) => tool.name)).toEqual(["task_write"]);
+    expect(batches[0]).toMatchObject({
+      commitToken: expect.any(String),
+      batchSeq: 2,
+    });
+    expect(batches[0]?.calls.map((tool) => tool.name)).toEqual(["task_write"]);
     expect(commits).toHaveLength(1);
     expect(rpcEvents.map((event) => event.name)).toEqual(["prepareTurnLease", "executeEdgeToolBatch", "commitTurnSlice"]);
     expect(rpcTimings.prepareTurnLease?.count).toBe(1);

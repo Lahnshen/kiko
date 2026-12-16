@@ -199,12 +199,16 @@ describe("NC-10 stateless multi-step edge chat loop", () => {
       },
       executeEdgeToolBatch: async (request: EdgeToolBatchRequest) => {
         batches.push(request);
-        return request.tools.map((tool) => ({
-          id: tool.id,
-          name: tool.name,
-          ok: true,
-          output: `do:${tool.name}`,
-        }));
+        return {
+          ok: true as const,
+          results: request.calls.map((tool) => ({
+            id: tool.id,
+            name: tool.name,
+            ok: true,
+            output: `do:${tool.name}`,
+          })),
+          durationMs: 1,
+        };
       },
     } as unknown as DurableObjectStub<TockDO>;
 
@@ -265,16 +269,17 @@ describe("NC-10 stateless multi-step edge chat loop", () => {
     });
     // Hop 0 was stateless -> 0 DO tool batch calls. Hop 1 had 2 stateful tools -> 1 batched RPC.
     expect(batches).toHaveLength(1);
-    expect(batches[0]).toMatchObject({
-      owner: "alice@test",
+    expect(batches[0]).toEqual({
       leaseId: lease.leaseId,
       turnId: lease.turnId,
       sessionId: lease.sessionId,
-      hop: 2,
+      commitToken: lease.commitToken,
+      batchSeq: 2,
+      calls: [
+        { id: "call_search", name: "memory_search", arguments: '{"q":"tock"}' },
+        { id: "call_notes", name: "notes_read", arguments: '{"path":"todo.md"}' },
+      ],
     });
-    expect(batches[0]?.tools).toHaveLength(2);
-    expect(batches[0]?.tools.map((tool) => tool.name)).toEqual(["memory_search", "notes_read"]);
-    expect(batches[0]?.tools.map((tool) => tool.id)).toEqual(["call_search", "call_notes"]);
 
     // 3 LLM hops, with accumulated tool history sent on later hops.
     expect(llmRequestBodies).toHaveLength(3);
@@ -368,7 +373,7 @@ describe("NC-10 stateless multi-step edge chat loop", () => {
       },
       executeEdgeToolBatch: async () => {
         batchCalls += 1;
-        return [];
+        return { ok: true as const, results: [], durationMs: 0 };
       },
     } as unknown as DurableObjectStub<TockDO>;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -437,7 +442,7 @@ describe("NC-10 stateless multi-step edge chat loop", () => {
       },
       executeEdgeToolBatch: async () => {
         batchCalls += 1;
-        return [];
+        return { ok: true as const, results: [], durationMs: 0 };
       },
     } as unknown as DurableObjectStub<TockDO>;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

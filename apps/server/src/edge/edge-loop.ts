@@ -1,7 +1,8 @@
 import type {
-  EdgeLeaseDoStub, PendingDoToolCall, TurnLeaseProviderRequest, TurnLeaseResponse,
-  TurnSliceCommit, TurnSliceEntry, TurnSliceToolResult,
+  EdgeLeaseDoStub, EdgeToolBatchRequest, EdgeToolBatchResult, PendingDoToolCall, TurnLeaseProviderRequest,
+  TurnLeaseResponse, TurnSliceCommit, TurnSliceEntry, TurnSliceToolResult,
 } from "../do/edge-lease.js";
+export type { EdgeToolBatchRequest, EdgeToolBatchResult } from "../do/edge-lease.js";
 import type { WorkerEnv } from "../worker-env.js";
 import {
   CLOUDFLARE_MAX_CONCURRENT_FETCHES, createFetchLimiter, type FetchLimiter,
@@ -29,17 +30,6 @@ export interface EdgeChatTurnRequest {
   readonly clientOpId?: string; readonly model?: string; readonly thinkingLevel?: unknown;
   readonly secretNames?: readonly string[];
 }
-export interface EdgeToolBatchRequest {
-  readonly owner: string; readonly leaseId: string; readonly turnId: string; readonly sessionId: string;
-  readonly seq: number; readonly hop: number; readonly tools: readonly PendingDoToolCall[];
-}
-export type EdgeToolBatchResult =
-  | readonly TurnSliceToolResult[]
-  | {
-      readonly ok?: boolean; readonly toolResults?: readonly TurnSliceToolResult[];
-      readonly results?: readonly TurnSliceToolResult[]; readonly tools?: readonly TurnSliceToolResult[];
-      readonly error?: string; readonly message?: string; readonly [key: string]: unknown;
-    };
 export interface EdgeStatelessToolContext {
   readonly owner: string; readonly lease: TurnLeaseResponse; readonly ticket: EdgeIoTicketPayload;
   readonly budget: SubrequestBudgetTracker; readonly signal: AbortSignal;
@@ -55,12 +45,10 @@ export interface EdgeNextRequestInput {
   readonly toolResults: readonly TurnSliceToolResult[];
 }
 export type EdgeNextRequestBuilder = (input: EdgeNextRequestInput) => Promise<unknown> | unknown;
-export interface EdgeLoopStub extends Omit<EdgeLeaseDoStub, "warmTurnContext" | "executeEdgeToolBatch"> {
-  readonly executeEdgeToolBatch?: (request: EdgeToolBatchRequest) => Promise<EdgeToolBatchResult>;
+export interface EdgeLoopStub extends EdgeLeaseDoStub {
   readonly executeDoToolBatch?: (request: EdgeToolBatchRequest) => Promise<EdgeToolBatchResult>;
   readonly buildNextRequest?: EdgeNextRequestBuilder;
   readonly executeStatelessTool?: EdgeStatelessToolExecutor;
-  readonly warmTurnContext?: (request: { readonly owner: string; readonly sessionId?: string }) => Promise<unknown>;
 }
 export interface EdgeLlmStallOptions {
   readonly fetchLimiter?: FetchLimiter;
@@ -139,21 +127,19 @@ function resolveToolOutput(raw: unknown): { readonly ok: boolean; readonly outpu
   if ("output" in raw) return { ok: true, output: raw.output };
   return { ok: true, output: raw };
 }
-function normalizeBatchResults(raw: unknown, tools: readonly PendingDoToolCall[]): NormalizedToolResult[] {
-  if (Array.isArray(raw)) {
-    return tools.map((tool, index) => {
-      const matched = raw.find((item) => isRecord(item) && (item.id === tool.id || item.name === tool.name)) ?? raw[index];
-      return { id: tool.id, name: tool.name, ...resolveToolOutput(matched) };
-    });
+function normalizeBatchResults(
+  result: EdgeToolBatchResult,
+  calls: readonly PendingDoToolCall[],
+): NormalizedToolResult[] {
+  if (!result.ok) {
+    const message = result.message.trim() || result.reason || "tool_batch_failed";
+    return calls.map((call) => ({ id: call.id, name: call.name, ok: false, error: message }));
   }
-  if (!isRecord(raw)) return tools.map((tool) => ({ id: tool.id, name: tool.name, ok: false, error: "invalid_tool_batch_result" }));
-  const list = Array.isArray(raw.toolResults) ? raw.toolResults : Array.isArray(raw.results) ? raw.results : Array.isArray(raw.tools) ? raw.tools : null;
-  if (list) return normalizeBatchResults(list, tools);
-  if (raw.ok === false) {
-    const message = typeof raw.error === "string" ? raw.error : typeof raw.message === "string" ? raw.message : "tool_batch_failed";
-    return tools.map((tool) => ({ id: tool.id, name: tool.name, ok: false, error: message }));
-  }
-  return tools.map((tool, index) => ({ id: tool.id, name: tool.name, ...resolveToolOutput(raw[tool.id] ?? raw[tool.name] ?? raw[String(index)]) }));
+  return calls.map((call, index) => {
+    const matched = result.results.find((item) => item.id === call.id) ?? result.results[index] ?? result.results.find((item) => item.name === call.name);
+    if (!matched) return { id: call.id, name: call.name, ok: false, error: "tool_result_missing" };
+    return { id: call.id, name: call.name, ...resolveToolOutput(matched) };
+  });
 }
 /** Default stateless Worker tool executor: `webfetch`/`web_fetch` runs in-isolate with 0 DO wakes. */
 export async function executeDefaultStatelessTool(
@@ -516,18 +502,25 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
               resultsById.set(result.id, result);
             }
             if (statefulCalls.length > 0) {
-              const pendingTools: PendingDoToolCall[] = statefulCalls.map((call) => ({ id: toolCallId(call), name: call.name, arguments: call.arguments }));
+              const doCalls: PendingDoToolCall[] = statefulCalls.map((call) => ({ id: toolCallId(call), name: call.name, arguments: call.arguments }));
               let batchResults: NormalizedToolResult[];
               if (batchExecutor) {
                 try {
-                  const raw = await batchExecutor({ owner, leaseId: lease.leaseId, turnId: lease.turnId, sessionId: lease.sessionId, seq: 0, hop: hopCount, tools: pendingTools });
-                  batchResults = normalizeBatchResults(raw, pendingTools);
+                  const result = await batchExecutor({
+                    leaseId: lease.leaseId,
+                    turnId: lease.turnId,
+                    sessionId: lease.sessionId,
+                    commitToken: lease.commitToken,
+                    batchSeq: hopCount,
+                    calls: doCalls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments })),
+                  });
+                  batchResults = normalizeBatchResults(result, doCalls);
                 } catch (error) {
                   const message = error instanceof Error ? error.message : String(error);
-                  batchResults = pendingTools.map((tool) => ({ id: tool.id, name: tool.name, ok: false, error: message }));
+                  batchResults = doCalls.map((tool) => ({ id: tool.id, name: tool.name, ok: false, error: message }));
                 }
               } else {
-                batchResults = pendingTools.map((tool) => ({ id: tool.id, name: tool.name, ok: false, error: "stateful_tool_executor_unavailable" }));
+                batchResults = doCalls.map((tool) => ({ id: tool.id, name: tool.name, ok: false, error: "stateful_tool_executor_unavailable" }));
               }
               for (const result of batchResults) resultsById.set(result.id, result);
             }

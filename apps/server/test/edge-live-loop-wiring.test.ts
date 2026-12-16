@@ -448,12 +448,16 @@ describe("W2-4 live multi-step handleEdgeChatStreamRequest wiring", () => {
       },
       executeEdgeToolBatch: async (request: EdgeToolBatchRequest) => {
         batches.push(request);
-        return request.tools.map((tool) => ({
-          id: tool.id,
-          name: tool.name,
-          ok: true,
-          output: `do:${tool.name}`,
-        }));
+        return {
+          ok: true as const,
+          results: request.calls.map((tool) => ({
+            id: tool.id,
+            name: tool.name,
+            ok: true,
+            output: `do:${tool.name}`,
+          })),
+          durationMs: 1,
+        };
       },
     } as unknown as DurableObjectStub<TockDO>;
 
@@ -519,7 +523,14 @@ describe("W2-4 live multi-step handleEdgeChatStreamRequest wiring", () => {
     expect(batchesDuringWorkerFetch).toBe(0);
     // Hop 1's single stateful tool ran in exactly 1 batched executeEdgeToolBatch RPC.
     expect(batches).toHaveLength(1);
-    expect(batches[0]?.tools.map((tool) => tool.name)).toEqual(["memory_search"]);
+    expect(batches[0]).toEqual({
+      leaseId: lease.leaseId,
+      turnId: lease.turnId,
+      sessionId: lease.sessionId,
+      commitToken: lease.commitToken,
+      batchSeq: 2,
+      calls: [{ id: "call_stateful", name: "memory_search", arguments: '{"q":"tock"}' }],
+    });
     // Exactly 1 commitTurnSlice for the whole turn.
     expect(commits).toHaveLength(1);
     expect(commits[0]?.entries.map((entry) => entry.role)).toEqual([
