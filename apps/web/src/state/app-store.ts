@@ -50,6 +50,7 @@ import { markOnce } from "~/lib/rum"
 import { threadIdFromPath } from "~/lib/thread-path"
 import { callBackend, isBackendConnected, subscribeBackend } from "~/backend/calls"
 import { isConnected, RequestError, type ConnectionPhase } from "~/backend/connection-model"
+import { createEdgeSendBridge, isChatEligibleForEdgeStream } from "~/backend/edge-send-bridge"
 import { runtime } from "~/lib/runtime"
 import type { ChatStatus } from "~/lib/status"
 import { mergeSessions } from "./sessions"
@@ -1494,6 +1495,7 @@ let outbox: readonly Outgoing[] = []
 let draining = false
 const RESEND_AFTER_MS = 1_000
 const connectionLatch = Latch.makeUnsafe(false)
+const edgeSendBridge = createEdgeSendBridge({ baseUrl: "" })
 
 const settleOutgoing = (item: Outgoing) => {
   outbox = outbox.filter((queued) => queued.id !== item.id)
@@ -1505,6 +1507,39 @@ async function deliverOutgoing(item: Outgoing): Promise<"settled" | "resend"> {
     const override = useAppStore.getState().threadModelOverrides[item.sessionId]
     const model = item.model ?? override?.model
     const thinkingLevel = parseThinkingLevel(item.thinkingLevel ?? override?.thinkingLevel)
+    const currentChat = chatOf(item.sessionId)
+    if (isChatEligibleForEdgeStream(currentChat)) {
+      const edgeOutcome = await edgeSendBridge.send({
+        sessionId: item.sessionId,
+        text: item.text,
+        operationId: item.id,
+        ...(model ? { model } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        timestamp: item.at,
+        onMessage: (message) => {
+          const liveChat = chatOf(item.sessionId)
+          chats.set(item.sessionId, {
+            ...liveChat,
+            streaming: {
+              ...liveChat.streaming,
+              rev: liveChat.streaming.rev + 1,
+              message,
+            },
+          })
+          markChatDirty(item.sessionId)
+        },
+      })
+      if (edgeOutcome.kind === "completed" || edgeOutcome.alreadyExecuted) {
+        if (chats.has(item.sessionId)) {
+          chats.set(item.sessionId, applyLocalEvent(chatOf(item.sessionId), { type: "acked", operationId: item.id }))
+          markChatDirty(item.sessionId)
+        }
+        settleOutgoing(item)
+        streamChat(item.sessionId, true)
+        void refreshSessions()
+        return "settled"
+      }
+    }
     const res = await callBackend("chat.send", {
       sessionId: item.sessionId,
       text: item.text,
@@ -1589,10 +1624,16 @@ export async function sendMessage(sessionId: string, text: string): Promise<void
 }
 
 export async function abortThread(sessionId: string): Promise<void> {
+  const abortedEdge = edgeSendBridge.abortSession(sessionId)
   const current = chatOf(sessionId)
-  if (current.live?.run !== undefined) {
+  if (current.live?.run !== undefined || abortedEdge) {
     chats.set(sessionId, applyLocalEvent(current, { type: "abort" }))
     markChatDirty(sessionId)
+  }
+  if (abortedEdge) {
+    streamChat(sessionId, true)
+    void refreshSessions()
+    return
   }
   try {
     const res = await callBackend("chat.abort", { sessionId })
