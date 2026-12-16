@@ -43,9 +43,8 @@ import {
 } from "../packages/VirtualActors.js";
 import * as ScriptJournal from "../runtime/script-journal.js";
 import * as Scripts from "../runtime/Scripts.js";
+import * as Slate from "../slate/store.js";
 import * as ArchiveD1 from "../storage/ArchiveD1.js";
-import * as Artifacts from "../storage/Artifacts.js";
-import * as ArtifactLiveStore from "../storage/ArtifactLiveStore.js";
 import * as Deliverables from "../storage/Deliverables.js";
 import * as PackedBlobStore from "../storage/PackedBlobStore.js";
 import * as PromptTemplates from "../storage/PromptTemplates.js";
@@ -87,7 +86,7 @@ const MemoryWiring = Layer.effectDiscard(
     const plugins = yield* Plugins.Plugins;
     const workspace = yield* Workspace.Workspace;
     const chatLog = yield* ChatLog.ChatLog;
-    const artifacts = yield* Artifacts.Artifacts;
+    const slate = yield* Slate.SlateStore;
     const memory = yield* Memory.Memory;
     const { sql } = yield* DoStorage;
     const register = (consumer: IsolateMemoryBudget.MemoryConsumer) =>
@@ -121,10 +120,10 @@ const MemoryWiring = Layer.effectDiscard(
       evict: (target) => chatLog.evictCache(target),
     });
     yield* register({
-      name: "artifact-blobs",
+      name: "slate-blobs",
       priority: 70,
-      measure: () => runCacheSync(artifacts.cacheBytes()),
-      evict: (target) => runCacheSync(artifacts.evictCache(target)),
+      measure: () => runCacheSync(slate.cacheBytes()),
+      evict: (target) => runCacheSync(slate.evictCache(target)),
     });
     yield* register({
       name: "memory-vectors",
@@ -143,7 +142,6 @@ const MemoryWiring = Layer.effectDiscard(
 
 /** Services that need only the platform. */
 const Base = Layer.mergeAll(
-  Artifacts.layer,
   PackedBlobStore.layer,
   ArchiveD1.layer,
   WorkflowBridge.layer,
@@ -164,12 +162,12 @@ const Base = Layer.mergeAll(
   Extract.layer,
   Backup.layer,
   ScriptJournal.layer,
+  Slate.layer,
   SandboxGovernor.layer.pipe(Layer.provideMerge(IsolateMemoryBudget.layer)),
 );
 
 /** Services built on the base tier. */
 const Features = Layer.mergeAll(
-  ArtifactLiveStore.layer,
   Mcp.layer,
   Embeddings.layer,
   Skills.layer,

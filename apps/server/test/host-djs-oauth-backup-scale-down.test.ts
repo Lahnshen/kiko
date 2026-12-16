@@ -4,14 +4,12 @@ import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { describe, expect, it } from "vitest";
-import { collectPortableEntries } from "../src/files/backup-export.js";
 import { applyBackupRestore } from "../src/files/backup-import.js";
 import { bytesToBase64, sha256Base64Url } from "../src/lib/crypto.js";
 import { Mcp } from "../src/mcp/Mcp.js";
 import { McpOAuth } from "../src/mcp/McpOAuth.js";
 import { Djs } from "../src/runtime/Djs.js";
 import { MAX_FETCH_BODY_BYTES, vaultFetch } from "../src/runtime/HostActions.js";
-import { ensureArtifactTablesOnce } from "../src/storage/artifact-schema.js";
 import { Vault } from "../src/storage/Vault.js";
 import type { WorkerEnv as Env } from "../src/worker-env.js";
 import { manualClock, runtimeFor } from "./support/domain.js";
@@ -401,38 +399,6 @@ describe("MCP OAuth token cache, client cap, and sargable revoke", () => {
 });
 
 describe("backup export and import scale-down", () => {
-  it("probes tock_artifacts without scanning sqlite_master and writes compact artifacts.json", () =>
-    inDO("backup-export-probe@test", async (state) => {
-      const domain = runtimeFor(state);
-      await domain.runPromise(Effect.void);
-      const sql = state.storage.sql;
-      sql.exec("DROP TABLE IF EXISTS tock_artifacts");
-      const meter = installSqlMeter(state.storage);
-      try {
-        meter.reset();
-        const withoutTable = collectPortableEntries(sql, 1_700_000_000_000);
-        expect(withoutTable.entries["artifacts.json"]).toBeUndefined();
-        expect(meter.queries().some((query) => query.includes("sqlite_master"))).toBe(false);
-
-        ensureArtifactTablesOnce(sql);
-        sql.exec(
-          `INSERT INTO tock_artifacts
-             (id, title, description, revision_number, lifecycle, runtime_version, layout, created_at, updated_at)
-           VALUES ('art_1', 'Board', '', 0, 'active', '1', 'auto', 1, 2)`,
-        );
-        meter.reset();
-        const withArtifacts = collectPortableEntries(sql, 1_700_000_000_000);
-        expect(meter.queries().some((query) => query.includes("sqlite_master"))).toBe(false);
-        const raw = withArtifacts.entries["artifacts.json"];
-        expect(typeof raw).toBe("string");
-        const parsed = JSON.parse(raw as string);
-        expect(parsed).toHaveLength(1);
-        expect(raw).toBe(JSON.stringify(parsed));
-      } finally {
-        meter.restore();
-      }
-    }));
-
   it("deletes small imported memory FTS rows by id without scanning the table", () =>
     inDO("backup-import-fts-small@test", async (state) => {
       const domain = runtimeFor(state);
@@ -465,7 +431,6 @@ describe("backup export and import scale-down", () => {
             routines: [],
             tasks: [],
             webhooks: [],
-            artifacts: [],
           },
           10,
         );

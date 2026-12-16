@@ -22,10 +22,7 @@ import type { PlatformServices } from "../../platform/PlatformLayer.js";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Layer from "effect/Layer";
-import type { ArtifactStreamEvent } from "@kiko/protocol/artifacts";
 import type { PackageId, PackageScope } from "@kiko/protocol/packages";
-import type { Artifacts } from "../../storage/Artifacts.js";
-import type { ArtifactLiveStore } from "../../storage/ArtifactLiveStore.js";
 import type { SurfaceRecord, Surfaces } from "../../storage/Surfaces.js";
 import type { Visuals } from "../../storage/Visuals.js";
 import type { Workspace } from "../../files/Workspace.js";
@@ -48,6 +45,7 @@ import type {
 import { clipToolResult, type Guards } from "../Guards.js";
 import type { Subagents } from "../Subagents.js";
 import type { Plugins } from "../../mcp/Plugins.js";
+import type { SlateStore } from "../../slate/store.js";
 
 export interface WorkspaceUpdatedEvent {
   readonly path: string;
@@ -116,9 +114,8 @@ export interface KikoToolsDeps {
   skills: Skills["Service"];
   workspace: Workspace["Service"];
   surfaces: Surfaces["Service"];
-  artifacts: Artifacts["Service"];
-  artifactLive: ArtifactLiveStore["Service"];
   visuals: Visuals["Service"];
+  slate: SlateStore["Service"];
   tasks: Tasks["Service"];
   djs: Djs["Service"];
   scripts: Scripts["Service"];
@@ -160,7 +157,7 @@ export interface KikoToolsDeps {
     note?: string,
   ) => Effect.Effect<PipelineRunRecord, PipelineNotFound | PipelineRunNotWaiting>;
   onSurfaceUpdated: (surface: SurfaceRecord) => Effect.Effect<void>;
-  onArtifactEvent: (event: ArtifactStreamEvent) => Effect.Effect<void>;
+  onSlateEvent?: (ev: unknown) => Effect.Effect<void>;
   getOwner?: () => string;
   getAppOrigin?: () => string;
   callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;

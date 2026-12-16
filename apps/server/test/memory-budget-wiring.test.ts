@@ -37,7 +37,7 @@ describe("memory budget wiring", () => {
           { name: "plugins", priority: 85, bytes: 0 },
           { name: "workspace", priority: 80, bytes: 0 },
           { name: "chatlog", priority: 75, bytes: 0 },
-          { name: "artifact-blobs", priority: 70, bytes: 0 },
+          { name: "slate-blobs", priority: 70, bytes: 0 },
           { name: "memory-vectors", priority: 65, bytes: 0 },
           { name: "prompt-templates", priority: 60, bytes: 0 },
         ],
@@ -87,7 +87,7 @@ describe("memory budget wiring", () => {
         plugins: pluginBytes,
         workspace: workspaceBytes,
         chatlog: 0,
-        "artifact-blobs": 0,
+        "slate-blobs": 0,
         "memory-vectors": 0,
         "prompt-templates": 0,
       });

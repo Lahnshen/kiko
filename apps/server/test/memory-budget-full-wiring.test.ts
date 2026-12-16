@@ -7,7 +7,6 @@ import * as PluginsModule from "../src/mcp/Plugins.js";
 import * as MemoryModule from "../src/memory/Memory.js";
 import * as IsolateMemoryBudgetModule from "../src/platform/IsolateMemoryBudget.js";
 import * as SandboxGovernorModule from "../src/runtime/SandboxGovernor.js";
-import * as ArtifactsModule from "../src/storage/Artifacts.js";
 import {
   getTemplate,
   putTemplate,
@@ -50,7 +49,7 @@ describe("memory budget complete wiring", () => {
           { name: "plugins", priority: 85, bytes: 0 },
           { name: "workspace", priority: 80, bytes: 0 },
           { name: "chatlog", priority: 75, bytes: 0 },
-          { name: "artifact-blobs", priority: 70, bytes: 0 },
+          { name: "slate-blobs", priority: 70, bytes: 0 },
           { name: "memory-vectors", priority: 65, bytes: 0 },
           { name: "prompt-templates", priority: 60, bytes: 0 },
         ],
@@ -125,18 +124,6 @@ describe("memory budget complete wiring", () => {
       const workspaceBytes = (await domain.runPromise(workspace.cacheStats())).bytes;
       expect(workspaceBytes).toBeGreaterThan(0);
 
-      // Artifacts hydrated blob cache.
-      const artifacts = domain.runSync(ArtifactsModule.Artifacts);
-      const artifactContent = `export default function App() { return ${JSON.stringify("a".repeat(2048))}; }`;
-      const created = await domain.runPromise(
-        artifacts.create({ title: "W3 Budget Artifact", files: { "app.js": artifactContent } }),
-      );
-      if (!created.ok) throw new Error(created.message);
-      const artifactId = created.artifact.id;
-      await domain.runPromise(artifacts.getRevision(artifactId));
-      const artifactBytes = await domain.runPromise(artifacts.cacheBytes());
-      expect(artifactBytes).toBeGreaterThanOrEqual(new TextEncoder().encode(artifactContent).byteLength);
-
       // Memory vector shard cache.
       const memory = domain.runSync(MemoryModule.Memory);
       const inserted = await domain.runPromise(
@@ -172,12 +159,12 @@ describe("memory budget complete wiring", () => {
         plugins: pluginBytes,
         workspace: workspaceBytes,
         chatlog: 0,
-        "artifact-blobs": artifactBytes,
+        "slate-blobs": 0,
         "memory-vectors": memoryBytes,
         "prompt-templates": templateBytes,
       });
       const initialTotalBytes =
-        visualBytes + pluginBytes + workspaceBytes + artifactBytes + memoryBytes + templateBytes;
+        visualBytes + pluginBytes + workspaceBytes + memoryBytes + templateBytes;
       expect(initialSnapshot.totalBytes).toBe(initialTotalBytes);
 
       const pressure = async (key: string) => {
@@ -210,7 +197,6 @@ describe("memory budget complete wiring", () => {
       expect(await domain.runPromise(visuals.cacheBytes())).toBe(0);
       expect(await domain.runPromise(plugins.cacheBytes())).toBe(pluginBytes);
       expect((await domain.runPromise(workspace.cacheStats())).bytes).toBe(workspaceBytes);
-      expect(await domain.runPromise(artifacts.cacheBytes())).toBe(artifactBytes);
       expect(await domain.runPromise(memory.cacheBytes())).toBe(memoryBytes);
       expect(templateCacheBytes(sql)).toBe(templateBytes);
       expect(budget.snapshot()).toMatchObject({
@@ -222,7 +208,6 @@ describe("memory budget complete wiring", () => {
       await pressure("w3-evict-plugins");
       expect(await domain.runPromise(plugins.cacheBytes())).toBe(0);
       expect((await domain.runPromise(workspace.cacheStats())).bytes).toBe(workspaceBytes);
-      expect(await domain.runPromise(artifacts.cacheBytes())).toBe(artifactBytes);
       expect(await domain.runPromise(memory.cacheBytes())).toBe(memoryBytes);
       expect(templateCacheBytes(sql)).toBe(templateBytes);
       expect(budget.snapshot()).toMatchObject({
@@ -233,7 +218,6 @@ describe("memory budget complete wiring", () => {
       // Priority 80: Workspace read cache is next.
       await pressure("w3-evict-workspace");
       expect((await domain.runPromise(workspace.cacheStats())).bytes).toBe(0);
-      expect(await domain.runPromise(artifacts.cacheBytes())).toBe(artifactBytes);
       expect(await domain.runPromise(memory.cacheBytes())).toBe(memoryBytes);
       expect(templateCacheBytes(sql)).toBe(templateBytes);
       expect(budget.snapshot()).toMatchObject({
@@ -241,31 +225,20 @@ describe("memory budget complete wiring", () => {
         totalBytesEvicted: visualBytes + pluginBytes + workspaceBytes,
       });
 
-      // Priority 75 chatlog is empty, so priority 70 artifact-blobs is the next byte-bearing cache.
-      await pressure("w3-evict-artifacts");
-      expect(await domain.runPromise(artifacts.cacheBytes())).toBe(0);
-      expect(await domain.runPromise(memory.cacheBytes())).toBe(memoryBytes);
-      expect(templateCacheBytes(sql)).toBe(templateBytes);
-      expect(budget.snapshot()).toMatchObject({
-        totalEvictions: 4,
-        totalBytesEvicted: visualBytes + pluginBytes + workspaceBytes + artifactBytes,
-      });
-
-      // Priority 65: Memory vector shard cache is next.
+      // Priority 75 chatlog is empty, so priority 65 memory-vectors is the next byte-bearing cache.
       await pressure("w3-evict-memory");
       expect(await domain.runPromise(memory.cacheBytes())).toBe(0);
       expect(templateCacheBytes(sql)).toBe(templateBytes);
       expect(budget.snapshot()).toMatchObject({
-        totalEvictions: 5,
-        totalBytesEvicted:
-          visualBytes + pluginBytes + workspaceBytes + artifactBytes + memoryBytes,
+        totalEvictions: 4,
+        totalBytesEvicted: visualBytes + pluginBytes + workspaceBytes + memoryBytes,
       });
 
       // Priority 60: PromptTemplates cache is last.
       await pressure("w3-evict-templates");
       expect(templateCacheBytes(sql)).toBe(0);
       expect(budget.snapshot()).toMatchObject({
-        totalEvictions: 6,
+        totalEvictions: 5,
         totalBytesEvicted: initialTotalBytes,
       });
       expect(budget.totalBytes()).toBe(0);
@@ -282,10 +255,6 @@ describe("memory budget complete wiring", () => {
       );
       expect((await domain.runPromise(workspace.cacheStats())).bytes).toBe(workspaceBytes);
 
-      const rehydratedRevision = await domain.runPromise(artifacts.getRevision(artifactId));
-      expect(rehydratedRevision?.files["app.js"]).toBe(artifactContent);
-      expect(await domain.runPromise(artifacts.cacheBytes())).toBe(artifactBytes);
-
       const rehydratedHits = await domain.runPromise(memory.searchHybrid("w3 budget vectors", 5));
       expect(rehydratedHits).toEqual(baselineHits);
       expect(await domain.runPromise(memory.cacheBytes())).toBe(memoryBytes);
@@ -295,7 +264,7 @@ describe("memory budget complete wiring", () => {
 
       expect(budget.snapshot()).toMatchObject({
         totalBytes: initialTotalBytes,
-        totalEvictions: 6,
+        totalEvictions: 5,
         totalBytesEvicted: initialTotalBytes,
       });
     }));

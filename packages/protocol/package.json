@@ -13,9 +13,9 @@
     "./visual": "./src/visual/index.ts",
     "./visual/patch": "./src/visual/patch.ts",
     "./flowchart": "./src/flowchart/index.ts",
-    "./artifacts": "./src/artifacts/index.ts",
     "./packages": "./src/packages/index.ts",
-    "./packages/builtins": "./src/packages/builtins.ts"
+    "./packages/builtins": "./src/packages/builtins.ts",
+    "./slate": "./src/slate/index.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit"
