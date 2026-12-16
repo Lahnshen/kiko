@@ -30,7 +30,8 @@ import {
 import {
   compactConversationEntries, type CompactColdBlocksResult, DEFAULT_BLOCK_SIZE,
   DEFAULT_KEEP_HOT_TAIL, ensureConversationBlocksSchema, findConversationBlockEntry,
-  probeConversationBlocks, scanConversationEntriesWithBlocks,
+  lookupTurnPackDedupe, type PackedEntryItem, probeConversationBlocks,
+  scanConversationEntriesWithBlocks, TURN_PACK_SYNC_KIND, writeTurnPackBlock,
 } from "./conversation-blocks.js";
 
 export type { ConversationSqliteStorageOptions, TranscriptHit };
@@ -147,6 +148,52 @@ export class ConversationSqliteStorage implements Storage {
     return refused === undefined
       ? { kind: "stored", stored: seqs.length }
       : { kind: "refused", stored: seqs.length, refused: refused.error };
+  }
+
+  appendTurnPack(input: {
+    readonly conversationId: ConversationId;
+    readonly entries: ReadonlyArray<Omit<EntryRecord, "id" | "conversationId">>;
+    readonly dedupeKey?: string;
+  }): {
+    readonly deduplicated: boolean; readonly entriesAppended: number; readonly firstId: number;
+    readonly lastId: number; readonly rawBytes: number; readonly compressedBytes: number;
+  } {
+    this.#assertOpen();
+    const sql = this.#store.sql;
+    ensureConversationBlocksSchema(sql);
+    const dedupeKey = input.dedupeKey;
+    if (dedupeKey !== undefined) {
+      const cachedCount = lookupTurnPackDedupe(sql, input.conversationId, dedupeKey);
+      if (cachedCount !== undefined) return { deduplicated: true, entriesAppended: cachedCount, firstId: 0, lastId: 0, rawBytes: 0, compressedBytes: 0 };
+    }
+    const entries = input.entries;
+    if (entries.length === 0) return { deduplicated: false, entriesAppended: 0, firstId: 0, lastId: 0, rawBytes: 0, compressedBytes: 0 };
+    const firstId = this.#nextId, lastId = firstId + entries.length - 1, commitSeq = this.#nextSeq;
+    const records: EntryRecord[] = [], items: PackedEntryItem[] = [];
+    for (let index = 0; index < entries.length; index++) {
+      const id = firstId + index, entry = entries[index]!;
+      const record = { ...entry, id: toId<EntryId>(id), conversationId: input.conversationId } as EntryRecord;
+      records.push(record);
+      items.push({ id, commitSeq, head: entry.head !== undefined ? Number(entry.head) : null, record });
+    }
+    const saved = [this.#nextId, this.#nextSeq, this.#reservedId, this.#reservedSeq] as const;
+    this.#nextId = lastId + 1;
+    this.#nextSeq = commitSeq + 1;
+    const needsMeta = this.#nextId > this.#reservedId || this.#nextSeq > this.#reservedSeq;
+    let written: ReturnType<typeof writeTurnPackBlock> | undefined;
+    try {
+      this.#store.transactionSync(() => {
+        if (needsMeta) this.#persistMetaReservation();
+        written = writeTurnPackBlock(sql, { conversationId: input.conversationId, items, ...(dedupeKey !== undefined ? { dedupeKey } : {}) });
+      });
+    } catch (error) {
+      [this.#nextId, this.#nextSeq, this.#reservedId, this.#reservedSeq] = saved;
+      throw error;
+    }
+    this.#hasEntryBlocks = true;
+    // Keep transcript text in the in-memory buffered turns; search() flushes FTS on demand.
+    this.#settleTranscript(records, new Set<CachedConvState>());
+    return { deduplicated: false, entriesAppended: entries.length, firstId: written!.firstId, lastId: written!.lastId, rawBytes: written!.rawBytes, compressedBytes: written!.compressedBytes };
   }
 
   async mintId<I extends Id<string>>(): Promise<I> {
@@ -756,6 +803,7 @@ export class ConversationSqliteStorage implements Storage {
           }
           case "entry": {
             this.#mintedUnused.delete(write.value.id);
+            if (write.value.kind === TURN_PACK_SYNC_KIND) break;
             entriesToWrite.push(write.value);
             this.#advanceNextId(write.value.id);
             break;

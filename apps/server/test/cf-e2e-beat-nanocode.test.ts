@@ -12,6 +12,7 @@ import { handleEdgeChatStreamRequest } from "../src/edge/edge-lease-handlers.js"
 import { Workspace } from "../src/files/Workspace.js";
 import { WORKSPACE_CAS_PREFIX } from "../src/files/workspace-revisions.js";
 import { ConversationSqliteStorage } from "../src/storage/conversation-storage.js";
+import { ensureConversationBlocksSchema } from "../src/storage/conversation-blocks.js";
 import type { WorkerEnv as Env } from "../src/worker-env.js";
 import { billedRowsForBytes, estimateMonthlyCostUsd, type SqlBillingMeter, wrapSqlWithBillingMeter } from "./helpers/cf-billing-meter.js";
 import { makeDomainRuntime, testSeed } from "./support/domain.js";
@@ -141,6 +142,7 @@ describe("W2-7 integrated end-to-end beat-nanocode cost and hibernation proofs",
         text: "warm model registry and DO schema before measured turn",
         model: MODEL,
       });
+      ensureConversationBlocksSchema(state.storage.sql);
       const meter = wrapSqlWithBillingMeter(state.storage.sql);
       meter.reset();
       (instance as unknown as MeterHost).__cfSqlMeter = meter;
@@ -251,7 +253,7 @@ describe("W2-7 integrated end-to-end beat-nanocode cost and hibernation proofs",
     expect(commits[0]?.entries[2]).toMatchObject({ role: "tool", content: "worker fetched payload from example.com", toolCallId: "call_webfetch" });
     expect(String(commits[0]?.entries[4]?.content)).toContain("W2-7 integrated stateful proof task");
     expect(commits[0]?.entries[5]).toMatchObject({ role: "assistant", content: finalText });
-    const sqlStats = await runInDurableObject(realStub, async (instance) => {
+    const sqlStats = await runInDurableObject(realStub, async (instance, state) => {
       const meter = (instance as unknown as MeterHost).__cfSqlMeter;
       if (!meter) throw new Error("missing SQL billing meter");
       const stats = {
@@ -260,12 +262,20 @@ describe("W2-7 integrated end-to-end beat-nanocode cost and hibernation proofs",
         rowsWritten: meter.rowsWritten(),
         billedWriteRows: meter.billedWriteRows(),
         boundWriteBytes: meter.totalBoundWriteBytes(),
+        blockRows: Number(
+          state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_entry_blocks").one().n,
+        ),
+        piEntryRows: Number(
+          state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_entries").one().n,
+        ),
       };
       meter.restore();
       return stats;
     });
     expect(sqlStats.rowsWritten).toBeGreaterThan(0);
     expect(sqlStats.billedWriteRows).toBeGreaterThan(0);
+    expect(sqlStats.blockRows).toBe(1);
+    expect(sqlStats.piEntryRows).toBe(0);
     const transcript = await runInDurableObject(realStub, async (instance) => {
       await instance.lifecycle.start();
       return instance.harness.messages({ session: ROOT_SESSION });
@@ -421,6 +431,9 @@ describe("W2-7 integrated end-to-end beat-nanocode cost and hibernation proofs",
         `paidMonthlyUsdAt30000=${estimate.monthlyUsd.toFixed(6)}`,
     );
     expect(metrics.doAwakeMs).toBeLessThan(metrics.turnWallMs / 2);
+    // Single-row TurnPack: 1 compressed block row + task_write's 4 billed tock_tasks rows + 1 tock_threads fold row.
+    expect(metrics.billedRowsWrittenPerTurn).toBeLessThanOrEqual(6);
+    expect(metrics.billedRowsWrittenPerTurn).toBeLessThan(8);
     expect(metrics.compactedBeforeBytes / metrics.compactedAfterBytes).toBeGreaterThan(5);
     expect(metrics.workspaceBilledWriteRows).toBeLessThanOrEqual(2);
     expect(estimate.freeTierMaxTurnsPerDay).toBeGreaterThan(0);

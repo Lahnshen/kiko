@@ -19,8 +19,15 @@ const BLOCKS_TABLE = `CREATE TABLE IF NOT EXISTS pi_entry_blocks (
   entry_count     INTEGER NOT NULL,
   raw_bytes       INTEGER NOT NULL,
   block           BLOB NOT NULL,
+  dedupe_key      TEXT,
   PRIMARY KEY (conversation_id, first_id)
 ) WITHOUT ROWID, STRICT`;
+
+const blocksSchemaReady = new WeakSet<SqlStorage>();
+export const TURN_PACK_SYNC_KIND = "tock.turnpack.sync";
+const TURN_PACK_DEDUPE_LIMIT = 64;
+const TURN_PACK_DEDUPE_HYDRATE_LIMIT = 16;
+const turnPackDedupeCache = new WeakMap<SqlStorage, Map<number, Map<string, number>>>();
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
@@ -71,13 +78,20 @@ export type ReadConversationEntriesOptions = {
  * pays one idempotent `CREATE TABLE IF NOT EXISTS`.
  */
 export function ensureConversationBlocksSchema(sql: SqlStorage): void {
+  if (blocksSchemaReady.has(sql)) return;
   try {
-    sql.exec("SELECT 1 FROM pi_entry_blocks LIMIT 0").toArray();
-    return;
+    sql.exec("SELECT dedupe_key FROM pi_entry_blocks LIMIT 0").toArray();
   } catch (error) {
-    if (!(error instanceof Error && error.message.includes("no such table"))) throw error;
+    if (!(error instanceof Error)) throw error;
+    if (error.message.includes("no such table")) {
+      sql.exec(BLOCKS_TABLE);
+    } else if (error.message.includes("no such column")) {
+      sql.exec("ALTER TABLE pi_entry_blocks ADD COLUMN dedupe_key TEXT");
+    } else {
+      throw error;
+    }
   }
-  sql.exec(BLOCKS_TABLE);
+  blocksSchemaReady.add(sql);
 }
 
 /**
@@ -190,6 +204,103 @@ export function findConversationBlockEntry(
     )
     .toArray()[0];
   return row === undefined ? undefined : findEntryInBlock(toBytes(row.block), entryId);
+}
+
+/** Looks up a TurnPack dedupe key in RAM, hydrating the conversation's newest keys once on cold start. */
+export function lookupTurnPackDedupe(
+  sql: SqlStorage,
+  conversationId: number,
+  dedupeKey: string,
+): number | undefined {
+  ensureConversationBlocksSchema(sql);
+  let byConversation = turnPackDedupeCache.get(sql);
+  if (byConversation === undefined) {
+    byConversation = new Map();
+    turnPackDedupeCache.set(sql, byConversation);
+  }
+  let entries = byConversation.get(conversationId);
+  if (entries === undefined) {
+    entries = new Map();
+    byConversation.set(conversationId, entries);
+    const rows = sql
+      .exec<{ dedupe_key: string; entry_count: number }>(
+        "SELECT dedupe_key, entry_count FROM pi_entry_blocks WHERE conversation_id = ? AND dedupe_key IS NOT NULL ORDER BY first_id DESC LIMIT ?",
+        conversationId,
+        TURN_PACK_DEDUPE_HYDRATE_LIMIT,
+      )
+      .toArray();
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const row = rows[index]!;
+      entries.set(String(row.dedupe_key), Number(row.entry_count));
+    }
+  }
+  return entries.get(dedupeKey);
+}
+
+/** Remembers one TurnPack dedupe key in RAM, evicting the oldest key past the bounded cache size. */
+export function recordTurnPackDedupe(
+  sql: SqlStorage,
+  conversationId: number,
+  dedupeKey: string,
+  entryCount: number,
+): void {
+  let byConversation = turnPackDedupeCache.get(sql);
+  if (byConversation === undefined) {
+    byConversation = new Map();
+    turnPackDedupeCache.set(sql, byConversation);
+  }
+  let entries = byConversation.get(conversationId);
+  if (entries === undefined) {
+    entries = new Map();
+    byConversation.set(conversationId, entries);
+  }
+  entries.delete(dedupeKey);
+  entries.set(dedupeKey, entryCount);
+  while (entries.size > TURN_PACK_DEDUPE_LIMIT) {
+    const oldest = entries.keys().next().value;
+    if (oldest === undefined) break;
+    entries.delete(oldest);
+  }
+}
+
+export type TurnPackBlockWriteResult = {
+  readonly firstId: number;
+  readonly lastId: number;
+  readonly entryCount: number;
+  readonly rawBytes: number;
+  readonly compressedBytes: number;
+};
+
+/** Writes one whole multi-hop turn as a single compressed `pi_entry_blocks` row. */
+export function writeTurnPackBlock(
+  sql: SqlStorage,
+  input: {
+    readonly conversationId: number;
+    readonly items: ReadonlyArray<PackedEntryItem>;
+    readonly dedupeKey?: string;
+  },
+): TurnPackBlockWriteResult {
+  const { conversationId, items, dedupeKey } = input;
+  if (items.length === 0) {
+    return { firstId: 0, lastId: 0, entryCount: 0, rawBytes: 0, compressedBytes: 0 };
+  }
+  const sorted = [...items].sort((left, right) => left.id - right.id);
+  const packed = packEntriesBlock(sorted);
+  const firstId = sorted[0]!.id;
+  const lastId = sorted[sorted.length - 1]!.id;
+  const entryCount = sorted.length;
+  sql.exec(
+    "INSERT INTO pi_entry_blocks (conversation_id, first_id, last_id, entry_count, raw_bytes, block, dedupe_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    conversationId,
+    firstId,
+    lastId,
+    entryCount,
+    packed.rawBytes,
+    toArrayBuffer(packed.block),
+    dedupeKey ?? null,
+  );
+  if (dedupeKey !== undefined) recordTurnPackDedupe(sql, conversationId, dedupeKey, entryCount);
+  return { firstId, lastId, entryCount, rawBytes: packed.rawBytes, compressedBytes: packed.compressedBytes };
 }
 
 function emptyCompactionResult(): CompactionResult {
@@ -480,8 +591,8 @@ export function scanConversationEntriesWithBlocks(
   if (minId !== undefined) { blockClauses.push("last_id >= ?"); blockParams.push(minId); }
   if (maxId !== undefined) { blockClauses.push("first_id <= ?"); blockParams.push(maxId); }
   const blockRows = sql.exec<{ block: ArrayBuffer }>(
-    `SELECT block FROM pi_entry_blocks WHERE ${blockClauses.join(" AND ")} ORDER BY first_id ${dir}`,
-    ...blockParams,
+    `SELECT block FROM pi_entry_blocks WHERE ${blockClauses.join(" AND ")} ORDER BY first_id ${dir} LIMIT ?`,
+    ...blockParams, limit,
   ).toArray();
   const cold: PackedEntryItem[] = [];
   for (const row of blockRows) {
