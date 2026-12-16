@@ -654,14 +654,20 @@ export class TockDO extends DurableObject<Env> {
     return this.readOnly(EdgeLease.mintEdgeIoTicket({ ...options, owner: options.owner ?? this.owner, masterKey: this.env.VAULT_MASTER_KEY ?? "" }, this.vault));
   }
   async prepareTurnLease?(request: EdgeLease.TurnLeaseRequest): Promise<EdgeLease.TurnLeaseResponse> {
+    if (request.owner.trim()) this.owner = request.owner.trim();
     return this.readOnly(EdgeLease.prepareTockTurnLease(request, this.env, this.edgeTools));
   }
   async warmTurnContext?(request: EdgeLease.WarmTurnContextRequest): Promise<EdgeLease.WarmTurnContextResult> {
+    if (request.owner.trim()) this.owner = request.owner.trim();
     return this.readOnly(EdgeLease.warmTurnContext(request));
   }
   async executeEdgeToolBatch?(request: EdgeLease.EdgeToolBatchRequest): Promise<EdgeLease.EdgeToolBatchResult> {
+    const masterKey = this.env.VAULT_MASTER_KEY ?? "";
+    const verified = await EdgeLease.verifyCommitToken(request.commitToken, masterKey);
+    const owner = this.env.EMAIL_OWNER?.trim() || verified?.owner || this.owner;
+    if (verified?.owner && !this.env.EMAIL_OWNER?.trim()) this.owner = verified.owner;
     const executeTool = (call: EdgeLease.PendingDoToolCall) => this.edgeTools.executeTool(call, { sessionId: request.sessionId });
-    return this.started(EdgeLease.executeEdgeToolBatch(request, { owner: this.owner, masterKey: this.env.VAULT_MASTER_KEY ?? "", executeTool }));
+    return this.started(EdgeLease.executeEdgeToolBatch(request, { owner, masterKey, executeTool }));
   }
   async commitTurnSlice?(commit: EdgeLease.TurnSliceCommit): Promise<EdgeLease.TurnSliceCommitResult> {
     return this.started(EdgeLease.commitTockTurnSlice(commit, this.env));
