@@ -512,12 +512,8 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
   if (url.pathname === "/api/chat" && request.method === "POST") {
     const parsed = yield* parseJsonBody(request, HttpBodies.chat);
     if (!parsed.ok) return parsed.response;
-    return Response.json(
-      (yield* Effect.promise(() => stub.chatPrompt(parsed.value.text, parsed.value.sessionId, {
-        model: parsed.value.model,
-        thinkingLevel: parsed.value.thinkingLevel,
-      }))),
-    );
+    const mod = yield* Effect.promise(() => import("./edge/edge-lease-handlers.js"));
+    return yield* mod.handleEdgeChatJsonRequest(parsed.value, env, owner, stub, nowMs);
   }
 
   if (url.pathname === "/api/chat/stream" && request.method === "POST") {
