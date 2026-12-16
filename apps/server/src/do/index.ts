@@ -551,6 +551,7 @@ export class TockDO extends DurableObject<Env> {
     );
   }
   async registerR2File(input: { id: string; name: string; mime: string; size: number; r2Key: string; sessionId?: string | null; preExtractedText?: string | null }) { return this.started(this.files.registerR2(input)); }
+  async extractFile(id: string) { return this.started(this.files.readExtracted(id)); }
   async listFiles(sessionId?: string) { return this.readOnly(this.files.list(sessionId)); }
   async searchFiles(query: string, limit = 10) { return this.readOnly(this.files.search(query, limit)); }
   renderHtmlVisual(visualId: string, origin?: string) { return this.readOnly(this.visuals.renderDocument(visualId, origin)); }

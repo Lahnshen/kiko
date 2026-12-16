@@ -1,6 +1,9 @@
 import type { FileMeta } from "@kiko/protocol"
 import {
   PresignedUploadError,
+  isNativeBrowserUploadTransport,
+  isPresignUnavailable,
+  performXhrUpload,
   preconnectUploadOrigin,
   uploadFileDirectOrFallback,
   type PresignedUploadErrorCode,
@@ -478,6 +481,19 @@ export async function uploadFileMultipart(
     throwIfAborted("presign", uploadSignal)
     report(0)
 
+    if (isPresignUnavailable(baseUrl, fetchImpl)) {
+      return await uploadFileDirectOrFallback({
+        file,
+        baseUrl,
+        authHeaders,
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(extracted === undefined ? {} : { preExtracted: extracted }),
+        ...(onProgress === undefined ? {} : { onProgress }),
+        ...(signal === undefined ? {} : { signal }),
+        ...(fetchImpl === undefined ? {} : { fetchImpl }),
+      })
+    }
+
     sha256 = options.sha256 ?? (await computeFileSha256Hex(file))
 
     const startBody: Record<string, unknown> = {
@@ -534,34 +550,60 @@ export async function uploadFileMultipart(
     activeMultipartToken = multipartToken
     report(5)
 
+    const useXhr = isNativeBrowserUploadTransport(fetchImpl)
     let nextPartIndex = 0
-    let uploadedBytes = 0
+    const partLoaded = Array.from({ length: parts.length }, () => 0)
     let fatalError: unknown
     const results: Array<{ readonly partNumber: number; readonly etag: string } | undefined> = Array.from({
       length: parts.length,
     })
 
+    const reportPartBytes = () => {
+      if (file.size === 0) {
+        report(95)
+        return
+      }
+      let totalLoaded = 0
+      for (const loaded of partLoaded) totalLoaded += loaded
+      report(5 + Math.min(1, totalLoaded / file.size) * 90)
+    }
+
     const uploadPart = async (
       part: MultipartPart,
+      partIndex: number,
       partStart: number,
       partEnd: number,
       attempt = 0,
     ): Promise<{ readonly partNumber: number; readonly etag: string }> => {
       throwIfAborted("put", uploadSignal)
       const partBlob = file.slice(partStart, partEnd)
+      partLoaded[partIndex] = 0
       let response: Response
       try {
-        response = await performFetch(
-          fetchFn,
-          "put",
-          part.url,
-          {
-            method: "PUT",
-            headers: { ...part.requiredHeaders },
-            body: partBlob,
-          },
-          uploadSignal,
-        )
+        response = useXhr
+          ? await performXhrUpload({
+              stage: "put",
+              method: "PUT",
+              url: part.url,
+              headers: { ...part.requiredHeaders },
+              body: partBlob,
+              signal: uploadSignal,
+              onBytes: (loaded) => {
+                partLoaded[partIndex] = Math.min(loaded, partEnd - partStart)
+                reportPartBytes()
+              },
+            })
+          : await performFetch(
+              fetchFn,
+              "put",
+              part.url,
+              {
+                method: "PUT",
+                headers: { ...part.requiredHeaders },
+                body: partBlob,
+              },
+              uploadSignal,
+            )
       } catch (error) {
         if (
           error instanceof PresignedUploadError &&
@@ -569,14 +611,14 @@ export async function uploadFileMultipart(
           attempt < MULTIPART_PART_MAX_RETRIES
         ) {
           await delayWithAbort(MULTIPART_PART_RETRY_BASE_MS * (attempt + 1), uploadSignal)
-          return uploadPart(part, partStart, partEnd, attempt + 1)
+          return uploadPart(part, partIndex, partStart, partEnd, attempt + 1)
         }
         throw error
       }
       if (!isOkResponse(response)) {
         if (responseStatus(response) >= 500 && attempt < MULTIPART_PART_MAX_RETRIES) {
           await delayWithAbort(MULTIPART_PART_RETRY_BASE_MS * (attempt + 1), uploadSignal)
-          return uploadPart(part, partStart, partEnd, attempt + 1)
+          return uploadPart(part, partIndex, partStart, partEnd, attempt + 1)
         }
         const detail = await errorDetail(response, uploadSignal, "put")
         throw httpFailure(
@@ -611,11 +653,10 @@ export async function uploadFileMultipart(
         const partStart = Math.max(0, Math.min(file.size, offset))
         const partEnd = Math.max(partStart, Math.min(file.size, offset + partSize))
         try {
-          const result = await uploadPart(part, partStart, partEnd)
+          const result = await uploadPart(part, index, partStart, partEnd)
           results[index] = result
-          uploadedBytes += partEnd - partStart
-          const fraction = file.size === 0 ? 1 : uploadedBytes / file.size
-          report(5 + fraction * 90)
+          partLoaded[index] = partEnd - partStart
+          reportPartBytes()
         } catch (error) {
           if (fatalError === undefined) {
             fatalError = signal?.aborted ? abortError("put", signal, error) : error
@@ -718,20 +759,22 @@ async function uploadSmallFileDirect(
   throwIfAborted("fallback", signal)
   report(0)
   const query = sessionId === undefined ? "" : `?sessionId=${encodeURIComponent(sessionId)}`
-  const response = await performFetch(
-    fetchFn,
-    "fallback",
-    `${baseUrl}/api/files${query}`,
-    {
-      method: "POST",
-      headers: serverHeaders(authHeaders, {
-        "content-type": mime,
-        "x-file-name": encodeURIComponent(file.name),
-      }),
-      body: file,
-    },
-    signal,
-  )
+  const url = `${baseUrl}/api/files${query}`
+  const headers = serverHeaders(authHeaders, {
+    "content-type": mime,
+    "x-file-name": encodeURIComponent(file.name),
+  })
+  const response = isNativeBrowserUploadTransport(fetchImpl)
+    ? await performXhrUpload({
+        stage: "fallback",
+        method: "POST",
+        url,
+        headers,
+        body: file,
+        signal,
+        onBytes: (loaded, total) => report((loaded / total) * 98),
+      })
+    : await performFetch(fetchFn, "fallback", url, { method: "POST", headers, body: file }, signal)
   if (!isOkResponse(response)) {
     const detail = await errorDetail(response, signal, "fallback")
     throw httpFailure("fallback", "fallback_failed", "Upload failed", responseStatus(response), detail)
@@ -758,7 +801,9 @@ export async function uploadFileFast(
   if (file.size >= MULTIPART_THRESHOLD_BYTES) {
     return uploadFileMultipart(file, options)
   }
-  const sha256 = options.sha256 ?? (await computeFileSha256Hex(file))
+  const sha256 =
+    options.sha256 ??
+    (isPresignUnavailable(options.baseUrl, options.fetchImpl) ? undefined : await computeFileSha256Hex(file))
   const extracted = options.preExtracted ?? options.preExtractedText
   return uploadFileDirectOrFallback({
     file,

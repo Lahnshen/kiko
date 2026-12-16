@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
 import { useFlash } from "~/hooks/useFlash"
 import { useAirEdge, useStreamMotion } from "./useStreamMotion"
 import {
@@ -12,12 +12,13 @@ import {
   ArrowTurnBackwardIcon,
   Clock01Icon,
   Copy01Icon,
-  PlayIcon,
+  Download04Icon,
   SmilePlusIcon,
   Tick01Icon,
 } from "@hugeicons/core-free-icons"
 import { AppIcon, MoreDotsIcon } from "~/components/ui/huge-icon"
 import { isImage, isVideo } from "~/chat/composer/attachments"
+import { knownFileSize } from "~/lib/uploaded-file-cache"
 import {
   isBreakoutSegment,
   isDiagramSegment,
@@ -33,17 +34,27 @@ import {
   type ParsedQuote,
 } from "~/chat/quote"
 import {
-  BURST_PARTICLES,
   QUICK_REACTIONS,
+  REACTION_DRIFT_BITS,
+  REACTION_FX_DURATION_MS,
+  reactionBitOf,
+  reactionHueOf,
+  reactionTwemojiSrc,
   toggleMessageReaction,
   useMessageReaction,
   type ReactionEntry,
 } from "~/chat/reactions"
 import { AttachmentImage } from "~/components/chat/AttachmentImage"
+import {
+  AttachmentPictogram,
+  attachmentExtOf,
+  formatCompactAttachmentSize,
+} from "~/components/chat/AttachmentPictogram"
 import { ContextChip } from "~/components/chat/ContextChip"
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "~/components/ui/menu"
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover"
 import { dirOf } from "~/lib/dir"
+import { downloadMedia } from "~/lib/mediaContent"
 import { cn } from "~/lib/utils"
 import { plainText, pushAppToast, titleOf, useSessions } from "~/state/app-store"
 import { useStoredFilesQuery } from "~/state/queries"
@@ -89,10 +100,26 @@ export interface AssistantMessageBubbleProps {
 
 export type MessageBubbleProps = UserMessageBubbleProps | AssistantMessageBubbleProps
 
-type BurstParticleStyle = CSSProperties & {
+type ReactionBitStyle = CSSProperties & {
   "--dx": string
   "--dy": string
-  "--tk-particle": string
+  "--sway": string
+  "--delay": string
+  "--ox": string
+  "--sz": string
+}
+
+type ReactionAuraStyle = CSSProperties & {
+  "--tk-react-hue": string
+}
+
+function ReactionEmoji({ emoji, decorative }: { readonly emoji: string; readonly decorative?: boolean }) {
+  const src = reactionTwemojiSrc(emoji)
+  return (
+    <span className="tk-react-emo" aria-hidden={decorative || undefined}>
+      {src ? <img src={src} alt={decorative ? "" : emoji} draggable={false} /> : emoji}
+    </span>
+  )
 }
 
 const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|avif|svg|bmp|heic)$/i
@@ -192,6 +219,8 @@ function ReplyQuoteBlock({
   )
 }
 
+const REACTION_EXIT_MS = 150
+
 function ReactionBadge({
   side,
   reaction,
@@ -202,35 +231,86 @@ function ReactionBadge({
   readonly onClear: () => void
 }) {
   const [mountedSeq] = useState(reaction?.seq ?? 0)
+  const [exiting, setExiting] = useState<ReactionEntry | null>(null)
+  const [fxDoneSeq, setFxDoneSeq] = useState<number>(mountedSeq)
+  const prevReactionRef = useRef<ReactionEntry | undefined>(reaction)
 
-  if (!reaction) return null
-  const isBursting = reaction.seq > 0 && reaction.seq !== mountedSeq
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- manages the 150ms scale-out exit timer and 2.35s drift-FX cleanup timer
+  useEffect(() => {
+    const prev = prevReactionRef.current
+    prevReactionRef.current = reaction
+
+    if (!reaction && prev) {
+      setExiting(prev)
+      const exitTimer = window.setTimeout(() => setExiting(null), REACTION_EXIT_MS)
+      return () => window.clearTimeout(exitTimer)
+    }
+
+    if (reaction) {
+      setExiting(null)
+      if (reaction.seq > 0 && reaction.seq !== mountedSeq) {
+        const doneSeq = reaction.seq
+        const fxTimer = window.setTimeout(() => setFxDoneSeq(doneSeq), REACTION_FX_DURATION_MS)
+        return () => window.clearTimeout(fxTimer)
+      }
+    }
+    return undefined
+  }, [reaction, mountedSeq])
+
+  const shown = reaction ?? exiting
+  if (!shown) return null
+
+  const isLeaving = !reaction
+  const isFresh = !isLeaving && shown.seq > 0 && shown.seq !== mountedSeq
+  const showFx = isFresh && fxDoneSeq !== shown.seq
+  const hue = reactionHueOf(shown.emoji)
+  const bitEmoji = reactionBitOf(shown.emoji)
+  const auraStyle: ReactionAuraStyle = { "--tk-react-hue": hue }
 
   return (
-    <button
-      type="button"
-      aria-label={`Remove ${reaction.emoji} reaction`}
-      onClick={(event) => {
-        event.stopPropagation()
-        onClear()
-      }}
-      className={cn("tk-react-badge", side === "agent" ? "right-2" : "left-2")}
-      data-new={isBursting ? "" : undefined}
-    >
-      <span>{reaction.emoji}</span>
-      {isBursting && (
-        <span className="tk-react-burst" aria-hidden="true">
-          {BURST_PARTICLES.map((particle, index) => {
-            const style: BurstParticleStyle = {
-              "--dx": particle.dx,
-              "--dy": particle.dy,
-              "--tk-particle": particle.color,
-            }
-            return <i key={index} style={style} />
-          })}
+    <span className={cn("tk-react-anchor", side === "agent" ? "right-2" : "left-2")}>
+      {showFx ? (
+        <span key={`aura-${shown.seq}`} className="tk-react-aura" style={auraStyle} aria-hidden="true" />
+      ) : null}
+      <button
+        key={isLeaving ? `leave-${shown.seq}` : `pill-${shown.seq}`}
+        type="button"
+        aria-label={`Remove ${shown.emoji} reaction`}
+        disabled={isLeaving}
+        onClick={(event) => {
+          event.stopPropagation()
+          onClear()
+        }}
+        className="tk-react-badge"
+        data-new={isFresh ? "" : undefined}
+        data-leaving={isLeaving ? "" : undefined}
+      >
+        <ReactionEmoji emoji={shown.emoji} />
+      </button>
+      {showFx ? (
+        <span key={`bits-${shown.seq}`} className="tk-react-bits" aria-hidden="true">
+          {bitEmoji ? (
+            REACTION_DRIFT_BITS.map((bit, index) => {
+              const style: ReactionBitStyle = {
+                "--dx": `${bit.dx}px`,
+                "--dy": `${bit.dy}px`,
+                "--sway": `${bit.sway}px`,
+                "--delay": `${bit.delayMs}ms`,
+                "--ox": `${bit.dx * 0.2}px`,
+                "--sz": `${bit.size}px`,
+              }
+              return (
+                <span key={index} className="tk-react-bit" style={style}>
+                  <ReactionEmoji emoji={bitEmoji} decorative />
+                </span>
+              )
+            })
+          ) : (
+            <span className="tk-react-ring" style={auraStyle} />
+          )}
         </span>
-      )}
-    </button>
+      ) : null}
+    </span>
   )
 }
 
@@ -344,11 +424,11 @@ function MuseActionBar({
               aria-label={`React with ${emoji}`}
               onClick={() => handleToggleReaction(emoji)}
               className={cn(
-                "flex size-8 cursor-pointer items-center justify-center rounded-full text-reaction text-primary transition-[scale,background-color] duration-snap ease-out hover:bg-fill-ghost-hover active:scale-(--kiko-scale-press)",
+                "tk-react-pick-btn flex size-8 cursor-pointer items-center justify-center rounded-full text-reaction text-primary transition-colors duration-fast ease-out hover:bg-fill-ghost-hover",
                 selectedEmoji === emoji && "bg-fill-ghost-selected",
               )}
             >
-              {emoji}
+              <ReactionEmoji emoji={emoji} />
             </button>
           ))}
         </div>
@@ -566,27 +646,78 @@ function UserTextWithMentions({
 const MEDIA_EDGE_OVERLAY_CLASS =
   "relative after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-line"
 
+// Matches t3code's TimelineUserMessageRow: past 4 files, show 3 and fold the rest behind a toggle.
+const USER_FILE_CARDS_FOLD_AT = 4
+
+type SentRevealStyle = CSSProperties & {
+  "--tk-sent-delay"?: string
+}
+
+function SentAttachmentImage({
+  name,
+  mimeType,
+  src,
+  className,
+}: {
+  readonly name: string
+  readonly mimeType?: string
+  readonly src?: string
+  readonly className?: string
+}) {
+  const imgRef = useRef<HTMLImageElement | null>(null)
+  const [loaded, setLoaded] = useState(false)
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- clears blur-up immediately if the image is already cached in memory
+  useEffect(() => {
+    const el = imgRef.current
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true)
+    }
+  }, [src])
+
+  return (
+    <AttachmentImage
+      imgRef={imgRef}
+      name={name}
+      mimeType={mimeType}
+      src={src}
+      alt={name}
+      decoding="async"
+      onLoad={() => setLoaded(true)}
+      onError={() => setLoaded(true)}
+      className={cn("tk-sent-img", loaded && "tk-sent-img-loaded", className)}
+    />
+  )
+}
+
 function VideoAttachmentTile({
   attachment,
   cornerClass,
+  isPending,
+  revealDelayMs,
   onOpen,
 }: {
   readonly attachment: MessageAttachment
   readonly cornerClass?: string
+  readonly isPending: boolean
+  readonly revealDelayMs: number
   readonly onOpen: (el: HTMLElement) => void
 }) {
   const [duration, setDuration] = useState<number | null>(null)
   const videoSrc = attachment.url ? `${attachment.url}#t=0.1` : undefined
+  const style: SentRevealStyle = { "--tk-sent-delay": `${revealDelayMs}ms` }
 
   return (
     <button
       type="button"
       data-kind="video"
+      data-pending={isPending ? "" : undefined}
       aria-label={`Play ${attachment.name}`}
+      style={style}
       onClick={(event) => onOpen(event.currentTarget)}
       className={cn(
         MEDIA_EDGE_OVERLAY_CLASS,
-        "block aspect-[4/3] w-full cursor-zoom-in overflow-hidden rounded-2xl bg-scrim ring-1 ring-inset ring-line focus-visible:outline-none focus-visible:shadow-focus [&_video]:block [&_video]:size-full [&_video]:object-cover",
+        "tk-sent-att tk-sent-media block aspect-[4/3] w-full cursor-zoom-in overflow-hidden rounded-2xl bg-scrim ring-1 ring-inset ring-line focus-visible:outline-none focus-visible:shadow-focus [&_video]:block [&_video]:size-full [&_video]:object-cover",
         cornerClass,
       )}
     >
@@ -602,18 +733,192 @@ function VideoAttachmentTile({
           }}
         />
       )}
-      <span
-        className="pointer-events-none absolute inset-0 grid place-items-center bg-linear-to-t from-(--cds-backdrop) via-(--background-color-scrim-wash) to-(--background-color-scrim-wash) text-on-scrim"
-        aria-hidden="true"
-      >
-        <AppIcon icon={PlayIcon} className="relative z-10 size-5 fill-current" />
+      <span className="tk-sent-ply" aria-hidden="true">
+        <svg viewBox="0 0 10 10">
+          <path d="M2 1l7 4-7 4z" />
+        </svg>
       </span>
       {duration !== null && (
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-backdrop px-1 text-center text-3xs tabular-nums text-primary">
+        <span className="tk-sent-dur" aria-hidden="true">
           {`${Math.floor(duration / 60)}:${String(Math.floor(duration % 60)).padStart(2, "0")}`}
         </span>
       )}
+      <span className="tk-sent-veil" aria-hidden="true" />
     </button>
+  )
+}
+
+function SentUserFileCard({
+  attachment,
+  sizeBytes,
+  isPending,
+  cornerClass,
+  revealDelayMs,
+  onOpenFile,
+}: {
+  readonly attachment: MessageAttachment
+  readonly sizeBytes?: number
+  readonly isPending: boolean
+  readonly cornerClass?: string
+  readonly revealDelayMs: number
+  readonly onOpenFile?: (file: OpenFileTarget) => void
+}) {
+  const ext = (attachmentExtOf(attachment.name) || "FILE").toUpperCase().slice(0, 6)
+  const resolvedUrl = attachment.url || KIKO_API.file(attachment.id)
+  const sizeLabel = sizeBytes !== undefined && sizeBytes > 0 ? formatCompactAttachmentSize(sizeBytes) : null
+  const subtitle = isPending ? "Sending…" : sizeLabel ? `${ext} · ${sizeLabel}` : ext
+  const style: SentRevealStyle = { "--tk-sent-delay": `${revealDelayMs}ms` }
+
+  const handleOpen = (from: HTMLElement) => {
+    if (isPending) return
+    if (onOpenFile) {
+      onOpenFile({
+        id: attachment.id,
+        path: attachment.path,
+        title: attachment.name,
+        url: resolvedUrl,
+        mime: attachment.mimeType,
+      })
+      return
+    }
+    openLightbox(
+      [
+        {
+          id: attachment.id,
+          name: attachment.name,
+          src: resolvedUrl,
+          mime: attachment.mimeType,
+          size: sizeBytes,
+        },
+      ],
+      0,
+      from,
+    )
+  }
+
+  const handleDownload = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    if (isPending) return
+    void downloadMedia(resolvedUrl, attachment.name).catch((error: unknown) => {
+      pushAppToast({
+        type: "error",
+        title: `Couldn’t download ${attachment.name}`,
+        description: error instanceof Error ? error.message : String(error),
+      })
+    })
+  }
+
+  return (
+    <div
+      data-sent-file-card=""
+      data-pending={isPending ? "" : undefined}
+      style={style}
+      className={cn(
+        "tk-sent-att tk-sent-file flex w-64 max-w-full items-center gap-1 rounded-2xl bg-field py-2 ps-2.5 pe-1.5 text-primary shadow-edge",
+        cornerClass,
+      )}
+    >
+      <button
+        type="button"
+        disabled={isPending}
+        aria-label={`Preview ${attachment.name}`}
+        onClick={(event) => handleOpen(event.currentTarget)}
+        className="group/file flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl text-left outline-none disabled:cursor-default"
+      >
+        <span className="tk-sent-pg" aria-hidden="true">
+          <AttachmentPictogram name={attachment.name} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span
+            title={attachment.name}
+            className="block truncate text-footnote font-medium text-primary group-hover/file:underline"
+            dir={dirOf(attachment.name)}
+          >
+            {attachment.name}
+          </span>
+          <span className="block truncate text-caption tabular-nums text-muted">
+            {isPending ? <span className="tk-at-sh">{subtitle}</span> : subtitle}
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        disabled={isPending}
+        aria-label={isPending ? `Sending ${attachment.name}` : `Download ${attachment.name}`}
+        title={isPending ? "Sending…" : `Download ${attachment.name}`}
+        onClick={handleDownload}
+        className="relative z-1 inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-secondary transition-colors duration-fast ease-out hover:bg-hover hover:text-primary disabled:pointer-events-none disabled:opacity-40"
+      >
+        <AppIcon icon={Download04Icon} size={14} aria-hidden="true" />
+      </button>
+      <span className="tk-sent-veil" aria-hidden="true" />
+    </div>
+  )
+}
+
+function SentUserFileCards({
+  files,
+  isPending,
+  hasMediaAbove,
+  showUserBubble,
+  groupedWithPrev,
+  groupedWithNext,
+  baseDelayMs,
+  onOpenFile,
+}: {
+  readonly files: readonly MessageAttachment[]
+  readonly isPending: boolean
+  readonly hasMediaAbove: boolean
+  readonly showUserBubble: boolean
+  readonly groupedWithPrev: boolean
+  readonly groupedWithNext: boolean
+  readonly baseDelayMs: number
+  readonly onOpenFile?: (file: OpenFileTarget) => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const { data: storedFiles = [] } = useStoredFilesQuery()
+  const storedSizeById = useMemo(
+    () => new Map(storedFiles.map((file) => [file.id, file.size])),
+    [storedFiles],
+  )
+
+  const foldable = files.length > USER_FILE_CARDS_FOLD_AT
+  const shown = foldable && !expanded ? files.slice(0, USER_FILE_CARDS_FOLD_AT - 1) : files
+  const hiddenCount = files.length - shown.length
+
+  return (
+    <div data-sent-file-cards="" className="flex max-w-full flex-col items-end gap-1">
+      {shown.map((att, index) => {
+        const isFirst = index === 0
+        const isLast = index === shown.length - 1
+        const cornerClass = cn(
+          (hasMediaAbove || groupedWithPrev || !isFirst) && "rounded-tr-md",
+          ((!isLast || !foldable) && (showUserBubble || groupedWithNext || !isLast)) && "rounded-br-md",
+        )
+        const resolvedSize = att.size ?? knownFileSize(att.id) ?? storedSizeById.get(att.id)
+        return (
+          <SentUserFileCard
+            key={att.id}
+            attachment={att}
+            sizeBytes={resolvedSize}
+            isPending={isPending}
+            cornerClass={cornerClass}
+            revealDelayMs={baseDelayMs + Math.min(index, 6) * 38}
+            onOpenFile={onOpenFile}
+          />
+        )
+      })}
+      {foldable && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          className="cursor-pointer rounded-pill px-2 py-0.5 text-caption font-medium text-secondary transition-colors duration-fast ease-out hover:bg-hover hover:text-primary"
+        >
+          {expanded ? "Show less" : `Show ${hiddenCount} more`}
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -622,12 +927,14 @@ function AttachmentStrip({
   showUserBubble,
   groupedWithPrev,
   groupedWithNext,
+  isPending,
   onOpenFile,
 }: {
   readonly attachments: readonly MessageAttachment[]
   readonly showUserBubble: boolean
   readonly groupedWithPrev: boolean
   readonly groupedWithNext: boolean
+  readonly isPending: boolean
   readonly onOpenFile?: (file: OpenFileTarget) => void
 }) {
   const safeAttachments = (attachments ?? []).filter((att) => att != null)
@@ -655,9 +962,10 @@ function AttachmentStrip({
     files.push(att)
   }
 
+  const hasMedia = images.length > 0 || videos.length > 0
   const mediaCornerClass = cn(
     groupedWithPrev && "rounded-tr-md",
-    (showUserBubble || groupedWithNext) && "rounded-br-md",
+    (files.length > 0 || showUserBubble || groupedWithNext) && "rounded-br-md",
   )
 
   const imageGalleryItems: LightboxItem[] = images.map((img) => ({
@@ -665,6 +973,7 @@ function AttachmentStrip({
     name: img.name,
     src: img.url,
     mime: img.mimeType,
+    size: img.size ?? knownFileSize(img.id),
   }))
 
   const videoGalleryItems: LightboxItem[] = videos.map((vid) => ({
@@ -672,6 +981,7 @@ function AttachmentStrip({
     name: vid.name,
     src: vid.url,
     mime: vid.mimeType ?? videoMimeType({ name: vid.name, mimeType: "" }) ?? "video/mp4",
+    size: vid.size ?? knownFileSize(vid.id),
   }))
 
   return (
@@ -685,9 +995,10 @@ function AttachmentStrip({
         <div
           data-layout="single"
           data-count="1"
+          data-pending={isPending ? "" : undefined}
           className={cn(
             MEDIA_EDGE_OVERLAY_CLASS,
-            "max-w-full overflow-hidden rounded-2xl bg-surface-1 ring-1 ring-inset ring-line",
+            "tk-sent-att tk-sent-media max-w-full overflow-hidden rounded-2xl bg-surface-1 ring-1 ring-inset ring-line",
             mediaCornerClass,
           )}
         >
@@ -698,15 +1009,14 @@ function AttachmentStrip({
             onClick={(event) => openLightbox(imageGalleryItems, 0, event.currentTarget)}
             className="block h-full w-full cursor-zoom-in border-0 bg-transparent p-0 outline-none focus-visible:shadow-focus"
           >
-            <AttachmentImage
+            <SentAttachmentImage
               name={images[0].name}
               mimeType={images[0].mimeType}
               src={images[0].url}
-              alt={images[0].name}
-              decoding="async"
               className="block h-48 w-auto min-w-24 max-w-full object-contain"
             />
           </button>
+          <span className="tk-sent-veil" aria-hidden="true" />
         </div>
       )}
 
@@ -714,9 +1024,10 @@ function AttachmentStrip({
         <div
           data-layout="collage"
           data-count={images.length}
+          data-pending={isPending ? "" : undefined}
           className={cn(
             MEDIA_EDGE_OVERLAY_CLASS,
-            "grid w-80 max-w-full gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-inset ring-line",
+            "tk-sent-att tk-sent-media grid w-80 max-w-full gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-inset ring-line",
             mediaCornerClass,
             images.length === 2
               ? "grid-cols-2 auto-rows-[12rem]"
@@ -744,17 +1055,16 @@ function AttachmentStrip({
                 onClick={(event) => openLightbox(imageGalleryItems, index, event.currentTarget)}
                 className="block h-full w-full cursor-zoom-in border-0 bg-transparent p-0 outline-none focus-visible:shadow-focus"
               >
-                <AttachmentImage
+                <SentAttachmentImage
                   name={image.name}
                   mimeType={image.mimeType}
                   src={image.url}
-                  alt={image.name}
-                  decoding="async"
                   className="block size-full object-cover"
                 />
               </button>
             </div>
           ))}
+          <span className="tk-sent-veil" aria-hidden="true" />
         </div>
       )}
 
@@ -769,6 +1079,8 @@ function AttachmentStrip({
             <VideoAttachmentTile
               key={video.id}
               attachment={video}
+              isPending={isPending}
+              revealDelayMs={(images.length > 0 ? 45 : 0) + Math.min(index, 4) * 38}
               cornerClass={videos.length === 1 && images.length === 0 ? mediaCornerClass : undefined}
               onOpen={(el) => openLightbox(videoGalleryItems, index, el)}
             />
@@ -777,26 +1089,16 @@ function AttachmentStrip({
       )}
 
       {files.length > 0 && (
-        <div className="flex flex-wrap justify-end gap-1.5">
-          {files.map((att) => (
-            <ContextChip
-              key={att.id}
-              kind="file"
-              value={att.path || `${att.id}/${att.name}`}
-              label={att.name}
-              className="max-w-56 rounded-full bg-surface-1 px-2.5 py-1 text-caption transition-colors duration-snap ease-out hover:layers-1-fill-ghost-hover"
-              onClick={() =>
-                onOpenFile?.({
-                  id: att.id,
-                  path: att.path,
-                  title: att.name,
-                  url: att.url,
-                  mime: att.mimeType,
-                })
-              }
-            />
-          ))}
-        </div>
+        <SentUserFileCards
+          files={files}
+          isPending={isPending}
+          hasMediaAbove={hasMedia}
+          showUserBubble={showUserBubble}
+          groupedWithPrev={groupedWithPrev}
+          groupedWithNext={groupedWithNext}
+          baseDelayMs={hasMedia ? 55 : 0}
+          onOpenFile={onOpenFile}
+        />
       )}
     </div>
   )
@@ -924,34 +1226,76 @@ function DefaultMessageBubble(props: MessageBubbleProps) {
       replyToMessage(sessionId, { ref: messageRef, text: cleanReplyText })
     }
 
+    const actionBarEl = !isPending ? (
+      <div
+        className={cn(
+          "flex shrink-0 items-center",
+          !showUserBubble && "pb-1",
+          reaction && "max-md:mt-3 pointer-coarse:mt-3",
+          actionsOpen
+            ? "opacity-100"
+            : "opacity-0 transition-opacity duration-0 group-hover:opacity-100 group-hover:duration-snap group-focus-within:opacity-100 group-focus-within:duration-snap pointer-coarse:opacity-100",
+        )}
+      >
+        <MuseActionBar
+          side="me"
+          sessionId={sessionId}
+          messageRef={messageRef}
+          copyText={copyText}
+          replyText={cleanReplyText}
+          timestamp={timestamp}
+          selectedEmoji={reaction?.emoji}
+          onOpenChange={setActionsOpen}
+        />
+      </div>
+    ) : null
+
+    const attachmentStripEl =
+      safeAttachments.length > 0 ? (
+        <AttachmentStrip
+          attachments={safeAttachments}
+          showUserBubble={showUserBubble}
+          groupedWithPrev={groupedWithPrev}
+          groupedWithNext={effectiveGroupNext}
+          isPending={isPending}
+          onOpenFile={onOpenFile}
+        />
+      ) : null
+
+    const reactionEl =
+      sessionId && messageRef ? (
+        <ReactionBadge
+          side="me"
+          reaction={reaction}
+          onClear={() => {
+            if (reaction) toggleMessageReaction(sessionId, messageRef, reaction.emoji)
+          }}
+        />
+      ) : null
+
+    const pendingEl = isPending ? (
+      <div className="mt-1 mr-1.5 flex items-center gap-1 text-2xs text-muted">
+        <AppIcon icon={Clock01Icon} className="size-3" />
+        <span>{status === "queued" ? "Queued" : "Sending…"}</span>
+      </div>
+    ) : null
+
     return (
       <div
         data-side="me"
-        className={cn("group flex w-full flex-col", reaction && "pb-4", className)}
+        className={cn("group flex w-full flex-col items-end", reaction && "pb-4", className)}
       >
-        <div className="flex w-full items-center justify-end gap-sm max-md:flex-col-reverse max-md:items-end max-md:gap-1 @max-[500px]/timeline:flex-col-reverse @max-[500px]/timeline:items-end @max-[500px]/timeline:gap-1 pointer-coarse:flex-col-reverse pointer-coarse:items-end pointer-coarse:gap-1">
-          {!isPending && (
-            <div
-              className={cn(
-                "flex shrink-0 items-center",
-                reaction && "max-md:mt-3 pointer-coarse:mt-3",
-                actionsOpen
-                  ? "opacity-100"
-                  : "opacity-0 transition-opacity duration-0 group-hover:opacity-100 group-hover:duration-snap group-focus-within:opacity-100 group-focus-within:duration-snap pointer-coarse:opacity-100",
-              )}
-            >
-              <MuseActionBar
-                side="me"
-                sessionId={sessionId}
-                messageRef={messageRef}
-                copyText={copyText}
-                replyText={cleanReplyText}
-                timestamp={timestamp}
-                selectedEmoji={reaction?.emoji}
-                onOpenChange={setActionsOpen}
-              />
-            </div>
+        {showUserBubble && attachmentStripEl && (
+          <div className={cn(BUBBLE_COLUMN_CLASS, "items-end")}>{attachmentStripEl}</div>
+        )}
+
+        <div
+          className={cn(
+            "flex w-full justify-end gap-sm max-md:flex-col-reverse max-md:items-end max-md:gap-1 @max-[500px]/timeline:flex-col-reverse @max-[500px]/timeline:items-end @max-[500px]/timeline:gap-1 pointer-coarse:flex-col-reverse pointer-coarse:items-end pointer-coarse:gap-1",
+            showUserBubble ? "items-center" : "items-end",
           )}
+        >
+          {actionBarEl}
 
           <div
             data-ref={showUserBubble ? undefined : messageRef}
@@ -959,13 +1303,7 @@ function DefaultMessageBubble(props: MessageBubbleProps) {
             onDoubleClick={showUserBubble ? undefined : handleDoubleClick}
             className={cn(BUBBLE_COLUMN_CLASS, "items-end", !showUserBubble && "rounded-xl")}
           >
-            <AttachmentStrip
-              attachments={safeAttachments}
-              showUserBubble={showUserBubble}
-              groupedWithPrev={groupedWithPrev}
-              groupedWithNext={effectiveGroupNext}
-              onOpenFile={onOpenFile}
-            />
+            {!showUserBubble && attachmentStripEl}
 
             {showUserBubble && (
               <div
@@ -978,7 +1316,7 @@ function DefaultMessageBubble(props: MessageBubbleProps) {
                   status === "queued" && "opacity-85",
                 )}
                 data-tail={effectiveTail ? "true" : undefined}
-                data-group-prev={groupedWithPrev ? "true" : undefined}
+                data-group-prev={groupedWithPrev || safeAttachments.length > 0 ? "true" : undefined}
                 data-group-next={effectiveGroupNext ? "true" : undefined}
                 dir={dirOf(displayBody)}
               >
@@ -1012,22 +1350,8 @@ function DefaultMessageBubble(props: MessageBubbleProps) {
               </div>
             )}
 
-            {sessionId && messageRef && (
-              <ReactionBadge
-                side="me"
-                reaction={reaction}
-                onClear={() => {
-                  if (reaction) toggleMessageReaction(sessionId, messageRef, reaction.emoji)
-                }}
-              />
-            )}
-
-            {isPending && (
-              <div className="mt-1 mr-1.5 flex items-center gap-1 text-2xs text-muted">
-                <AppIcon icon={Clock01Icon} className="size-3" />
-                <span>{status === "queued" ? "Queued" : "Sending…"}</span>
-              </div>
-            )}
+            {reactionEl}
+            {pendingEl}
           </div>
         </div>
       </div>

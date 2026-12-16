@@ -4,7 +4,15 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { MAIN_THREAD_ID, type EntryRecord } from "@kiko/protocol"
 import type { OrchestrationV2TurnItem, RunId } from "@kiko/client/contracts/index"
 import { authorOf, parseQuote, withQuote } from "~/chat/quote"
-import { QUICK_REACTIONS, reactionKey, toggleMessageReaction, useReactionStore } from "~/chat/reactions"
+import {
+  QUICK_REACTIONS,
+  reactionBitOf,
+  reactionHueOf,
+  reactionKey,
+  reactionTwemojiSrc,
+  toggleMessageReaction,
+  useReactionStore,
+} from "~/chat/reactions"
 import {
   SyntaxTokens,
   TimelineRowContent,
@@ -634,9 +642,16 @@ describe("quoted replies (parseQuote / withQuote / authorOf)", () => {
 })
 
 describe("tapback reactions", () => {
-  test("exposes exact 5 quick tapback reactions", () => {
-    expect(QUICK_REACTIONS).toEqual(["👍", "❤️", "😂", "😮", "🙏"])
-    expect(QUICK_REACTIONS).toHaveLength(5)
+  test("exposes exact 6 quick tapback reactions including question mark with complete Twemoji, hue, and drifting bit assets", () => {
+    expect(QUICK_REACTIONS).toEqual(["👍", "❤️", "😂", "😮", "🙏", "❓"])
+    expect(QUICK_REACTIONS).toHaveLength(6)
+    for (const emoji of QUICK_REACTIONS) {
+      expect(reactionTwemojiSrc(emoji)).toMatch(/^\/twemoji\/[0-9a-f]+\.svg$/)
+      expect(reactionHueOf(emoji)).toMatch(/^#[0-9A-F]{6}$/i)
+      const bit = reactionBitOf(emoji)
+      expect(bit).toBeTruthy()
+      expect(reactionTwemojiSrc(bit!)).toMatch(/^\/twemoji\/[0-9a-f]+\.svg$/)
+    }
   })
 
   test("toggles, switches, and clears message reactions per session and ref", () => {
@@ -1015,6 +1030,41 @@ describe("MessageBubble collage grid, mobile MuseActionBar, assistant-meta & blo
     )
     expect(assistantHtml).toContain("max-md:flex-col")
     expect(assistantHtml).toContain("max-md:items-start")
+
+    const sentFilesHtml = renderToStaticMarkup(
+      createElement(MessageBubble, {
+        role: "user",
+        text: "Here are the files",
+        attachments: [
+          { id: "f1", name: "Q3-board-deck.pdf", url: "/api/files/f1", size: 6_710_886 },
+          { id: "f2", name: "attendees.csv", url: "/api/files/f2", size: 188_416 },
+          { id: "f3", name: "archive.zip", url: "/api/files/f3", size: 1_992_294 },
+          { id: "f4", name: "notes.md", url: "/api/files/f4", size: 6_144 },
+          { id: "f5", name: "schedule.json", url: "/api/files/f5", size: 12_288 },
+        ],
+      }),
+    )
+    // t3code structure: stacked file cards above bubble, folded past 4 (showing 3 + "Show 2 more"), joined bubble top corner.
+    expect(sentFilesHtml).toContain("data-sent-file-cards")
+    expect(sentFilesHtml).toContain("Q3-board-deck.pdf")
+    expect(sentFilesHtml).toContain("PDF · 6.4 MB")
+    expect(sentFilesHtml).toContain("CSV · 184 KB")
+    expect(sentFilesHtml).toContain("Show 2 more")
+    expect(sentFilesHtml).not.toContain("notes.md")
+    expect(sentFilesHtml).toContain("tk-pg-svg")
+    expect(sentFilesHtml).toContain("tk-sent-veil")
+    expect(sentFilesHtml).toContain('data-group-prev="true"')
+
+    const pendingFileHtml = renderToStaticMarkup(
+      createElement(MessageBubble, {
+        role: "user",
+        text: "Uploading",
+        status: "sending",
+        attachments: [{ id: "f9", name: "brief.pdf", url: "/api/files/f9", size: 2048 }],
+      }),
+    )
+    expect(pendingFileHtml).toContain("data-pending")
+    expect(pendingFileHtml).toContain("Sending…")
   })
 
   test("renderTimelineAssistantMeta avoids duplicating MuseActionBar on normal completed assistant messages", () => {

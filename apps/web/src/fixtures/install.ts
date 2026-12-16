@@ -500,7 +500,8 @@ export function installFixtures(): void {
           }),
         )
       }
-      if (path.startsWith("/api/files/")) {
+      const method = (init?.method ?? "GET").toUpperCase()
+      if (path.startsWith("/api/files/") && !path.startsWith("/api/files/fx-upload-") && (method === "GET" || method === "HEAD")) {
         return Promise.resolve(
           new Response("# Fixture File Preview\n\nServed from local fixture mode.\n", {
             headers: { "content-type": "text/plain" },

@@ -41,6 +41,7 @@ export class TockDO extends DurableObject<Env> implements Pick<Owner, PublicRpc>
   getFile(...args: Parameters<Owner["getFile"]>) { return this.#owner.getFile(...args); }
   getFileMetaOrInline(...args: Parameters<Owner["getFileMetaOrInline"]>) { return this.#owner.getFileMetaOrInline(...args); }
   registerR2File(...args: Parameters<Owner["registerR2File"]>) { return this.#owner.registerR2File(...args); }
+  extractFile(...args: Parameters<Owner["extractFile"]>) { return this.#owner.extractFile(...args); }
   listFiles(...args: Parameters<Owner["listFiles"]>) { return this.#owner.listFiles(...args); }
   searchFiles(...args: Parameters<Owner["searchFiles"]>) { return this.#owner.searchFiles(...args); }
   renderHtmlVisual(...args: Parameters<Owner["renderHtmlVisual"]>) { return this.#owner.renderHtmlVisual(...args); }

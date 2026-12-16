@@ -106,27 +106,9 @@ function dateLabel(value: string) {
   return `${at.toLocaleDateString("en-US", { weekday: "short" })} ${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`
 }
 
-const MAX_UPLOADED_FILE_CACHE = 256
-const uploadedFileSizes = new Map<string, number>()
-const uploadedFilePreviews = new Map<string, string>()
+import { knownFilePreview, knownFileSize, rememberFileSize } from "~/lib/uploaded-file-cache"
 
-export const rememberFileSize = (id: string, size: number, preview?: string | null) => {
-  if (!id) return
-  if (size > 0) {
-    if (uploadedFileSizes.size >= MAX_UPLOADED_FILE_CACHE && !uploadedFileSizes.has(id)) {
-      const oldest = uploadedFileSizes.keys().next().value
-      if (oldest !== undefined) uploadedFileSizes.delete(oldest)
-    }
-    uploadedFileSizes.set(id, size)
-  }
-  if (preview) {
-    if (uploadedFilePreviews.size >= MAX_UPLOADED_FILE_CACHE && !uploadedFilePreviews.has(id)) {
-      const oldest = uploadedFilePreviews.keys().next().value
-      if (oldest !== undefined) uploadedFilePreviews.delete(oldest)
-    }
-    uploadedFilePreviews.set(id, preview)
-  }
-}
+export { knownFileSize, rememberFileSize }
 
 /** What a mention looks like, from its kind and value: its label, its lead, and whether what it names is gone. */
 export function viewOf(kind: MentionKind | "code" | "link", value: string): View {
@@ -175,7 +157,7 @@ export function viewOf(kind: MentionKind | "code" | "link", value: string): View
       }
     case "file": {
       const { id, name } = fileParts(value)
-      const preview = uploadedFilePreviews.get(id)
+      const preview = knownFilePreview(id)
       if (isImage(name)) {
         return { look: "image", kind, value, label: name, lead: { type: "thumb", src: preview ?? fileUrl(id) } }
       }
@@ -210,7 +192,7 @@ export function viewOf(kind: MentionKind | "code" | "link", value: string): View
 const fileSizeLabel = (view: Pick<View, "kind" | "value" | "label" | "gone">): string | undefined => {
   if (view.gone || view.kind !== "file") return undefined
   const id = view.value.split("/", 1)[0]
-  const bytes = id ? uploadedFileSizes.get(id) : undefined
+  const bytes = id ? knownFileSize(id) : undefined
   return bytes ? formatAttachmentSize(bytes) : undefined
 }
 
