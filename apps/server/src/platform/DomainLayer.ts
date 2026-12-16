@@ -48,6 +48,7 @@ import * as Artifacts from "../storage/Artifacts.js";
 import * as ArtifactLiveStore from "../storage/ArtifactLiveStore.js";
 import * as Deliverables from "../storage/Deliverables.js";
 import * as PackedBlobStore from "../storage/PackedBlobStore.js";
+import * as PromptTemplates from "../storage/PromptTemplates.js";
 import * as Schema from "../storage/Schema.js";
 import * as Settings from "../storage/Settings.js";
 import * as Surfaces from "../storage/Surfaces.js";
@@ -86,6 +87,9 @@ const MemoryWiring = Layer.effectDiscard(
     const plugins = yield* Plugins.Plugins;
     const workspace = yield* Workspace.Workspace;
     const chatLog = yield* ChatLog.ChatLog;
+    const artifacts = yield* Artifacts.Artifacts;
+    const memory = yield* Memory.Memory;
+    const { sql } = yield* DoStorage;
     const register = (consumer: IsolateMemoryBudget.MemoryConsumer) =>
       Effect.acquireRelease(
         Effect.sync(() => budget.register(consumer)),
@@ -115,6 +119,24 @@ const MemoryWiring = Layer.effectDiscard(
       // ChatLog exposes eviction but no byte counter; ring snapshots are pressure relief only.
       measure: () => 0,
       evict: (target) => chatLog.evictCache(target),
+    });
+    yield* register({
+      name: "artifact-blobs",
+      priority: 70,
+      measure: () => runCacheSync(artifacts.cacheBytes()),
+      evict: (target) => runCacheSync(artifacts.evictCache(target)),
+    });
+    yield* register({
+      name: "memory-vectors",
+      priority: 65,
+      measure: () => runCacheSync(memory.cacheBytes()),
+      evict: (target) => runCacheSync(memory.evictCache(target)),
+    });
+    yield* register({
+      name: "prompt-templates",
+      priority: 60,
+      measure: () => PromptTemplates.templateCacheBytes(sql),
+      evict: (target) => PromptTemplates.evictTemplateCache(sql, target),
     });
   }),
 );

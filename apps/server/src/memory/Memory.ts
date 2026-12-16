@@ -55,6 +55,8 @@ export class Memory extends Context.Service<
   {
     readonly hasEmbedder: () => Effect.Effect<boolean>;
     readonly invalidateCaches: () => Effect.Effect<void>;
+    readonly cacheBytes: () => Effect.Effect<number>;
+    readonly evictCache: (targetBytes: number) => Effect.Effect<number>;
     readonly getCore: () => Effect.Effect<{ content: string; version: number; updatedAt: number }>;
     readonly getChannelMemory: (channelId: string) => Effect.Effect<ChannelMemoryDoc>;
     readonly listRevisions: (scope: MemoryScope, limit?: number) => Effect.Effect<MemoryRevision[]>;
@@ -191,6 +193,14 @@ const make = Effect.gen(function* () {
       catch: () => undefined,
     }).pipe(Effect.ignore);
   });
+
+  const cacheBytes = Effect.fn("Memory.cacheBytes")(() =>
+    Effect.sync(() => vectorIndex.estimateShardCacheBytes()),
+  );
+
+  const evictCache = Effect.fn("Memory.evictCache")((targetBytes: number) =>
+    Effect.sync(() => vectorIndex.evictShardCache(targetBytes)),
+  );
 
   const getCore = Effect.fn("Memory.getCore")(() => Effect.sync(docs.readCore));
 
@@ -618,6 +628,8 @@ const make = Effect.gen(function* () {
   return Memory.of({
     hasEmbedder,
     invalidateCaches,
+    cacheBytes,
+    evictCache,
     getCore,
     getChannelMemory,
     listRevisions,

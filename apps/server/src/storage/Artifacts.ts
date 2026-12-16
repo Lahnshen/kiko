@@ -110,6 +110,8 @@ export class Artifacts extends Context.Service<
     readonly markOpened: (artifactId: string, lastView?: string | null) => Effect.Effect<ArtifactLibraryItem>;
     readonly listLibrary: () => Effect.Effect<readonly ArtifactLibraryItem[]>;
     readonly exportBackup: () => Effect.Effect<ArtifactBackupBundle>;
+    readonly cacheBytes: () => Effect.Effect<number>;
+    readonly evictCache: (targetBytes: number) => Effect.Effect<number>;
   }
 >()("@kiko/server/storage/Artifacts") {}
 
@@ -618,6 +620,14 @@ const make = Effect.gen(function* () {
     return { artifacts, revisions, state, library };
   });
 
+  const cacheBytes = Effect.fn("Artifacts.cacheBytes")(() =>
+    Effect.sync(() => blobOps.blobCache.stats().bytes),
+  );
+
+  const evictCache = Effect.fn("Artifacts.evictCache")((targetBytes: number) =>
+    Effect.sync(() => blobOps.blobCache.evict(targetBytes)),
+  );
+
   return {
     create,
     get,
@@ -630,6 +640,8 @@ const make = Effect.gen(function* () {
     setLifecycle,
     ...stateAndLib,
     exportBackup,
+    cacheBytes,
+    evictCache,
   };
 });
 
