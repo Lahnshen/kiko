@@ -19,6 +19,7 @@ import {
   rowToRecord,
   rowToRecordWithConversation,
   SELECT_COLUMNS,
+  SubagentAlreadyRunning,
   type SubagentAcquireInput,
   type SubagentRecordWithConversation,
   type SubagentSlot,
@@ -32,7 +33,7 @@ import {
   type WorkflowSubagentSeed,
 } from "./subagents-workflow.js";
 
-export { AGENT_HUES };
+export { AGENT_HUES, SubagentAlreadyRunning };
 export type {
   SubagentAcquireInput,
   SubagentRecordWithConversation,
@@ -76,8 +77,8 @@ export class Subagents extends Context.Service<
     readonly getSlot: (taskId: string) => Effect.Effect<SubagentSlot | undefined>;
     readonly isSubagentConversation: (conversationId: string) => Effect.Effect<boolean>;
     readonly listBadgesByParent: () => Effect.Effect<Map<string, ThreadSubagentBadge[]>>;
-    /** Takes a slot, waiting (interruptibly) while the owner's limit is reached. */
-    readonly acquire: (input: SubagentAcquireInput) => Effect.Effect<SubagentRecord>;
+    /** Takes a slot, waiting (interruptibly) while the owner's limit is reached. Rejects competing claims on an active child conversation. */
+    readonly acquire: (input: SubagentAcquireInput) => Effect.Effect<SubagentRecord, SubagentAlreadyRunning>;
     readonly updateProgress: (
       taskId: string,
       progress: string | null,
@@ -459,10 +460,27 @@ const make = Effect.gen(function* () {
       return mergeLive(record);
     }
 
+    const checkConflict = () => {
+      if (!input.conversationId) return undefined;
+      const hit = sql
+        .exec<{ task_id: string; child_thread_id: string }>(
+          "SELECT task_id, child_thread_id FROM tock_subagents WHERE conversation_id = ? AND task_id != ? AND status IN ('queued', 'running') LIMIT 1",
+          input.conversationId,
+          taskId,
+        )
+        .toArray()[0];
+      return hit
+        ? new SubagentAlreadyRunning({ taskId: hit.task_id, conversationId: input.conversationId, childThreadId: hit.child_thread_id })
+        : undefined;
+    };
+    const beforeWait = checkConflict();
+    if (beforeWait) return yield* beforeWait;
     while (countActive() >= (yield* limit())) {
       yield* waitForRelease;
       pruneStale();
     }
+    const afterWait = checkConflict();
+    if (afterWait) return yield* afterWait;
 
     const parentThreadId = input.parentThreadId ?? "";
     const launchIndex = parentThreadId

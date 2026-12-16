@@ -116,6 +116,7 @@ describe("RunState asks", () => {
         yield* TestClock.setTime(5_000);
         yield* runs.trackAsk("s1", task(9), ask("Which branch?"));
         expect(yield* runs.getPendingAsk("s1")).toEqual({
+          askId: "9",
           taskId: 9,
           ask: ask("Which branch?"),
           createdAt: 5_000,
@@ -124,7 +125,26 @@ describe("RunState asks", () => {
           answeredAt: null,
         });
         expect([...(yield* runs.listPendingAsks).keys()]).toEqual(["s1"]);
-        expect(calls.announced).toEqual([{ event: "session.needs", payload: { sessionId: "s1", needs: "Which branch?", needsKind: "question" } }]);
+        expect(calls.announced).toEqual([
+          {
+            event: "session.needs",
+            payload: {
+              sessionId: "s1",
+              needs: "Which branch?",
+              needsKind: "question",
+              pendingAsks: [
+                {
+                  askId: "9",
+                  kind: "question",
+                  question: "Which branch?",
+                  options: ["a", "b"],
+                  createdAt: 5_000,
+                  answered: false,
+                },
+              ],
+            },
+          },
+        ]);
         expect(calls.armed).toEqual([{ when: 3600, callback: "sweepStuck", idempotent: true }]);
         yield* runs.trackAsk("s1", task(9), null);
         expect(yield* runs.getPendingAsk("s1")).toBeUndefined();

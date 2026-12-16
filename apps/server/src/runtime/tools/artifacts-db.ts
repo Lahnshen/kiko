@@ -44,6 +44,10 @@ export async function handleMcpGrantApproveAction(
   const state = await api.readSignal(OwnerAnswer, "answer", context);
   if (state?.kind !== "value") {
     const toolLabel = args.mcpTools && args.mcpTools.length > 0 ? args.mcpTools.join(", ") : "all declared tools";
+    const callId =
+      typeof (api as { callId?: unknown }).callId === "string"
+        ? (api as { callId: string }).callId
+        : undefined;
     await runEffect(
       deps,
       deps.onAsk(sessionId, api.taskId, {
@@ -51,6 +55,10 @@ export async function handleMcpGrantApproveAction(
         question: `Approve artifact ${targetId} to call MCP server "${args.mcpServer}" (${toolLabel})?`,
         summary: `Grant scoped MCP access to ${args.mcpServer} (${toolLabel}) for artifact ${targetId}.`,
         options: ["Approve", "Deny"],
+        method: "artifact.mcpGrants.approve",
+        groupKey: "artifact.mcpGrants.approve",
+        targetLabel: args.mcpServer,
+        ...(callId ? { callId } : {}),
       }),
     );
     return { kind: "sleep" as const, signals: [OwnerAnswer.key("answer")] };

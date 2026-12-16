@@ -1,9 +1,8 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type { CredentialStore, MutableModels } from "@earendil-works/pi-ai";
 import { ROOT_SESSION, type PiHarness } from "agents/harness/pi";
-import { fileParts, MAIN_THREAD_ID, newChatId, type Mention } from "@kiko/protocol";
+import { fileParts, newChatId, type Mention } from "@kiko/protocol";
 import type { Pipelines } from "../automation/Pipelines.js";
 import type { Followups } from "../automation/Followups.js";
 import type { Push } from "../automation/Push.js";
@@ -26,12 +25,7 @@ import type { Djs } from "../runtime/Djs.js";
 import type { Scripts } from "../runtime/Scripts.js";
 import { allowedSpec, parseModelSpec } from "../runtime/model-spec.js";
 import type { Subagents } from "../runtime/Subagents.js";
-import {
-  SubagentStartFailed,
-  type KikoToolsDeps,
-  type PostToChannelInput,
-  type PostToChannelResult,
-} from "../runtime/tools/helpers.js";
+import { SubagentStartFailed, type KikoToolsDeps } from "../runtime/tools/helpers.js";
 import type { Vault } from "../storage/Vault.js";
 import type { Conversations } from "../channels/Conversations.js";
 import type { Artifacts } from "../storage/Artifacts.js";
@@ -41,11 +35,16 @@ import type { Settings } from "../storage/Settings.js";
 import type { SurfaceRecord, Surfaces } from "../storage/Surfaces.js";
 import type { TaskRecord, Tasks } from "../storage/Tasks.js";
 import type { Visuals } from "../storage/Visuals.js";
+import type { ThinkingLevelOption } from "../types.js";
 import {
-  MAX_HANDOFF_DEPTH,
-  type ThinkingLevelOption,
-  type VerifiedChannelHandoff,
-} from "../types.js";
+  listChannelSubscriptionsForContext,
+  listChannelsWithMain,
+  postToChannel,
+  resolveActiveHandoff,
+  resolveDestructiveLabels,
+  subscribeChannelForContext,
+  unsubscribeChannelForContext,
+} from "./context-channels.js";
 import type { RunState } from "./RunState.js";
 import type { DoRpc } from "./rpc-server.js";
 import { inputText } from "./stream-diff.js";
@@ -118,98 +117,6 @@ const createChannelByAgent = Effect.fnUntraced(function* (
   }
   yield* ctx.stream.announce("thread.created", { threadId: channelId, title: input.title, folder: input.folder ?? null });
   return { channelId, title: input.title };
-}, Effect.orDie);
-
-const postToChannel = Effect.fnUntraced(function* (
-  ctx: KikoContext,
-  input: PostToChannelInput,
-) {
-  const { channelId, text } = input;
-  const targetSession = yield* ctx.threads.session(channelId);
-  if (!targetSession) return yield* Effect.die(new Error(`unknown_channel:${channelId}`));
-
-  const targetSubagent = yield* ctx.subagents.getByChildThreadId(channelId);
-  if (targetSubagent) {
-    return {
-      ok: false,
-      error: "cannot_handoff_to_subagent",
-      channelId,
-      taskId: targetSubagent.taskId,
-      hint: "Use spawn_subagent with resumeTaskId to continue a subagent.",
-    } satisfies PostToChannelResult;
-  }
-
-  const fromConvId = input.fromConversationId?.trim() || "";
-  const fromThreadId = fromConvId
-    ? ((yield* ctx.threads.threadOfSession(fromConvId)) ?? (yield* ctx.threads.thread(fromConvId)))
-    : "";
-  if (fromThreadId && fromThreadId === channelId) {
-    return {
-      ok: false,
-      error: "cannot_handoff_to_self",
-      channelId,
-    } satisfies PostToChannelResult;
-  }
-
-  const fromMeta = fromThreadId ? yield* ctx.threads.meta(fromThreadId) : undefined;
-  const fromTitle =
-    fromMeta?.title?.trim() || (fromThreadId === MAIN_THREAD_ID ? "Main" : "Untitled");
-  const fromKind: VerifiedChannelHandoff["fromKind"] =
-    fromConvId && (yield* ctx.subagents.isSubagentConversation(fromConvId))
-      ? "subagent"
-      : "channel";
-
-  const callerRunCtx = fromConvId ? yield* ctx.runState.readRunContext(fromConvId) : null;
-  const depth = (callerRunCtx?.handoff?.depth ?? 0) + 1;
-  if (depth > MAX_HANDOFF_DEPTH) {
-    return {
-      ok: false,
-      error: "handoff_depth_exceeded",
-      channelId,
-      maxDepth: MAX_HANDOFF_DEPTH,
-    } satisfies PostToChannelResult;
-  }
-
-  const replyToHandoffId =
-    input.replyToHandoffId?.trim() ||
-    (callerRunCtx?.handoff && callerRunCtx.handoff.fromThreadId === channelId
-      ? callerRunCtx.handoff.handoffId
-      : null);
-
-  const now = yield* Clock.currentTimeMillis;
-  const handoff: VerifiedChannelHandoff = {
-    handoffId: newChatId().replace(/^chat_/, "handoff_"),
-    fromThreadId,
-    fromTitle,
-    fromKind,
-    toThreadId: channelId,
-    depth,
-    expectReply: Boolean(input.expectReply),
-    replyToHandoffId,
-    sentAt: now,
-  };
-
-  yield* ctx.ops.wake({
-    sessionId: targetSession,
-    threadId: channelId,
-    text: `[channel-handoff] ${text}`,
-    runContextQuery: text,
-    background: true,
-    handoff,
-    entry: {
-      kind: "kiko.handoff",
-      data: { ...handoff, channelId },
-    },
-  });
-  return {
-    ok: true,
-    channelId,
-    handoffId: handoff.handoffId,
-    fromThreadId,
-    depth,
-    expectReply: handoff.expectReply,
-    ...(replyToHandoffId ? { replyToHandoffId } : {}),
-  } satisfies PostToChannelResult;
 }, Effect.orDie);
 
 const readChannelHistory = Effect.fnUntraced(function* (ctx: KikoContext, channelId: string, limit = 15) {
@@ -416,10 +323,10 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     scripts: ctx.scripts,
     getLastUserQuery: (cid) => Effect.map(ctx.runState.readRunContext(cid), (run) => run.lastUserQuery),
     getVisualContext: (cid) => Effect.map(ctx.runState.readRunContext(cid), (run) => run.lastVisualContext),
-    getHandoffContext: (cid) => Effect.map(ctx.runState.readRunContext(cid), (run) => run.handoff),
+    getHandoffContext: (cid) => resolveActiveHandoff(ctx, cid),
     isBackgroundSession: (cid) => ctx.backgroundSessions.has(cid),
     getChannelForSession: (cid) => ctx.threads.channelConfigBySession(cid),
-    listChannels: () => ctx.threads.list(),
+    listChannels: () => listChannelsWithMain(ctx),
     createChannel: (input) => createChannelByAgent(ctx, input),
     postToChannel: (input) => postToChannel(ctx, input),
     readChannelHistory: (ch, limit) => readChannelHistory(ctx, ch, limit),
@@ -454,6 +361,11 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     deleteWebhook: (id) => Effect.andThen(lifecycle, ctx.webhooks.deleteHook(id)),
     listWebhookErrors: (id, limit) => Effect.andThen(lifecycle, ctx.webhooks.listErrors(id, limit)),
     onAsk: (sid, tid, ask) => ctx.runState.trackAsk(sid, tid, ask),
+    resolveDestructiveLabels: (method, payload) => resolveDestructiveLabels(ctx, method, payload),
+    subscribeChannel: (input) => subscribeChannelForContext(ctx, input),
+    unsubscribeChannel: (input) => unsubscribeChannelForContext(ctx, input),
+    listChannelSubscriptions: (subscriberConversationId) =>
+      listChannelSubscriptionsForContext(ctx, subscriberConversationId),
     describeMention: (m) => describeMention(ctx, m),
     onBeforeCompact: (sid) =>
       ctx.ops

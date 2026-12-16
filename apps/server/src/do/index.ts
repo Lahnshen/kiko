@@ -5,7 +5,7 @@ import { PiHarness, ROOT_SESSION } from "agents/harness/pi";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import type { CredentialStore, MutableModels } from "@earendil-works/pi-ai";
-import type { UnaryTag } from "@kiko/protocol";
+import { MAIN_THREAD_ID, type UnaryTag } from "@kiko/protocol";
 import type { PackageId } from "@kiko/protocol/packages";
 import * as Effect from "effect/Effect";
 import * as Pipelines from "../automation/Pipelines.js";
@@ -81,6 +81,7 @@ import {
   type VirtualActorDispatcher,
 } from "../packages/VirtualActors.js";
 import { executeArtifactCommand, type ArtifactDoCommand } from "./artifact-ops.js";
+import { listChannelsWithMain } from "./context-channels.js";
 import { kikoToolsDeps, type KikoContext } from "./context.js";
 import * as EdgeLease from "./edge-lease.js";
 import { DoRpc } from "./rpc-server.js";
@@ -327,7 +328,13 @@ export class TockDO extends DurableObject<Env> {
     const services = this.domain.runSync(
       Effect.gen(function* () {
         const threads = yield* Threads;
-        yield* threads.thread(ROOT_SESSION);
+        const existingMain = yield* threads.session(MAIN_THREAD_ID);
+        const existingRoot = yield* threads.threadOfSession(ROOT_SESSION);
+        if (!existingMain && !existingRoot) {
+          yield* threads.bind(MAIN_THREAD_ID, ROOT_SESSION);
+        } else if (!existingRoot) {
+          yield* threads.thread(ROOT_SESSION);
+        }
         return {
           threads,
           settingsStore: yield* Settings,
@@ -603,7 +610,11 @@ export class TockDO extends DurableObject<Env> {
   async oauthRevokeGrant(owner: string, idPrefix: string) { return this.started(McpOAuth.use((oauth) => oauth.revokeGrant(owner, idPrefix))); }
   async searchMemory(query: string, limit = 6, channelId?: string) { return this.readOnly(this.memory.searchHybrid(query, limit, channelId)); }
   async listChannelsForMcp() {
-    return this.readOnly(Effect.map(this.threads.list(), (channels) => channels.map((c) => ({ id: c.id, title: c.meta.title ?? c.title, preview: c.preview, unread: c.meta.unread, archived: c.meta.archived, folder: c.meta.folder }))));
+    return this.readOnly(
+      Effect.map(listChannelsWithMain(this.kikoCtx), (channels) =>
+        channels.map((c) => ({ id: c.id, title: c.meta.title ?? c.title, preview: c.preview, unread: c.meta.unread, archived: c.meta.archived, folder: c.meta.folder })),
+      ),
+    );
   }
   async readWorkspaceFile(path: string) { return this.readOnly(Effect.map(this.workspace.read(path), (content) => ({ path, content }))); }
   async readWorkspaceEntry(path: string) { return this.readOnly(this.workspace.readEntry(path)); }

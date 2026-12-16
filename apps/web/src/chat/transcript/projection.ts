@@ -1,5 +1,5 @@
 import { useMemo, useRef } from "react"
-import type { AssistantMessage, EntryRecord, LiveState, OAuthNeedsData, StepsById, SubagentRecord } from "@kiko/protocol"
+import type { AssistantMessage, EntryRecord, LiveState, OAuthNeedsData, PendingAskItem, StepsById, SubagentRecord } from "@kiko/protocol"
 import { MessageId, type RunAttemptId, type RunId } from "@kiko/client/contracts/index"
 import type { ThreadPendingApproval } from "@kiko/client/state/threadRequests"
 import {
@@ -19,7 +19,7 @@ import {
 import type { ChatMessage } from "@kiko/client/timeline/types"
 import type { Pending } from "@kiko/client/tock/pending"
 import type { KikoTimelineInput } from "@kiko/client/tock/turnItems"
-import { threadTimelineInput } from "~/state/thread-timeline"
+import { threadTimelineInput, withoutAnswered } from "~/state/thread-timeline"
 
 const NO_OPTIMISTIC_MESSAGES: readonly ChatMessage[] = []
 
@@ -77,6 +77,8 @@ export interface TimelineProjectionInput {
   readonly parting: AssistantMessage | null
   readonly subagentsByCallId?: ReadonlyMap<string, SubagentRecord>
   readonly pendingOAuth?: OAuthNeedsData | null
+  readonly pendingAsks?: readonly PendingAskItem[]
+  readonly answeredAsks?: readonly string[]
   readonly pending: readonly Pending[]
   readonly online: boolean
   readonly expandedWorkGroupIds: ReadonlySet<string>
@@ -149,10 +151,13 @@ export function createTimelineProjector(): TimelineProjector {
         parting: source.parting,
         subagentsByCallId: source.subagentsByCallId,
         pendingOAuth: source.pendingOAuth ?? null,
+        pendingAsks: source.pendingAsks,
         ...(source.now === undefined ? {} : { now: source.now }),
       })
+      const activePendingApprovals = withoutAnswered(rawInput.pendingApprovals, source.answeredAsks)
       const input: KikoTimelineInput = {
         ...rawInput,
+        pendingApprovals: activePendingApprovals,
         visibleTurnItems: stableTurnItems(rawInput.visibleTurnItems),
       }
 
@@ -286,6 +291,8 @@ export function useTimelineProjection(source: TimelineProjectionInput): Timeline
     parting,
     subagentsByCallId,
     pendingOAuth,
+    pendingAsks,
+    answeredAsks,
     pending,
     online,
     expandedWorkGroupIds,
@@ -305,6 +312,8 @@ export function useTimelineProjection(source: TimelineProjectionInput): Timeline
         parting,
         subagentsByCallId,
         pendingOAuth,
+        pendingAsks,
+        answeredAsks,
         pending,
         online,
         expandedWorkGroupIds,
@@ -333,6 +342,8 @@ export function useTimelineProjection(source: TimelineProjectionInput): Timeline
     parting,
     subagentsByCallId,
     pendingOAuth,
+    pendingAsks,
+    answeredAsks,
     pending,
     online,
     expandedWorkGroupIds,

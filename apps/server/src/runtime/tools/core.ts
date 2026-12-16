@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { decodeJsonOr, encodeJson } from "../../platform/Json.js";
 import { defineTool, SubmissionSettled, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -294,7 +295,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
     defineTool({
       name: "ask_owner",
       description:
-        'Pause and ask the owner before you continue. Use kind "approval" with a one-line summary for anything risky or irreversible (the owner answers Approve or Deny), or kind "question" with 2 to 4 short options when you need them to choose (multiple: true lets them pick several). They can always type their own answer instead of an option. To ask several questions at once, pass questions (each with its own 2 to 4 options and its own multiple); the answer then has one "question: choice" line per question. The run resumes with their answer as this tool\'s result.',
+        'Pause and ask the owner before you continue. Use kind "question" with 2 to 4 short options when you need them to choose (multiple: true lets them pick several), or kind "approval" with a one-line summary for risky/irreversible actions that are NOT already approval-gated (do NOT call ask_owner before destructive backend_call RPCs like thread.delete or thread.deleteMany — backend_call pauses automatically for 1-click owner approval). To ask several questions at once, pass questions (each with its own 2 to 4 options and its own multiple); the answer then has one "question: choice" line per question. The run resumes with their answer as this tool\'s result.',
       parameters: AskOwnerParams,
       async execute(args, api, context) {
         const sessionId = String(api.conversationId);
@@ -316,11 +317,16 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
           kind === "approval"
             ? ["Approve", "Deny"]
             : (args.options ?? questions?.[0]?.options ?? []).slice(0, 4);
+        const callId =
+          typeof (api as { callId?: unknown }).callId === "string"
+            ? (api as { callId: string }).callId
+            : undefined;
         await runEffect(deps, deps.onAsk(sessionId, api.taskId, {
           kind,
           question: args.question,
           summary: args.summary,
           options,
+          ...(callId ? { callId } : {}),
           ...(kind === "question" && questions?.length ? { questions } : {}),
         }));
         return { kind: "sleep", signals: [OwnerAnswer.key("answer")] };
@@ -545,17 +551,25 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
               typeof (api as { callId?: unknown }).callId === "string"
                 ? (api as { callId: string }).callId
                 : "";
-            yield* deps.subagents.acquire({
-              taskId: taskKey,
-              callId,
-              conversationId: childConvId,
-              parentThreadId,
-              childThreadId,
-              title,
-              prompt: args.task,
-              model: modelInfo.model,
-              thinkingLevel: modelInfo.thinkingLevel,
-            });
+            const acquired = yield* Effect.result(
+              deps.subagents.acquire({
+                taskId: taskKey,
+                callId,
+                conversationId: childConvId,
+                parentThreadId,
+                childThreadId,
+                title,
+                prompt: args.task,
+                model: modelInfo.model,
+                thinkingLevel: modelInfo.thinkingLevel,
+              }),
+            );
+            if (Result.isFailure(acquired)) {
+              return errJson("subagent_already_running", {
+                taskId: acquired.failure.taskId,
+                childThreadId: acquired.failure.childThreadId,
+              });
+            }
             yield* deps.watchSubagentSession(childConvId);
             yield* deps.configureSubagentModel(childConvId, parentConvId, Boolean(args.background)).pipe(
               Effect.andThen(

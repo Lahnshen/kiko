@@ -191,8 +191,11 @@ export const chatHandlers = {
         const now = yield* Clock.currentTimeMillis;
         const resumed = yield* threads.sent(threadId, summarizeSend(payload.text), now);
         if (resumed) yield* hub.announce("thread.meta", { threadId, meta: resumed });
-        const ask = yield* (yield* RunState).getPendingAsk(session);
-        const answeredAsk = ask?.answered === true && now - (ask.answeredAt ?? 0) < ANSWER_SEND_WINDOW_MS;
+        const allAsks = yield* (yield* RunState).getPendingAsks(session);
+        const hasUnansweredAsk = allAsks.some((item) => !item.answered);
+        const latestAnsweredAt = allAsks.reduce((max, item) => (item.answered ? Math.max(max, item.answeredAt ?? 0) : max), 0);
+        // Only treat a send as paired with an ask answer when NO unanswered asks remain in the batch.
+        const answeredAsk = !hasUnansweredAsk && latestAnsweredAt > 0 && now - latestAnsweredAt < ANSWER_SEND_WINDOW_MS;
         const receipt = yield* waking(
           state,
           session,
@@ -251,8 +254,7 @@ export const chatHandlers = {
     const aborted = yield* promised(() => harness.abort({ session, operationId: payload.operationId }));
     if (payload.operationId === undefined) {
       const runs = yield* RunState;
-      const ask = yield* runs.getPendingAsk(session);
-      if (ask) yield* runs.trackAsk(session, ask.taskId, null);
+      yield* runs.clearSessionAsks(session);
       if ((yield* hub.queuedSends(session).pipe(asRpcFailure)).length > 0) {
         yield* hub.ensureSessionWatch(session).pipe(asRpcFailure);
         yield* promised(() => harness.session(session).continue());
@@ -285,6 +287,14 @@ export const chatHandlers = {
   }),
   "ask.answer": Effect.fn("Rpc.ask.answer")(function* (payload: Payload<"ask.answer">) {
     const session = yield* boundSession(payload.sessionId);
-    return yield* (yield* RunState).answerAsk(session, payload.answer).pipe(asRpcFailure);
+    const target =
+      payload.askId !== undefined || payload.askIds !== undefined || payload.all !== undefined
+        ? {
+            ...(payload.askId !== undefined ? { askId: payload.askId } : {}),
+            ...(payload.askIds !== undefined ? { askIds: payload.askIds } : {}),
+            ...(payload.all !== undefined ? { all: payload.all } : {}),
+          }
+        : undefined;
+    return yield* (yield* RunState).answerAsk(session, payload.answer, target).pipe(asRpcFailure);
   }),
 };

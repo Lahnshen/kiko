@@ -2,7 +2,7 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import * as SchemaGetter from "effect/SchemaGetter"
 import { Fallback, LenientArray } from "./lenient"
-import { AssistantMessage, Entries, LiveState, OAuthNeedsData, QueuedSend, StepRecord } from "./schema"
+import { AssistantMessage, Entries, LiveState, OAuthNeedsData, PendingAskItem, QueuedSend, StepRecord } from "./schema"
 
 const LenientOptional = <S extends Schema.Codec<any, any, never, never>>(schema: S) => {
   const decodeValue = Schema.decodeUnknownOption(schema)
@@ -70,6 +70,8 @@ export const ChatSnapshot = Schema.Struct({
   window: Schema.optionalKey(ChatWindowSchema),
   /** Live pending OAuth / MCP connect ask metadata so unlisted threads (e.g. MAIN_THREAD_ID) hydrate inline cards on subscribe. */
   pendingOAuth: LenientOptionalNullOr(OAuthNeedsData, null),
+  /** Server-authoritative unanswered asks (approvals, questions, secrets, OAuth) currently blocking this chat. */
+  pendingAsks: LenientOptional(LenientArray(PendingAskItem)),
 })
 export type ChatSnapshot = typeof ChatSnapshot.Type
 
@@ -110,6 +112,7 @@ const ChatSynced = Schema.Struct({
   type: Schema.Literal("synced"),
   seq: Seq,
   pendingOAuth: LenientOptionalNullOr(OAuthNeedsData, undefined),
+  pendingAsks: LenientOptional(LenientArray(PendingAskItem)),
 })
 export type ChatSynced = typeof ChatSynced.Type
 

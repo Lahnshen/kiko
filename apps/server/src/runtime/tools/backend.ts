@@ -229,7 +229,14 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
       if (access === "destructive") {
         const state = await api.readSignal(OwnerAnswer, "answer", context);
         if (state?.kind !== "value") {
-          const { question, summary } = describeDestructiveRpc(tag, validatedPayload);
+          const resolvedLabels = deps.resolveDestructiveLabels
+            ? await runEffect(deps, deps.resolveDestructiveLabels(tag, validatedPayload), context.abortSignal)
+            : undefined;
+          const { question, summary, targetLabel } = describeDestructiveRpc(tag, validatedPayload, resolvedLabels);
+          const callId =
+            typeof (api as { callId?: unknown }).callId === "string"
+              ? (api as { callId: string }).callId
+              : undefined;
           await runEffect(
             deps,
             deps.onAsk(sessionId, api.taskId, {
@@ -237,18 +244,26 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
               question,
               summary,
               options: ["Approve", "Deny"],
+              method: tag,
+              groupKey: tag,
+              ...(targetLabel ? { targetLabel } : {}),
+              ...(callId ? { callId } : {}),
             }),
           );
           return { kind: "sleep" as const, signals: [OwnerAnswer.key("answer")] };
         }
         await runEffect(deps, deps.onAsk(sessionId, api.taskId, null));
         if (state.value.answer !== "Approve") {
-          return okJson({
-            ok: false,
-            approved: false,
-            method: tag,
-            reason: state.value.answer === "Deny" ? "owner_denied" : state.value.answer,
-          });
+          return {
+            ...okJson({
+              ok: false,
+              approved: false,
+              declined: true,
+              method: tag,
+              reason: state.value.answer === "Deny" ? "owner_denied" : state.value.answer,
+            }),
+            isError: true as const,
+          };
         }
       }
 

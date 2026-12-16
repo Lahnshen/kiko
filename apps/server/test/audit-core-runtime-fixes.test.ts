@@ -103,7 +103,7 @@ describe("core runtime and storage fixes", () => {
       expect(
         sql.exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = 'schema_version'").one()
           .value,
-      ).toBe("2");
+      ).toBe("3");
       const columns = sql
         .exec<{ name: string }>("PRAGMA table_info(tock_threads)")
         .toArray()

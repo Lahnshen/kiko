@@ -180,6 +180,31 @@ export const OAuthNeedsData = Open({
 })
 export type OAuthNeedsData = typeof OAuthNeedsData.Type
 
+export const PendingAskQuestion = Schema.Struct({
+  question: Schema.String,
+  options: LenientArray(Schema.String),
+  multiple: Schema.optional(Schema.Boolean),
+})
+export type PendingAskQuestion = typeof PendingAskQuestion.Type
+
+/** One server-authoritative pending ask (approval, question, secret, or OAuth) waiting on the owner. */
+export const PendingAskItem = Open({
+  askId: Schema.String,
+  callId: Schema.optional(Schema.String),
+  kind: NeedsKind,
+  question: Schema.String,
+  summary: Schema.optional(Schema.String),
+  options: LenientArray(Schema.String),
+  questions: Schema.optional(LenientArray(PendingAskQuestion)),
+  oauth: Schema.optional(OAuthNeedsData),
+  method: Schema.optional(Schema.String),
+  groupKey: Schema.optional(Schema.String),
+  targetLabel: Schema.optional(Schema.String),
+  createdAt: Schema.Number,
+  answered: Fallback(Schema.Boolean, false),
+})
+export type PendingAskItem = typeof PendingAskItem.Type
+
 export const ThreadModelConfig = Schema.Struct({
   model: Fallback(Schema.NullOr(Schema.String), null),
   thinkingLevel: Fallback(Schema.NullOr(Schema.String), null),

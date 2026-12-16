@@ -61,6 +61,7 @@ export interface PostToChannelInput {
   readonly channelId: string;
   readonly text: string;
   readonly expectReply?: boolean;
+  readonly replyMode?: import("../../types.js").ChannelReplyMode;
   readonly replyToHandoffId?: string;
 }
 
@@ -72,7 +73,9 @@ export type PostToChannelResult =
       readonly fromThreadId: string;
       readonly depth: number;
       readonly expectReply: boolean;
+      readonly replyMode?: import("../../types.js").ChannelReplyMode;
       readonly replyToHandoffId?: string;
+      readonly replyText?: string;
     }
   | {
       readonly ok: false;
@@ -97,6 +100,10 @@ export interface OwnerAsk {
   options: string[];
   questions?: { question: string; options: string[]; multiple?: boolean }[];
   oauth?: OAuthNeedsData;
+  callId?: string;
+  method?: string;
+  groupKey?: string;
+  targetLabel?: string;
 }
 
 export const OwnerAnswer = defineSignal({
@@ -209,6 +216,23 @@ export interface KikoToolsDeps {
   deleteWebhook: (id: string) => Effect.Effect<boolean>;
   listWebhookErrors: (hookId?: string, limit?: number) => Effect.Effect<WebhookErrorRecord[]>;
   onAsk: (sessionId: string, taskId: TaskId, ask: OwnerAsk | null) => Effect.Effect<void>;
+  resolveDestructiveLabels?: (
+    method: string,
+    payload: Record<string, unknown>,
+  ) => Effect.Effect<Readonly<Record<string, string>>>;
+  subscribeChannel?: (input: {
+    subscriberConversationId: string;
+    sourceChannelId: string;
+    mode?: "all" | "mentions" | "replies" | "errors";
+    delivery?: "wake" | "inbox_only";
+  }) => Effect.Effect<{ ok: boolean; subscriberThreadId: string; sourceThreadId: string; mode: string; delivery: string }>;
+  unsubscribeChannel?: (input: {
+    subscriberConversationId: string;
+    sourceChannelId: string;
+  }) => Effect.Effect<{ ok: boolean; removed: boolean }>;
+  listChannelSubscriptions?: (
+    subscriberConversationId: string,
+  ) => Effect.Effect<readonly { subscriberThreadId: string; sourceThreadId: string; sourceTitle: string; mode: string; delivery: string; createdAt: number }[]>;
   describeMention: (mention: Mention) => Effect.Effect<string | null>;
   onBeforeCompact: (sessionId: string) => Effect.Effect<void>;
   cancelSubagent: (taskId: string, conversationId?: string) => Effect.Effect<boolean>;
