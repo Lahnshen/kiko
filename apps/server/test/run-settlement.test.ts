@@ -10,6 +10,7 @@ import { DoState } from "../src/do/DoState.js";
 import { McpIdle } from "../src/do/McpIdle.js";
 import * as RunSettlement from "../src/do/RunSettlement.js";
 import { SessionOps } from "../src/do/SessionOps.js";
+import { clearMetaCache, settledTurnMarker } from "../src/do/session-meta.js";
 import { StreamHub } from "../src/do/StreamHub.js";
 import { DoStorage } from "../src/platform/DoStorage.js";
 import { DoTasks } from "../src/platform/DoTasks.js";
@@ -189,7 +190,8 @@ describe("settling a finished turn", () => {
       const first = settlement({ sql, messages: async () => turn, realThreads: true });
       await first.observe("triage:morning", idle);
       expect(first.notified).toHaveLength(1);
-      expect(sql.exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = 'settled_turn:triage:morning'").one().value).toBe("e2||2");
+      clearMetaCache(sql);
+      expect(settledTurnMarker(sql, "triage:morning")).toBe("e2||2");
 
       const again = settlement({ sql, messages: async () => turn, realThreads: true });
       await again.observe("triage:morning", idle);

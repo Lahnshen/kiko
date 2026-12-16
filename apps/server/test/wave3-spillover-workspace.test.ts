@@ -292,7 +292,7 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
         expect(bigParsed.ok).toBe(true);
         expect(bigParsed.spilled).toBe(true);
         expect(bigParsed.totalItems).toBe(600);
-        const fullRaw = workspaceOf(doInst).read(bigParsed.path);
+        const fullRaw = await doInst.domain.runPromise(doInst.workspace.read(bigParsed.path));
         expect(fullRaw).toBe(bigBody);
       } finally {
         globalThis.fetch = origFetch;
@@ -322,11 +322,11 @@ describe("Wave 3 W11: tool spillover, webhook/followup tools, and workspace upgr
 
       const payload = "x".repeat(55_000);
       for (let i = 1; i < SPILLOVER_PRUNE_EVERY; i++) {
-        doInst.domain.runSync(spillToolResult(doInst.workspace, payload, { prefix: "batch", now }));
+        await doInst.domain.runPromise(spillToolResult(doInst.workspace, payload, { prefix: "batch", now }));
       }
       expect(workspaceOf(doInst).read("/workspace/.scratch/stale-old.json")).toBe("stale-data");
 
-      doInst.domain.runSync(spillToolResult(doInst.workspace, payload, { prefix: "batch", now }));
+      await doInst.domain.runPromise(spillToolResult(doInst.workspace, payload, { prefix: "batch", now }));
 
       expect(workspaceOf(doInst).read("/workspace/.scratch/stale-old.json")).toBeNull();
       expect(workspaceOf(doInst).read("/workspace/.scratch/fresh-keep.json")).toBe("fresh-data");

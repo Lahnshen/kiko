@@ -36,7 +36,7 @@ import {
 import {
   evictWorkspaceCasCache, hydrateWorkspaceContent, hydrateWorkspaceContents, makeWorkspaceReadCache,
   MAX_REVISIONS_PER_FILE, offloadWorkspaceContent, pruneScratchRows, recordWorkspaceRevision,
-  REVISION_PRUNE_SLACK, type WorkspaceReadEntry, WORKSPACE_CAS_THRESHOLD_BYTES,
+  REVISION_PRUNE_SLACK, type WorkspaceReadEntry, WORKSPACE_CAS_PREFIX, WORKSPACE_CAS_THRESHOLD_BYTES,
 } from "./workspace-revisions.js";
 
 export type { WorkspaceReadEntry } from "./workspace-revisions.js";
@@ -262,11 +262,14 @@ const make = Effect.gen(function* () {
       cacheSet(norm, null);
       return Effect.succeed(null);
     }
-    return Effect.map(Effect.promise(() => hydrateWorkspaceContent(cas, String(row.content))), (content) => {
+    const raw = String(row.content);
+    const finish = (content: string): WorkspaceReadEntry => {
       const entry: WorkspaceReadEntry = { path: String(row.path), content, size: Number(row.size), updatedAt: Number(row.updated_at) };
       cacheSet(norm, entry);
       return entry;
-    });
+    };
+    if (!raw.startsWith(WORKSPACE_CAS_PREFIX)) return Effect.succeed(finish(raw));
+    return Effect.map(Effect.promise(() => hydrateWorkspaceContent(cas, raw)), finish);
   };
 
   const changed = (action: "upsert" | "delete" | "refresh", id: string, channelId: string | null) =>
@@ -300,7 +303,10 @@ const make = Effect.gen(function* () {
       }
     }
     const recordRevision = opts?.recordRevision ?? !norm.startsWith(SCRATCH_PREFIX);
-    const stored = yield* Effect.promise(() => offloadWorkspaceContent(cas, content, size));
+    const stored =
+      cas === null || size < WORKSPACE_CAS_THRESHOLD_BYTES
+        ? content
+        : yield* Effect.promise(() => offloadWorkspaceContent(cas, content, size));
     if (previous !== null) {
       recordWorkspaceRevision(sql, norm, content, previous.content, recordRevision, at);
     }
@@ -547,21 +553,22 @@ const make = Effect.gen(function* () {
     return renderWorkspaceTree(listRows(normPrefix, includeScratch), normPrefix, depth, { maxItems: opts?.maxItems });
   });
 
-  const search = Effect.fn("Workspace.search")((query: string, limit = 20) =>
-    Effect.promise(async () => {
-      const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      if (tokens.length === 0) return [];
-      const safeLimit = Math.min(50, Math.max(1, Math.trunc(limit)));
-      // Rank once in JS. Sorting full bodies in SQLite first would buffer the workspace.
-      const rows = sql.exec<{ path: string; content: string; size: number; updated_at: number }>(
-        query.toLowerCase().includes(".scratch")
-          ? `SELECT path, content, size, updated_at FROM tock_workspace_files`
-          : `SELECT path, content, size, updated_at FROM tock_workspace_files
-             WHERE NOT (path >= '/workspace/.scratch/' AND path < '/workspace/.scratch0')`,
-      ).toArray();
-      return searchWorkspaceRows(await hydrateWorkspaceContents(cas, rows), tokens, safeLimit);
-    }),
-  );
+  const search = Effect.fn("Workspace.search")(function* (query: string, limit = 20) {
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return [];
+    const safeLimit = Math.min(50, Math.max(1, Math.trunc(limit)));
+    // Rank once in JS. Sorting full bodies in SQLite first would buffer the workspace.
+    const rows = sql.exec<{ path: string; content: string; size: number; updated_at: number }>(
+      query.toLowerCase().includes(".scratch")
+        ? `SELECT path, content, size, updated_at FROM tock_workspace_files`
+        : `SELECT path, content, size, updated_at FROM tock_workspace_files
+           WHERE NOT (path >= '/workspace/.scratch/' AND path < '/workspace/.scratch0')`,
+    ).toArray();
+    const hydrated = rows.some((r) => String(r.content).startsWith(WORKSPACE_CAS_PREFIX))
+      ? yield* Effect.promise(() => hydrateWorkspaceContents(cas, rows))
+      : rows;
+    return searchWorkspaceRows(hydrated, tokens, safeLimit);
+  });
 
   const glob = Effect.fn("Workspace.glob")((pattern: string) =>
     Effect.sync(() => {
@@ -597,7 +604,10 @@ const make = Effect.gen(function* () {
       `${normPrefix}/`,
       `${normPrefix}0`,
     ).toArray();
-    return grepRows(yield* Effect.promise(() => hydrateWorkspaceContents(cas, rows)), re, maxMatches);
+    const hydrated = rows.some((r) => String(r.content).startsWith(WORKSPACE_CAS_PREFIX))
+      ? yield* Effect.promise(() => hydrateWorkspaceContents(cas, rows))
+      : rows;
+    return grepRows(hydrated, re, maxMatches);
   });
 
   const history = Effect.fn("Workspace.history")(function* (path: string, limit = MAX_REVISIONS_PER_FILE) {

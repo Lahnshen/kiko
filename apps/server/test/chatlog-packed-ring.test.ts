@@ -204,10 +204,10 @@ describe("ChatLog packed chat ring", () => {
           .detail()
           .some((entry) => entry.query.includes("tock_chat_events") && entry.written > 0),
       ).toBe(false);
-      // 2-row cold stream insert + 100 ring upserts + 1 markSent ring upsert; each upsert
-      // probes the conflict key (1 read) and the initial ring load misses once (1 read).
+      // 2-row cold stream insert + 100 ring upserts + 1 markSent ring upsert; INSERT OR REPLACE
+      // avoids conflict-probe reads so only the initial cold ring miss reads 1 row.
       expect(meter.rowsWritten()).toBe(103);
-      expect(meter.rowsRead()).toBe(102);
+      expect(meter.rowsRead()).toBe(1);
 
       const restarted = ringRuntime(state);
       const stream = await restarted.runtime.runPromise(restarted.log.stream("s"));

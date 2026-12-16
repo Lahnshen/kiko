@@ -16,7 +16,7 @@ import { Subagents } from "../runtime/Subagents.js";
 import { DoInstance, pi } from "./DoInstance.js";
 import { DoState } from "./DoState.js";
 import { RunState, type PendingAskRecord } from "./RunState.js";
-import { HEARTBEAT_SESSION_META_KEY, heartbeatSessionId } from "./session-meta.js";
+import { heartbeatSessionId } from "./session-meta.js";
 import { StreamHub } from "./StreamHub.js";
 
 const encodeSessions = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -86,15 +86,12 @@ export const layer = Layer.effect(
     const readActivity = (): ActivityProbe => {
       try {
         const row = sql
-          .exec<{ heartbeat: string | null; active: number }>(
-            `SELECT
-               (SELECT value FROM tock_meta WHERE key = ?1) AS heartbeat,
-               EXISTS(SELECT 1 FROM pi_conv_state WHERE active = 1 AND conversation_id != 0) AS active`,
-            HEARTBEAT_SESSION_META_KEY,
+          .exec<{ active: number }>(
+            `SELECT EXISTS(SELECT 1 FROM pi_conv_state WHERE active = 1 AND conversation_id != 0) AS active`,
           )
           .toArray()[0];
         if (!row) return { kind: "empty" };
-        return { kind: "ok", heartbeat: row.heartbeat ?? undefined, active: Number(row.active) === 1 };
+        return { kind: "ok", heartbeat: heartbeatSessionId(sql), active: Number(row.active) === 1 };
       } catch {
         return { kind: "error" };
       }

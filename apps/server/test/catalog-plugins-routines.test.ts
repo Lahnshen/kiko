@@ -9,6 +9,7 @@ import { Threads as ThreadsService, type Threads } from "../src/channels/Threads
 import type { DoRuntime } from "../src/do/runtime.js";
 import { McpIdle } from "../src/do/McpIdle.js";
 import { SessionOps } from "../src/do/SessionOps.js";
+import { clearMetaCache, heartbeatSessionId } from "../src/do/session-meta.js";
 import type { MCPClientManager } from "agents/mcp/client";
 import type { AppEvent, DomainChangedPayload } from "@kiko/protocol";
 import type { DoScheduler } from "../src/platform/DoTasks.js";
@@ -2064,9 +2065,8 @@ describe("schema v7 catalog sources, plugins, and routine scheduling", () => {
         });
         expect(hb1.sessionId).toBeTruthy();
         expect(hb1.sessionId).not.toBe("triage:heartbeat");
-        const storedHb = state.storage.sql
-          .exec<{ value: string }>(`SELECT value FROM tock_meta WHERE key = 'heartbeat_session_id'`)
-          .toArray()[0]?.value;
+        clearMetaCache(state.storage.sql);
+        const storedHb = heartbeatSessionId(state.storage.sql);
         expect(storedHb).toBe(hb1.sessionId);
 
         const hb2 = await inner.wakeSession({
