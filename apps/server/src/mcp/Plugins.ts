@@ -126,6 +126,8 @@ export class Plugins extends Context.Service<
     readonly uninstall: (slugOrIdOrName: string) => Effect.Effect<boolean>;
     readonly uninstallBySource: (sourceId: string) => Effect.Effect<number>;
     readonly refresh: (slugOrIdOrName: string) => Effect.Effect<PluginRecord, PluginFailure>;
+    readonly cacheBytes: () => Effect.Effect<number>;
+    readonly evictCache: (targetBytes: number) => Effect.Effect<number>;
   }
 >()("@kiko/server/mcp/Plugins") {}
 
@@ -146,20 +148,13 @@ const make = Effect.gen(function* () {
     if (!check.allowed) return yield* new SubrequestBudgetError({ limit: check.limit });
     const res = yield* http
       .get(rawUrl, { headers })
-      .pipe(
-        Effect.mapError(
-          () => new PluginFetchFailed({ reason: "unreachable", step: "fetch", status: 0 }),
-        ),
-      );
+      .pipe(Effect.mapError(() => new PluginFetchFailed({ reason: "unreachable", step: "fetch", status: 0 })));
     if (res.status === 404)
       return yield* new PluginInvalid({ code: "plugin_file_not_found", subject: path });
-    if (res.status < 200 || res.status >= 300) {
+    if (res.status < 200 || res.status >= 300)
       return yield* new PluginFetchFailed({ reason: "http", step: "fetch", status: res.status });
-    }
     const content = yield* res.text.pipe(
-      Effect.mapError(
-        () => new PluginFetchFailed({ reason: "unreachable", step: "fetch", status: res.status }),
-      ),
+      Effect.mapError(() => new PluginFetchFailed({ reason: "unreachable", step: "fetch", status: res.status })),
     );
     if (content.includes("\u0000"))
       return yield* new PluginInvalid({ code: "plugin_file_binary", subject: path });
@@ -168,10 +163,23 @@ const make = Effect.gen(function* () {
   const remoteInspectCache = new ByteBoundedCache<RemotePluginInspection>(REMOTE_INSPECT_CACHE_LIMITS);
   let listCache: PluginRecord[] | null = null;
   let slugStateCache: ReadonlyArray<{ readonly slug: string; readonly enabled: boolean }> | null = null;
-  const invalidateListCache = (): void => {
-    listCache = null;
-    slugStateCache = null;
-  };
+  const invalidateListCache = (): void => { listCache = null; slugStateCache = null; };
+  const cachedListBytes = (): number =>
+    (listCache ? jsonByteLength(listCache) : 0) + (slugStateCache ? jsonByteLength(slugStateCache) : 0);
+  const cacheBytes = Effect.fn("Plugins.cacheBytes")(() =>
+    Effect.sync(() => remoteInspectCache.bytes + cachedListBytes()),
+  );
+  const evictCache = Effect.fn("Plugins.evictCache")((targetBytes: number) =>
+    Effect.sync(() => {
+      const target = Math.max(0, targetBytes);
+      const before = remoteInspectCache.bytes + cachedListBytes();
+      if (before <= target) return 0;
+      // Drain remote inspections before shedding the plugin list cache.
+      remoteInspectCache.evict(Math.max(0, target - cachedListBytes()));
+      if (remoteInspectCache.bytes + cachedListBytes() > target) invalidateListCache();
+      return before - remoteInspectCache.bytes - cachedListBytes();
+    }),
+  );
 
   const list = Effect.fn("Plugins.list")(() =>
     Effect.sync((): PluginRecord[] => {
@@ -677,6 +685,8 @@ const make = Effect.gen(function* () {
     uninstall,
     uninstallBySource,
     refresh,
+    cacheBytes,
+    evictCache,
   });
 });
 

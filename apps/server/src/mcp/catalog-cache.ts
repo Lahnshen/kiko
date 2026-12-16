@@ -90,6 +90,22 @@ export class ByteBoundedCache<T> {
     this.entries.delete(key);
     this.totalBytes -= prior.bytes;
   }
+
+  /** Evicts oldest entries until retained bytes are at most `targetBytes`; returns freed bytes. */
+  evict(targetBytes: number): number {
+    const target = Math.max(0, targetBytes);
+    let freed = 0;
+    while (this.totalBytes > target && this.entries.size > 0) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      if (!oldest) continue;
+      this.totalBytes -= oldest.bytes;
+      freed += oldest.bytes;
+    }
+    return freed;
+  }
 }
 
 const MAX_SOURCE_ITEMS_CACHE_ENTRIES = 64;
@@ -100,6 +116,8 @@ export interface SourceItemsCache {
   ) => readonly CatalogItem[];
   readonly invalidate: (sourceId: string) => void;
   readonly clear: () => void;
+  readonly bytes: () => number;
+  readonly evict: (targetBytes: number) => number;
 }
 
 /**
@@ -112,27 +130,58 @@ export function createSourceItemsCache(
 ): SourceItemsCache {
   const entries = new Map<
     string,
-    { readonly fetchedAt: number | null; readonly items: readonly CatalogItem[] }
+    {
+      readonly fetchedAt: number | null;
+      readonly items: readonly CatalogItem[];
+      readonly bytes: number;
+    }
   >();
+  let totalBytes = 0;
+  const deleteEntry = (sourceId: string): void => {
+    const prior = entries.get(sourceId);
+    if (!prior) return;
+    entries.delete(sourceId);
+    totalBytes -= prior.bytes;
+  };
   return {
     itemsFor(source) {
       const cached = entries.get(source.id);
       if (cached && cached.fetchedAt === source.fetchedAt) return cached.items;
       const items = parse(source.cachedJson);
-      entries.delete(source.id);
+      const bytes = jsonByteLength(items);
+      deleteEntry(source.id);
       while (entries.size >= maxEntries) {
         const oldestKey = entries.keys().next().value;
         if (oldestKey === undefined) break;
-        entries.delete(oldestKey);
+        deleteEntry(oldestKey);
       }
-      entries.set(source.id, { fetchedAt: source.fetchedAt, items });
+      entries.set(source.id, { fetchedAt: source.fetchedAt, items, bytes });
+      totalBytes += bytes;
       return items;
     },
     invalidate(sourceId) {
-      entries.delete(sourceId);
+      deleteEntry(sourceId);
     },
     clear() {
       entries.clear();
+      totalBytes = 0;
+    },
+    bytes() {
+      return totalBytes;
+    },
+    evict(targetBytes) {
+      const target = Math.max(0, targetBytes);
+      let freed = 0;
+      while (totalBytes > target && entries.size > 0) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        const prior = entries.get(oldestKey);
+        entries.delete(oldestKey);
+        if (!prior) continue;
+        totalBytes -= prior.bytes;
+        freed += prior.bytes;
+      }
+      return freed;
     },
   };
 }
