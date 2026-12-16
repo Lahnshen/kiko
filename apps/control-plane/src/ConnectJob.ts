@@ -21,6 +21,9 @@ const ALLOWED_ORIGINS = "https://app.kiko.works";
 const REACHABILITY_BUDGET_MS = 10 * 60_000;
 const INACTIVE_RETENTION_MS = 24 * 60 * 60_000;
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
+/** Workers cap a request at six simultaneous outbound connections. */
+export const MAX_CP_CONCURRENT_FETCHES = 6;
+const NON_RETRYABLE_CF_STATUSES = new Set([400, 401, 403, 404]);
 
 const Job = Schema.Struct({
   id: Schema.String,
@@ -117,8 +120,46 @@ const load = Effect.fnUntraced(function* (host: JobHost, opts?: { readonly secre
   };
 });
 
-const save = (host: JobHost, job: Job, secrets?: Secrets) =>
-  Effect.promise(() => host.storage.put(secrets ? { job, secrets } : { job }));
+const sameValue = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => sameValue(value, b[index]));
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left).filter((key) => left[key] !== undefined);
+  return keys.length === Object.keys(right).filter((key) => right[key] !== undefined).length && keys.every((key) => sameValue(left[key], right[key]));
+};
+
+/** A job update that only refreshes `updatedAt` is a no-op progress tick, not new state to persist. */
+const sameJob = (next: Job, previous: Job): boolean => sameValue({ ...next, updatedAt: previous.updatedAt }, previous);
+const isNonRetryable4xx = (detail: string): boolean => {
+  const match = /(?:HTTP\s+|Decode error \()(\d{3})\b|\b(\d{3})\s+(?:GET|POST|PUT|DELETE|PATCH)\b/.exec(detail);
+  return match !== null && NON_RETRYABLE_CF_STATUSES.has(Number(match[1] ?? match[2]));
+};
+const writeUnconfirmed = async (storage: DurableObjectStorage, key: string, value: unknown) => {
+  try {
+    await storage.put(key, value, { allowUnconfirmed: true });
+  } catch {
+    await storage.put(key, value); // Mocks/older runtimes may reject per-write options.
+  }
+};
+
+const save = (
+  host: JobHost,
+  job: Job,
+  opts?: { readonly secrets?: Secrets; readonly previous?: Job; readonly previousSecrets?: Secrets; readonly allowUnconfirmed?: boolean },
+) =>
+  Effect.promise(async () => {
+    if (opts?.previous && sameJob(job, opts.previous) && (opts.secrets === undefined || sameValue(opts.secrets, opts.previousSecrets ?? {}))) return;
+    if (opts?.secrets !== undefined) return host.storage.put({ job, secrets: opts.secrets });
+    if (opts?.allowUnconfirmed) return writeUnconfirmed(host.storage, "job", job);
+    return host.storage.put({ job });
+  });
+
+const saveSecrets = (host: JobHost, secrets: Secrets, previous?: Secrets) =>
+  Effect.promise(async () => {
+    if (!previous || !sameValue(secrets, previous)) await host.storage.put("secrets", secrets);
+  });
 
 const view = (job: Job, backend?: ConnectedBackend): ConnectJobView => ({
   id: job.id,
@@ -150,7 +191,7 @@ const currentToken = Effect.fnUntraced(function* (host: JobHost, secrets: Secret
   const cloudflare = yield* Cloudflare.CloudflareApi;
   const tokens = yield* cloudflare.refreshTokens({ clientId: host.env.CF_OAUTH_CLIENT_ID, refreshToken: secrets.refreshToken });
   const next = { ...secrets, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenExpiresAt: tokens.expiresAt };
-  yield* Effect.promise(() => host.storage.put("secrets", next));
+  yield* saveSecrets(host, next, secrets);
   return { token: tokens.accessToken, secrets: next };
 });
 
@@ -162,11 +203,12 @@ const exchange = Effect.fn("Deploy.exchange")(function* (host: JobHost, job: Job
       return yield* new StepFailed({ fault: "user", message: "This Cloudflare sign-in was already used. Connect Cloudflare again.", detail: "code spent" });
     }
     const { code, codeVerifier } = current;
+    const beforeExchange = current;
     current = { ...current, code: undefined, codeVerifier: undefined };
-    yield* Effect.promise(() => host.storage.put("secrets", current));
+    yield* saveSecrets(host, current, beforeExchange);
     const tokens = yield* cloudflare.exchangeCode({ clientId: host.env.CF_OAUTH_CLIENT_ID, redirectUri: job.redirectUri, code, codeVerifier });
     current = { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenExpiresAt: tokens.expiresAt };
-    yield* Effect.promise(() => host.storage.put("secrets", current));
+    yield* saveSecrets(host, current, beforeExchange);
   }
   const { token, secrets: currentSecrets } = yield* currentToken(host, current);
   current = currentSecrets;
@@ -200,14 +242,14 @@ const upload = Effect.fn("Deploy.upload")(function* (host: JobHost, job: Job, se
       cloudflare.workerExists(token, accountId, workerName),
       bundles.load(host.env.ASSETS).pipe(Effect.mapError((e) => new StepFailed({ fault: "platform", message: "Yuki’s backend package is missing from this deploy.", detail: e.message }))),
     ],
-    { concurrency: "unbounded" },
+    { concurrency: MAX_CP_CONCURRENT_FETCHES },
   );
   // Reuse the stored key only when it belongs to this same Worker; keep generated keys in the job so a retried
   // upload sends the same ones.
   const accessKey = current.accessKey ?? (sameWorker ? existing.accessKey : randomHex());
   const vaultMasterKey = current.vaultMasterKey ?? randomHex();
   const nextSecrets = { ...current, accessKey, vaultMasterKey };
-  yield* Effect.promise(() => host.storage.put("secrets", nextSecrets));
+  yield* saveSecrets(host, nextSecrets, current);
   yield* cloudflare.uploadWorker(token, {
     accountId,
     workerName,
@@ -325,7 +367,14 @@ const advance = Effect.fn("ConnectJob.advance")(function* (host: JobHost) {
       }
     }).pipe(
       Effect.catchTags({
-        CloudflareError: (e) => Effect.succeed({ failure: { fault: e.fault, message: e.message, detail: e.detail } }),
+        CloudflareError: (e) =>
+          Effect.succeed({
+            failure: {
+              fault: isNonRetryable4xx(e.detail) && e.fault !== "user" ? ("user" as const) : e.fault,
+              message: e.message,
+              detail: e.detail,
+            },
+          }),
         StepFailed: (e) => Effect.succeed({ failure: { fault: e.fault, message: e.message, detail: e.detail } }),
       }),
     );
@@ -339,7 +388,7 @@ const advance = Effect.fn("ConnectJob.advance")(function* (host: JobHost) {
         error: { fault: outcome.failure.fault, message: outcome.failure.message },
         updatedAt,
       };
-      yield* save(host, failed);
+      yield* save(host, failed, { previous: currentJob });
       yield* Effect.logWarning("connect job step failed", { jobId: currentJob.id, step: currentJob.state, detail: outcome.failure.detail });
       const backends = yield* Backends.Backends;
       yield* backends.recordEvent(host.env.AUTH_DB, {
@@ -355,7 +404,13 @@ const advance = Effect.fn("ConnectJob.advance")(function* (host: JobHost) {
     }
     const savedJob: Job = { ...outcome.job, updatedAt };
     const done = savedJob.state === "done";
-    yield* save(host, savedJob, done ? {} : undefined);
+    const progress = currentJob.state === "verifying_reachability" && savedJob.state === "verifying_reachability";
+    yield* save(host, savedJob, {
+      ...(done ? { secrets: {} } : {}),
+      previous: currentJob,
+      previousSecrets: currentSecrets,
+      allowUnconfirmed: progress,
+    });
     if (done || savedJob.state === "choose_account") {
       yield* Effect.promise(() => host.storage.setAlarm(updatedAt + INACTIVE_RETENTION_MS));
       return;
@@ -408,7 +463,7 @@ export class ConnectJob extends DurableObject<ControlPlaneEnv> {
           updatedAt: now,
           attempts: 0,
         };
-        yield* save(host, job, { code: input.code, codeVerifier: input.codeVerifier });
+        yield* save(host, job, { secrets: { code: input.code, codeVerifier: input.codeVerifier } });
         yield* Effect.promise(() => host.storage.setAlarm(now));
         return view(job);
       }),
@@ -428,7 +483,7 @@ export class ConnectJob extends DurableObject<ControlPlaneEnv> {
         if (job.state !== "choose_account" || !job.accounts?.some((account) => account.id === accountId)) return answer(null, true);
         const now = yield* Clock.currentTimeMillis;
         const next: Job = { ...job, state: "uploading", step: "uploading", accountId, updatedAt: now };
-        yield* save(host, next);
+        yield* save(host, next, { previous: job });
         yield* Effect.promise(() => host.storage.setAlarm(now));
         return answer(view(next));
       }),
@@ -452,7 +507,7 @@ export class ConnectJob extends DurableObject<ControlPlaneEnv> {
           ...(resumeState === "verifying_reachability" ? { reachabilityStartedAt: now } : {}),
           updatedAt: now,
         };
-        yield* save(host, next);
+        yield* save(host, next, { previous: job });
         yield* Effect.promise(() => host.storage.setAlarm(now));
         return answer(view(next));
       }),
