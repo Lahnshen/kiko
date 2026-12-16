@@ -5,7 +5,7 @@ export const BUILTINS_SYNC_META_KEY = "builtins_sync_hash";
 
 const PACKED_META_KEY = "__packed_meta__";
 const MAX_PACKED_VALUE_BYTES = 4096;
-const EDGE_COMMIT_PREFIX = "edge_commit:";
+const EDGE_KEY_PREFIX = "edge_";
 const utf8 = new TextEncoder();
 
 /** Per-`SqlStorage` in-memory copy of the packed row, so warm reads never touch SQLite. */
@@ -62,7 +62,7 @@ const readMetaValue = (sql: SqlStorage, key: string): string | undefined => {
 
 const isPackable = (key: string, value: string): boolean =>
   key !== PACKED_META_KEY &&
-  !key.startsWith(EDGE_COMMIT_PREFIX) &&
+  !key.startsWith(EDGE_KEY_PREFIX) &&
   utf8.encode(value).byteLength <= MAX_PACKED_VALUE_BYTES;
 
 const writePacked = (sql: SqlStorage, packed: Map<string, string>): void => {

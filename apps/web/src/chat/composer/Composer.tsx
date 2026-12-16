@@ -106,6 +106,7 @@ import { reconnectNow } from "~/backend/calls"
 import { openSignIn, refreshBackend } from "~/backend/actions"
 import { reportAndNull } from "~/lib/expected"
 import { isConnected, phaseCopy } from "~/backend/connection-model"
+import { createEdgeChatWarmer } from "~/backend/edge-chat-warm"
 import { toast } from "~/components/ui/toast"
 import { updateBackend } from "~/lib/cloudflare-onboarding"
 import { updateApp } from "~/lib/update-app"
@@ -820,6 +821,15 @@ export function Composer({
   const activeQuote = useQuote(sessionId)
   const connection = useConnection()
   const online = isConnected(connection)
+  const onlineRef = useRef(online)
+  onlineRef.current = online
+  const edgeWarmer = useMemo(() => createEdgeChatWarmer({ baseUrl: "" }), [])
+  const maybeWarmEvent = useEffectEvent((text: string) => {
+    if (!onlineRef.current) return
+    void edgeWarmer.maybeWarm({ text, sessionId: sessionIdRef.current })
+  })
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- disposes in-flight edge pre-warm abort controller on unmount
+  useEffect(() => () => edgeWarmer.dispose(), [edgeWarmer])
   const pendingQuestions = useThreadPendingQuestions(sessionId)
   const pendingApprovals = useThreadPendingApprovals(sessionId)
   const threadSubagents = useThreadSubagents(sessionId)
@@ -1368,6 +1378,7 @@ export function Composer({
       const bodyText = withFiles(expandedBody, uploadedFiles)
       const quote = quoteFor(sessionIdRef.current)
       const outgoing = withQuote(quote, bodyText)
+      edgeWarmer.noteActivity(sessionIdRef.current)
       void sendMessage(sessionIdRef.current, outgoing)
       if (quote) clearQuote(sessionIdRef.current)
       for (const item of items) submittedAttachmentKeysRef.current.add(item.key)
@@ -1413,6 +1424,7 @@ export function Composer({
     const quote = quoteFor(sessionIdRef.current)
     const outgoing = withQuote(quote, bodyText)
 
+    edgeWarmer.noteActivity(sessionIdRef.current)
     void sendMessage(sessionIdRef.current, outgoing)
 
     if (quote) clearQuote(sessionIdRef.current)
@@ -1432,7 +1444,7 @@ export function Composer({
     saveDraft(sessionIdRef.current)
     if (sheetRef.current) setSheet(false)
     ed.view.focus()
-  }, [loadDraftDoc, pluginsData, readMarkdown, resolveInlineAttachment, saveDraft, scanInlineFiles, updatePlainDraft])
+  }, [edgeWarmer, loadDraftDoc, pluginsData, readMarkdown, resolveInlineAttachment, saveDraft, scanInlineFiles, updatePlainDraft])
   const submitLatest = useStableCallback(submit)
 
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- sends the held message once the uploads it waits on settle in the attachment store
@@ -1968,6 +1980,9 @@ export function Composer({
           if (transaction.docChanged) {
             const isProgram = Boolean(transaction.getMeta(PROGRAM_EDIT))
             scanInlineFilesEvent(!isProgram)
+            if (!isProgrammaticEdit) {
+              maybeWarmEvent(next.getText())
+            }
           }
           syncEditorMetricsEvent()
           clearTimeout(saveTimerRef.current)
@@ -2784,7 +2799,11 @@ export function Composer({
                 }}
                 onPointerDown={() => activateEditor(true)}
                 onChange={(event) => {
-                  updatePlainDraft(event.currentTarget.value)
+                  const nextValue = event.currentTarget.value
+                  updatePlainDraft(nextValue)
+                  if (online) {
+                    void edgeWarmer.maybeWarm({ text: nextValue, sessionId: sessionIdRef.current })
+                  }
                   activateEditor(true)
                 }}
                 onPaste={(event) => {

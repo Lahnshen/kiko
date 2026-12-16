@@ -40,6 +40,8 @@ import type {
   EdgeToolBatchRequest,
   EdgeToolBatchResult,
   ExecuteEdgeToolBatchDeps,
+  PendingDoToolCall,
+  TurnSliceToolResult,
   WarmTurnContextRequest,
   WarmTurnContextResult,
 } from "./edge-lease-tools.js";
@@ -101,20 +103,6 @@ export interface TurnSliceEntry {
   readonly toolCalls?: readonly AccumulatedToolCall[];
   readonly finishReason?: string | null;
   readonly usage?: LlmTokenUsage | null;
-}
-
-export interface PendingDoToolCall {
-  readonly id: string;
-  readonly name: string;
-  readonly arguments: string;
-}
-
-export interface TurnSliceToolResult {
-  readonly id: string;
-  readonly name: string;
-  readonly ok: boolean;
-  readonly output?: unknown;
-  readonly error?: string;
 }
 
 export interface TurnSliceCommit {

@@ -50,7 +50,7 @@ export interface EdgeNextRequestInput {
   readonly toolResults: readonly TurnSliceToolResult[];
 }
 export type EdgeNextRequestBuilder = (input: EdgeNextRequestInput) => Promise<unknown> | unknown;
-export interface EdgeLoopStub extends EdgeLeaseDoStub {
+export interface EdgeLoopStub extends Omit<EdgeLeaseDoStub, "warmTurnContext" | "executeEdgeToolBatch"> {
   readonly executeEdgeToolBatch?: (request: EdgeToolBatchRequest) => Promise<EdgeToolBatchResult>;
   readonly executeDoToolBatch?: (request: EdgeToolBatchRequest) => Promise<EdgeToolBatchResult>;
   readonly buildNextRequest?: EdgeNextRequestBuilder;

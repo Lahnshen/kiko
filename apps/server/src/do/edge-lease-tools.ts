@@ -13,7 +13,20 @@ import { DoStorage } from "../platform/DoStorage.js";
 import { allowedSpec, chatModelSpec, parseModelSpec, resolveModel } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
 import { Settings } from "../storage/Settings.js";
-import type { PendingDoToolCall, TurnSliceCommit, TurnSliceToolResult } from "./edge-lease.js";
+
+export interface PendingDoToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: string;
+}
+
+export interface TurnSliceToolResult {
+  readonly id: string;
+  readonly name: string;
+  readonly ok: boolean;
+  readonly output?: unknown;
+  readonly error?: string;
+}
 
 export const EDGE_COMMIT_TOKEN_PREFIX = "ect1.";
 export const MAX_TOOL_BATCH_CALLS = 16;
@@ -314,7 +327,10 @@ export const executeEdgeToolBatch = Effect.fn("EdgeLease.executeEdgeToolBatch")(
 /** Folds a committed edge slice into the session's thread summary row without failing the commit. */
 export const foldEdgeThreadMeta = Effect.fn("EdgeLease.foldEdgeThreadMeta")(function* (
   threads: Threads["Service"],
-  commit: TurnSliceCommit,
+  commit: {
+    readonly sessionId: string;
+    readonly entries: ReadonlyArray<{ readonly role: string; readonly content: string }>;
+  },
   at: number,
 ) {
   if (commit.entries.length === 0) return;

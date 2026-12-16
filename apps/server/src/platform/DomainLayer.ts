@@ -57,6 +57,7 @@ import * as Visuals from "../storage/Visuals.js";
 import * as WorkflowBridge from "../workflows/WorkflowBridge.js";
 import { DoEnv } from "./DoEnv.js";
 import { DoStorage } from "./DoStorage.js";
+import * as IsolateMemoryBudget from "./IsolateMemoryBudget.js";
 
 export interface DomainLayerOptions {
   /** Optional shared virtual actor dispatcher used when `resolveActorMode(env) === "virtual"`. */
@@ -96,6 +97,7 @@ const Base = Layer.mergeAll(
   Backup.layer,
   ScriptJournal.layer,
   SandboxGovernor.layer,
+  IsolateMemoryBudget.layer,
 );
 
 /** Services built on the base tier. */

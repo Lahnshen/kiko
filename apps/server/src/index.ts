@@ -525,6 +525,11 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
     return yield* mod.handleEdgeChatStreamRequest(request, env, owner, stub, nowMs, ctx);
   }
 
+  if (url.pathname === "/api/chat/warm" && request.method === "POST") {
+    const mod = yield* Effect.promise(() => import("./edge/edge-lease-handlers.js"));
+    return yield* mod.handleEdgeChatWarmRequest(request, env, owner, stub, nowMs);
+  }
+
   return Response.json({ ok: false, error: "not_found" }, { status: 404 });
 });
 

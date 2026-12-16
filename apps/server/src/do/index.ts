@@ -639,6 +639,12 @@ export class TockDO extends DurableObject<Env> {
   async prepareTurnLease?(request: EdgeLease.TurnLeaseRequest): Promise<EdgeLease.TurnLeaseResponse> {
     return this.readOnly(EdgeLease.prepareTockTurnLease(request, this.env));
   }
+  async warmTurnContext?(request: EdgeLease.WarmTurnContextRequest): Promise<EdgeLease.WarmTurnContextResult> {
+    return this.readOnly(EdgeLease.warmTurnContext(request));
+  }
+  async executeEdgeToolBatch?(request: EdgeLease.EdgeToolBatchRequest): Promise<EdgeLease.EdgeToolBatchResult> {
+    return this.started(EdgeLease.executeEdgeToolBatch(request, { owner: this.owner, masterKey: this.env.VAULT_MASTER_KEY ?? "" }));
+  }
   async commitTurnSlice?(commit: EdgeLease.TurnSliceCommit): Promise<EdgeLease.TurnSliceCommitResult> {
     return this.started(EdgeLease.commitTockTurnSlice(commit, this.env));
   }
