@@ -35,6 +35,7 @@ import {
   MAX_REVISIONS_PER_FILE,
   pruneScratchRows,
   recordWorkspaceRevision,
+  REVISION_PRUNE_SLACK,
   type WorkspaceReadEntry,
 } from "./workspace-revisions.js";
 
@@ -57,6 +58,11 @@ export interface WorkspaceRevision {
 export interface WorkspaceWriteOptions {
   readonly recordRevision?: boolean;
   readonly now?: number;
+}
+
+export interface WorkspaceCacheStats {
+  readonly entries: number;
+  readonly bytes: number;
 }
 
 /** A path, pattern or edit the workspace cannot accept. */
@@ -168,6 +174,8 @@ export class Workspace extends Context.Service<
     ) => Effect.Effect<WorkspaceMoveResult, WorkspaceInvalid | WorkspaceNotFound | WorkspaceConflict>;
     readonly list: (prefix?: string, opts?: ListOptions) => Effect.Effect<WorkspaceFileEntry[], WorkspaceInvalid>;
     readonly invalidateCache: () => Effect.Effect<void>;
+    readonly cacheStats: () => Effect.Effect<WorkspaceCacheStats>;
+    readonly evictCache: (targetBytes: number) => Effect.Effect<number>;
     readonly tree: (prefix?: string, depth?: number, opts?: WorkspaceTreeOptions) => Effect.Effect<string, WorkspaceInvalid>;
     readonly search: (query: string, limit?: number) => Effect.Effect<WorkspaceSearchEntry[]>;
     readonly glob: (pattern: string) => Effect.Effect<WorkspaceFileEntry[]>;
@@ -215,10 +223,29 @@ const make = Effect.gen(function* () {
   const exists = (table: "tock_workspace_files" | "tock_workspace_folders", path: string) =>
     sql.exec(`SELECT path FROM ${table} WHERE path = ?`, path).toArray().length > 0;
 
-  const { cacheDelete, cacheGet, cacheSet, cacheInvalidateRange, cacheInvalidateSubtree } =
-    makeWorkspaceReadCache();
+  const {
+    cacheDelete,
+    cacheGet,
+    cacheSet,
+    cacheInvalidateRange,
+    cacheInvalidateSubtree,
+    bytes: cacheBytes,
+    entries: cacheEntries,
+    evict: cacheEvict,
+  } = makeWorkspaceReadCache();
   const invalidateCache = Effect.fn("Workspace.invalidateCache")(() =>
     Effect.sync(() => cacheInvalidateRange("", "\uffff")),
+  );
+  const cacheStats = Effect.fn("Workspace.cacheStats")(() =>
+    Effect.sync(
+      (): WorkspaceCacheStats => ({
+        entries: cacheEntries(),
+        bytes: cacheBytes(),
+      }),
+    ),
+  );
+  const evictCache = Effect.fn("Workspace.evictCache")((targetBytes: number) =>
+    Effect.sync(() => cacheEvict(targetBytes)),
   );
   const loadEntry = (norm: string): WorkspaceReadEntry | null => {
     const cached = cacheGet(norm);
@@ -255,12 +282,12 @@ const make = Effect.gen(function* () {
     previous: WorkspaceReadEntry | null,
     opts?: WorkspaceWriteOptions,
   ) {
+    if (previous !== null && previous.content === content) {
+      return { path: norm, size: previous.size, updatedAt: previous.updatedAt } satisfies WorkspaceFileEntry;
+    }
     const size = utf8Encoder.encode(content).byteLength;
     if (size > MAX_WORKSPACE_FILE_BYTES) {
       return yield* new WorkspaceLimit({ reason: "file_too_large", limit: MAX_WORKSPACE_FILE_BYTES });
-    }
-    if (previous !== null && previous.content === content) {
-      return { path: norm, size, updatedAt: previous.updatedAt } satisfies WorkspaceFileEntry;
     }
     const at = yield* now(opts?.now);
     if (previous === null) {
@@ -575,7 +602,7 @@ const make = Effect.gen(function* () {
 
   const history = Effect.fn("Workspace.history")(function* (path: string, limit = MAX_REVISIONS_PER_FILE) {
     const norm = yield* normalizePath(path);
-    const clamped = Math.max(1, Math.min(MAX_REVISIONS_PER_FILE, Math.floor(limit)));
+    const clamped = Math.max(1, Math.min(MAX_REVISIONS_PER_FILE + REVISION_PRUNE_SLACK, Math.floor(limit)));
     return sql
       .exec<{ id: number; path: string; patch: string; created_at: number }>(
         `SELECT id, path, patch, created_at FROM tock_workspace_revisions WHERE path = ? ORDER BY id DESC LIMIT ?`,
@@ -646,7 +673,7 @@ const make = Effect.gen(function* () {
 
   return Workspace.of({
     read, readEntry, write, edit, mkdir, listFolders, deleteDetailed, delete: remove, move, list, invalidateCache,
-    tree, search, glob, find, grep, history, rollback, writeScratch, pruneScratch, readScript,
+    cacheStats, evictCache, tree, search, glob, find, grep, history, rollback, writeScratch, pruneScratch, readScript,
   });
 });
 
