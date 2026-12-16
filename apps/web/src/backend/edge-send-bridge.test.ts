@@ -244,4 +244,52 @@ describe("edge-send-bridge", () => {
       }),
     ).toBe(false)
   })
+
+  it("aborts an in-flight edge stream cleanly when a steering send arrives on the same session", async () => {
+    let firstAborted = false
+    let callCount = 0
+    const messages: AssistantMessage[] = []
+    const bridge = createEdgeSendBridge({
+      baseUrl: "https://tock.example",
+      fetchImpl: async (_input, init) => {
+        callCount += 1
+        if (callCount === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              firstAborted = true
+              reject(new DOMException("Aborted", "AbortError"))
+            })
+          })
+        }
+        return sseResponse([
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Steered answer" } }] })}\n\n`,
+          "data: [DONE]\n\n",
+        ])
+      },
+    })
+
+    const first = bridge.send({
+      sessionId: "main",
+      text: "initial slow prompt",
+      operationId: "op-slow",
+      timestamp: 4_000,
+      onMessage: () => {},
+    })
+    expect(bridge.isStreaming("main")).toBe(true)
+
+    const second = bridge.send({
+      sessionId: "main",
+      text: "steer right now",
+      operationId: "op-steer",
+      timestamp: 4_010,
+      onMessage: (msg) => messages.push(msg),
+    })
+
+    const [firstOutcome, secondOutcome] = await Promise.all([first, second])
+    expect(firstAborted).toBe(true)
+    expect(firstOutcome).toEqual({ kind: "completed", aborted: true })
+    expect(secondOutcome).toEqual({ kind: "completed", aborted: false })
+    expect(bridge.isStreaming("main")).toBe(false)
+    expect(messages.at(-1)?.content).toEqual([{ type: "text", text: "Steered answer" }])
+  })
 })

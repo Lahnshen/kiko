@@ -1620,6 +1620,11 @@ export async function sendMessage(sessionId: string, text: string): Promise<void
   streamChat(sessionId)
   queueOutgoing(item)
   void idb.putOutbox(item.id, item)
+  // Mid-turn steer on an active stateless edge stream: abort the current edge stream so the
+  // outbox drains immediately onto a fresh stateless `/api/chat/stream` turn without DO wake.
+  if (edgeSendBridge.isStreaming(sessionId)) {
+    edgeSendBridge.abortSession(sessionId)
+  }
   void drainOutbox()
 }
 
@@ -1678,10 +1683,29 @@ export async function stopAllSubagents(parentThreadId: string): Promise<readonly
 }
 
 export async function steerQueued(sessionId: string, operationId: string): Promise<void> {
+  if (edgeSendBridge.isStreaming(sessionId)) {
+    const idx = outbox.findIndex((item) => item.sessionId === sessionId && item.id === operationId)
+    if (idx > 0) {
+      const target = outbox[idx]!
+      outbox = [target, ...outbox.slice(0, idx), ...outbox.slice(idx + 1)]
+    }
+    edgeSendBridge.abortSession(sessionId)
+    void drainOutbox()
+    return
+  }
   await callBackend("chat.steer", { sessionId, operationId })
 }
 
 export async function cancelQueued(sessionId: string, operationId: string): Promise<void> {
+  const queued = outbox.find((item) => item.sessionId === sessionId && item.id === operationId)
+  if (queued && edgeSendBridge.isStreaming(sessionId)) {
+    settleOutgoing(queued)
+    if (chats.has(sessionId)) {
+      chats.set(sessionId, applyLocalEvent(chatOf(sessionId), { type: "acked", operationId }))
+      markChatDirty(sessionId)
+    }
+    return
+  }
   await callBackend("chat.abort", { sessionId, operationId })
 }
 

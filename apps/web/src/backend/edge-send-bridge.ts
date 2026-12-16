@@ -109,6 +109,11 @@ export function createEdgeSendBridge(options?: {
       return { kind: "fallback", alreadyExecuted: false, reason: "unsupported_backoff" }
     }
 
+    const previous = activeAborts.get(input.sessionId)
+    if (previous) {
+      activeAborts.delete(input.sessionId)
+      previous.abort()
+    }
     const controller = new AbortController()
     activeAborts.set(input.sessionId, controller)
     const onOuterAbort = () => controller.abort()
