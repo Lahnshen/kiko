@@ -197,23 +197,6 @@ export function readVersionRow(
     .toArray()[0];
 }
 
-export function baseSlugFromTitle(title: string): string {
-  const ascii = title
-    .normalize("NFKD")
-    .replace(/[^\x00-\x7f]/g, "")
-    .toLowerCase();
-  const cleaned = ascii
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, SLATE_LIMITS.maxSlugLen)
-    .replace(/-+$/g, "");
-  if (cleaned.length >= 3) {
-    const normalized = normalizeSlateSlug(cleaned);
-    if (normalized !== null) return normalized;
-  }
-  return "slate-app";
-}
-
 function uniqueSlug(sql: SqlStorage, base: string, excludeAppId: string | undefined): string {
   let candidate = base;
   let suffix = 1;
@@ -347,8 +330,7 @@ export interface SlatePublishWriteInput {
   readonly versionId: string;
   readonly now: number;
   readonly existingRow: SlateAppRow | undefined;
-  readonly requestedSlug: string | undefined;
-  readonly baseTitleSlug: string;
+  readonly resolvedSlug: string;
   readonly title: string;
   readonly description: string | null;
   readonly surface: SlateSurface;
@@ -367,8 +349,7 @@ export function applyPublishWrite(sql: SqlStorage, input: SlatePublishWriteInput
   if (input.existingRow !== undefined) {
     const current = readAppRowById(sql, input.appId);
     if (current === undefined) throw new SlateAppNotFound({ appId: input.appId });
-    const slug =
-      input.requestedSlug !== undefined ? input.requestedSlug : String(current.slug);
+    const slug = input.resolvedSlug;
     const owner = readAppRowBySlug(sql, slug);
     if (owner !== undefined && String(owner.id) !== input.appId) {
       throw new SlateSlugTaken({ slug });
@@ -428,10 +409,7 @@ export function applyPublishWrite(sql: SqlStorage, input: SlatePublishWriteInput
     };
   }
 
-  const slug =
-    input.requestedSlug !== undefined
-      ? input.requestedSlug
-      : uniqueSlug(sql, input.baseTitleSlug, input.appId);
+  const slug = uniqueSlug(sql, input.resolvedSlug, input.appId);
   const owner = readAppRowBySlug(sql, slug);
   if (owner !== undefined) throw new SlateSlugTaken({ slug });
   const versionNumber = 1;

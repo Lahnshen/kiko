@@ -216,12 +216,45 @@ const RESERVED_SLATE_SLUGS: ReadonlySet<string> = new Set([
   "mail",
 ])
 
+export const SLATE_SHORT_ID_LEN = 6 as const
+const SLATE_SHORT_ID_MOD = 36 ** SLATE_SHORT_ID_LEN
+
 export const normalizeSlateSlug = (raw: string): string | null => {
   const slug = raw.trim().toLowerCase()
   if (slug.length === 0 || slug.length > SLATE_LIMITS.maxSlugLen) return null
   if (!SLATE_SLUG_PATTERN.test(slug)) return null
   if (RESERVED_SLATE_SLUGS.has(slug)) return null
   return slug
+}
+
+/** Derives a 6-char lowercase [a-z0-9] short ID from a UUID or >=12-char hex seed (~2.17B values). */
+export const slateShortIdFromHex = (hex: string): string | null => {
+  const cleaned = hex.replace(/[^0-9a-f]/gi, "")
+  if (cleaned.length < 12) return null
+  const value = Number.parseInt(cleaned.slice(0, 12), 16) % SLATE_SHORT_ID_MOD
+  return value.toString(36).padStart(SLATE_SHORT_ID_LEN, "0")
+}
+
+/** Builds a DNS-safe, multi-tenant collision-resistant hybrid `<name>-<shortId>` slug. */
+export const buildHybridSlateSlug = (nameOrTitle: string, shortId: string): string => {
+  const suffix = shortId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, SLATE_SHORT_ID_LEN)
+  const ascii = nameOrTitle
+    .normalize("NFKD")
+    .replace(/[^\x00-\x7f]/g, "")
+    .toLowerCase()
+  const maxStem = SLATE_LIMITS.maxSlugLen - (suffix.length > 0 ? suffix.length + 1 : 0)
+  const rawStem = ascii
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, Math.max(1, maxStem))
+    .replace(/-+$/g, "")
+  const stem = rawStem.length >= 2 ? rawStem : "slate-app"
+  const candidate = suffix.length > 0 ? `${stem}-${suffix}` : stem
+  return normalizeSlateSlug(candidate) ?? `slate-app-${suffix || "app"}`
 }
 
 export const normalizeSlatePath = (raw: string): string | null => {

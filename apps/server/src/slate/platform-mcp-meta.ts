@@ -7,7 +7,7 @@ export const SLATE_TOOL_DESCRIPTIONS = {
   discover:
     "Read the concise Tock Slate authoring guide. Topics: index (surfaces, workflow, TDS summary), document (HTML contract and lint rules), product (React/TDS rules, allowed imports, lazy packs), server (server.ts contract with env.router(), sql tagged templates, env.fetch/secret, tools/prompts/events/cron), packs (all 26 lazy utility packs).",
   publish:
-    "Validate, compile, and publish a Slate app. Document apps take index.html; Product apps take app.tsx with a default export and may include server.ts. Invalid bundles return { ok: false, issues } with exact file, line, column, and rule diagnostics. Server migrations are applied idempotently when an applyMigrations callback is configured.",
+    "Validate, compile, and publish a Slate app. Document apps take index.html; Product apps take app.tsx with a default export and may include server.ts. New apps automatically receive a collision-free hybrid `<name>-<shortId>` slug (e.g. `tasks-7x4k9m` for `a-tasks-7x4k9m.kiko.works`); pass the returned `id` or full `slug` to publish a new version in place. Invalid bundles return { ok: false, issues } with exact file, line, column, and rule diagnostics. Server migrations are applied idempotently when an applyMigrations callback is configured.",
   read:
     "Read a Slate app by id or slug. Omit file to return app metadata plus the sorted source file list; pass file (and optional 1-based inclusive startLine/endLine) to read an exact source line range. Pass versionId to inspect a historical version instead of the active one.",
   manage:

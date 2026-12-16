@@ -4,7 +4,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
+  buildHybridSlateSlug,
   normalizeSlateSlug,
+  slateShortIdFromHex,
   type SlateApp, type SlateErrorRecord, type SlateLifecycle,
   type SlateVersionDetail, type SlateVersionSummary, type SlateVisibility,
 } from "@kiko/protocol/slate";
@@ -48,7 +50,6 @@ import {
   applyRecordErrorWrite,
   applyRestoreWrite,
   archiveIdleAppsQuery,
-  baseSlugFromTitle,
   isValidErrorPhase,
   mapAppRow,
   nullableString,
@@ -167,31 +168,40 @@ const make = Effect.gen(function* () {
       requestedSlug = normalized;
     }
 
-    let existingRow: SlateAppRow | undefined;
-    if (requestedId !== undefined) {
-      const byId = readAppRowById(sql, requestedId);
-      if (byId !== undefined) {
-        existingRow = byId;
-        if (requestedSlug !== undefined && requestedSlug !== String(byId.slug)) {
-          const owner = readAppRowBySlug(sql, requestedSlug);
-          if (owner !== undefined && String(owner.id) !== String(byId.id)) {
-            return yield* new SlateSlugTaken({ slug: requestedSlug });
-          }
-        }
-      } else if (requestedSlug !== undefined) {
-        const owner = readAppRowBySlug(sql, requestedSlug);
-        if (owner !== undefined) {
-          return yield* new SlateSlugTaken({ slug: requestedSlug });
-        }
+    const existingRow: SlateAppRow | undefined =
+      requestedId !== undefined
+        ? readAppRowById(sql, requestedId)
+        : requestedSlug !== undefined
+          ? readAppRowBySlug(sql, requestedSlug)
+          : undefined;
+    if (requestedId !== undefined && existingRow === undefined && requestedSlug !== undefined) {
+      if (readAppRowBySlug(sql, requestedSlug) !== undefined) {
+        return yield* new SlateSlugTaken({ slug: requestedSlug });
       }
-    } else if (requestedSlug !== undefined) {
-      existingRow = readAppRowBySlug(sql, requestedSlug);
     }
 
     const serverMeta = input.serverMeta ?? null;
     const effectiveVisibility: SlateVisibility =
       input.visibility ?? (existingRow ? parseVisibility(String(existingRow.visibility)) : "private");
     const appId = existingRow ? String(existingRow.id) : (requestedId ?? `app_${yield* random.uuidV4()}`);
+    const shortId =
+      slateShortIdFromHex(appId.replace(/^app_/, "")) ??
+      slateShortIdFromHex(yield* random.uuidV4()) ??
+      "000000";
+    const resolvedSlug =
+      existingRow !== undefined
+        ? requestedSlug === undefined || requestedSlug === String(existingRow.slug)
+          ? String(existingRow.slug)
+          : requestedSlug.endsWith(`-${shortId}`)
+            ? requestedSlug
+            : buildHybridSlateSlug(requestedSlug, shortId)
+        : buildHybridSlateSlug(requestedSlug ?? title, shortId);
+    if (existingRow !== undefined && resolvedSlug !== String(existingRow.slug)) {
+      const owner = readAppRowBySlug(sql, resolvedSlug);
+      if (owner !== undefined && String(owner.id) !== String(existingRow.id)) {
+        return yield* new SlateSlugTaken({ slug: resolvedSlug });
+      }
+    }
 
     if (effectiveVisibility === "public" && serverMetaHasSecrets(serverMeta)) {
       return yield* new SlateSecretsPublicBlocked({ appId });
@@ -255,7 +265,6 @@ const make = Effect.gen(function* () {
     const sourceManifestJson = yield* encodeJson(sourceManifest);
     const compiledManifestJson = yield* encodeJson(compiledManifest);
     const serverMetaJson = serverMeta === null ? null : yield* encodeJson(serverMeta);
-    const baseTitleSlug = baseSlugFromTitle(title);
     const wasPublic = existingRow !== undefined && parseVisibility(String(existingRow.visibility)) === "public";
     const clearingShare = input.visibility === "private" && wasPublic;
     const shareTokenHash = clearingShare
@@ -279,8 +288,7 @@ const make = Effect.gen(function* () {
             versionId,
             now,
             existingRow,
-            requestedSlug,
-            baseTitleSlug,
+            resolvedSlug,
             title,
             description,
             surface: input.surface,

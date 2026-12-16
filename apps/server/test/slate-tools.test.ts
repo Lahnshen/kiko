@@ -375,7 +375,7 @@ describe("slate_publish success", () => {
       expect(result.data.ok).toBe(true);
       const app = asRecord(result.data.app);
       expect(app.surface).toBe("document");
-      expect(app.slug).toBe("weekly-brief");
+      expect(asString(app.slug)).toMatch(/^weekly-brief-[a-z0-9]{6}$/);
       expect(app.versionNumber).toBe(1);
       expect(result.data.versionNumber).toBe(1);
       expect(result.data.url).toBe(`/s/${asString(app.slug)}/`);
@@ -421,7 +421,9 @@ describe("slate_publish success", () => {
       expect(first.isError).toBe(false);
       expect(first.data.ok).toBe(true);
       const app = asRecord(first.data.app);
+      const slug = asString(app.slug);
       expect(app.surface).toBe("product");
+      expect(slug).toMatch(/^notes-[a-z0-9]{6}$/);
       expect(app.hasServer).toBe(true);
       expect(app.activeVersionId).toBeTruthy();
       expect(first.data.versionNumber).toBe(1);
@@ -430,7 +432,7 @@ describe("slate_publish success", () => {
       expect(events[0]).toEqual({
         kind: "published",
         appId: asString(app.id),
-        slug: "notes",
+        slug,
         versionNumber: 1,
       });
       const tables = state.storage.sql
@@ -454,7 +456,7 @@ describe("slate_publish success", () => {
       expect(events).toHaveLength(2);
       expect(events[1]?.versionNumber).toBe(2);
 
-      const listing = await callTool(deps, "slate_read", { idOrSlug: "notes" });
+      const listing = await callTool(deps, "slate_read", { idOrSlug: slug });
       expect(listing.data.ok).toBe(true);
       expect(listing.data.files).toEqual(["app.tsx", "server.ts"]);
     });
@@ -475,6 +477,8 @@ describe("slate_verify", () => {
       expect(published.data.ok).toBe(true);
       const app = asRecord(published.data.app);
       const appId = asString(app.id);
+      const appSlug = asString(app.slug);
+      expect(appSlug).toMatch(/^notes-api-[a-z0-9]{6}$/);
       const versionId = asString(app.activeVersionId);
 
       const recorded = await deps.domain.runPromise(
@@ -489,7 +493,7 @@ describe("slate_verify", () => {
       expect(recorded.message).toBe("boom: render failed");
 
       const verified = await callTool(deps, "slate_verify", {
-        idOrSlug: "notes-api",
+        idOrSlug: appSlug,
         testRequests: [
           {
             method: "POST",
@@ -534,7 +538,7 @@ describe("slate_verify", () => {
         message: "boom: render failed",
       });
 
-      const logs = await callTool(deps, "slate_logs", { idOrSlug: "notes-api", versionId, limit: 5 });
+      const logs = await callTool(deps, "slate_logs", { idOrSlug: appSlug, versionId, limit: 5 });
       expect(logs.data.ok).toBe(true);
       const errors = asRecords(logs.data.errors);
       expect(errors).toHaveLength(1);

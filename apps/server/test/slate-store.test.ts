@@ -172,7 +172,8 @@ describe("SlateStore", () => {
     await withStore("slate-publish", undefined, async (store, _state, runtime) => {
       const first = await runtime.runPromise(store.publish(documentInput({ slug: "Weekly-Brief" })));
       expect(first.id).toMatch(/^app_/);
-      expect(first.slug).toBe("weekly-brief");
+      expect(first.slug).toMatch(/^weekly-brief-[a-z0-9]{6}$/);
+      const firstShortId = first.slug.slice(-6);
       expect(first.title).toBe("Weekly Brief");
       expect(first.description).toBe("A short weekly brief");
       expect(first.surface).toBe("document");
@@ -187,7 +188,7 @@ describe("SlateStore", () => {
       expect(first.lastActiveAt).toBe(first.createdAt);
 
       expect(await runtime.runPromise(store.get(first.id))).toEqual(first);
-      expect(await runtime.runPromise(store.get("weekly-brief"))).toEqual(first);
+      expect(await runtime.runPromise(store.get(first.slug))).toEqual(first);
 
       const versionOne = await runtime.runPromise(store.getVersion(first.id));
       expect(versionOne).toMatchObject({
@@ -216,26 +217,57 @@ describe("SlateStore", () => {
         ),
       );
       expect(second.id).toBe(first.id);
-      expect(second.slug).toBe("weekly-brief");
+      expect(second.slug).toBe(first.slug);
       expect(second.title).toBe("Weekly Brief v2");
       expect(second.versionNumber).toBe(2);
       expect(second.activeVersionId).not.toBe(first.activeVersionId);
       expect(second.createdAt).toBe(first.createdAt);
 
+      const renamed = await runtime.runPromise(
+        store.publish(
+          documentInput({
+            id: first.id,
+            slug: "q4-brief",
+            title: "Q4 Brief",
+            sourceFiles: { "index.html": "<article>Week three</article>" },
+            compiledFiles: { "document.html": "<article>Week three</article>" },
+          }),
+        ),
+      );
+      expect(renamed.id).toBe(first.id);
+      expect(renamed.slug).toBe(`q4-brief-${firstShortId}`);
+      expect(renamed.versionNumber).toBe(3);
+
       const versions = await runtime.runPromise(store.listVersions(first.id));
-      expect(versions.map((version) => version.versionNumber)).toEqual([2, 1]);
+      expect(versions.map((version) => version.versionNumber)).toEqual([3, 2, 1]);
       expect(await runtime.runPromise(store.getVersion(first.id, first.activeVersionId))).toMatchObject({
         versionNumber: 1,
         sourceFiles: { "index.html": "<article>Week one</article>" },
       });
       expect(await runtime.runPromise(store.getVersion(first.id))).toMatchObject({
-        versionNumber: 2,
-        sourceFiles: { "index.html": "<article>Week two</article>" },
+        versionNumber: 3,
+        sourceFiles: { "index.html": "<article>Week three</article>" },
       });
 
-      const dedupedSlug = await runtime.runPromise(store.publish(documentInput()));
-      expect(dedupedSlug.id).not.toBe(first.id);
-      expect(dedupedSlug.slug).toBe("weekly-brief-2");
+      const separateA = await runtime.runPromise(store.publish(documentInput()));
+      const separateB = await runtime.runPromise(store.publish(documentInput()));
+      expect(separateA.id).not.toBe(first.id);
+      expect(separateB.id).not.toBe(separateA.id);
+      expect(separateA.slug).toMatch(/^weekly-brief-[a-z0-9]{6}$/);
+      expect(separateB.slug).toMatch(/^weekly-brief-[a-z0-9]{6}$/);
+      expect(separateA.slug).not.toBe(separateB.slug);
+
+      const adminDoc = await runtime.runPromise(store.publish(documentInput({ title: "Admin" })));
+      expect(adminDoc.slug).toMatch(/^admin-[a-z0-9]{6}$/);
+      const longDoc = await runtime.runPromise(
+        store.publish(
+          documentInput({
+            title: "Quarterly Financial Planning & Executive Review Dashboard 2026",
+          }),
+        ),
+      );
+      expect(longDoc.slug.length).toBeLessThanOrEqual(48);
+      expect(longDoc.slug).toMatch(/-[a-z0-9]{6}$/);
     });
   });
 
@@ -253,12 +285,14 @@ describe("SlateStore", () => {
       const second = await runtime.runPromise(
         store.publish(
           documentInput({
-            slug: "versioned",
+            slug: first.slug,
             sourceFiles: { "index.html": "<article>Version two</article>" },
             compiledFiles: { "document.html": "<article>Version two</article>" },
           }),
         ),
       );
+      expect(second.id).toBe(first.id);
+      expect(second.slug).toBe(first.slug);
       const blobCountBefore = Number(
         state.storage.sql
           .exec<{ count: number }>("SELECT COUNT(*) AS count FROM slate_blobs")
@@ -268,7 +302,7 @@ describe("SlateStore", () => {
         store.restoreVersion(first.id, first.activeVersionId),
       );
       expect(restored.app.id).toBe(first.id);
-      expect(restored.app.slug).toBe("versioned");
+      expect(restored.app.slug).toBe(first.slug);
       expect(restored.app.versionNumber).toBe(3);
       expect(restored.app.activeVersionId).toBe(restored.version.id);
       expect(restored.version).toMatchObject({
@@ -437,7 +471,7 @@ describe("SlateStore", () => {
           Effect.exit(
             store.publish(
               documentInput({
-                slug: "secret-private",
+                slug: secretApp.slug,
                 title: "Secret Private",
                 visibility: "public",
                 serverMeta: serverMetaWithSecrets(),
@@ -457,7 +491,7 @@ describe("SlateStore", () => {
           Effect.exit(
             store.publish(
               documentInput({
-                slug: "secret-private",
+                slug: secretApp.slug,
                 title: "Secret Private",
                 visibility: "public",
                 serverMeta: serverMetaWithoutSecrets(),
@@ -554,7 +588,7 @@ describe("SlateStore", () => {
         store.publish(
           documentInput({
             id: v1.id,
-            slug: "pinned-server",
+            slug: v1.slug,
             title: "Pinned Server v2",
             serverMeta: serverMetaWithoutSecrets(),
           }),
@@ -575,7 +609,7 @@ describe("SlateStore", () => {
         pinnedVersionId: v1.activeVersionId,
         app: { id: v1.id, activeVersionId: v2.activeVersionId },
       });
-      expect(await runtime.runPromise(store.verifyShareToken("pinned-server", link.token)))
+      expect(await runtime.runPromise(store.verifyShareToken(v1.slug, link.token)))
         .toMatchObject({ valid: true, pinnedVersionId: v1.activeVersionId });
       expect(await runtime.runPromise(store.verifyShareToken(v1.id, "slk_wrong"))).toEqual({
         valid: false,
