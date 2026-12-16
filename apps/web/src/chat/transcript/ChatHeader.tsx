@@ -43,6 +43,8 @@ import { dirOf } from "~/lib/dir"
 import { glyphOf } from "~/lib/glyph"
 import { STATUS_LABEL } from "~/lib/status"
 import { cn } from "~/lib/utils"
+import { preloadChunk } from "~/lib/chunkReloadGuard"
+import { loadChatRightPanel, loadFilePreviewPanel } from "~/lib/route-chunks"
 import { useSidebarPeekControl } from "~/shell/AppShell"
 import {
   deleteThread,
@@ -659,8 +661,15 @@ function DefaultChatHeader({ sessionId, onNavigateThread, className }: ChatHeade
             label={rightSidebarOpen ? "Hide right sidebar" : "Show right sidebar"}
             aria-pressed={Boolean(rightSidebarOpen)}
             side="bottom"
+            onPointerEnter={() => {
+              preloadChunk(loadChatRightPanel)
+              preloadChunk(loadFilePreviewPanel)
+            }}
+            onFocus={() => {
+              preloadChunk(loadChatRightPanel)
+              preloadChunk(loadFilePreviewPanel)
+            }}
             onClick={() => {
-              holdFrame("sidebar")
               toggleRightSidebar?.()
             }}
           >

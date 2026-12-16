@@ -79,6 +79,7 @@ function PackageCommandGroup({
             void entry.sdk.callServer(action, { query })
           } else if (navigatePath && entry.sdk) {
             onClose()
+            useWorkspaceStore.getState().revealMainForNavigation()
             entry.sdk.navigate(navigatePath)
           }
         }

@@ -44,7 +44,10 @@ const COORDINATION_WINDOW_MS = 60
 const lastColumnSlideAt = new WeakMap<HTMLElement, number>()
 const openGenByBubble = new WeakMap<HTMLElement, number>()
 
-const still = () => prefersReducedMotion() || (typeof document !== "undefined" && document.hidden)
+const still = () =>
+  prefersReducedMotion() ||
+  (typeof document !== "undefined" &&
+    (document.hidden || document.documentElement.hasAttribute("data-still")))
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 

@@ -19,6 +19,8 @@ vi.mock("~/state/queries", () => ({
 vi.mock("~/lib/route-chunks", () => ({
   loadCommandPalette: () => Promise.resolve({ CommandPalette: () => null }),
   loadSettings: () => Promise.resolve({ SettingsDialog: () => null }),
+  loadChatRightPanel: () => Promise.resolve({ ChatRightPanel: () => null }),
+  loadFilePreviewPanel: () => Promise.resolve({ FilePreviewPanel: () => null }),
   loadExplore: () => Promise.resolve({}),
   loadRoutines: () => Promise.resolve({}),
   prefetchWhenIdle: () => {},

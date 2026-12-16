@@ -30,6 +30,7 @@ import {
   useState,
 } from "react"
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon"
+import { prefetchStoredFile, prefetchWorkspaceFile } from "~/components/files/fileContentCache"
 import { Button } from "~/components/ui/button"
 import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "~/components/ui/menu"
@@ -272,11 +273,25 @@ function RightPanelTab(props: {
 
   const previewTab = isPreviewFileTab(tab)
   const tooltipLabel = tab.filePath ?? tab.title
+  const warmTab = () => {
+    if (props.active) return
+    if (tab.filePath) {
+      prefetchWorkspaceFile(tab.filePath)
+    } else if (tab.fileId) {
+      prefetchStoredFile(
+        tab.fileId,
+        tab.fileUrl ?? `/api/files/${encodeURIComponent(tab.fileId)}`,
+        tab.size,
+      )
+    }
+  }
 
   return (
     <div
       data-active-tab={props.active}
       data-selected-tab={props.selected || undefined}
+      onPointerEnter={warmTab}
+      onFocus={warmTab}
       onClick={(event) => {
         if (event.target === event.currentTarget) onActivate(tab, event.shiftKey)
       }}

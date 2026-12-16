@@ -134,7 +134,7 @@ export function FlowNodeGraphic({
           <rect
             width={Math.min(72, node.badge.length * 6.4 + 12)}
             height={16}
-            rx={4}
+            rx={3}
             fill="var(--fc-badge-bg)"
             stroke="var(--fc-stroke)"
             strokeWidth={0.75}

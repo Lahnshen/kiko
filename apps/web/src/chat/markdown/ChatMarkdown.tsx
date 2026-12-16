@@ -1238,10 +1238,28 @@ function MarkdownBlockquote({ children }: ComponentPropsWithoutRef<"blockquote">
   )
 }
 
-/** Opens a diagram's image in the shared viewer (T3 Code's onExpand). */
-function expandDiagram(src: string) {
+/** Opens a diagram in the shared viewer using inline SVG DOM (preserving Yuki tones & Allo font) plus a styled export URL. */
+function expandDiagram(payload: {
+  readonly src: string
+  readonly svgMarkup: string
+  readonly svgClassName: string
+  readonly svgSize: { readonly width: number; readonly height: number }
+}) {
   if (isLightboxOpen()) return
-  openLightbox([{ id: `mermaid-${src}`, name: "Mermaid diagram.svg", src, mime: "image/svg+xml" }], 0)
+  openLightbox(
+    [
+      {
+        id: `mermaid-${payload.src}`,
+        name: "Mermaid diagram.svg",
+        src: payload.src,
+        mime: "image/svg+xml",
+        svgMarkup: payload.svgMarkup,
+        svgClassName: payload.svgClassName,
+        svgSize: payload.svgSize,
+      },
+    ],
+    0,
+  )
 }
 
 /** Whether the block a component renders in is still being written: read through context, so the same component

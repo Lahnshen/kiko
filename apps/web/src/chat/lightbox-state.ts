@@ -28,6 +28,12 @@ export interface LightboxItem {
   readonly blob?: Blob
   /** Revoke `src` via URL.revokeObjectURL when the lightbox closes (used for owned video/file/SVG export blobs). */
   readonly revokeOnClose?: boolean
+  /** Optional sanitized inline SVG markup rendered directly in the DOM so page CSS tokens & web fonts (e.g. Allo, .tk-pele tones) apply natively. */
+  readonly svgMarkup?: string
+  /** Optional wrapper class for `svgMarkup` (e.g. `"tk-pele"`). */
+  readonly svgClassName?: string
+  /** Intrinsic viewBox size for `svgMarkup`. */
+  readonly svgSize?: { readonly width: number; readonly height: number }
   /** Optional original external URL shown as a fallback link when media fails to load. */
   readonly originalUrl?: string
   /** Enables in-place annotation overlay (Draw / Arrow / Text / Erase) on this image. */

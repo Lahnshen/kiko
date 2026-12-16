@@ -293,6 +293,7 @@ export interface WorkspaceUIState {
 
   toggleRightSidebar: (next?: boolean) => void
   toggleRightSidebarExpanded: (next?: boolean) => void
+  revealMainForNavigation: (opts?: { readonly closeSheet?: boolean }) => void
   setRightSidebarWidth: (width: number) => void
   selectRightTab: (id: string) => void
   openRightTab: (tab: RightSidebarTab) => void
@@ -521,6 +522,21 @@ export const useWorkspaceStore = create<WorkspaceUIState>()(
         set((s) => ({
           rightSidebarExpanded: next ?? !s.rightSidebarExpanded,
         })),
+
+      revealMainForNavigation: (opts) =>
+        set((s) => {
+          const isSheetViewport =
+            opts?.closeSheet ??
+            (typeof window !== "undefined" &&
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(max-width: 980px)").matches)
+          const closeSheet = isSheetViewport && s.rightSidebarOpen
+          if (!s.rightSidebarExpanded && !closeSheet) return s
+          return {
+            ...(s.rightSidebarExpanded ? { rightSidebarExpanded: false } : {}),
+            ...(closeSheet ? { rightSidebarOpen: false } : {}),
+          }
+        }),
 
       setRightSidebarWidth: (width) =>
         set({

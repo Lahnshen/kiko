@@ -148,6 +148,7 @@ export function Transcript({
   useEffect(() => {
     if (!scrollElement || typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver(() => {
+      if (document.documentElement.dataset.rightPanelTransition === "1") return
       if (!followingRef.current || jumpingToBottomRef.current) return
       if (performance.now() - lastInputRef.current < 600) return
       if (distanceFromBottom(scrollElement.scrollTop, scrollElement.scrollHeight, scrollElement.clientHeight) < 1) return
@@ -477,7 +478,7 @@ export function Transcript({
       )}
     >
       <ErrorBoundary variant="silent">
-        <ChatHeader key={sessionId} sessionId={sessionId} onNavigateThread={onOpenThread} />
+        <ChatHeader sessionId={sessionId} onNavigateThread={onOpenThread} />
       </ErrorBoundary>
       <ThreadErrorBanner sessionId={sessionId} />
 

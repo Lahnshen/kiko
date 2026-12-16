@@ -55,7 +55,7 @@ export function ExploreCategoryPage(): ReactElement {
       <div className={EXPLORE_SCROLL_AREA_CLASS}>
         <div className={EXPLORE_PAGE_INNER_CLASS}>
           <h1 className="m-0 font-title text-display font-normal text-primary">{displayTitle}</h1>
-          <p className="mt-1 mb-0 text-base text-secondary">
+          <p className="mt-1 mb-0 text-body text-secondary">
             {items.length} {items.length === 1 ? "app" : "apps"}
           </p>
 

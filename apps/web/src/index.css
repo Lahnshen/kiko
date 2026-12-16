@@ -191,12 +191,15 @@
     -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
+  html,
+  body {
+    font-family: var(--font-sans);
+  }
   body {
     margin: 0;
     height: 100dvh;
     overflow: hidden;
     overscroll-behavior: none;
-    font-family: var(--font-sans);
     font-weight: var(--font-weight-normal);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -1789,22 +1792,26 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   }
 }
 
-/* Mermaid diagrams (pele) on the design's Yuki theme (Yuki-diagrams): tokens only, rounded panels, quiet borders, and
-   four tones a node can take (:::ok, :::warn, :::fail, :::info). chat/markdown/diagram-source.ts drops a diagram's own
-   styling, so every diagram looks like this one. */
+/* Mermaid diagrams (pele) on Kiko's Yuki v3 tokens (tokens.css): 100% semantic tokens, zero raw hex/rgba,
+   Lighter radii (4px cards/nodes/actors, 8px phase bands/clusters), Allo typography, four flowchart tones
+   (:::ok, :::warn, :::fail, :::info), and Toned sequence phase bands mapped from author colors in diagram-source.ts. */
 .tk-pele {
-  --pele-bg: var(--yk-n-2);
+  --pele-bg: var(--yk-bg-subtle);
   --pele-fg: var(--yk-text-primary);
+  --pele-fg-on-dark: var(--yk-text-primary);
+  --pele-fg-on-light: var(--yk-bg-canvas);
   --pele-muted: var(--yk-text-secondary);
-  --pele-accent: var(--yk-a-400);
+  --pele-accent: var(--yk-accent);
   --pele-critical: var(--yk-tint-orange);
   --pele-error: var(--yk-tint-orange);
-  --pele-font: var(--yk-font-sans);
-  --pele-font-mono: var(--yk-font-mono);
-  --pele-radius: var(--yk-radius-panel);
-  --pele-bold-weight: 500;
+  --pele-font: var(--font-sans);
+  --pele-font-mono: var(--font-mono);
+  --pele-radius: var(--yk-radius-card);
+  --pele-bold-weight: var(--font-weight-medium);
+  --pele-heading-weight: var(--font-weight-medium);
+  --pele-title-weight: var(--font-weight-medium);
   --pele-surface: var(--yk-bg-field);
-  --pele-surface-alt: var(--yk-n-5);
+  --pele-surface-alt: var(--yk-bg-raised);
   --pele-border: var(--yk-line-subtle);
   --pele-line: var(--yk-n-8);
   --pele-series-1: var(--cds-chart-categorical-1);
@@ -1815,10 +1822,104 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   --pele-series-6: var(--cds-chart-categorical-6);
   --pele-series-7: var(--cds-chart-categorical-7);
   --pele-series-8: var(--cds-chart-categorical-8);
+  /* Toned sequence phase bands: 9% of Yuki's seven tints over transparent, plus neutral 3.5% wash. */
+  --dg-group: color-mix(in srgb, var(--yk-white) 3.5%, transparent);
+  --dg-blue: color-mix(in srgb, var(--yk-tint-blue) 9%, transparent);
+  --dg-green: color-mix(in srgb, var(--yk-tint-green) 9%, transparent);
+  --dg-violet: color-mix(in srgb, var(--yk-tint-violet) 9%, transparent);
+  --dg-aqua: color-mix(in srgb, var(--yk-tint-aqua) 9%, transparent);
+  --dg-yellow: color-mix(in srgb, var(--yk-tint-yellow) 9%, transparent);
+  --dg-orange: color-mix(in srgb, var(--yk-tint-orange) 9%, transparent);
+  --dg-pink: color-mix(in srgb, var(--yk-tint-pink) 9%, transparent);
+}
+.tk-pele svg {
+  font-family: var(--font-sans) !important;
+  letter-spacing: var(--cds-tracking-body);
+  -webkit-font-smoothing: antialiased;
 }
 .tk-pele .pele-label tspan:not([font-weight]) { fill: var(--yk-text-secondary); }
-.tk-pele .pele-edge-label text { fill: var(--yk-text-muted); }
+.tk-pele .pele-edge-label text { fill: var(--yk-text-secondary); }
+.tk-pele .pele-edge-label rect { --_r: var(--yk-radius-pill); }
 .tk-pele .pele-node text { fill: var(--yk-text-primary); }
+.tk-pele .pele-cluster > rect { --_r: var(--yk-radius-panel); }
+
+/* Sequence diagrams — Yuki Toned: flat actors once at top, dashed lifelines, quiet muted arrows,
+   borderless tinted phase labels inside 8px phase washes, and compact dark autonumber pills. */
+.tk-pele .pele-sequence {
+  --pele-border: transparent;
+  --pele-line: var(--yk-text-muted);
+}
+.tk-pele .pele-actor rect {
+  fill: var(--yk-bg-field);
+  stroke: none;
+}
+.tk-pele .pele-actor text {
+  fill: var(--yk-text-primary);
+  font-size: var(--cds-font-size-body);
+  font-weight: var(--font-weight-medium);
+}
+.tk-pele .pele-lifeline {
+  stroke: var(--yk-line);
+  stroke-dasharray: 3 4;
+}
+.tk-pele .pele-sequence .pele-message {
+  stroke: var(--yk-text-muted);
+}
+.tk-pele .pele-sequence .pele-message[stroke-dasharray],
+.tk-pele .pele-sequence .pele-message path[stroke-dasharray] {
+  stroke-dasharray: 4 4;
+}
+.tk-pele .pele-sequence .pele-marker,
+.tk-pele .pele-sequence .pele-marker path {
+  fill: var(--yk-text-muted);
+  stroke: var(--yk-text-muted);
+}
+.tk-pele .pele-sequence .pele-edge-label text,
+.tk-pele .pele-sequence .pele-edge-labels text {
+  fill: var(--yk-text-primary);
+  font-size: var(--cds-font-size-body);
+}
+.tk-pele .pele-note rect,
+.tk-pele .pele-note path {
+  fill: var(--yk-bg-field);
+  stroke: var(--yk-line-subtle);
+}
+.tk-pele .pele-note text,
+.tk-pele .pele-note tspan {
+  fill: var(--yk-text-secondary);
+  font-size: var(--cds-font-size-caption);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: 0.01em;
+}
+.tk-pele .pele-note[data-in-rect] rect,
+.tk-pele .pele-note[data-in-rect] path {
+  fill: none;
+  stroke: none;
+}
+.tk-pele .pele-note[data-in-rect] text,
+.tk-pele .pele-note[data-in-rect] tspan {
+  fill: var(--yk-text-muted);
+}
+.tk-pele .pele-note[data-tone="blue"] :is(text, tspan) { fill: var(--yk-tint-blue); }
+.tk-pele .pele-note[data-tone="green"] :is(text, tspan) { fill: var(--yk-tint-green); }
+.tk-pele .pele-note[data-tone="violet"] :is(text, tspan) { fill: var(--yk-tint-violet); }
+.tk-pele .pele-note[data-tone="aqua"] :is(text, tspan) { fill: var(--yk-tint-aqua); }
+.tk-pele .pele-note[data-tone="yellow"] :is(text, tspan) { fill: var(--yk-tint-yellow); }
+.tk-pele .pele-note[data-tone="orange"] :is(text, tspan) { fill: var(--yk-tint-orange); }
+.tk-pele .pele-note[data-tone="pink"] :is(text, tspan) { fill: var(--yk-tint-pink); }
+.tk-pele .pele-rect {
+  --_r: var(--yk-radius-panel);
+  stroke: none;
+}
+.tk-pele .pele-sequence-number rect {
+  fill: var(--yk-n-7);
+  stroke: none;
+}
+.tk-pele .pele-sequence-number text {
+  fill: var(--yk-text-primary);
+  font-size: var(--cds-font-size-2xs);
+  font-weight: var(--font-weight-medium);
+}
 .tk-pele .pele-node.ok { --tk-tone: var(--yk-tint-green); }
 .tk-pele .pele-node.warn { --tk-tone: var(--yk-tint-yellow); }
 .tk-pele .pele-node.fail { --tk-tone: var(--yk-tint-orange); }

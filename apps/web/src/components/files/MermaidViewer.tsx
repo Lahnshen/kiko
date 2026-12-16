@@ -5,6 +5,13 @@ import { useEffect, useRef, useState } from "react"
 import DOMPurify from "dompurify"
 import type { DiagramType } from "pele/lazy"
 import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
+import { themedDiagramSource } from "~/chat/markdown/diagram-source"
+import {
+  annotateSequencePhases,
+  ensureAlloFontThenRefresh,
+  MERMAID_PELE_CONFIG,
+  prepareDiagramExpand,
+} from "~/chat/markdown/MermaidDiagram"
 import { Button, IconButton } from "~/components/ui/button"
 
 type Pele = typeof import("pele/lazy")
@@ -71,61 +78,8 @@ function sanitizeDiagramSvg(svg: string): Node {
   }
 }
 
-const PELE_VARS = [
-  "--pele-bg",
-  "--pele-fg",
-  "--pele-muted",
-  "--pele-line",
-  "--pele-surface",
-  "--pele-surface-alt",
-  "--pele-border",
-  "--pele-accent",
-  "--pele-critical",
-  "--pele-error",
-  "--pele-font",
-  "--pele-font-mono",
-  "--pele-radius",
-  "--pele-series-1",
-  "--pele-series-2",
-  "--pele-series-3",
-  "--pele-series-4",
-  "--pele-series-5",
-  "--pele-series-6",
-  "--pele-series-7",
-  "--pele-series-8",
-] as const
-
 const UNSAFE_MERMAID_SYNTAX =
   /%%\s*\{|^\s*---|<\/?(?!(?:br|b|strong|i|em|code|sub|sup)\b\s*\/?>)[A-Za-z]|<[!?]|@\s*\{|\b(?:img|image)\s*:|url\s*\(|@import|(?:https?|data|blob|file):/im
-
-function serializeSvgToBlobUrl(svg: SVGSVGElement, host: HTMLElement): string {
-  const clone = svg.cloneNode(true) as SVGSVGElement
-  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
-  const computed = getComputedStyle(host)
-  const rect = svg.getBoundingClientRect()
-  const width = Math.max(1, Math.ceil(rect.width || Number.parseFloat(svg.getAttribute("width") ?? "800") || 800))
-  const height = Math.max(1, Math.ceil(rect.height || Number.parseFloat(svg.getAttribute("height") ?? "600") || 600))
-  if (!clone.getAttribute("viewBox")) {
-    clone.setAttribute("viewBox", `0 0 ${width} ${height}`)
-  }
-  clone.setAttribute("width", String(width))
-  clone.setAttribute("height", String(height))
-
-  const inlineStyle: string[] = []
-  for (const name of PELE_VARS) {
-    const val = computed.getPropertyValue(name).trim()
-    if (val) inlineStyle.push(`${name}:${val}`)
-  }
-  const bg = computed.getPropertyValue("--pele-bg").trim()
-  if (bg) inlineStyle.push(`background:${bg}`)
-  if (inlineStyle.length > 0) {
-    const existing = clone.getAttribute("style")
-    clone.setAttribute("style", existing ? `${inlineStyle.join(";")};${existing}` : inlineStyle.join(";"))
-  }
-
-  const markup = new XMLSerializer().serializeToString(clone)
-  return URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }))
-}
 
 export interface MermaidViewerProps {
   readonly text: string
@@ -173,7 +127,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- renders the diagram into the mount node through mermaid, dropping stale renders
   useEffect(() => {
     if (unsafe) return
-    const trimmed = text.trim()
+    const trimmed = themedDiagramSource(text).trim()
     const mount = mountRef.current
     if (!mount) return
 
@@ -184,7 +138,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
     }
 
     let cancelled = false
-    let mounted: { destroy: () => void } | undefined
+    let mounted: { destroy: () => void; refresh?: () => void } | undefined
     setStatus("loading")
     setErrorMessage(null)
     mount.replaceChildren()
@@ -206,16 +160,26 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
         return
       }
 
-      const fontSize = variant === "inline" ? 12 : 13
+      const fontSize = detected === "sequence" ? 16 : variant === "inline" ? 13 : 14
+      const padding = detected === "sequence" ? 8 : 16
+      const cs = getComputedStyle(mountRef.current)
+      const fontFamily = cs.getPropertyValue("--pele-font").trim() || cs.fontFamily
+      const fontFamilyMono = cs.getPropertyValue("--pele-font-mono").trim() || undefined
       mounted = loaded.pele.mount(mountRef.current, trimmed, {
         links: false,
         images: false,
         zoom: false,
         autoDirection: false,
         fontSize,
+        padding,
+        maxWidth: 0,
+        config: MERMAID_PELE_CONFIG,
+        ...(fontFamily ? { fontFamily } : {}),
+        ...(fontFamilyMono ? { fontFamilyMono } : {}),
         sanitize: sanitizeDiagramSvg,
         onRender: () => {
           if (cancelled) return
+          annotateSequencePhases(mountRef.current)
           setStatus("ready")
           setErrorMessage(null)
         },
@@ -227,6 +191,8 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
           )
         },
       })
+      annotateSequencePhases(mountRef.current)
+      ensureAlloFontThenRefresh(() => mounted?.refresh?.(), () => cancelled)
     }).catch(() => {
       if (!cancelled) setStatus("error")
     })
@@ -260,21 +226,22 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
     if (!mount || !svg) return
 
     if (!isLightboxOpen()) {
-      const objectUrl = serializeSvgToBlobUrl(svg, mount)
-      const opened = openLightbox(
+      const payload = prepareDiagramExpand(svg)
+      openLightbox(
         [
           {
             id: `mermaid-${Date.now()}`,
             name: `${title?.replace(/\.(mmd|mermaid)$/i, "") || "Mermaid diagram"}.svg`,
-            src: objectUrl,
+            src: payload.src,
             mime: "image/svg+xml",
-            revokeOnClose: true,
+            svgMarkup: payload.svgMarkup,
+            svgClassName: payload.svgClassName,
+            svgSize: payload.svgSize,
           },
         ],
         0,
         trigger,
       )
-      if (!opened) URL.revokeObjectURL(objectUrl)
       return
     }
 
@@ -458,7 +425,7 @@ export default function MermaidViewer({ text, title, variant = "panel" }: Mermai
                 handleExpand(event.currentTarget)
               }
             }}
-            className="tk-pele flex w-full cursor-zoom-in justify-center rounded-lg bg-surface-panel p-4 shadow-card-ring outline-none focus-visible:shadow-focus [&_*]:animate-none! [&_svg]:h-auto [&_svg]:w-full [&_svg]:max-w-none"
+            className="tk-pele flex w-full cursor-zoom-in justify-center rounded-lg bg-surface-panel p-4 shadow-card-ring outline-none focus-visible:shadow-focus [&_*]:animate-none! [&_svg]:h-auto [&_svg]:w-auto [&_svg]:max-w-full"
           />
         </div>
       </div>

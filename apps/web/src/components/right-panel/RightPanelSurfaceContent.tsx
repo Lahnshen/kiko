@@ -4,15 +4,14 @@ import type { StoredFileTarget } from "~/components/files/FilePreviewPanel"
 import { relativeBasename } from "~/components/files/filePath"
 import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
+import { loadFilePreviewPanel } from "~/lib/route-chunks"
 import {
   useWorkspaceStore,
   type FileTabMode,
   type RightSidebarTab,
 } from "~/state/workspace-store"
 
-const LazyFilePreviewPanel = lazyChunk(() =>
-  import("~/components/files/FilePreviewPanel").then((m) => ({ default: m.FilePreviewPanel })),
-)
+const LazyFilePreviewPanel = lazyChunk(loadFilePreviewPanel, (m) => m.FilePreviewPanel)
 
 export interface RightPanelSurfaceContentProps {
   readonly tab: RightSidebarTab | null
@@ -113,7 +112,6 @@ export function RightPanelSurfaceContent({
             fallback={<div className="min-h-0 flex-1" aria-busy="true" aria-label="Loading file preview" />}
           >
             <LazyFilePreviewPanel
-              key={storedFile ? `stored-file:${storedFile.fileId}` : "workspace-files"}
               currentChannelId={currentChannelId}
               filePath={filePath}
               storedFile={storedFile}

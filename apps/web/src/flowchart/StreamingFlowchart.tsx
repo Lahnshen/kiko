@@ -177,7 +177,31 @@ export default function StreamingFlowchart({
     const svg = svgRef.current
     if (!svg || isLightboxOpen()) return
     const src = flowchartImageUrl(svg)
-    openLightbox([{ id: `flow-${src}`, name: `${displayTitle}.svg`, src, mime: "image/svg+xml" }], 0)
+    const vb = svg.viewBox.baseVal
+    const width = Math.ceil(vb.width || svg.clientWidth || 640)
+    const height = Math.ceil(vb.height || svg.clientHeight || 400)
+    const inlineClone = svg.cloneNode(true) as SVGSVGElement
+    inlineClone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
+    inlineClone.setAttribute("width", String(width))
+    inlineClone.setAttribute("height", String(height))
+    inlineClone.setAttribute("preserveAspectRatio", "xMidYMid meet")
+    inlineClone.style.width = "100%"
+    inlineClone.style.height = "100%"
+    inlineClone.style.maxWidth = "none"
+    openLightbox(
+      [
+        {
+          id: `flow-${src}`,
+          name: `${displayTitle}.svg`,
+          src,
+          mime: "image/svg+xml",
+          svgMarkup: new XMLSerializer().serializeToString(inlineClone),
+          svgClassName: "tk-flow",
+          svgSize: { width, height },
+        },
+      ],
+      0,
+    )
   }
 
   const toggleDirection = () => {
@@ -350,7 +374,7 @@ export default function StreamingFlowchart({
                             <rect
                               width={grp.width}
                               height={grp.height}
-                              rx={grp.group.kind === "lane" ? 6 : 10}
+                              rx={grp.group.kind === "lane" ? 6 : 8}
                               fill="var(--fc-group-bg)"
                               stroke="var(--fc-group-border)"
                               strokeWidth={1}
@@ -432,7 +456,7 @@ export default function StreamingFlowchart({
                                   <rect
                                     width={routed.labelSize.width}
                                     height={routed.labelSize.height}
-                                    rx={5}
+                                    rx={3}
                                     fill="var(--fc-label-bg)"
                                     stroke="var(--fc-label-border)"
                                     strokeWidth={1}

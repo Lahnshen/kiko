@@ -471,6 +471,7 @@ export function useSessionConfigureMutation() {
 export function useStoredFilesQuery() {
   return useBackendQuery({
     queryKey: queryKeys.files,
+    persist: true,
     queryFn: async (): Promise<readonly WorkspaceFile[]> => {
       const res = await callBackend("file.list", {})
       if (!Array.isArray(res)) return []
@@ -490,6 +491,7 @@ export interface WorkspaceTreeData {
 export function useWorkspaceTreeDataQuery() {
   return useBackendQuery({
     queryKey: queryKeys.workspaceFiles,
+    persist: true,
     queryFn: async (): Promise<WorkspaceTreeData> => {
       const res = await callBackend("workspace.list", {})
       const files: WorkspacePathEntry[] =

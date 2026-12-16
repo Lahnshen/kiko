@@ -58,7 +58,7 @@ export function serializeStandaloneSvg(svg: SVGSVGElement): string {
   backdrop.setAttribute("y", String(vb.y || 0))
   backdrop.setAttribute("width", String(w))
   backdrop.setAttribute("height", String(h))
-  backdrop.setAttribute("rx", "10")
+  backdrop.setAttribute("rx", "8")
   backdrop.setAttribute("fill", bg)
   clone.insertBefore(backdrop, clone.firstChild)
 

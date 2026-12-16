@@ -833,6 +833,9 @@ function LightboxViewer({ items, initialIndex, from, onClose }: LightboxViewerPr
                   src={currentSrc}
                   name={currentItem.name}
                   mimeType={currentItem.mime}
+                  svgMarkup={currentItem.svgMarkup}
+                  svgClassName={currentItem.svgClassName}
+                  svgSize={currentItem.svgSize}
                   onError={handleImageError}
                   onNaturalSize={handleNaturalSize}
                   overlay={

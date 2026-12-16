@@ -59,6 +59,11 @@ import {
   titleClippedPierreTreeRow,
 } from "./pierreTreeConfig"
 import {
+  prefetchStoredFile,
+  prefetchWorkspaceFile,
+  warmWorkspaceFilesInBackground,
+} from "./fileContentCache"
+import {
   useDeleteStoredFileMutation,
   useWorkspaceDeleteMutation,
   useWorkspaceMkdirMutation,
@@ -227,6 +232,27 @@ export function FileBrowserPanel({
   const [deleting, setDeleting] = useState(false)
 
   const defaultChannelSlug = currentChannelId || "main"
+  const hoverPrefetchTimerRef = useRef<number | undefined>(undefined)
+
+  // Warm small text files in the workspace tree into L1/L2 cache so clicks open in 0ms even on 2G/offline.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- prefetches visible small workspace files in the background after the tree loads
+  useEffect(() => {
+    const files = workspaceQuery.data?.files
+    if (!files || files.length === 0) return
+    const channelPrefix = `/workspace/channels/${defaultChannelSlug}/`
+    const prioritized = [...files]
+      .sort((a, b) => {
+        const aInChannel = a.path.startsWith(channelPrefix) ? 0 : 1
+        const bInChannel = b.path.startsWith(channelPrefix) ? 0 : 1
+        if (aInChannel !== bInChannel) return aInChannel - bInChannel
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+      })
+      .map((f) => f.path)
+    warmWorkspaceFilesInBackground(prioritized, 12)
+  }, [defaultChannelSlug, workspaceQuery.data?.files])
+
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- clears pending hover prefetch timer on unmount
+  useEffect(() => () => window.clearTimeout(hoverPrefetchTimerRef.current), [])
 
   const { treePaths, directoryPaths, metaByTreePath, existingRelPaths } = useMemo(() => {
     const meta = new Map<string, TreeItemMeta>()
@@ -1335,7 +1361,35 @@ export function FileBrowserPanel({
               onOpenFileRef.current(target, event.detail >= 2 ? "kept" : defaultOpenModeRef.current)
             }}
             style={pierreTreeStyle("dark")}
-            onPointerOver={titleClippedPierreTreeRow}
+            onPointerOver={(event) => {
+              titleClippedPierreTreeRow(event)
+              const row = event.nativeEvent
+                .composedPath()
+                .find(
+                  (node): node is HTMLElement =>
+                    node instanceof HTMLElement && node.matches("button[data-type='item']"),
+                )
+              const rawPath = row?.getAttribute("data-item-path")
+              if (!rawPath) return
+              const rel = stripTrailingSlash(rawPath)
+              const entry = metaByTreePathRef.current.get(rel)
+              if (!entry || entry.kind !== "file") return
+              window.clearTimeout(hoverPrefetchTimerRef.current)
+              hoverPrefetchTimerRef.current = window.setTimeout(() => {
+                if (entry.source === "workspace") {
+                  prefetchWorkspaceFile(entry.wsPath)
+                } else {
+                  prefetchStoredFile(
+                    entry.fileId,
+                    `/api/files/${encodeURIComponent(entry.fileId)}`,
+                    entry.size,
+                  )
+                }
+              }, 60)
+            }}
+            onPointerLeave={() => {
+              window.clearTimeout(hoverPrefetchTimerRef.current)
+            }}
           />
         </ErrorBoundary>
       )}

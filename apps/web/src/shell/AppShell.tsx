@@ -17,7 +17,12 @@ import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { retireL0Paint } from "~/lib/l0"
 import { markOnce } from "~/lib/rum"
-import { loadCommandPalette, loadSettings, prefetchWhenIdle } from "~/lib/route-chunks"
+import {
+  loadChatRightPanel,
+  loadCommandPalette,
+  loadSettings,
+  prefetchWhenIdle,
+} from "~/lib/route-chunks"
 import { cn } from "~/lib/utils"
 import { createChannel, openThread, useActiveThreadId } from "~/state/app-store"
 import { useWorkspaceStore } from "~/state/workspace-store"
@@ -32,10 +37,7 @@ const LazyShortcutsDialog = lazyChunk(() =>
   import("./ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog })),
 )
 const LazySettingsDialog = lazyChunk(loadSettings, (m) => m.SettingsDialog)
-const LazyChatRightPanel = lazyChunk(
-  () => import("~/components/right-panel/ChatRightPanel"),
-  (m) => m.ChatRightPanel,
-)
+const LazyChatRightPanel = lazyChunk(loadChatRightPanel, (m) => m.ChatRightPanel)
 const LazyQuickPeekDialog = lazyChunk(
   () => import("~/components/right-panel/QuickPeekDialog"),
   (m) => m.QuickPeekDialog,
@@ -67,9 +69,24 @@ export function useSidebarPeekControl(): SidebarPeekControl {
 export interface AppShellProps {
   readonly children: ReactNode
   readonly onNavigateThread: (id: string) => void
+  readonly pathname?: string
   readonly header?: ReactNode
   readonly renderMarkdown?: (md: string) => ReactNode
   readonly className?: string
+}
+
+function isNonThreadPathname(pathname: string | undefined): boolean {
+  if (!pathname) return false
+  return (
+    pathname === "/routines" ||
+    pathname.startsWith("/routines/") ||
+    pathname === "/scheduled" ||
+    pathname.startsWith("/scheduled/") ||
+    pathname === "/explore" ||
+    pathname.startsWith("/explore/") ||
+    pathname === "/p" ||
+    pathname.startsWith("/p/")
+  )
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -97,6 +114,7 @@ function hasOpenOverlayInPeek(): boolean {
 export function AppShell({
   children,
   onNavigateThread,
+  pathname,
   header,
   className,
 }: AppShellProps) {
@@ -109,12 +127,41 @@ export function AppShell({
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen)
   const quickPeekOpen = useWorkspaceStore((s) => Boolean(s.quickPeek?.items.length))
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar)
+  const isNonThreadRoute = isNonThreadPathname(pathname)
+  const effectiveRightPanelOpen = rightSidebarOpen && !isNonThreadRoute
+  const effectiveRightPanelExpanded = effectiveRightPanelOpen && rightSidebarExpanded
+  // Mount the right panel lazily on first open, then keep it warm across subsequent toggles so close/open
+  // CSS transitions run cleanly and @pierre/trees never remounts from scratch.
+  const [rightPanelMounted, setRightPanelMounted] = useState(() => effectiveRightPanelOpen)
+  if (effectiveRightPanelOpen && !rightPanelMounted) setRightPanelMounted(true)
+
+  const navigateThread = useCallback(
+    (id: string) => {
+      useWorkspaceStore.getState().revealMainForNavigation()
+      onNavigateThread(id)
+    },
+    [onNavigateThread],
+  )
+
+  const sidebarSlotProps = useMemo(
+    () => ({ activeThreadId, sidebarOpen, onNavigateThread: navigateThread, toggleSidebar }),
+    [activeThreadId, navigateThread, sidebarOpen, toggleSidebar],
+  )
+
+  const prevPathnameRef = useRef(pathname)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- restores main pane when router pathname changes from a maximized file view or narrow sheet
+  useEffect(() => {
+    if (prevPathnameRef.current !== pathname) {
+      prevPathnameRef.current = pathname
+      useWorkspaceStore.getState().revealMainForNavigation()
+    }
+  }, [pathname])
 
   const [sidebarPeeking, setSidebarPeeking] = useState(false)
   const [layoutEl, setLayoutEl] = useState<HTMLDivElement | null>(null)
   const [mainEl, setMainEl] = useState<HTMLElement | null>(null)
   const [chatDragHidePreview, setChatDragHidePreview] = useState(false)
-  const showChatDragHideOverlay = chatDragHidePreview && rightSidebarOpen && !rightSidebarExpanded
+  const showChatDragHideOverlay = chatDragHidePreview && effectiveRightPanelOpen && !effectiveRightPanelExpanded
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null)
   const openTimerRef = useRef<number | undefined>(undefined)
   const closeTimerRef = useRef<number | undefined>(undefined)
@@ -239,14 +286,12 @@ export function AppShell({
 
       if (e.key === "." && !e.shiftKey && !e.altKey) {
         e.preventDefault()
-        holdFrame("hotkey")
         useWorkspaceStore.getState().toggleRightSidebar?.()
         return
       }
 
       if (key === "e" && e.shiftKey && !e.altKey) {
         e.preventDefault()
-        holdFrame("hotkey")
         useWorkspaceStore.getState().openFilesExplorer?.()
         return
       }
@@ -308,13 +353,13 @@ export function AppShell({
         e.preventDefault()
         const id = createChannel("")
         openThread(id)
-        onNavigateThread(id)
+        navigateThread(id)
       }
     }
 
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [closeSidebarPeek, onNavigateThread, sidebarPeeking])
+  }, [closeSidebarPeek, navigateThread, sidebarPeeking])
 
   return (
     <SidebarPeekContext.Provider value={peekControl}>
@@ -367,10 +412,10 @@ export function AppShell({
         <ErrorBoundary variant="panel" label="sidebar">
           <ExclusiveSlot
             name="chrome.sidebar"
-            props={{ activeThreadId, sidebarOpen, onNavigateThread, toggleSidebar }}
+            props={sidebarSlotProps}
           >
             <LeftSidebar
-              onNavigateThread={onNavigateThread}
+              onNavigateThread={navigateThread}
               className={cn(
                 sidebarOpen && "max-md:fixed max-md:inset-y-0 max-md:start-0 max-md:z-40",
               )}
@@ -382,7 +427,7 @@ export function AppShell({
           <ErrorBoundary variant="panel" label="sidebar">
             <LeftSidebar
               peek
-              onNavigateThread={onNavigateThread}
+              onNavigateThread={navigateThread}
               onPeekPointerEnter={onSidebarPeekEnter}
               onPeekPointerLeave={onSidebarPeekLeave}
               onPeekClose={closeSidebarPeek}
@@ -396,7 +441,7 @@ export function AppShell({
           tabIndex={-1}
           className={cn(
             "relative flex min-w-0 flex-1 flex-col overflow-hidden bg-page",
-            rightSidebarOpen && rightSidebarExpanded && "min-[981px]:hidden",
+            effectiveRightPanelExpanded && "min-[981px]:hidden",
           )}
         >
           {header && (
@@ -427,7 +472,7 @@ export function AppShell({
           )}
         </main>
 
-        {rightSidebarOpen && (
+        {rightPanelMounted && (
           <ErrorBoundary variant="panel" label="right panel">
             <Suspense fallback={null}>
               <LazyChatRightPanel
@@ -435,6 +480,7 @@ export function AppShell({
                 currentChannelId={activeThreadId || null}
                 workspaceLayoutElement={layoutEl}
                 chatPaneElement={mainEl}
+                hiddenOnRoute={isNonThreadRoute}
                 onDragHideChatChange={setChatDragHidePreview}
               />
             </Suspense>
@@ -461,7 +507,7 @@ export function AppShell({
             onError={() => useWorkspaceStore.getState().setPaletteOpen(false)}
           >
             <Suspense fallback={null}>
-              <LazyCommandPalette onNavigateThread={onNavigateThread} />
+              <LazyCommandPalette onNavigateThread={navigateThread} />
             </Suspense>
           </ErrorBoundary>
         )}

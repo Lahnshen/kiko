@@ -208,10 +208,12 @@ function sanitizeMathDiagramSvg(svg: string): Node {
   }) ?? document.createDocumentFragment()
 }
 
-// Pele colors diagrams through these, which a standalone image cannot inherit.
-const PELE_COLOR_VARIABLES = [
+// Pele colors & typography tokens copied onto standalone SVG exports.
+const PELE_EXPORT_VARIABLES = [
   "--pele-bg",
   "--pele-fg",
+  "--pele-fg-on-dark",
+  "--pele-fg-on-light",
   "--pele-muted",
   "--pele-line",
   "--pele-surface",
@@ -219,29 +221,215 @@ const PELE_COLOR_VARIABLES = [
   "--pele-border",
   "--pele-accent",
   "--pele-critical",
+  "--pele-error",
+  "--pele-font",
+  "--pele-font-mono",
+  "--pele-radius",
+  "--pele-bold-weight",
+  "--dg-group",
+  "--dg-blue",
+  "--dg-aqua",
+  "--dg-green",
+  "--dg-yellow",
+  "--dg-orange",
+  "--dg-pink",
+  "--dg-violet",
   ...Array.from({ length: 8 }, (_, index) => `--pele-series-${index + 1}`),
 ]
+
+const EXPORT_PAD_PX = 24
+const DIAGRAM_PADDING = 16
+const SEQUENCE_PADDING = 8
+const SEQUENCE_FONT_SIZE = 16
+const DEFAULT_FONT_SIZE = 14
+
+/** Shared pele config for all Mermaid diagrams: render sequence actors once at the top. */
+export const MERMAID_PELE_CONFIG = {
+  sequence: {
+    mirrorActors: false,
+  },
+} as const
+
+/**
+ * Tags sequence diagram `Note` elements positioned inside a `rect` phase band so CSS drops the redundant inner box
+ * and colors each phase label in its band's Yuki tint (`data-in-rect` + `data-tone`).
+ */
+export function annotateSequencePhases(root: Element | null): void {
+  if (!root) return
+  const rects = [...root.querySelectorAll<SVGRectElement>(".pele-rect")]
+  if (rects.length === 0) return
+
+  const bands = rects
+    .map((el) => {
+      const x = Number.parseFloat(el.getAttribute("x") ?? "")
+      const y = Number.parseFloat(el.getAttribute("y") ?? "")
+      const width = Number.parseFloat(el.getAttribute("width") ?? "")
+      const height = Number.parseFloat(el.getAttribute("height") ?? "")
+      if (![x, y, width, height].every(Number.isFinite)) return null
+      const style = el.getAttribute("style") ?? ""
+      const toneMatch = /var\(--dg-(blue|aqua|green|yellow|orange|pink|violet|group)\)/.exec(style)
+      return {
+        x,
+        y,
+        right: x + width,
+        bottom: y + height,
+        tone: toneMatch?.[1] ?? "group",
+        area: width * height,
+      }
+    })
+    .filter((b): b is NonNullable<typeof b> => b !== null)
+    // Prefer the tightest enclosing band if rects are nested.
+    .sort((a, b) => a.area - b.area)
+
+  for (const note of root.querySelectorAll<SVGGElement>(".pele-note")) {
+    const box = note.querySelector<SVGRectElement>("rect")
+    if (!box) continue
+    const nx = Number.parseFloat(box.getAttribute("x") ?? "")
+    const ny = Number.parseFloat(box.getAttribute("y") ?? "")
+    const nw = Number.parseFloat(box.getAttribute("width") ?? "")
+    const nh = Number.parseFloat(box.getAttribute("height") ?? "")
+    if (![nx, ny, nw, nh].every(Number.isFinite)) continue
+    const cx = nx + nw / 2
+    const cy = ny + nh / 2
+    const match = bands.find((b) => cx >= b.x && cx <= b.right && cy >= b.y && cy <= b.bottom)
+    if (match) {
+      note.setAttribute("data-in-rect", "true")
+      if (match.tone !== "group") {
+        note.setAttribute("data-tone", match.tone)
+      } else {
+        note.removeAttribute("data-tone")
+      }
+    } else {
+      note.removeAttribute("data-in-rect")
+      note.removeAttribute("data-tone")
+    }
+  }
+}
+
+/** Triggers Allo webfont loading if not yet ready and refreshes pele text measurements once available. */
+export function ensureAlloFontThenRefresh(refresh: () => void, isDisposed: () => boolean): void {
+  if (typeof document === "undefined" || !document.fonts) return
+  const checkReady = () => {
+    try {
+      return document.fonts.check('400 14px "Allo"') && document.fonts.check('500 14px "Allo"')
+    } catch {
+      return document.fonts.status === "loaded"
+    }
+  }
+  if (checkReady()) return
+  void Promise.all([
+    document.fonts.load('400 14px "Allo"').catch(() => []),
+    document.fonts.load('500 14px "Allo"').catch(() => []),
+    document.fonts.ready,
+  ]).then(() => {
+    if (!isDisposed()) refresh()
+  })
+}
+
+export interface ExpandedDiagramPayload {
+  readonly src: string
+  readonly svgMarkup: string
+  readonly svgClassName: string
+  readonly svgSize: { readonly width: number; readonly height: number }
+}
+
+function measurePaddedSvg(svg: SVGSVGElement): {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+} {
+  const vb = svg.getAttribute("viewBox")?.trim().split(/[\s,]+/).map(Number)
+  if (vb && vb.length === 4 && vb.every((n) => Number.isFinite(n)) && vb[2]! > 0 && vb[3]! > 0) {
+    return {
+      x: vb[0]! - EXPORT_PAD_PX,
+      y: vb[1]! - EXPORT_PAD_PX,
+      width: Math.ceil(vb[2]! + EXPORT_PAD_PX * 2),
+      height: Math.ceil(vb[3]! + EXPORT_PAD_PX * 2),
+    }
+  }
+  const rect = svg.getBoundingClientRect()
+  const rawWidth = Math.max(1, Math.ceil(rect.width || Number.parseFloat(svg.getAttribute("width") ?? "640") || 640))
+  const rawHeight = Math.max(1, Math.ceil(rect.height || Number.parseFloat(svg.getAttribute("height") ?? "400") || 400))
+  return {
+    x: -EXPORT_PAD_PX,
+    y: -EXPORT_PAD_PX,
+    width: rawWidth + EXPORT_PAD_PX * 2,
+    height: rawHeight + EXPORT_PAD_PX * 2,
+  }
+}
+
+function inlineComputedSvgStyles(sourceSvg: SVGSVGElement, cloneSvg: SVGSVGElement): void {
+  const selector = "rect, path, polygon, circle, ellipse, line, polyline, text, tspan"
+  const srcNodes = sourceSvg.querySelectorAll(selector)
+  const dstNodes = cloneSvg.querySelectorAll(selector)
+  const count = Math.min(srcNodes.length, dstNodes.length)
+  for (let i = 0; i < count; i++) {
+    const srcEl = srcNodes[i]
+    const dstEl = dstNodes[i]
+    if (!(srcEl instanceof Element) || !(dstEl instanceof SVGElement)) continue
+    const cs = getComputedStyle(srcEl)
+    if (cs.fill) dstEl.style.fill = cs.fill
+    if (cs.stroke && cs.stroke !== "none") dstEl.style.stroke = cs.stroke
+    if (cs.strokeWidth) dstEl.style.strokeWidth = cs.strokeWidth
+    if (cs.opacity && cs.opacity !== "1") dstEl.style.opacity = cs.opacity
+    if (cs.fillOpacity && cs.fillOpacity !== "1") dstEl.style.fillOpacity = cs.fillOpacity
+    if (srcEl.tagName === "text" || srcEl.tagName === "tspan") {
+      if (cs.fontFamily) dstEl.style.fontFamily = cs.fontFamily
+      if (cs.fontWeight) dstEl.style.fontWeight = cs.fontWeight
+      if (cs.fontSize) dstEl.style.fontSize = cs.fontSize
+    }
+  }
+}
 
 let expandedImageUrl: string | null = null
 
 /**
- * A blob URL, unlike a data URL, passes the desktop connect-src policy that media
- * save and copy actions fetch through.
+ * Produces both a padded inline SVG payload (for crisp Lightbox rendering with full Yuki CSS & Allo font)
+ * and a standalone self-contained blob URL (with inlined computed colors for Save / Copy actions).
  */
-export function diagramImageUrl(svg: SVGSVGElement): string {
-  const element = svg.cloneNode(true) as SVGSVGElement
+export function prepareDiagramExpand(svg: SVGSVGElement): ExpandedDiagramPayload {
+  const box = measurePaddedSvg(svg)
+
+  // 1. Clean padded inline SVG for Lightbox DOM rendering (inherits .tk-pele & Allo @font-face natively).
+  const inlineClone = svg.cloneNode(true) as SVGSVGElement
+  inlineClone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
+  inlineClone.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`)
+  inlineClone.setAttribute("width", String(box.width))
+  inlineClone.setAttribute("height", String(box.height))
+  inlineClone.setAttribute("preserveAspectRatio", "xMidYMid meet")
+  inlineClone.style.maxWidth = "none"
+  inlineClone.style.height = "100%"
+  inlineClone.style.width = "100%"
+  const svgMarkup = new XMLSerializer().serializeToString(inlineClone)
+
+  // 2. Self-contained export blob URL with computed fills/strokes inlined for download/copy.
+  const exportClone = svg.cloneNode(true) as SVGSVGElement
+  exportClone.setAttribute("xmlns", "http://www.w3.org/2000/svg")
+  exportClone.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`)
+  exportClone.setAttribute("width", String(box.width))
+  exportClone.setAttribute("height", String(box.height))
+  exportClone.setAttribute("preserveAspectRatio", "xMidYMid meet")
   const computed = getComputedStyle(svg)
-  for (const name of PELE_COLOR_VARIABLES) {
+  for (const name of PELE_EXPORT_VARIABLES) {
     const value = computed.getPropertyValue(name).trim()
-    if (value) element.style.setProperty(name, value)
+    if (value) exportClone.style.setProperty(name, value)
   }
-  element.style.maxWidth = "none"
-  element.style.backgroundColor = getComputedStyle(document.body).backgroundColor
+  exportClone.style.maxWidth = "none"
+  exportClone.style.backgroundColor = getComputedStyle(document.body).backgroundColor
+  inlineComputedSvgStyles(svg, exportClone)
+
   if (expandedImageUrl) URL.revokeObjectURL(expandedImageUrl)
   expandedImageUrl = URL.createObjectURL(
-    new Blob([new XMLSerializer().serializeToString(element)], { type: "image/svg+xml" }),
+    new Blob([new XMLSerializer().serializeToString(exportClone)], { type: "image/svg+xml;charset=utf-8" }),
   )
-  return expandedImageUrl
+
+  return {
+    src: expandedImageUrl,
+    svgMarkup,
+    svgClassName: "tk-pele",
+    svgSize: { width: box.width, height: box.height },
+  }
 }
 
 export function MermaidDiagram({
@@ -249,7 +437,7 @@ export function MermaidDiagram({
   onExpand,
 }: {
   source: string
-  onExpand: (imageUrl: string) => void
+  onExpand: (payload: ExpandedDiagramPayload) => void
 }) {
   const [, setAttempt] = useState(0)
   const [renderError, setRenderError] = useState<string | null>(null)
@@ -262,20 +450,41 @@ export function MermaidDiagram({
   // Re-created, and so remounted, whenever the renderer, math support or source changes.
   const mountDiagram = (container: HTMLSpanElement) => {
     if (load.status !== "loaded") return
+    let disposed = false
+    const cs = getComputedStyle(container)
+    const fontFamily = cs.getPropertyValue("--pele-font").trim() || cs.fontFamily
+    const fontFamilyMono = cs.getPropertyValue("--pele-font-mono").trim() || undefined
+    const fontSize = type === "sequence" ? SEQUENCE_FONT_SIZE : DEFAULT_FONT_SIZE
+    const padding = type === "sequence" ? SEQUENCE_PADDING : DIAGRAM_PADDING
     const mounted = load.pele.mount(container, trimmedSource, {
       links: false,
       images: false,
       zoom: false,
+      fontSize,
+      padding,
+      // Let responsive SVG scaling fit the panel instead of pele's narrow compact mode wrapping message lines.
+      maxWidth: 0,
+      config: MERMAID_PELE_CONFIG,
+      ...(fontFamily ? { fontFamily } : {}),
+      ...(fontFamilyMono ? { fontFamilyMono } : {}),
       // Keep the author's direction; a wide diagram scales down to fit instead of turning vertical.
       autoDirection: false,
       ...(math ? { math, sanitize: sanitizeMathDiagramSvg } : { sanitize: sanitizeDiagramSvg }),
-      onRender: () => setRenderError(null),
+      onRender: () => {
+        annotateSequencePhases(container)
+        setRenderError(null)
+      },
       onError: (error) =>
         setRenderError(
           error instanceof Error ? error.message : "The diagram could not be rendered.",
         ),
     })
-    return () => mounted.destroy()
+    annotateSequencePhases(container)
+    ensureAlloFontThenRefresh(() => mounted.refresh(), () => disposed)
+    return () => {
+      disposed = true
+      mounted.destroy()
+    }
   }
 
   if (load.status === "failed") {
@@ -306,10 +515,13 @@ export function MermaidDiagram({
         className="block w-full cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-fill-accent"
         onClick={(event) => {
           const svg = event.currentTarget.querySelector("svg")
-          if (svg) onExpand(diagramImageUrl(svg))
+          if (svg) onExpand(prepareDiagramExpand(svg))
         }}
       >
-        <span ref={mountDiagram} className="flex w-full justify-center" />
+        <span
+          ref={mountDiagram}
+          className="flex w-full justify-center [&_svg]:h-auto [&_svg]:max-h-[600px] [&_svg]:w-auto [&_svg]:max-w-full"
+        />
       </button>
     </div>
   )

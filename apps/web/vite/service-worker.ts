@@ -39,8 +39,11 @@ const STATIC_CACHE_PREFIX = "yuki-static-"
 const SHELL_CACHE = \`\${SHELL_CACHE_PREFIX}\${BUILD}\`
 const STATIC_CACHE = \`\${STATIC_CACHE_PREFIX}\${BUILD}\`
 const PACKAGE_CACHE = "yuki-package-assets"
+const USER_FILES_CACHE = "yuki-user-files"
+const MAX_CACHED_USER_FILE_BYTES = 15 * 1024 * 1024
 const PACKAGE_VERSION_SEGMENT_RE = /^\\d+\\.\\d+\\.\\d+(?:[-+%][0-9A-Za-z.+%-]+)?$/
 const PACKAGE_ASSET_PATH_RE = /^\\/api\\/packages\\/pkg\\/((?:@[^/]+\\/)?[^/]+)\\/([^/]+)\\/(.+)$/
+const IMMUTABLE_USER_FILE_PATH_RE = /^\\/api\\/(?:v1\\/)?files\\/[^/]+$/
 const STATIC_PREFIXES = ["/brand/", "/fonts/", "/vendor/"]
 const SHELL_PATH = "/"
 const SERVICE_WORKER_PATH = "/sw.js"
@@ -72,8 +75,36 @@ function isImmutablePackageAssetPath(pathname) {
   return match !== null && PACKAGE_VERSION_SEGMENT_RE.test(match[2])
 }
 
+function isImmutableUserFileRequest(request, pathname) {
+  return IMMUTABLE_USER_FILE_PATH_RE.test(pathname) && !request.headers?.get?.("range")
+}
+
 async function clearPackageCache() {
-  await caches.delete(PACKAGE_CACHE)
+  await Promise.all([caches.delete(PACKAGE_CACHE), caches.delete(USER_FILES_CACHE)])
+}
+
+async function networkFirstUserFile(request, key) {
+  const cache = await caches.open(USER_FILES_CACHE)
+  try {
+    const response = await fetch(request)
+    if (response.status === 401 || response.status === 403) {
+      await caches.delete(USER_FILES_CACHE)
+      return response
+    }
+    if (response.ok && response.status === 200) {
+      const len = Number(response.headers.get("content-length") || 0)
+      if (!Number.isFinite(len) || len <= MAX_CACHED_USER_FILE_BYTES) {
+        try {
+          await cache.put(key, response.clone())
+        } catch {}
+      }
+    }
+    return response
+  } catch (error) {
+    const cached = await cache.match(key)
+    if (cached) return cached
+    throw error
+  }
 }
 
 async function clearAllCaches() {
@@ -226,6 +257,10 @@ self.addEventListener("fetch", (event) => {
 
   if (isImmutablePackageAssetPath(url.pathname)) {
     event.respondWith(cacheFirst(PACKAGE_CACHE, request, url.href))
+    return
+  }
+  if (isImmutableUserFileRequest(request, url.pathname)) {
+    event.respondWith(networkFirstUserFile(request, url.href))
     return
   }
   if (url.pathname.startsWith("/api/")) return

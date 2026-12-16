@@ -90,6 +90,9 @@ function hydrateFromHotSnapshot(): void {
       icon: item.icon && isChannelIcon(item.icon) ? item.icon : null,
       tone: item.tone && isChannelTone(item.tone) ? item.tone : null,
       unread: item.unread === true,
+      pinned: item.pinned === true,
+      archived: item.archived === true,
+      folder: typeof item.folder === "string" ? item.folder : null,
     },
   }))
   useAppStore.setState((s) => (s.sessionsLoaded ? s : { sessions, sessionsLoaded: true }))

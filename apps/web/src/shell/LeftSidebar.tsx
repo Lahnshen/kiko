@@ -30,6 +30,7 @@ import {
   Tick01Icon,
 } from "@hugeicons/core-free-icons"
 import {
+  memo,
   useCallback,
   useEffect,
   useSyncExternalStore,
@@ -1286,7 +1287,7 @@ function useIsMobileViewport(): boolean {
   return mobile
 }
 
-export function LeftSidebar(props: LeftSidebarProps) {
+export const LeftSidebar = memo(function LeftSidebar(props: LeftSidebarProps) {
   const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen)
   const isMobile = useIsMobileViewport()
 
@@ -1303,7 +1304,7 @@ export function LeftSidebar(props: LeftSidebarProps) {
   }
 
   return <LeftSidebarContent {...props} />
-}
+})
 
 function LeftSidebarContent({
   onNavigateThread,
@@ -1738,6 +1739,7 @@ function LeftSidebarContent({
   const handleNavigatePath = useCallback(
     (to: ReturnType<typeof KIKO_ROUTES.routines> | ReturnType<typeof KIKO_ROUTES.explore>) => {
       hidePeek()
+      useWorkspaceStore.getState().revealMainForNavigation()
       void navigate({ to: to as never })
       if (peek) {
         onPeekClose?.()
@@ -1755,6 +1757,7 @@ function LeftSidebarContent({
   const handleSelectThread = useCallback(
     (id: string) => {
       hidePeek()
+      useWorkspaceStore.getState().revealMainForNavigation()
       openThread(id)
       onNavigateThread(id)
       if (peek) {
