@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.21",
+    releasedAt: "2026-12-16",
+    headline: "Tempo Slate artifacts on a-*.kiko.works, grouped approvals, cross-chat inbox & chat polish",
+    summary: "Replaced the legacy artifact runtime with Tempo Slate v2 on isolated a-<slug>.kiko.works subdomains, added grouped approval docks, bidirectional cross-chat push and Activity Inbox, emoji pop reactions with the redesigned attachment tray, and L0 shell / instant file cache / Mermaid lightbox upgrades.",
+    unwrappedTitle: "What’s new in 0.3.21",
+    highlights: [
+      { title: "Tempo Slate v2 artifact runtime", detail: "Clean 4-table SlateStore, 1-DO-per-app TockActorDO SQLite/WS/SSE isolation, QuickJS server.ts with rou3/ufo, bidirectional MCP + events, and a-<slug>.kiko.works subdomains (-30k LOC)", icon: "sparkles" },
+      { title: "Grouped approvals & bidirectional cross-chat inbox", detail: "Added grouped approval checklists, resumable subagents, server-verified channel handoffs with callbacks/mentions/subscriptions, and the live Activity Inbox", icon: "tick" },
+      { title: "Emoji pop reactions, attachment tray & instant UI", detail: "Added spring emoji reactions, Round 5 attachment tray and sent file cards, 1:1 L0 shell, instant right-sidebar file cache, and inline colored Mermaid lightbox", icon: "flash" },
+    ],
+  },
+  {
     version: "0.3.20",
     releasedAt: "2026-12-16",
     headline: "Cloudflare Free-tier architecture, direct-to-R2 uploads & sub-50ms frontend boot",
