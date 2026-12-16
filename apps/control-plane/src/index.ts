@@ -1,5 +1,6 @@
 import { CURRENT_RELEASE, maxUploadBytes, isTimeZone, RumBatch, type ControlPlaneHealth } from "@kiko/protocol";
 import { readCapped } from "@kiko/protocol/capped-body";
+import { normalizeSlateSlug, SlateVisibility } from "@kiko/protocol/slate";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -10,12 +11,12 @@ import * as Cloudflare from "./Cloudflare.js";
 import * as ComposioCatalog from "./ComposioCatalog.js";
 import * as Gateway from "./Gateway.js";
 import * as GatewaySession from "./GatewaySession.js";
-import * as Publications from "./Publications.js";
 import type { JobAnswer } from "./ConnectJob.js";
 import { backendOriginFor, backendWorkerName, type ControlPlaneEnv } from "./env.js";
 import * as Reachability from "./Reachability.js";
 import { controlRuntime } from "./runtime.js";
 import * as ServerBundle from "./ServerBundle.js";
+import * as SlateRouter from "./SlateRouter.js";
 
 export { ConnectJob } from "./ConnectJob.js";
 
@@ -56,9 +57,13 @@ const ConnectBody = Schema.Struct({
   timezone: Schema.optionalKey(Schema.String),
 });
 const AccountBody = Schema.Struct({ accountId: Schema.NonEmptyString });
-const RegisterPublicationBody = Schema.Struct({
-  publicationId: Schema.NonEmptyString,
-  ownerKey: Schema.optionalKey(Schema.String),
+const RegisterSlateAppBody = Schema.Struct({
+  slug: Schema.NonEmptyString,
+  visibility: SlateVisibility,
+});
+const SlateTicketBody = Schema.Struct({
+  slug: Schema.NonEmptyString,
+  visibility: Schema.optionalKey(SlateVisibility),
 });
 const ProbeTokenBody = Schema.Struct({ cfApiToken: Schema.NonEmptyString });
 const DeployBody = Schema.Struct({
@@ -73,7 +78,8 @@ const DeployBody = Schema.Struct({
 // Decoders are built once per isolate instead of rebuilding the JSON schema pipeline on every request.
 const decodeConnectBody = Schema.decodeEffect(Schema.fromJsonString(ConnectBody));
 const decodeAccountBody = Schema.decodeEffect(Schema.fromJsonString(AccountBody));
-const decodeRegisterPublicationBody = Schema.decodeEffect(Schema.fromJsonString(RegisterPublicationBody));
+const decodeRegisterSlateAppBody = Schema.decodeEffect(Schema.fromJsonString(RegisterSlateAppBody));
+const decodeSlateTicketBody = Schema.decodeEffect(Schema.fromJsonString(SlateTicketBody));
 const decodeProbeTokenBody = Schema.decodeEffect(Schema.fromJsonString(ProbeTokenBody));
 const decodeDeployBody = Schema.decodeEffect(Schema.fromJsonString(DeployBody));
 const decodeRumBatch = Schema.decodeEffect(Schema.fromJsonString(RumBatch));
@@ -177,8 +183,22 @@ const healthPayload = Effect.fnUntraced(function* (env: ControlPlaneEnv) {
 });
 
 const JOB_ROUTE = /^\/api\/control\/jobs\/([0-9a-f]{32})(\/account|\/retry)?$/;
-const PUBLIC_ERROR_ROUTE = /^\/p\/([^/]+)\/_error$/;
-const PUBLIC_DB_ROUTE = /^\/p\/([^/]+)(\/db\/.+)$/;
+const SLATE_APP_ROUTE = /^\/api\/control\/slate\/apps\/([^/]+)$/;
+const DEFAULT_SLATE_APPS_DOMAIN = "kiko.works";
+
+const slateAppsDomain = (env: Pick<ControlPlaneEnv, "SLATE_APPS_DOMAIN">): string =>
+  env.SLATE_APPS_DOMAIN?.trim().replace(/^\.+/, "").replace(/\.+$/, "") || DEFAULT_SLATE_APPS_DOMAIN;
+
+const slateSubdomainPrefix = (env: Pick<ControlPlaneEnv, "SLATE_APPS_DOMAIN" | "SLATE_SUBDOMAIN_PREFIX">): string =>
+  (env.SLATE_SUBDOMAIN_PREFIX ?? SlateRouter.defaultSubdomainPrefix(slateAppsDomain(env))).trim().toLowerCase();
+
+const decodePathSegment = (raw: string): string | null => {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+};
 
 /**
  * Upgrades (or, with a pasted API token, first-deploys) the user's backend in one request. New OAuth connects go
@@ -316,34 +336,25 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
 ) {
   const url = new URL(request.url);
 
-  // Public artifact publication resolver, submit/read endpoints, error reporting, & minimal zero-cookie viewer shell
-  const isReadMethod = request.method === "GET" || request.method === "HEAD";
-  if (url.pathname.startsWith("/api/pub/")) {
-    const rest = url.pathname.slice("/api/pub/".length);
-    const slashIdx = rest.indexOf("/");
-    const handle = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
-    const subpath = slashIdx === -1 ? "" : rest.slice(slashIdx);
-    if (!subpath && isReadMethod) {
-      return yield* Publications.resolve(request, env.AUTH_DB, handle);
-    }
-    if (subpath === "/_error" && request.method === "POST") {
-      return yield* Publications.forwardSubpath(request, env.AUTH_DB, handle, "/_error");
-    }
-    if (subpath.startsWith("/db/") && (isReadMethod || request.method === "POST")) {
-      return yield* Publications.forwardSubpath(request, env.AUTH_DB, handle, subpath, url.search);
-    }
+  // Slate app subdomains are isolated apps: they must never fall through to app.kiko.works UI, control-plane APIs, or the gateway.
+  const appsDomain = slateAppsDomain(env);
+  const subPrefix = slateSubdomainPrefix(env);
+  const slateSlug = SlateRouter.extractSlateSubdomain(url.hostname, appsDomain, subPrefix);
+  if (slateSlug !== null) {
+    return yield* SlateRouter.routeSubdomainRequest(request, env, slateSlug);
   }
-  const publicErrorMatch = request.method === "POST" ? PUBLIC_ERROR_ROUTE.exec(url.pathname) : null;
-  if (publicErrorMatch) {
-    return yield* Publications.forwardSubpath(request, env.AUTH_DB, publicErrorMatch[1]!, "/_error");
-  }
-  const publicDbMatch = (isReadMethod || request.method === "POST") ? PUBLIC_DB_ROUTE.exec(url.pathname) : null;
-  if (publicDbMatch) {
-    return yield* Publications.forwardSubpath(request, env.AUTH_DB, publicDbMatch[1]!, publicDbMatch[2]!, url.search);
-  }
-  if (url.pathname.startsWith("/pub/") && isReadMethod) {
-    const handle = url.pathname.slice("/pub/".length).split("/")[0] ?? "";
-    return Publications.renderViewerShell(handle, url.origin, request.method);
+
+  // Pass through unrelated subdomains on the shared zone (e.g. clerk.kiko.works, accounts.kiko.works, www.kiko.works)
+  // untouched so the *.kiko.works/* wildcard route never intercepts non-app services.
+  const normalizedHost = url.hostname.toLowerCase();
+  if (
+    appsDomain === "kiko.works" &&
+    normalizedHost.endsWith(".kiko.works") &&
+    normalizedHost !== "app.kiko.works" &&
+    !isArtifactsHost(url, env)
+  ) {
+    // @effect-diagnostics-next-line globalFetchInEffect:off
+    return yield* Effect.promise(() => fetch(request));
   }
 
   // The dedicated artifacts domain never serves app.kiko.works' UI, control-plane APIs, gateway forwarding, or WebSockets.
@@ -434,6 +445,64 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   const user = authed.success;
   const backends = yield* Backends.Backends;
 
+  if (url.pathname === "/api/control/slate/apps" && request.method === "POST") {
+    const body = yield* readBody(request, decodeRegisterSlateAppBody);
+    const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
+    if (!record) return json({ ok: false, error: "no_backend" }, 404);
+    const registered = yield* SlateRouter.registerApp(env.AUTH_DB, {
+      slug: body.slug,
+      clerkUserId: user.userId,
+      ownerKey: record.accessKey,
+      backendOrigin: record.backendOrigin,
+      visibility: body.visibility,
+    });
+    if (!registered) return json({ ok: false, error: "invalid_slate_app" }, 400);
+    return json({ ok: true, ...registered }, 201);
+  }
+
+  const slateAppRoute = SLATE_APP_ROUTE.exec(url.pathname);
+  if (slateAppRoute && request.method === "DELETE") {
+    const slug = decodePathSegment(slateAppRoute[1]!);
+    if (slug === null) return json({ ok: false, error: "not_found" }, 404);
+    const deleted = yield* SlateRouter.unregisterApp(env.AUTH_DB, user.userId, slug);
+    return json({ ok: true, deleted });
+  }
+
+  if (url.pathname === "/api/control/slate/ticket" && request.method === "POST") {
+    const body = yield* readBody(request, decodeSlateTicketBody);
+    const slug = normalizeSlateSlug(body.slug);
+    if (!slug) return json({ ok: false, error: "invalid_slug" }, 400);
+    const masterKey = env.CONTROL_PLANE_MASTER_KEY?.trim();
+    if (!masterKey) return json({ ok: false, error: "not_configured" }, 503);
+    const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
+    if (!record) return json({ ok: false, error: "no_backend" }, 404);
+    const existing = yield* SlateRouter.getRegisteredApp(env.AUTH_DB, slug);
+    const needsSync =
+      existing === null ||
+      existing.clerkUserId !== user.userId ||
+      existing.backendOrigin !== record.backendOrigin ||
+      existing.ownerKey !== record.accessKey ||
+      (body.visibility !== undefined && body.visibility !== existing.visibility);
+    if (needsSync) {
+      const synced = yield* SlateRouter.registerApp(env.AUTH_DB, {
+        slug,
+        clerkUserId: user.userId,
+        ownerKey: record.accessKey,
+        backendOrigin: record.backendOrigin,
+        visibility: body.visibility ?? existing?.visibility ?? "private",
+      });
+      if (!synced) return json({ ok: false, error: "invalid_slate_app" }, 400);
+    }
+    const ticket = yield* SlateRouter.mintSubdomainTicket(masterKey, {
+      clerkUserId: user.userId,
+      slug,
+    });
+    const domain = slateAppsDomain(env);
+    const prefix = slateSubdomainPrefix(env);
+    const urlValue = `https://${prefix}${slug}.${domain}/?${SlateRouter.SLATE_TICKET_PARAM}=${encodeURIComponent(ticket)}`;
+    return json({ ok: true, ticket, url: urlValue });
+  }
+
   if (url.pathname === "/api/control/backend" && request.method === "GET") {
     const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
     if (!record || !env.CONTROL_PLANE_MASTER_KEY) {
@@ -496,27 +565,6 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
     return accounts._tag === "Success"
       ? json({ ok: true, accounts: accounts.success })
       : json({ ok: false, fault: accounts.failure.fault, error: accounts.failure.message }, 400);
-  }
-
-  if (url.pathname === "/api/control/publications" && request.method === "POST") {
-    const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
-    if (!record) return json({ ok: false, error: "no_backend" }, 404);
-    const body = yield* readBody(request, decodeRegisterPublicationBody);
-    const registered = yield* Publications.register(env.AUTH_DB, {
-      clerkUserId: user.userId,
-      ownerKey: body.ownerKey?.trim() || user.email || "owner",
-      backendOrigin: record.backendOrigin,
-      publicationId: body.publicationId,
-    });
-    if (!registered) return json({ ok: false, error: "invalid_backend_origin" }, 400);
-    const artifactsOrigin = env.ARTIFACTS_ORIGIN?.trim().replace(/\/$/, "") || url.origin;
-    return json({ ok: true, ...registered, shareBaseUrl: `${artifactsOrigin}/pub/${registered.handle}` }, 201);
-  }
-
-  if (url.pathname.startsWith("/api/control/publications/") && request.method === "DELETE") {
-    const handle = url.pathname.slice("/api/control/publications/".length);
-    const deleted = yield* Publications.unregister(env.AUTH_DB, user.userId, handle);
-    return json({ ok: true, deleted });
   }
 
   if (url.pathname === "/api/control/cloudflare/deploy" && request.method === "POST") {

@@ -60,19 +60,9 @@ When the owner explicitly asks for an Excalidraw drawing, sketch, or hand-drawn 
 const INLINE_HTML_PROMPT =
   "## Inline HTML cards (html_render)\nWhen the owner asks for a bespoke visual, UI card mockup, or interactive widget inline in chat that goes beyond the show_visual catalog, call html_render directly with self-contained HTML/CSS/JS (never write an HTML file to disk just to show a card in chat). Keep html/body transparent, use --foreground for primary text and --muted-foreground for secondary/caption text (never color: var(--muted), since --muted is a dark surface background!), use --card, --border, --primary, --radius, --font-sans, --font-mono, and avoid vh units or height:100% on html/body.";
 
-const ARTIFACTS_ONLY_PROMPT =
-  "## Workspace files and living artifacts\n" +
-  "When the owner asks you to build an interactive dashboard, web app, chart, tracker, calculator, tool, or shareable living UI, use the `artifact` tool (call `discover` first when you need exact `@tock/ui` sub-exports, `@tock/icons`, or shell recipes) and share the returned standalone `url` as a clickable Markdown link — never inline raw HTML/JS in chat.\n" +
-  "### Artifact UI & Craft (mandatory)\n" +
-  "- **Use `@tock/ui` (84 shadcn/ui families) + `@tock/icons` (157 Hugeicons) + `@tock/charts`:** Always compose real `@tock/ui` controls (`Button`, `Input`, `Textarea`, `InputGroup`, `Select`, `Switch`, `Tabs`, `SegmentedControl`, `Badge`, `ItemGroup`/`Item`, `DataTable`, `Dialog`, `Sheet`, `DropdownMenu`, `CommandDialog`, `Empty`, `Toaster`/`toast`, `Icon`). NEVER hand-roll raw `<button>`, `<input>`, `<textarea>`, `<select>`, or `<div class=\"card\">` styled with ad-hoc `<style>` overrides.\n" +
-  "- **Build real desktop app shells, never card soup:** For multi-view apps, wikis, notes, explorers, trackers, or dashboards, use full-bleed `SidebarProvider` + `Sidebar` (`SidebarHeader`, `SidebarContent`, `SidebarGroup`, `SidebarMenu`, `SidebarMenuItem`, `SidebarMenuButton`) + `SidebarInset` + `.yk-topbar` (`SidebarTrigger`) + hairline-separated `.yk-split`/`.yk-pane` or `ResizablePanelGroup` (`ResizablePanel` + `ResizableHandle`). For single-view tools, use `.yk-shell` + `.yk-topbar` + `.yk-content`.\n" +
-  "- **Zero AI-slop aesthetics:** Never add ALL-CAPS monospace eyebrows above headings (e.g. `SERVER.JS + SQLITE`), never stack gratuitous 4-card KPI rows above unrelated apps, never nest gray bordered boxes inside boxes, and never hardcode hex colors (`#7c6af7`, `#1e1e24`) — use Yuki tokens (`var(--yk-*)`) and `.yk-*` layout helpers (`.yk-shell`, `.yk-topbar`, `.yk-content`, `.yk-split`, `.yk-pane`, `.yk-pane-header`, `.yk-pane-body`, `.yk-between`, `.yk-spacer`, `.yk-row`, `.yk-stack`, `.yk-prose`).";
-
 const FILES_ONLY_PROMPT =
   "### Static workspace files & downloads\n" +
-  "When the owner asks for static documents, notes, reports, datasets, or source code files (`.md`, `.csv`, `.json`, scripts), write real workspace files using `file_write` in the current channel's workspace folder (viewable in the Right Sidebar Files viewer). To download files, images, PDFs, videos, `.zip` archives, GitHub repo zips, or npm `.tgz` tarballs from the internet, use `download_url` (omit `workspacePath`/`extractTo` for binary files so they save to Files and return `@file:<id>/<name>`, or pass `extractTo` to unpack `.zip`/`.tgz` directly into `/workspace`). Reference created artifact URLs, workspace paths, or `@file:<id>/<name>` refs clearly in your reply.";
-
-const WORKSPACE_FILES_PROMPT = `${ARTIFACTS_ONLY_PROMPT}\n${FILES_ONLY_PROMPT}`;
+  "When the owner asks for static documents, notes, reports, datasets, or source code files (`.md`, `.csv`, `.json`, scripts), write real workspace files using `file_write` in the current channel's workspace folder (viewable in the Right Sidebar Files viewer). To download files, images, PDFs, videos, `.zip` archives, GitHub repo zips, or npm `.tgz` tarballs from the internet, use `download_url` (omit `workspacePath`/`extractTo` for binary files so they save to Files and return `@file:<id>/<name>`, or pass `extractTo` to unpack `.zip`/`.tgz` directly into `/workspace`). Reference created workspace paths or `@file:<id>/<name>` refs clearly in your reply.";
 
 const CODEMODE_API_PROMPT = `## Codemode Runtime API\n\`\`\`ts\n${KIKO_CODEMODE_DTS}\n\`\`\``;
 
@@ -121,7 +111,6 @@ export function createPromptSections(deps: KikoToolsDeps): PromptSection[] {
         if (isScopedBackground) return STATIC_BACKGROUND_PROMPT;
         const channelId = (yield* getChannel(api))?.threadId ?? null;
         const visualsEnabled = yield* isInBoxEnabled(deps, "@tock/visuals", channelId);
-        const artifactsEnabled = yield* isInBoxEnabled(deps, "@tock/artifacts", channelId);
         const filesEnabled = yield* isInBoxEnabled(deps, "@tock/files", channelId);
         const parts: string[] = [
           MENTIONS_PROMPT,
@@ -135,11 +124,7 @@ export function createPromptSections(deps: KikoToolsDeps): PromptSection[] {
           parts.push(FLOWCHART_PROMPT, EXCALIDRAW_PROMPT, DIAGRAMS_PROMPT, INLINE_HTML_PROMPT);
           visualCatalog = describeVisualCatalog();
         }
-        if (artifactsEnabled && filesEnabled) {
-          parts.push(WORKSPACE_FILES_PROMPT);
-        } else if (artifactsEnabled) {
-          parts.push(ARTIFACTS_ONLY_PROMPT);
-        } else if (filesEnabled) {
+        if (filesEnabled) {
           parts.push(FILES_ONLY_PROMPT);
         }
         if (visualCatalog) parts.push(visualCatalog);

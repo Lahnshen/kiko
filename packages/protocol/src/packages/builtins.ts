@@ -57,9 +57,8 @@ export const BUILTIN_PACKAGE_SPECS: readonly BuiltinPackageSpec[] = [
   }),
   defineBuiltinPackage({
     id: "@tock/artifacts",
-    description: "Built-in living artifacts, revisions, datasets, bundles, and server actions",
-    tools: ["artifact", "list_artifact_tools", "call_artifact_tool"],
-    rpcHandlers: ["artifacts"],
+    description: "Built-in Slate artifacts: Document & Product apps, SQLite storage, MCP tools, and verification",
+    tools: ["slate_discover", "slate_publish", "slate_read", "slate_manage", "slate_verify", "slate_logs"],
     permissions: { storage: "own", webhooks: true },
   }),
   defineBuiltinPackage({

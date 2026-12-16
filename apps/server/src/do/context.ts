@@ -28,11 +28,10 @@ import type { Subagents } from "../runtime/Subagents.js";
 import { SubagentStartFailed, type KikoToolsDeps } from "../runtime/tools/helpers.js";
 import type { Vault } from "../storage/Vault.js";
 import type { Conversations } from "../channels/Conversations.js";
-import type { Artifacts } from "../storage/Artifacts.js";
-import type { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
 import type { Deliverables } from "../storage/Deliverables.js";
 import type { Settings } from "../storage/Settings.js";
 import type { SurfaceRecord, Surfaces } from "../storage/Surfaces.js";
+import type { SlateStore } from "../slate/store.js";
 import type { TaskRecord, Tasks } from "../storage/Tasks.js";
 import type { Visuals } from "../storage/Visuals.js";
 import type { ThinkingLevelOption } from "../types.js";
@@ -65,8 +64,7 @@ export interface KikoContext {
   readonly pipelines: Pipelines["Service"];
   readonly reports: Reports["Service"];
   readonly surfaces: Surfaces["Service"];
-  readonly artifacts: Artifacts["Service"];
-  readonly artifactLive: ArtifactLiveStore["Service"];
+  readonly slate: SlateStore["Service"];
   readonly visuals: Visuals["Service"];
   readonly emails: Email["Service"];
   readonly webhooks: Webhooks["Service"];
@@ -320,8 +318,7 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     skills: ctx.skills,
     workspace: ctx.workspace,
     surfaces: ctx.surfaces,
-    artifacts: ctx.artifacts,
-    artifactLive: ctx.artifactLive,
+    slate: ctx.slate,
     visuals: ctx.visuals,
     tasks: ctx.tasks,
     djs: ctx.djs,
@@ -341,7 +338,7 @@ export function kikoToolsDeps(ctx: KikoContext): KikoToolsDeps {
     runPipeline: (id, input) => ctx.pipelines.run(id, input ?? ""),
     resumePipeline: (id, ok, note) => ctx.pipelines.resume(id, ok, note),
     onSurfaceUpdated: (s: SurfaceRecord) => ctx.stream.announce("surface.updated", s),
-    onArtifactEvent: (ev) => ctx.stream.announce("artifact.event", ev),
+    onSlateEvent: (ev) => ctx.stream.announce("artifact.event", ev),
     getOwner: ctx.getOwner,
     getAppOrigin: () => {
       const live = ctx.getAppOrigin?.().trim();

@@ -55,7 +55,7 @@ describe("TockDO live edge tools, transcript history, and prompt context", () =>
     const tools = firstBody.tools ?? [];
     expect(tools.length).toBeGreaterThan(0);
     const toolNames = tools.map((tool) => tool.function?.name).filter((name): name is string => typeof name === "string");
-    expect(toolNames).toEqual(expect.arrayContaining(["task_list", "task_write", "memory_search", "file_read", "file_write", "artifact", "web_fetch"]));
+    expect(toolNames).toEqual(expect.arrayContaining(["task_list", "task_write", "memory_search", "file_read", "file_write", "web_fetch"]));
     expect(tools[0]).toMatchObject({
       type: "function",
       function: { name: expect.any(String), description: expect.any(String), parameters: { type: "object" } },

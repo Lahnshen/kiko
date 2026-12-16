@@ -1,7 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { executeArtifactCommand } from "../src/do/artifact-ops.js";
 import {
   prepareTockTurnLease,
   type LivingDeltaCommit,
@@ -12,8 +11,6 @@ import {
 import type { TockDO } from "../src/do/index.js";
 import { handleEdgeChatStreamRequest, runScheduledLivingPoll } from "../src/edge/edge-lease-handlers.js";
 import { sealEdgeIoTicket } from "../src/edge/io-ticket.js";
-import { handlePublicArtifactRequest } from "../src/http/artifacts.js";
-import { Artifacts } from "../src/storage/Artifacts.js";
 import type { WorkerEnv } from "../src/worker-env.js";
 import { makeDomainRuntime, routinesWith, testSeed } from "./support/domain.js";
 
@@ -25,33 +22,6 @@ const freshDo = (prefix: string) =>
 
 function makeScheduledController(scheduledTime = Date.now()): ScheduledController {
   return { cron: "*/5 * * * *", scheduledTime, noRetry() {} };
-}
-
-class FakeR2 {
-  readonly objects = new Map<string, string>();
-  async put(key: string, value: unknown): Promise<void> {
-    this.objects.set(key, typeof value === "string" ? value : String(value));
-  }
-  async get(key: string): Promise<{ readonly text: () => Promise<string> } | null> {
-    const body = this.objects.get(key);
-    return body === undefined ? null : { text: async () => body };
-  }
-  async delete(key: string): Promise<void> {
-    this.objects.delete(key);
-  }
-}
-
-class FakeKV {
-  readonly store = new Map<string, string>();
-  async get(key: string): Promise<string | null> {
-    return this.store.get(key) ?? null;
-  }
-  async put(key: string, value: string): Promise<void> {
-    this.store.set(key, value);
-  }
-  async delete(key: string): Promise<void> {
-    this.store.delete(key);
-  }
 }
 
 afterEach(() => {
@@ -417,128 +387,5 @@ describe("F3 bug 4: mutating edge/archive RPCs initialize the domain via started
       }
     });
     expect(startCalls).toBe(2);
-  });
-});
-
-describe("F3 bug 5: publication lifecycle materializes and revokes edge artifacts", () => {
-  it("materializes frozen publications on create/rotate and revokes them on revoke with zero DO wakes", async () => {
-    const r2 = new FakeR2();
-    const kv = new FakeKV();
-    const stub = freshDo("audit-f3-publication-edge");
-    await runInDurableObject(stub, async (_instance, state) => {
-      const edgeEnv: WorkerEnv = {
-        ...testEnv,
-        FILES: r2 as unknown as R2Bucket,
-        EDGE_KV: kv as unknown as KVNamespace,
-      };
-      const domain = makeDomainRuntime(testSeed({ ctx: state, env: edgeEnv }));
-      const created = await domain.runPromise(
-        Artifacts.use((artifacts) =>
-          artifacts.create({
-            title: "Edge Published",
-            files: { "app.js": `export default function App() { return null }` },
-          }),
-        ),
-      );
-      expect(created.ok).toBe(true);
-      if (!created.ok) return;
-      const artifactId = created.artifact.id;
-      const publicationResult = (await domain.runPromise(
-        executeArtifactCommand({
-          op: "createPublication",
-          artifactId,
-          refreshMode: "frozen",
-          projections: [],
-        }),
-      )) as { ok: true; publication: { id: string; revocationEpoch: number }; secret: string };
-      expect(publicationResult.ok).toBe(true);
-      const pubId = publicationResult.publication.id;
-      const oldSecret = publicationResult.secret;
-      const metaKey = `pub:meta:${pubId}`;
-      const meta = JSON.parse(kv.store.get(metaKey) ?? "null") as {
-        pubId: string;
-        owner: string;
-        artifactId: string;
-        refreshMode: string;
-        revocationEpoch: number;
-        secretHash: string;
-        revokedAt: number | null;
-      };
-      expect(meta).toMatchObject({
-        pubId,
-        owner: "owner@test",
-        artifactId,
-        refreshMode: "frozen",
-        revocationEpoch: 1,
-        revokedAt: null,
-      });
-      expect(r2.objects.size).toBe(1);
-
-      let stubCalls = 0;
-      const noWakeStub = {
-        artifactCommand: async () => {
-          stubCalls += 1;
-          throw new Error("unexpected_do_wake");
-        },
-      } as unknown as DurableObjectStub<TockDO>;
-      const edgeOptions = {
-        FILES: r2 as unknown as R2Bucket,
-        EDGE_KV: kv as unknown as KVNamespace,
-        edgeCache: null,
-        now: 1_780_000_000_000,
-      };
-      const fetchPublic = (secret: string) => {
-        const request = new Request(`https://tock.test/a/pub/owner%40test/${pubId}`, {
-          headers: { "x-artifact-secret": secret },
-        });
-        return Effect.runPromise(
-          handlePublicArtifactRequest(
-            request,
-            new URL(request.url),
-            () => {
-              stubCalls += 1;
-              return noWakeStub;
-            },
-            edgeOptions,
-          ),
-        );
-      };
-
-      const served = await fetchPublic(oldSecret);
-      expect(served?.status).toBe(200);
-      expect(await served!.json()).toMatchObject({
-        publicationId: pubId,
-        artifactId,
-        title: "Edge Published",
-        refreshMode: "frozen",
-      });
-
-      const rotated = (await domain.runPromise(
-        executeArtifactCommand({ op: "rotatePublication", artifactId, publicationId: pubId }),
-      )) as { ok: true; secret: string };
-      expect(rotated.ok).toBe(true);
-      const newSecret = rotated.secret;
-      const rotatedMeta = JSON.parse(kv.store.get(metaKey) ?? "null") as {
-        revocationEpoch: number;
-        secretHash: string;
-      };
-      expect(rotatedMeta.revocationEpoch).toBe(2);
-      expect(rotatedMeta.secretHash).not.toBe(meta.secretHash);
-      expect((await fetchPublic(oldSecret))?.status).toBe(404);
-      expect((await fetchPublic(newSecret))?.status).toBe(200);
-
-      const revoked = (await domain.runPromise(
-        executeArtifactCommand({ op: "revokePublication", artifactId, publicationId: pubId }),
-      )) as { revoked: boolean };
-      expect(revoked.revoked).toBe(true);
-      const revokedMeta = JSON.parse(kv.store.get(metaKey) ?? "null") as {
-        revocationEpoch: number;
-        revokedAt: number | null;
-      };
-      expect(revokedMeta.revocationEpoch).toBe(3);
-      expect(revokedMeta.revokedAt).toEqual(expect.any(Number));
-      expect((await fetchPublic(newSecret))?.status).toBe(404);
-      expect(stubCalls).toBe(0);
-    });
   });
 });

@@ -4,7 +4,6 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Threads } from "../channels/Threads.js";
@@ -18,15 +17,10 @@ import { DoTasks } from "../platform/DoTasks.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { encodeJson } from "../platform/Json.js";
 import { Guards } from "../runtime/Guards.js";
-import { ArtifactLiveStore } from "../storage/ArtifactLiveStore.js";
-import { Artifacts } from "../storage/Artifacts.js";
 import { Settings } from "../storage/Settings.js";
 import { Surfaces } from "../storage/Surfaces.js";
 import { Tasks } from "../storage/Tasks.js";
-import { Vault } from "../storage/Vault.js";
 import type { RoutineRecord } from "../types.js";
-import { applyTriggerToArtifactBindings } from "./artifact-living.js";
-import { extractActionSignals, parseManagedCronPrompt } from "./artifact-trigger-tags.js";
 import { assembleMorningBriefSnapshot, type MorningBriefSnapshot } from "./morning-brief.js";
 import { Push } from "./Push.js";
 import {
@@ -70,7 +64,6 @@ class RoutineWatchFailed extends Schema.TaggedError<RoutineWatchFailed>()("Routi
 }
 
 const textDecoder = new TextDecoder();
-const decodeJsonUnknown = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const DAY_MS = 24 * 60 * 60_000;
 
 const failureMessage = (cause: Cause.Cause<unknown>): string => {
@@ -100,9 +93,6 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
   const webhooks = yield* Webhooks;
   const mcp = yield* Mcp;
   const surfaces = yield* Surfaces;
-  const artifactLive = yield* ArtifactLiveStore;
-  const artifacts = yield* Artifacts;
-  const vault = yield* Vault;
   const sessions = yield* DoSessions;
   const alarms = yield* DoTasks;
   const events = yield* DomainEvents;
@@ -211,9 +201,8 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
       return { ran: false, skippedUnchanged: false, wokeModel: false } satisfies RoutineExecution;
     }
     const cfg = yield* settings.get();
-    const managedCron = parseManagedCronPrompt(routine.prompt);
     if (routine.enabled) {
-      yield* store.reschedule(routine.id, managedCron?.timezone || cfg.timezone).pipe(
+      yield* store.reschedule(routine.id, cfg.timezone).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning(`executeRoutine reschedule(${routine.id}) failed: ${failureMessage(cause)}`),
         ),
@@ -266,55 +255,6 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
         }
       }
 
-      if (managedCron) {
-        const ts = yield* Clock.currentTimeMillis;
-        const outcomes = yield* applyTriggerToArtifactBindings(
-          { live: artifactLive, djs, events, artifacts, vault },
-          "routine",
-          routine.id,
-          managedCron.input,
-          { sourceEventId: runId, sourceTimestamp: ts, causeId: runId },
-        );
-        const signals = extractActionSignals(outcomes.map((o) => o.result));
-        for (const note of signals.notifications) {
-          yield* sessions.notifyOwner(note.title, note.body, note.urgency, targetSession);
-        }
-        const failedCount = outcomes.filter((o) => !o.ok).length;
-        const appliedCount = outcomes.filter((o) => o.applied).length;
-        if (outcomes.length > 0 && failedCount === outcomes.length) {
-          const firstErr = outcomes.find((o) => o.error)?.error ?? "artifact_trigger_failed";
-          return yield* finish(
-            { status: "failed", changed: false, wokeModel: false, error: firstErr },
-            { skippedUnchanged: false, wokeModel: false },
-          );
-        }
-        if (signals.wakeMessages.length > 0) {
-          const receipt = yield* sessions.wake({
-            sessionId: targetSession,
-            threadId: routine.channelId,
-            text: `[artifact-trigger:${managedCron.artifactId}:${managedCron.key}] ${signals.wakeMessages.join("\n")}`,
-            runContextQuery: managedCron.action,
-            background: true,
-            useBackgroundModel: true,
-            entry: { kind: "kiko.routine", data: { routineId: routine.id, name: routine.name, runId } },
-          });
-          yield* store.markRun(routine.id, null);
-          yield* store.attachOperation(runId, receipt.sessionId ?? targetSession, String(receipt.operationId));
-          yield* announceSchedule;
-          return { ran: true, skippedUnchanged: false, wokeModel: true, runId } satisfies RoutineExecution;
-        }
-        yield* store.markRun(routine.id, null);
-        return yield* finish(
-          {
-            status: "done",
-            changed: appliedCount > 0,
-            wokeModel: false,
-            summary: `artifact_trigger:${managedCron.action}:${appliedCount}/${outcomes.length}`,
-          },
-          { skippedUnchanged: false, wokeModel: false },
-        );
-      }
-
       const { checkPayload, hashInput, isWatch } = yield* collectWatchPayload(routine);
       const hash = yield* Effect.promise(() => sha256Hex(hashInput));
       // Preview the change without persisting: the hash is marked (and queued notifications drained) only after a
@@ -336,33 +276,11 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
         }
       });
 
-      // Feed living artifact datasets bound to this routine on first run or whenever data changes (or manual runs),
-      // before quietIfUnchanged / surfaceId early returns so dashboards always populate cleanly with zero model calls.
-      const artifactInput: unknown = checkPayload
-        ? Option.getOrElse(decodeJsonUnknown(checkPayload), () => ({ text: checkPayload }))
-        : { routineId: routine.id, name: routine.name };
-      const shouldFeedArtifacts = manual || isFirstRun || changedSinceLast || !routine.quietIfUnchanged;
-      const artifactOutcomes = shouldFeedArtifacts
-        ? yield* applyTriggerToArtifactBindings(
-            { live: artifactLive, djs, events, artifacts, vault },
-            "routine",
-            routine.id,
-            artifactInput,
-            { sourceEventId: runId, sourceTimestamp: yield* Clock.currentTimeMillis, causeId: runId },
-          )
-        : [];
-
       if (!manual && routine.quietIfUnchanged && (!changedSinceLast || (isWatch && isFirstRun))) {
         yield* store.markRun(routine.id, hash);
-        const appliedCount = artifactOutcomes.filter((o) => o.applied).length;
         return yield* finish(
-          {
-            status: appliedCount > 0 ? "done" : "skipped",
-            changed: appliedCount > 0,
-            wokeModel: false,
-            ...(appliedCount > 0 ? { summary: `artifact_datasets_updated:${appliedCount}/${artifactOutcomes.length}` } : {}),
-          },
-          { skippedUnchanged: appliedCount === 0, wokeModel: false },
+          { status: "skipped", changed: false, wokeModel: false },
+          { skippedUnchanged: true, wokeModel: false },
         );
       }
 
@@ -386,35 +304,6 @@ export const makeExecute = Effect.fnUntraced(function* (store: RoutineStoreOps) 
               { skippedUnchanged: false, wokeModel: false },
             );
           }
-        }
-      }
-
-      if (artifactOutcomes.length > 0) {
-        const failedCount = artifactOutcomes.filter((o) => !o.ok).length;
-        const appliedCount = artifactOutcomes.filter((o) => o.applied).length;
-        if (failedCount === artifactOutcomes.length) {
-          const firstErr = artifactOutcomes.find((o) => o.error)?.error ?? "artifact_binding_failed";
-          return yield* finish(
-            { status: "failed", changed: false, wokeModel: false, error: firstErr },
-            { skippedUnchanged: false, wokeModel: false },
-          );
-        }
-        const explicitWake =
-          typeof artifactInput === "object" &&
-          artifactInput !== null &&
-          !Array.isArray(artifactInput) &&
-          (artifactInput as Record<string, unknown>).wake === true;
-        if (!explicitWake) {
-          yield* commitSuccess;
-          return yield* finish(
-            {
-              status: "done",
-              changed: appliedCount > 0,
-              wokeModel: false,
-              summary: `artifact_datasets_updated:${appliedCount}/${artifactOutcomes.length}`,
-            },
-            { skippedUnchanged: false, wokeModel: false },
-          );
         }
       }
 
