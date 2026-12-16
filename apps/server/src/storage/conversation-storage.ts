@@ -1,93 +1,37 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
-  type CommitResult,
-  type ConversationId,
-  type ConversationQuery,
-  type ConversationRecord,
-  type Cursor,
-  type DocumentAddress,
-  type DocumentId,
-  type DocumentPoint,
-  type DocumentQuery,
-  type DocumentRecord,
-  type EntryId,
-  type EntryQuery,
-  type EntryRecord,
-  type Id,
-  type Page,
-  type Seq,
-  type Storage,
-  StorageRequestError,
-  type StorageWrite,
-  type StoredDocument,
-  type SubmissionId,
-  type SubmissionQuery,
-  type SubmissionRecord,
-  type TaskId,
-  type TaskQuery,
-  type TaskRecord,
+  type CommitResult, type ConversationId, type ConversationQuery, type ConversationRecord,
+  type Cursor, type DocumentAddress, type DocumentId, type DocumentPoint, type DocumentQuery,
+  type DocumentRecord, type EntryId, type EntryQuery, type EntryRecord, type Id, type Page, type Seq,
+  type Storage, StorageRequestError, type StorageWrite, type StoredDocument, type SubmissionId,
+  type SubmissionQuery, type SubmissionRecord, type TaskId, type TaskQuery, type TaskRecord,
 } from "@earendil-works/pi-durable";
 import {
-  type AddressIndexEntry,
-  addressKey,
-  buildPage,
-  type CachedConvState,
-  clone,
-  cloneAndFreeze,
-  type ConversationSqliteStorageOptions,
-  createEmptyConvState,
-  cursorAfter,
-  decodeBlob,
-  type DocumentAction,
-  encodeBlob,
-  freeze,
-  hasActiveWork,
-  hydrateConvState,
-  insertSorted,
-  isAliveAt,
-  isCurrentOnly,
-  materializeStored,
-  type PreparedBatch,
-  recordAddressKey,
-  type RecordTable,
-  scanStart,
-  scopeKey,
-  serializeConvState,
-  type StoredDocumentState,
-  type StoredRevision,
-  toId,
-  toSeq,
-  restoreConvState,
-  snapshotConvState,
-  type ConvStateSnapshot,
-  type TranscriptHit,
-  type TranscriptTurn,
+  type AddressIndexEntry, addressKey, buildPage, type CachedConvState, clone, cloneAndFreeze,
+  type ConversationSqliteStorageOptions, createEmptyConvState, cursorAfter, decodeBlob,
+  type DocumentAction, encodeBlob, freeze, hasActiveWork, hydrateConvState, insertSorted,
+  isAliveAt, isCurrentOnly, materializeStored, type PreparedBatch, recordAddressKey,
+  type RecordTable, scanStart, scopeKey, serializeConvState, type StoredDocumentState,
+  type StoredRevision, toId, toSeq, restoreConvState, snapshotConvState, type ConvStateSnapshot,
+  type TranscriptHit, type TranscriptTurn,
 } from "./conversation-codec.js";
 import {
-  appendTranscriptRows,
-  bufferTranscriptTurn,
-  collectPersistedBufferedTurns,
-  ConversationRecordOwnerIndex,
-  drainBufferedTranscript,
-  flushAllTranscript,
-  flushPendingTranscriptForSearch,
-  indexTranscriptTurns,
-  type RecordOwnerKind,
-  searchTranscriptFts,
-  settleRawTranscriptTurn,
-  shouldFlushTranscript,
-  type TranscriptFlushDeps,
-  type TranscriptSqlRead,
+  appendTranscriptRows, bufferTranscriptTurn, collectPersistedBufferedTurns,
+  ConversationRecordOwnerIndex, drainBufferedTranscript, flushAllTranscript,
+  flushPendingTranscriptForSearch, indexTranscriptTurns, type RecordOwnerKind, searchTranscriptFts,
+  settleRawTranscriptTurn, shouldFlushTranscript, type TranscriptFlushDeps, type TranscriptSqlRead,
   type TranscriptSqlWrite,
 } from "./conversation-transcript.js";
 import {
-  CONVERSATION_SCHEMA_VERSION,
-  createConversationSchema,
-  ensureConversationActiveSchema,
-  ensureConversationRecordOwnersSchema,
-  readConversationMeta,
+  CONVERSATION_SCHEMA_VERSION, createConversationSchema, ensureConversationActiveSchema,
+  ensureConversationRecordOwnersSchema, readConversationMeta,
 } from "./conversation-schema.js";
+import {
+  compactConversationEntries, type CompactColdBlocksResult, DEFAULT_BLOCK_SIZE,
+  DEFAULT_KEEP_HOT_TAIL, ensureConversationBlocksSchema, findConversationBlockEntry,
+  probeConversationBlocks, scanConversationEntriesWithBlocks,
+} from "./conversation-blocks.js";
 
 export type { ConversationSqliteStorageOptions, TranscriptHit };
 
@@ -144,6 +88,7 @@ export class ConversationSqliteStorage implements Storage {
   #nextSeq = 1;
   #reservedId = 2;
   #reservedSeq = 1;
+  #hasEntryBlocks = false;
   #closed = false;
 
   private constructor(store: DurableObjectStorage, options: ConversationSqliteStorageOptions = {}) {
@@ -155,6 +100,7 @@ export class ConversationSqliteStorage implements Storage {
     );
     this.#sessionState = createEmptyConvState(SESSION_STATE_ID, false);
     this.#openSchema();
+    this.#hasEntryBlocks = probeConversationBlocks(this.#store.sql);
     this.#sessionState = this.#readConvStateRow(SESSION_STATE_ID);
   }
 
@@ -280,8 +226,10 @@ export class ConversationSqliteStorage implements Storage {
         "SELECT commit_seq, record FROM pi_entries WHERE conversation_id = ? AND id = ?",
         [segment.conversationId, entryId],
       )[0];
-      if (row !== undefined) {
-        return { entry: decodeBlob<EntryRecord>(row.record), commitSeq: toSeq(row.commit_seq) };
+      if (row !== undefined) return { entry: decodeBlob<EntryRecord>(row.record), commitSeq: toSeq(row.commit_seq) };
+      if (this.#hasEntryBlocks) {
+        const item = findConversationBlockEntry(this.#store.sql, segment.conversationId, entryId);
+        if (item !== undefined) return { entry: item.record as EntryRecord, commitSeq: toSeq(item.commitSeq) };
       }
     }
     return undefined;
@@ -337,6 +285,10 @@ export class ConversationSqliteStorage implements Storage {
     for (const segment of ordered) {
       const remaining = limit + 1 - values.length;
       if (remaining <= 0) break;
+      if (this.#hasEntryBlocks) {
+        values.push(...scanConversationEntriesWithBlocks(this.#store.sql, segment.conversationId, order, remaining, segment.minId, segment.maxId));
+        continue;
+      }
       const clauses = ["conversation_id = ?"];
       const params: SqlStorageValue[] = [segment.conversationId];
       if (segment.minId !== undefined) {
@@ -508,6 +460,43 @@ export class ConversationSqliteStorage implements Storage {
     this.#assertOpen();
     flushPendingTranscriptForSearch(this.#transcriptFlushDeps);
     return searchTranscriptFts(this.#transcriptRead, query, channelId, limit, this.#options);
+  }
+
+  compactColdBlocks(options: {
+    conversationId?: number;
+    blockSize?: number;
+    keepHotTail?: number;
+    minTotalBytes?: number;
+  } = {}): CompactColdBlocksResult {
+    this.#assertOpen();
+    const sql = this.#store.sql;
+    ensureConversationBlocksSchema(sql);
+    const blockSize = Math.max(1, Math.floor(options.blockSize ?? DEFAULT_BLOCK_SIZE));
+    const keepHotTail = Math.max(0, Math.floor(options.keepHotTail ?? DEFAULT_KEEP_HOT_TAIL));
+    const conversationIds = options.conversationId !== undefined
+      ? [options.conversationId]
+      : this.#read<{ conversation_id: number }>(
+          "SELECT DISTINCT conversation_id FROM pi_entries GROUP BY conversation_id HAVING COUNT(*) >= ?",
+          [blockSize + keepHotTail],
+        ).map((row) => row.conversation_id);
+    let conversationsCompacted = 0, blocksCreated = 0, entriesPacked = 0, rawBytes = 0, compressedBytes = 0, savedBytes = 0;
+    for (const conversationId of conversationIds) {
+      const result = compactConversationEntries(sql, conversationId, {
+        blockSize,
+        keepHotTail,
+        ...(options.minTotalBytes !== undefined ? { minTotalBytes: options.minTotalBytes } : {}),
+        transactionSync: (fn) => this.#store.transactionSync(fn),
+      });
+      if (result.blocksCreated === 0) continue;
+      conversationsCompacted += 1;
+      blocksCreated += result.blocksCreated;
+      entriesPacked += result.entriesPacked;
+      rawBytes += result.rawBytes;
+      compressedBytes += result.compressedBytes;
+      savedBytes += result.savedBytes;
+    }
+    if (blocksCreated > 0) this.#hasEntryBlocks = true;
+    return { conversationsCompacted, blocksCreated, entriesPacked, rawBytes, compressedBytes, savedBytes };
   }
 
   async close(_context: Context): Promise<void> {
