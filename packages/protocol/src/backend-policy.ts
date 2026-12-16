@@ -24,7 +24,7 @@ export const AGENT_BLOCKED_RPCS: ReadonlySet<string> = /*#__PURE__*/ new Set<str
 
 /** Suffixes or action segments that classify an RPC as destructive (requires owner approval). */
 const DESTRUCTIVE_SEGMENT_RE =
-  /(?:^|\.)(?:delete|remove|uninstall|reset|disconnect|drop|deleteTopic|revoke|purge|wipe|destroy|unsubscribe)$/
+  /(?:^|\.)(?:deleteMany|delete|remove|uninstall|reset|disconnect|drop|deleteTopic|revoke|purge|wipe|destroy|unsubscribe)$/
 
 /** Suffixes or action segments that classify an RPC as strictly read-only (safe in background turns). */
 const READ_ONLY_SEGMENT_RE =
@@ -94,9 +94,6 @@ export function isDestructiveRpc(method: string, payload?: Readonly<Record<strin
   }
   if (method === "package.checkUpdates") {
     return payload?.marketplaceIndexUrl !== undefined || payload?.npmRegistryUrl !== undefined
-  }
-  if (method === "artifact.mcpGrants.approve") {
-    return true
   }
   return DESTRUCTIVE_SEGMENT_RE.test(method)
 }
@@ -214,15 +211,50 @@ const PACKAGE_DESTRUCTIVE_DESCRIBERS: Readonly<
 export function describeDestructiveRpc(
   method: string,
   payload?: Readonly<Record<string, unknown>>,
-): { readonly question: string; readonly summary: string } {
+  resolvedLabels?: Readonly<Record<string, string>>,
+): { readonly question: string; readonly summary: string; readonly targetLabel?: string } {
   const pkgDescriber = PACKAGE_DESTRUCTIVE_DESCRIBERS[method]
   if (pkgDescriber) return pkgDescriber(payload)
+
+  const labelFor = (id: string): string => resolvedLabels?.[id]?.trim() || id
+
+  if (method === "thread.delete") {
+    const threadId = nonEmptyString(payload?.threadId)
+    if (threadId) {
+      const label = labelFor(threadId)
+      const hasHumanTitle = label !== threadId
+      return {
+        question: hasHumanTitle ? `Delete chat "${label}"?` : `Delete chat ${threadId}?`,
+        summary: hasHumanTitle
+          ? `Permanently delete "${label}" (${threadId})`
+          : `Permanently delete chat ${threadId}`,
+        targetLabel: label,
+      }
+    }
+  }
+
+  if (method === "thread.deleteMany") {
+    const ids = Array.isArray(payload?.threadIds)
+      ? payload.threadIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : []
+    if (ids.length > 0) {
+      const labels = ids.map((id) => labelFor(id))
+      const shown = labels.slice(0, 4).map((l) => `"${l}"`).join(", ")
+      const overflow = labels.length > 4 ? ` and ${labels.length - 4} more` : ""
+      return {
+        question: labels.length === 1 ? `Delete chat "${labels[0]}"?` : `Delete ${labels.length} chats?`,
+        summary: `Permanently delete ${shown}${overflow}`,
+        targetLabel: labels.length === 1 ? labels[0] : `${labels.length} chats`,
+      }
+    }
+  }
 
   const target = DESTRUCTIVE_TARGET_KEYS.map((key) => payload?.[key]).find(
     (value): value is string => typeof value === "string",
   )
+  const displayTarget = target ? labelFor(target) : undefined
 
-  const question = target ? `Allow ${method} (${target})?` : `Allow ${method}?`
+  const question = displayTarget ? `Allow ${method} (${displayTarget})?` : `Allow ${method}?`
   const keys = payload ? Object.keys(payload).filter((k) => payload[k] !== undefined) : []
   const preview =
     keys.length > 0
@@ -230,7 +262,7 @@ export function describeDestructiveRpc(
           .slice(0, 4)
           .map((k) => {
             const val = payload![k]
-            const text = typeof val === "string" ? val : JSON.stringify(val)
+            const text = typeof val === "string" ? labelFor(val) : JSON.stringify(val)
             const clipped = text.length > 60 ? `${text.slice(0, 57)}...` : text
             return `${k}=${clipped}`
           })
@@ -239,5 +271,6 @@ export function describeDestructiveRpc(
   return {
     question,
     summary: `Destructive backend action: ${method} (${preview})`,
+    ...(displayTarget ? { targetLabel: displayTarget } : {}),
   }
 }

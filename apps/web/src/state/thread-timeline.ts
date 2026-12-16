@@ -18,6 +18,7 @@ const sameSource = (a: ThreadTimelineSource, b: ThreadTimelineSource): boolean =
   a.parting === b.parting &&
   a.subagentsByCallId === b.subagentsByCallId &&
   a.pendingOAuth === b.pendingOAuth &&
+  a.pendingAsks === b.pendingAsks &&
   a.now === b.now
 
 /** One thread's timeline input, derived once per thread state and shared by its readers: the transcript and the composer dock. */
@@ -62,27 +63,43 @@ const threadTimelineOf = (s: AppStoreState, id: string): KikoTimelineInput => {
     parting: live?.parting ?? null,
     subagentsByCallId: subagentsByCallIdOf(s.subagentsByParent[id] ?? NO_SUBAGENTS),
     pendingOAuth: s.pendingOAuthByThread[id] ?? session?.needsData ?? null,
+    pendingAsks: s.pendingAsksByThread[id],
   })
 }
 
 export const pendingAskIds = (s: AppStoreState, id: string): readonly string[] => {
   const timeline = threadTimelineOf(s, id)
-  return [...timeline.pendingQuestions, ...timeline.pendingApprovals].map((ask) => ask.requestId)
+  const ids = new Set<string>()
+  for (const q of timeline.pendingQuestions) ids.add(q.requestId)
+  for (const a of timeline.pendingApprovals) {
+    ids.add(a.requestId)
+    if (a.askId) ids.add(a.askId)
+  }
+  return Array.from(ids)
 }
 
 const unanswered = new WeakMap<
-  readonly { readonly requestId: string }[],
-  { readonly answered: readonly string[]; readonly result: readonly { readonly requestId: string }[] }
+  readonly { readonly requestId: string; readonly askId?: string }[],
+  {
+    readonly answered: readonly string[]
+    readonly result: readonly { readonly requestId: string; readonly askId?: string }[]
+  }
 >()
 
 const EMPTY_ASKS: readonly never[] = []
 
-const withoutAnswered = <A extends { readonly requestId: string }>(asks: readonly A[], answered: readonly string[] | undefined): readonly A[] => {
+export const withoutAnswered = <A extends { readonly requestId: string; readonly askId?: string }>(
+  asks: readonly A[],
+  answered: readonly string[] | undefined,
+): readonly A[] => {
   if (asks.length === 0) return EMPTY_ASKS
-  if (!answered || !asks.some((ask) => answered.includes(ask.requestId))) return asks
+  const isAnswered = (ask: A): boolean =>
+    answered !== undefined &&
+    (answered.includes(ask.requestId) || (ask.askId !== undefined && answered.includes(ask.askId)))
+  if (!answered || !asks.some(isAnswered)) return asks
   const cached = unanswered.get(asks)
   if (cached?.answered === answered) return cached.result as readonly A[]
-  const result = asks.filter((ask) => !answered.includes(ask.requestId))
+  const result = asks.filter((ask) => !isAnswered(ask))
   const stable = result.length === 0 ? EMPTY_ASKS : result
   unanswered.set(asks, { answered, result: stable })
   return stable as readonly A[]

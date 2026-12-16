@@ -1,4 +1,3 @@
-import { isPinnedRuntimeImport } from "@kiko/protocol/artifacts";
 import {
   diffPermissions,
   isApiVersionCompatible,
@@ -35,9 +34,21 @@ const ALLOWED_SERVER_BARE_IMPORTS = new Set(["@tock/kernel"]);
 const ALLOWED_UI_EXTRA_IMPORTS = new Set([
   "react",
   "react/jsx-runtime",
+  "react-dom",
+  "react-dom/client",
+  "preact",
+  "preact/hooks",
+  "preact/compat",
+  "preact/jsx-runtime",
+  "@preact/signals",
+  "htm",
   "@tock/sdk",
   "@tock/package-sdk",
   "@tock/package-sdk/client",
+  "@tock/ui",
+  "@tock/charts",
+  "@tock/icons",
+  "motion/mini",
 ]);
 
 const utf8Encoder = new TextEncoder();
@@ -479,7 +490,7 @@ const makeValidator = () => {
               visitedUiModules.add(resolved);
               uiQueue.push(resolved);
             }
-          } else if (!ALLOWED_UI_EXTRA_IMPORTS.has(imp.n) && !isPinnedRuntimeImport(imp.n)) {
+          } else if (!ALLOWED_UI_EXTRA_IMPORTS.has(imp.n)) {
             issues.push({
               stage: "static",
               code: "disallowed_ui_import",

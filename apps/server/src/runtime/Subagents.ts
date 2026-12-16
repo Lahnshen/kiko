@@ -19,6 +19,7 @@ import {
   rowToRecord,
   rowToRecordWithConversation,
   SELECT_COLUMNS,
+  SubagentAlreadyRunning,
   type SubagentAcquireInput,
   type SubagentRecordWithConversation,
   type SubagentSlot,
@@ -32,7 +33,7 @@ import {
   type WorkflowSubagentSeed,
 } from "./subagents-workflow.js";
 
-export { AGENT_HUES };
+export { AGENT_HUES, SubagentAlreadyRunning };
 export type {
   SubagentAcquireInput,
   SubagentRecordWithConversation,
@@ -70,11 +71,14 @@ export class Subagents extends Context.Service<
     readonly getByConversationId: (
       conversationId: string,
     ) => Effect.Effect<SubagentRecordWithConversation | undefined>;
+    readonly getActiveByConversationId: (
+      conversationId: string,
+    ) => Effect.Effect<SubagentRecordWithConversation | undefined>;
     readonly getSlot: (taskId: string) => Effect.Effect<SubagentSlot | undefined>;
     readonly isSubagentConversation: (conversationId: string) => Effect.Effect<boolean>;
     readonly listBadgesByParent: () => Effect.Effect<Map<string, ThreadSubagentBadge[]>>;
-    /** Takes a slot, waiting (interruptibly) while the owner's limit is reached. */
-    readonly acquire: (input: SubagentAcquireInput) => Effect.Effect<SubagentRecord>;
+    /** Takes a slot, waiting (interruptibly) while the owner's limit is reached. Rejects competing claims on an active child conversation. */
+    readonly acquire: (input: SubagentAcquireInput) => Effect.Effect<SubagentRecord, SubagentAlreadyRunning>;
     readonly updateProgress: (
       taskId: string,
       progress: string | null,
@@ -332,7 +336,7 @@ const make = Effect.gen(function* () {
       pruneStaleFromStorage();
       const row = sql
         .exec<SubagentRow>(
-          `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE child_thread_id = ? LIMIT 1`,
+          `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE child_thread_id = ? ORDER BY started_at DESC LIMIT 1`,
           childThreadId,
         )
         .toArray()[0];
@@ -351,7 +355,7 @@ const make = Effect.gen(function* () {
       if (missingConversations.has(conversationId)) return undefined;
       const row = sql
         .exec<SubagentRow>(
-          `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE conversation_id = ? LIMIT 1`,
+          `SELECT ${SELECT_COLUMNS} FROM tock_subagents WHERE conversation_id = ? ORDER BY started_at DESC LIMIT 1`,
           conversationId,
         )
         .toArray()[0];
@@ -363,6 +367,24 @@ const make = Effect.gen(function* () {
       if (record.status === "queued" || record.status === "running") rememberActive(record);
       return record;
     }),
+  );
+
+  const getActiveByConversationId = Effect.fn("Subagents.getActiveByConversationId")(
+    (conversationId: string) =>
+      Effect.sync((): SubagentRecordWithConversation | undefined => {
+        pruneStale();
+        const row = sql
+          .exec<SubagentRow>(
+            `SELECT ${SELECT_COLUMNS}
+             FROM tock_subagents
+             WHERE conversation_id = ? AND status IN ('queued', 'running')
+             ORDER BY started_at DESC
+             LIMIT 1`,
+            conversationId,
+          )
+          .toArray()[0];
+        return row ? rowToRecordWithConversation(row) : undefined;
+      }),
   );
 
   const getSlot = Effect.fn("Subagents.getSlot")((taskId: string) =>
@@ -438,10 +460,27 @@ const make = Effect.gen(function* () {
       return mergeLive(record);
     }
 
+    const checkConflict = () => {
+      if (!input.conversationId) return undefined;
+      const hit = sql
+        .exec<{ task_id: string; child_thread_id: string }>(
+          "SELECT task_id, child_thread_id FROM tock_subagents WHERE conversation_id = ? AND task_id != ? AND status IN ('queued', 'running') LIMIT 1",
+          input.conversationId,
+          taskId,
+        )
+        .toArray()[0];
+      return hit
+        ? new SubagentAlreadyRunning({ taskId: hit.task_id, conversationId: input.conversationId, childThreadId: hit.child_thread_id })
+        : undefined;
+    };
+    const beforeWait = checkConflict();
+    if (beforeWait) return yield* beforeWait;
     while (countActive() >= (yield* limit())) {
       yield* waitForRelease;
       pruneStale();
     }
+    const afterWait = checkConflict();
+    if (afterWait) return yield* afterWait;
 
     const parentThreadId = input.parentThreadId ?? "";
     const launchIndex = parentThreadId
@@ -637,6 +676,7 @@ const make = Effect.gen(function* () {
     getByTaskId,
     getByChildThreadId,
     getByConversationId,
+    getActiveByConversationId,
     getSlot,
     isSubagentConversation,
     listBadgesByParent,

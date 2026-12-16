@@ -1,6 +1,6 @@
-import { Alert02Icon, Shield01Icon } from "@hugeicons/core-free-icons"
+import { Alert02Icon, CheckmarkSquare02Icon, Shield01Icon, SquareIcon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { memo, useCallback, useState } from "react"
+import { memo, useCallback, useMemo, useState } from "react"
 import type {
   ProviderApprovalDecision,
   ProviderApprovalOption,
@@ -17,7 +17,7 @@ import {
 } from "~/components/chat/composer-banner"
 import { ToolActivityIconView, WorkLogRow } from "~/components/chat/TimelineWorkLog"
 import { Button } from "~/components/ui/button"
-import { answerAsk } from "~/state/app-store"
+import { answerAsk, useThreadIsRespondingAsk } from "~/state/app-store"
 import { isRequestError, unless } from "~/lib/expected"
 
 /** T3 Code's primary approval option pair for approvals that carry no custom options. */
@@ -50,6 +50,21 @@ const APPROVAL_PRESENTATION = {
   ThreadPendingApproval["requestKind"],
   { readonly icon: WorkEntryIconName; readonly label: string; readonly detailLabel: string }
 >
+
+const askIdOf = (approval: ThreadPendingApproval): string => approval.askId ?? approval.requestId
+
+function groupHeading(approvals: readonly ThreadPendingApproval[]): string {
+  const count = approvals.length
+  const methods = new Set(approvals.map((a) => a.method ?? a.groupKey).filter((m): m is string => Boolean(m)))
+  if (methods.size === 1) {
+    const sole = methods.values().next().value
+    if (sole === "thread.delete") return `Delete ${count} chats?`
+    if (sole === "routine.delete") return `Delete ${count} routines?`
+    if (sole === "file.delete") return `Delete ${count} files?`
+    return `Allow ${count} ${sole} actions?`
+  }
+  return `${count} actions need approval`
+}
 
 function PendingApprovalActions({
   requestId,
@@ -96,32 +111,123 @@ function PendingApprovalActions({
 
 export interface ApprovalDockProps {
   readonly sessionId: string
-  readonly approval: ThreadPendingApproval
+  readonly approvals: readonly ThreadPendingApproval[]
   readonly disabled?: boolean
 }
 
 /**
- * Waiting approval docked above the composer: T3 Code's `ComposerBanner` approval row
- * (`warning` variant, comfortable density, shield icon, detail + reason, Decline & Approve xs buttons).
+ * Single authoritative approval surface docked above the composer.
+ * - Renders a clean single card when 1 approval is waiting.
+ * - Groups N > 1 parallel approvals into one compact checklist card with `Decline all` and `Approve all (N)` / `Approve selected (K)`.
  */
 export const ApprovalDock = memo(function ApprovalDock({
   sessionId,
-  approval,
+  approvals,
   disabled = false,
 }: ApprovalDockProps) {
-  const [isResponding, setIsResponding] = useState(false)
+  const isResponding = useThreadIsRespondingAsk(sessionId)
+  const [excludedIds, setExcludedIds] = useState<ReadonlySet<string>>(() => new Set())
 
-  const respond = useCallback(
-    (_requestId: string, decision: ProviderApprovalDecision) => {
+  const selectedIds = useMemo(() => {
+    const out: string[] = []
+    for (const item of approvals) {
+      const id = askIdOf(item)
+      if (!excludedIds.has(id)) out.push(id)
+    }
+    return out
+  }, [approvals, excludedIds])
+
+  const toggleItem = useCallback((id: string) => {
+    setExcludedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+
+  const respondSingle = useCallback(
+    (requestId: string, decision: ProviderApprovalDecision) => {
       const answer = ANSWER[decision]
       if (!answer || isResponding) return
-      setIsResponding(true)
-      void answerAsk(sessionId, answer)
-        .catch(unless(isRequestError))
-        .finally(() => setIsResponding(false))
+      const target = approvals.find((a) => a.requestId === requestId || a.askId === requestId)
+      const askId = target ? askIdOf(target) : requestId
+      void answerAsk(sessionId, answer, { askId }).catch(unless(isRequestError))
     },
-    [isResponding, sessionId],
+    [approvals, isResponding, sessionId],
   )
+
+  const handleDeclineAll = useCallback(() => {
+    if (disabled || isResponding) return
+    const ids = approvals.map(askIdOf)
+    if (ids.length === 0) return
+    void answerAsk(sessionId, "Deny", { askIds: ids }).catch(unless(isRequestError))
+  }, [approvals, disabled, isResponding, sessionId])
+
+  const handleApproveBatch = useCallback(() => {
+    if (disabled || isResponding || selectedIds.length === 0) return
+    if (selectedIds.length === approvals.length) {
+      void answerAsk(sessionId, "Approve", { askIds: selectedIds }).catch(unless(isRequestError))
+      return
+    }
+    const excluded = approvals.map(askIdOf).filter((id) => !selectedIds.includes(id))
+    void (async () => {
+      await answerAsk(sessionId, "Approve", { askIds: selectedIds })
+      if (excluded.length > 0) {
+        await answerAsk(sessionId, "Deny", { askIds: excluded })
+      }
+    })().catch(unless(isRequestError))
+  }, [approvals, disabled, isResponding, selectedIds, sessionId])
+
+  if (approvals.length === 0) return null
+
+  if (approvals.length === 1) {
+    const approval = approvals[0]!
+    return (
+      <ComposerBannerAttachment>
+        <ComposerBannerRoot
+          variant="warning"
+          density="comfortable"
+          data-chat-composer-top-drawer="true"
+          data-approval-dock="single"
+        >
+          <ComposerBannerRow layout="approval">
+            <ComposerBannerIcon>
+              <AppIcon icon={Shield01Icon} size={24} aria-hidden="true" />
+            </ComposerBannerIcon>
+            <ComposerBannerContent className="flex-col items-start gap-0.5 py-0.5">
+              <span className="min-w-0 font-medium text-primary select-text wrap-anywhere">
+                {approval.detail || "Permission request"}
+              </span>
+              {approval.reason ? (
+                <span className="min-w-0 text-secondary select-text wrap-anywhere">
+                  {approval.reason}
+                </span>
+              ) : null}
+              {approval.responseCapability !== "live" ? (
+                <span className="min-w-0 text-caption text-secondary">
+                  Waiting for a live connection to respond.
+                </span>
+              ) : null}
+            </ComposerBannerContent>
+            <ComposerBannerActions>
+              <PendingApprovalActions
+                requestId={approval.requestId}
+                isResponding={isResponding}
+                canRespond={approval.responseCapability === "live"}
+                disabled={disabled}
+                options={approval.options}
+                onRespondToApproval={respondSingle}
+              />
+            </ComposerBannerActions>
+          </ComposerBannerRow>
+        </ComposerBannerRoot>
+      </ComposerBannerAttachment>
+    )
+  }
+
+  const canRespondAll = approvals.every((a) => a.responseCapability === "live")
+  const allSelected = selectedIds.length === approvals.length
 
   return (
     <ComposerBannerAttachment>
@@ -129,37 +235,85 @@ export const ApprovalDock = memo(function ApprovalDock({
         variant="warning"
         density="comfortable"
         data-chat-composer-top-drawer="true"
+        data-approval-dock="grouped"
       >
-        <ComposerBannerRow layout="approval">
-          <ComposerBannerIcon>
-            <AppIcon icon={Shield01Icon} size={24} aria-hidden="true" />
-          </ComposerBannerIcon>
-          <ComposerBannerContent className="flex-col items-start gap-0.5 py-0.5">
-            <span className="min-w-0 font-medium text-primary select-text wrap-anywhere">
-              {approval.detail || "Permission request"}
-            </span>
-            {approval.reason ? (
-              <span className="min-w-0 text-secondary select-text wrap-anywhere">
-                {approval.reason}
-              </span>
-            ) : null}
-            {approval.responseCapability !== "live" ? (
-              <span className="min-w-0 text-caption text-secondary">
-                Waiting for a live connection to respond.
-              </span>
-            ) : null}
-          </ComposerBannerContent>
-          <ComposerBannerActions>
-            <PendingApprovalActions
-              requestId={approval.requestId}
-              isResponding={isResponding}
-              canRespond={approval.responseCapability === "live"}
-              disabled={disabled}
-              options={approval.options}
-              onRespondToApproval={respond}
-            />
-          </ComposerBannerActions>
-        </ComposerBannerRow>
+        <div className="flex w-full flex-col gap-2 py-0.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <ComposerBannerIcon>
+                <AppIcon icon={Shield01Icon} size={20} aria-hidden="true" />
+              </ComposerBannerIcon>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="font-medium text-primary wrap-anywhere">
+                  {groupHeading(approvals)}
+                </span>
+                <span className="text-caption text-secondary">
+                  {allSelected
+                    ? `${approvals.length} pending actions grouped into one approval`
+                    : `${selectedIds.length} of ${approvals.length} selected (unchecked items will be declined)`}
+                </span>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                disabled={disabled || isResponding || !canRespondAll}
+                onClick={handleDeclineAll}
+              >
+                Decline all
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="primary"
+                disabled={disabled || isResponding || !canRespondAll || selectedIds.length === 0}
+                onClick={handleApproveBatch}
+              >
+                {allSelected
+                  ? `Approve all (${approvals.length})`
+                  : `Approve selected (${selectedIds.length})`}
+              </Button>
+            </div>
+          </div>
+
+          <ul
+            className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-background/40 p-1.5 [scrollbar-width:thin]"
+            aria-label="Pending actions"
+          >
+            {approvals.map((item) => {
+              const id = askIdOf(item)
+              const checked = !excludedIds.has(id)
+              const primaryLabel = item.targetLabel || item.detail || "Pending action"
+              return (
+                <li key={id}>
+                  <button
+                    type="button"
+                    disabled={disabled || isResponding}
+                    onClick={() => toggleItem(id)}
+                    aria-pressed={checked}
+                    className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-caption transition-colors hover:bg-muted/60 disabled:opacity-60"
+                  >
+                    <AppIcon
+                      icon={checked ? CheckmarkSquare02Icon : SquareIcon}
+                      className={checked ? "size-3.5 shrink-0 text-primary" : "size-3.5 shrink-0 text-secondary"}
+                      aria-hidden="true"
+                    />
+                    <span className={checked ? "min-w-0 flex-1 truncate font-medium text-primary" : "min-w-0 flex-1 truncate text-secondary line-through"}>
+                      {primaryLabel}
+                    </span>
+                    {item.method ? (
+                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-secondary">
+                        {item.method}
+                      </span>
+                    ) : null}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
       </ComposerBannerRoot>
     </ComposerBannerAttachment>
   )
@@ -172,28 +326,14 @@ export interface TimelinePendingApprovalRowProps {
 }
 
 /**
- * Inline approval row inside the timeline, ported from T3 Code's `TimelinePendingApprovalRow.tsx`.
+ * Passive inline status row inside the timeline. Interactive Decline/Approve controls live exclusively
+ * in `<ApprovalDock>` above the composer so parallel approvals never spam duplicate button rows.
  */
 export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalRow({
   approval,
-  sessionId,
-  disabled = false,
 }: TimelinePendingApprovalRowProps) {
-  const [isResponding, setIsResponding] = useState(false)
   const presentation = APPROVAL_PRESENTATION[approval.requestKind]
   const canRespond = approval.responseCapability === "live"
-
-  const respond = useCallback(
-    (_requestId: string, decision: ProviderApprovalDecision) => {
-      const answer = ANSWER[decision]
-      if (!answer || isResponding) return
-      setIsResponding(true)
-      void answerAsk(sessionId, answer)
-        .catch(unless(isRequestError))
-        .finally(() => setIsResponding(false))
-    },
-    [isResponding, sessionId],
-  )
 
   return (
     <WorkLogRow
@@ -210,48 +350,20 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
         />
       }
       label={
-        <code
+        <span
           aria-label={presentation.detailLabel}
-          className="block max-h-40 min-w-0 overflow-auto whitespace-pre-wrap font-mono text-caption leading-5 text-primary select-text! wrap-anywhere [scrollbar-width:thin] focus-visible:outline-none focus-visible:shadow-focus"
+          className="block min-w-0 text-caption leading-5 text-primary select-text wrap-anywhere"
           data-approval-detail="complete"
-          tabIndex={0}
         >
           {approval.detail || presentation.label}
-        </code>
+        </span>
       }
     >
-      <div className="ms-7.5 flex min-w-0 flex-col gap-1 pb-1 text-caption">
-        {approval.appName ? (
-          <span className="text-secondary wrap-anywhere">{approval.appName}</span>
-        ) : null}
-        {approval.reason ? (
-          <span className="text-secondary select-text wrap-anywhere">{approval.reason}</span>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {canRespond ? (
-            <>
-              <span className="inline-flex items-center gap-1 text-warning">
-                <AppIcon icon={Shield01Icon} aria-hidden="true" className="size-3 shrink-0" />
-                Waiting for approval
-              </span>
-              <span aria-hidden="true" className="text-secondary">
-                ·
-              </span>
-              <PendingApprovalActions
-                requestId={approval.requestId}
-                isResponding={isResponding}
-                canRespond={canRespond}
-                disabled={disabled}
-                options={approval.options}
-                onRespondToApproval={respond}
-              />
-            </>
-          ) : (
-            <span className="text-warning">
-              Waiting for a live connection to respond.
-            </span>
-          )}
-        </div>
+      <div className="ms-7.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pb-1 text-caption">
+        <span className="inline-flex items-center gap-1 text-warning">
+          <AppIcon icon={Shield01Icon} aria-hidden="true" className="size-3 shrink-0" />
+          {canRespond ? "Waiting for approval below" : "Waiting for a live connection to respond."}
+        </span>
       </div>
     </WorkLogRow>
   )

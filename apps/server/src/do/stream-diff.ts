@@ -1,8 +1,9 @@
 import { SystemEntry } from "@earendil-works/pi-durable";
 import { entryWindow, OAuthNeedsData, WINDOW_MAX_ENTRIES } from "@kiko/protocol";
-import type { AssistantMessage, EntryRecord, LiveState } from "@kiko/protocol";
+import type { AssistantMessage, EntryRecord, LiveState, PendingAskItem } from "@kiko/protocol";
 import * as Schema from "effect/Schema";
 import { decodeJsonOr } from "../platform/Json.js";
+import type { OwnerAsk } from "../runtime/tools/helpers.js";
 
 const decodePendingOAuthAsk = decodeJsonOr(
   Schema.NullOr(Schema.Struct({ kind: Schema.Literal("oauth"), oauth: OAuthNeedsData })),
@@ -11,12 +12,54 @@ const decodePendingOAuthAsk = decodeJsonOr(
 
 /** Reads an unanswered inline OAuth / MCP connect ask directly from SQLite so snapshots stay independent of RunState. */
 export function pendingOAuthForSession(sql: SqlStorage, sessionId: string): OAuthNeedsData | null {
-  const row = sql
-    .exec<{ ask: string }>("SELECT ask FROM pending_asks WHERE session_id = ? AND answered = 0", sessionId)
-    .toArray()[0];
-  if (!row) return null;
-  const ask = decodePendingOAuthAsk(row.ask);
-  return ask?.kind === "oauth" ? ask.oauth : null;
+  const rows = sql
+    .exec<{ ask: string }>(
+      "SELECT ask FROM pending_asks WHERE session_id = ? AND answered = 0 ORDER BY created_at ASC",
+      sessionId,
+    )
+    .toArray();
+  for (const row of rows) {
+    const ask = decodePendingOAuthAsk(row.ask);
+    if (ask?.kind === "oauth") return ask.oauth;
+  }
+  return null;
+}
+
+/** Reads all unanswered pending asks for a session directly from SQLite for ChatSnapshot / ChatSynced hydration. */
+export function pendingAsksForSession(sql: SqlStorage, sessionId: string): PendingAskItem[] {
+  const rows = sql
+    .exec<{ ask_id: string; ask: string; created_at: number; answered: number }>(
+      "SELECT ask_id, ask, created_at, answered FROM pending_asks WHERE session_id = ? AND answered = 0 ORDER BY created_at ASC",
+      sessionId,
+    )
+    .toArray();
+  const items: PendingAskItem[] = [];
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.ask) as Partial<OwnerAsk> | null;
+      if (!parsed || typeof parsed !== "object" || typeof parsed.question !== "string" || typeof parsed.kind !== "string") {
+        continue;
+      }
+      items.push({
+        askId: row.ask_id,
+        ...(typeof parsed.callId === "string" && parsed.callId ? { callId: parsed.callId } : {}),
+        kind: parsed.kind as PendingAskItem["kind"],
+        question: parsed.question,
+        ...(typeof parsed.summary === "string" && parsed.summary ? { summary: parsed.summary } : {}),
+        options: Array.isArray(parsed.options) ? parsed.options.filter((o): o is string => typeof o === "string") : [],
+        ...(Array.isArray(parsed.questions) && parsed.questions.length > 0 ? { questions: parsed.questions } : {}),
+        ...(parsed.oauth ? { oauth: parsed.oauth } : {}),
+        ...(typeof parsed.method === "string" && parsed.method ? { method: parsed.method } : {}),
+        ...(typeof parsed.groupKey === "string" && parsed.groupKey ? { groupKey: parsed.groupKey } : {}),
+        ...(typeof parsed.targetLabel === "string" && parsed.targetLabel ? { targetLabel: parsed.targetLabel } : {}),
+        createdAt: Number(row.created_at),
+        answered: Number(row.answered) === 1,
+      });
+    } catch {
+      // Skip malformed legacy rows instead of breaking chat hydration.
+    }
+  }
+  return items;
 }
 
 type RawEntry = { readonly id: unknown };

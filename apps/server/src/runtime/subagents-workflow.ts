@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import { parseWorkflowModes } from "../env.js";
 import { DoEnv } from "../platform/DoEnv.js";
 import type { AgentWorkflowParams } from "../workflows/checkpoint.js";
@@ -239,8 +241,18 @@ export const resolveWorkflowBridge = Effect.fnUntraced(function* () {
   return { bridge, bindingBound: binding !== undefined };
 });
 
+/** A competing task tried to acquire a slot for a child conversation that already has an active run. */
+export class SubagentAlreadyRunning extends Schema.TaggedError<SubagentAlreadyRunning>()(
+  "SubagentAlreadyRunning",
+  {
+    taskId: Schema.String,
+    conversationId: Schema.String,
+    childThreadId: Schema.String,
+  },
+) {}
+
 export interface WorkflowDispatchDeps {
-  readonly acquire: (input: SubagentAcquireInput) => Effect.Effect<SubagentRecord>;
+  readonly acquire: (input: SubagentAcquireInput) => Effect.Effect<SubagentRecord, SubagentAlreadyRunning>;
   readonly release: (
     taskId: string,
     outcome?: { readonly status?: Exclude<SubagentStatus, "started">; readonly summary?: string },
@@ -312,7 +324,11 @@ export const makeWorkflowDispatch = (deps: WorkflowDispatchDeps) =>
       ...(seed?.metadata !== undefined ? { metadata: seed.metadata } : {}),
     };
 
-    const record = yield* deps.acquire({ ...input, taskId });
+    const acquired = yield* Effect.result(deps.acquire({ ...input, taskId }));
+    if (Result.isFailure(acquired)) {
+      return fallback("error", { error: `subagent_already_running:${acquired.failure.taskId}` });
+    }
+    const record = acquired.success;
     const started = launcher ? yield* launcher(params) : yield* resolved.bridge.startRun(params);
     if (!started.ok) {
       const detail = started.error ?? `workflow_start_${started.reason}`;

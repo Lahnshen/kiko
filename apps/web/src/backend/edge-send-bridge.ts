@@ -32,10 +32,10 @@ interface MutableToolBlock {
 }
 
 /** Whether a chat is eligible for stateless `/api/chat/stream` delivery (idle, no queued steer/ask). */
-export function isChatEligibleForEdgeStream(chat: ChatState): boolean {
+export function isChatEligibleForEdgeStream(chat: ChatState, pendingAsksCount = 0): boolean {
   if (chat.live?.run !== undefined) return false
   if (chat.queued.length > 0) return false
-  if (chat.live?.pendingAsk !== undefined || chat.live?.pendingApproval !== undefined) return false
+  if (pendingAsksCount > 0) return false
   return true
 }
 

@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { decodeJsonOr, encodeJson } from "../../platform/Json.js";
 import { defineTool, SubmissionSettled, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -14,7 +15,6 @@ import {
   errJson,
   MemoryTopicParam,
   okJson,
-  okText,
   OwnerAnswer,
   strEnum,
   runEffect,
@@ -295,7 +295,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
     defineTool({
       name: "ask_owner",
       description:
-        'Pause and ask the owner before you continue. Use kind "approval" with a one-line summary for anything risky or irreversible (the owner answers Approve or Deny), or kind "question" with 2 to 4 short options when you need them to choose (multiple: true lets them pick several). They can always type their own answer instead of an option. To ask several questions at once, pass questions (each with its own 2 to 4 options and its own multiple); the answer then has one "question: choice" line per question. The run resumes with their answer as this tool\'s result.',
+        'Pause and ask the owner before you continue. Use kind "question" with 2 to 4 short options when you need them to choose (multiple: true lets them pick several), or kind "approval" with a one-line summary for risky/irreversible actions that are NOT already approval-gated (do NOT call ask_owner before destructive backend_call RPCs like thread.delete or thread.deleteMany — backend_call pauses automatically for 1-click owner approval). To ask several questions at once, pass questions (each with its own 2 to 4 options and its own multiple); the answer then has one "question: choice" line per question. The run resumes with their answer as this tool\'s result.',
       parameters: AskOwnerParams,
       async execute(args, api, context) {
         const sessionId = String(api.conversationId);
@@ -317,11 +317,13 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
           kind === "approval"
             ? ["Approve", "Deny"]
             : (args.options ?? questions?.[0]?.options ?? []).slice(0, 4);
+        const callId = typeof (api as { callId?: unknown }).callId === "string" ? (api as { callId: string }).callId : undefined;
         await runEffect(deps, deps.onAsk(sessionId, api.taskId, {
           kind,
           question: args.question,
           summary: args.summary,
           options,
+          ...(callId ? { callId } : {}),
           ...(kind === "question" && questions?.length ? { questions } : {}),
         }));
         return { kind: "sleep", signals: [OwnerAnswer.key("answer")] };
@@ -351,11 +353,13 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
               : { stored: false, reason: "the owner declined" },
           );
         }
+        const callId = typeof (api as { callId?: unknown }).callId === "string" ? (api as { callId: string }).callId : undefined;
         await runEffect(deps, deps.onAsk(sessionId, api.taskId, {
           kind: "secret",
           question: args.purpose,
           summary: args.url ?? args.origin,
           options: [args.name],
+          ...(callId ? { callId } : {}),
         }));
         return { kind: "sleep", signals: [OwnerAnswer.key("answer")] };
       },
@@ -383,23 +387,26 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
     defineTool({
       name: "spawn_subagent",
       description:
-        "Delegate an isolated subtask to a child subagent subject to the owner's max_subagents concurrency limit. Pass title (short 2-5 word label), optional agent (enabled plugin agent name or slug to inject its instructions), and background=true to run on the configured backgroundModel when set.",
+        "Delegate an isolated subtask to a child subagent subject to the owner's max_subagents concurrency limit. Returns { taskId, childThreadId, resumed, text }. Pass resumeTaskId (a previous taskId or childThreadId) to continue an existing subagent conversation with its prior transcript intact. Pass title (short 2-5 word label), optional agent (enabled plugin agent name or slug to inject its instructions), and background=true to run on the configured backgroundModel when set.",
       parameters: obj({
         task: str(),
         title: opt(str()),
         agent: opt(str()),
         role: opt(str()),
         background: opt(bool()),
+        resumeTaskId: opt(str({ minLength: 1 })),
       }),
       execute: (args, api, context) =>
         runEffect(
           deps,
           Effect.gen(function* () {
             const taskKey = String(api.taskId);
+            const resumeId = args.resumeTaskId?.trim() || "";
             const settled = yield* Effect.promise(() =>
               api.readSignal(SubmissionSettled, "answered", context),
             );
             if (settled && "value" in settled) {
+              const record = yield* deps.subagents.getByTaskId(taskKey);
               const val = settled.value as {
                 status?: string;
                 text?: string;
@@ -415,6 +422,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
                 } else {
                   const childConvId = String(
                     val.conversationId ??
+                      record?.conversationId ??
                       (yield* deps.subagents.getSlot(taskKey))?.conversationId ??
                       "",
                   );
@@ -427,7 +435,12 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
                   status: "completed",
                   summary: text.slice(0, 400),
                 });
-                return okText(text);
+                return okJson({
+                  taskId: taskKey,
+                  childThreadId: record?.childThreadId ?? null,
+                  resumed: Boolean(resumeId),
+                  text,
+                });
               }
               const reason = typeof val.reason === "string" ? val.reason : (val.status ?? "failed");
               const status =
@@ -445,7 +458,17 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
                     : yield* encodeJson(val.detail);
               const text = detailText ? `subagent_${reason}: ${detailText}` : `subagent_${reason}`;
               yield* deps.subagents.release(taskKey, { status, summary: text.slice(0, 400) });
-              return okText(text);
+              return {
+                ...okJson({
+                  ok: false,
+                  taskId: taskKey,
+                  childThreadId: record?.childThreadId ?? null,
+                  resumed: Boolean(resumeId),
+                  status,
+                  error: text,
+                }),
+                isError: true as const,
+              };
             }
             const parentConvId = String(api.conversationId);
             const parentThreadId = yield* deps.resolveThreadId(parentConvId);
@@ -456,40 +479,96 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
               matchedAgent = yield* deps.plugins.findEnabledAgent(trimmed);
               if (matchedAgent) break;
             }
-            const title =
-              args.title?.trim() || matchedAgent?.name || deriveSubagentTitle(args.task);
-            const workerHeader = `[Subagent worker: ${title}] You are an isolated child subagent spawned by the parent assistant. Complete ONLY the task below and return your concise final answer directly.`;
-            const effectivePrompt = matchedAgent?.bodyMd?.trim()
-              ? `${workerHeader}\n\n## Agent Instructions (${matchedAgent.pluginName}: ${matchedAgent.name})\n\n${matchedAgent.bodyMd.trim()}\n\n---\n\n${args.task}`
-              : `${workerHeader}\n\n${args.task}`;
-            const childId = yield* Effect.promise(() =>
-              api.commit(async (tx) => {
-                const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1))
-                  .items[0];
-                if (existing) return existing.id;
-                return (
-                  await tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } })
-                ).id;
-              }, context),
-            );
-            const childConvId = String(childId);
-            const childThreadId = yield* deps.bindSubagentThread(childConvId, parentThreadId, title);
+
+            let childId: typeof api.conversationId;
+            let childConvId: string;
+            let childThreadId: string;
+            let title: string;
+            let effectivePrompt: string;
+
+            if (resumeId) {
+              const existing =
+                (yield* deps.subagents.getByTaskId(resumeId)) ??
+                (yield* deps.subagents.getByChildThreadId(resumeId));
+              if (!existing) {
+                return errJson("subagent_not_found", { resumeTaskId: resumeId });
+              }
+              const active = yield* deps.subagents.getActiveByConversationId(
+                existing.conversationId,
+              );
+              if (active && active.taskId !== taskKey) {
+                return errJson("subagent_already_running", {
+                  taskId: active.taskId,
+                  childThreadId: existing.childThreadId,
+                });
+              }
+              const parsedConvId = Number(existing.conversationId);
+              if (!Number.isSafeInteger(parsedConvId)) {
+                return errJson("subagent_conversation_missing", {
+                  resumeTaskId: resumeId,
+                  childThreadId: existing.childThreadId,
+                });
+              }
+              childId = parsedConvId as unknown as typeof api.conversationId;
+              const existingConv = yield* Effect.promise(() => api.conversation(childId, context));
+              if (!existingConv) {
+                return errJson("subagent_conversation_missing", {
+                  resumeTaskId: resumeId,
+                  childThreadId: existing.childThreadId,
+                });
+              }
+              childConvId = existing.conversationId;
+              childThreadId = existing.childThreadId;
+              title = args.title?.trim() || existing.title || deriveSubagentTitle(args.task);
+              const followUpHeader = `[Subagent follow-up: ${title}] Continue from your prior conversation context. Complete ONLY the follow-up task below and return your concise final answer directly.`;
+              effectivePrompt = matchedAgent?.bodyMd?.trim()
+                ? `${followUpHeader}\n\n## Agent Instructions (${matchedAgent.pluginName}: ${matchedAgent.name})\n\n${matchedAgent.bodyMd.trim()}\n\n---\n\n${args.task}`
+                : `${followUpHeader}\n\n${args.task}`;
+            } else {
+              title =
+                args.title?.trim() || matchedAgent?.name || deriveSubagentTitle(args.task);
+              const workerHeader = `[Subagent worker: ${title}] You are an isolated child subagent spawned by the parent assistant. Complete ONLY the task below and return your concise final answer directly.`;
+              effectivePrompt = matchedAgent?.bodyMd?.trim()
+                ? `${workerHeader}\n\n## Agent Instructions (${matchedAgent.pluginName}: ${matchedAgent.name})\n\n${matchedAgent.bodyMd.trim()}\n\n---\n\n${args.task}`
+                : `${workerHeader}\n\n${args.task}`;
+              childId = yield* Effect.promise(() =>
+                api.commit(async (tx) => {
+                  const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1))
+                    .items[0];
+                  if (existing) return existing.id;
+                  return (
+                    await tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } })
+                  ).id;
+                }, context),
+              );
+              childConvId = String(childId);
+              childThreadId = yield* deps.bindSubagentThread(childConvId, parentThreadId, title);
+            }
+
             const modelInfo = yield* deps.resolveSubagentModelInfo(parentConvId, Boolean(args.background));
             const callId =
               typeof (api as { callId?: unknown }).callId === "string"
                 ? (api as { callId: string }).callId
                 : "";
-            yield* deps.subagents.acquire({
-              taskId: taskKey,
-              callId,
-              conversationId: childConvId,
-              parentThreadId,
-              childThreadId,
-              title,
-              prompt: args.task,
-              model: modelInfo.model,
-              thinkingLevel: modelInfo.thinkingLevel,
-            });
+            const acquired = yield* Effect.result(
+              deps.subagents.acquire({
+                taskId: taskKey,
+                callId,
+                conversationId: childConvId,
+                parentThreadId,
+                childThreadId,
+                title,
+                prompt: args.task,
+                model: modelInfo.model,
+                thinkingLevel: modelInfo.thinkingLevel,
+              }),
+            );
+            if (Result.isFailure(acquired)) {
+              return errJson("subagent_already_running", {
+                taskId: acquired.failure.taskId,
+                childThreadId: acquired.failure.childThreadId,
+              });
+            }
             yield* deps.watchSubagentSession(childConvId);
             yield* deps.configureSubagentModel(childConvId, parentConvId, Boolean(args.background)).pipe(
               Effect.andThen(

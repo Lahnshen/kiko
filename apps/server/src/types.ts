@@ -11,12 +11,35 @@ export interface ModelSpec {
   readonly id: string;
 }
 
+export const MAX_HANDOFF_DEPTH = 3;
+export const VERIFIED_HANDOFF_ID_RE = /^handoff_[0-9A-Za-z_-]{4,64}$/;
+
+export function isVerifiedHandoffId(value: unknown): value is string {
+  return typeof value === "string" && VERIFIED_HANDOFF_ID_RE.test(value);
+}
+
+export type ChannelReplyMode = "none" | "callback" | "wait";
+
+export interface VerifiedChannelHandoff {
+  readonly handoffId: string;
+  readonly fromThreadId: string;
+  readonly fromTitle: string;
+  readonly fromKind: "channel" | "subagent";
+  readonly toThreadId: string;
+  readonly depth: number;
+  readonly expectReply: boolean;
+  readonly replyMode?: ChannelReplyMode;
+  readonly replyToHandoffId: string | null;
+  readonly sentAt: number;
+}
+
 export interface WakeSessionOptions {
   readonly sessionId: string;
   readonly threadId?: string | null;
   readonly text: string;
   readonly runContextQuery?: string;
   readonly visualContext?: string;
+  readonly handoff?: VerifiedChannelHandoff | null;
   readonly background?: boolean;
   readonly useBackgroundModel?: boolean;
   readonly model?: ModelSpec;

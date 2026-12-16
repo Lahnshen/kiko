@@ -58,24 +58,6 @@ function effectiveHeaders(pathname: string): Readonly<Record<string, string>> {
 }
 
 describe("web cache headers", () => {
-  it("serves versioned artifact-runtime v1 entries as immutable with CORS and security headers intact", () => {
-    for (const pathname of [
-      "/artifact-runtime/v1/bootstrap.js",
-      "/artifact-runtime/v1/ui-sdk-web.js",
-      "/artifact-runtime/v1/yuki-ui-sdk.css",
-      "/artifact-runtime/v1/chunks/chunk-ABC123.js",
-      "/artifact-runtime/v1/fonts/allo-latin.woff2",
-    ]) {
-      const headers = effectiveHeaders(pathname)
-      expect(headers["cache-control"]).toBe("public, max-age=31536000, immutable")
-      expect(headers["access-control-allow-origin"]).toBe("*")
-      expect(headers["x-content-type-options"]).toBe("nosniff")
-      expect(headers["referrer-policy"]).toBe("strict-origin-when-cross-origin")
-      expect(headers["permissions-policy"]).toBe("camera=(), geolocation=()")
-    }
-    expect(effectiveHeaders("/artifact-runtime/legacy.js")["cache-control"]).toBe("no-cache")
-  })
-
   it("strongly caches brand, font and vendor assets", () => {
     expect(effectiveHeaders("/brand/yuki-fuji.svg")["cache-control"]).toBe(
       "public, max-age=86400, stale-while-revalidate=604800",
@@ -91,6 +73,21 @@ describe("web cache headers", () => {
       "cache-control": "public, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
     })
+  })
+
+  it("serves Slate runtime v2 entries as immutable with CORS and security headers intact", () => {
+    for (const pathname of [
+      "/slate-runtime/v2/tds.js",
+      "/slate-runtime/v2/tds.css",
+      "/slate-runtime/v2/fonts/Inter-latin.woff2",
+    ]) {
+      const headers = effectiveHeaders(pathname)
+      expect(headers["cache-control"]).toBe("public, max-age=31536000, immutable")
+      expect(headers["access-control-allow-origin"]).toBe("*")
+      expect(headers["x-content-type-options"]).toBe("nosniff")
+      expect(headers["referrer-policy"]).toBe("strict-origin-when-cross-origin")
+      expect(headers["permissions-policy"]).toBe("camera=(), geolocation=()")
+    }
   })
 
   it("keeps the shell and mutable metadata uncached", () => {

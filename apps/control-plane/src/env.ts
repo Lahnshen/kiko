@@ -9,6 +9,10 @@ export interface ControlPlaneEnv {
   readonly KIKO_SERVER_VERSION: string;
   /** Isolated zero-cookie origin for published artifact links (e.g. https://artifacts.kiko.works). */
   readonly ARTIFACTS_ORIGIN?: string;
+  /** Registrable domain whose `<prefix><slug>.<domain>` subdomains route to Slate apps (e.g. kiko.works). */
+  readonly SLATE_APPS_DOMAIN?: string;
+  /** Optional subdomain prefix before the app slug (default "a-" on kiko.works to avoid collisions). */
+  readonly SLATE_SUBDOMAIN_PREFIX?: string;
   readonly CONTROL_PLANE_MASTER_KEY?: string;
   /** Name new backends are deployed under; unset means `yuki` (ruling R3). Canaries set kiko-canary-ryz-*. */
   readonly BACKEND_WORKER_NAME?: string;

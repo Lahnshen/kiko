@@ -11,12 +11,6 @@ import { Workspace } from "../src/files/Workspace.js";
 import { Skills } from "../src/memory/Skills.js";
 import { SessionOps } from "../src/do/SessionOps.js";
 import { Steps } from "../src/runtime/Steps.js";
-import { ArtifactLiveStore } from "../src/storage/ArtifactLiveStore.js";
-import {
-  putArtifactRecord,
-  queryArtifactRecords,
-} from "../src/storage/ArtifactRecords.js";
-import { ensureArtifactTablesOnce } from "../src/storage/artifact-schema.js";
 import { ensurePackedBlobsTable, putPackedBlob } from "../src/storage/PackedBlobStore.js";
 import { createSealedSecretGrant, sealEdgeIoTicket } from "../src/edge/io-ticket.js";
 import {
@@ -493,29 +487,15 @@ describe("backup import and stale cache invalidation", () => {
       const domain = makeDomainRuntime(testSeed({ ctx: state, env: testEnv }));
       const skills = domain.runSync(Skills);
       const workspace = domain.runSync(Workspace);
-      const live = domain.runSync(ArtifactLiveStore);
       const sql = state.storage.sql;
 
       await domain.runPromise(skills.upsert({ name: "backup-skill", description: "from-backup", bodyMd: "v1" }));
       await domain.runPromise(workspace.write("/workspace/backup.txt", "from-backup"));
       const zip = await domain.runPromise(Backup.use((backup) => backup.exportZip()));
-      // Ensure binding exists and accumulates a live in-memory override after export.
       let now = 1_000;
       const clock = manualClock(() => now);
       const withClock = <A, E>(effect: Effect.Effect<A, E>) =>
         domain.runPromise(effect.pipe(Effect.provideService(Clock.Clock, clock)));
-      await withClock(
-        live.upsertBinding({
-          id: "b-backup",
-          artifactId: "art-backup",
-          datasetSlot: "releases",
-          trigger: { kind: "routine", routineId: "r-1" },
-        }),
-      );
-      await withClock(live.recordBindingResult("b-backup", { ok: true }));
-      now = 2_000;
-      await withClock(live.recordBindingResult("b-backup", { ok: true }));
-      expect((await withClock(live.getBinding("b-backup")))?.lastRunAt).toBe(2_000);
 
       // Simulate externally mutated rows and warm the service caches with the stale values.
       sql.exec("UPDATE tock_skills SET description = 'stale-v2' WHERE name = ?", "backup-skill");
@@ -536,7 +516,6 @@ describe("backup import and stale cache invalidation", () => {
         (await domain.runPromise(skills.list())).find((s) => s.name === "backup-skill")?.description,
       ).toBe("from-backup");
       expect(await domain.runPromise(workspace.read("/workspace/backup.txt"))).toBe("from-backup");
-      expect((await withClock(live.getBinding("b-backup")))?.lastRunAt).toBe(1_000);
       expect(
         Number(
           sql
@@ -586,77 +565,10 @@ describe("backup import and stale cache invalidation", () => {
           routines: [],
           tasks: [],
           webhooks: [],
-          artifacts: [],
         },
         Date.now(),
       );
       expect(count()).toBe(0);
-    });
-  });
-
-  it("clearOverrides resets dataset/binding overrides and upsert/delete bindings drop binding overrides", async () => {
-    const stub = testEnv.TOCK_DO.get(
-      testEnv.TOCK_DO.idFromName(`artifact-overrides-${crypto.randomUUID()}@test`),
-    ) as DurableObjectStub<TockDO>;
-    await runInDurableObject(stub, async (_instance, state) => {
-      const domain = makeDomainRuntime(testSeed({ ctx: state, env: testEnv }));
-      const live = domain.runSync(ArtifactLiveStore);
-      let now = 1_000;
-      const clock = manualClock(() => now);
-      const withClock = <A, E>(effect: Effect.Effect<A, E>) =>
-        domain.runPromise(effect.pipe(Effect.provideService(Clock.Clock, clock)));
-
-      const snapshot = { artifactId: "art-live", slot: "releases", snapshot: [{ id: "r1" }] };
-      await withClock(live.upsertDatasetSnapshot(snapshot));
-      now = 2_000;
-      const noop = await withClock(live.upsertDatasetSnapshot(snapshot));
-      expect(noop.ok && noop.dataset.lastCheckedAt).toBe(2_000);
-      await withClock(live.clearOverrides());
-      expect((await withClock(live.getDataset("art-live", "releases")))?.lastCheckedAt).toBe(1_000);
-
-      await withClock(
-        live.upsertBinding({
-          id: "b-cache",
-          artifactId: "art-live",
-          datasetSlot: "releases",
-          trigger: { kind: "routine", routineId: "r-live" },
-        }),
-      );
-      await withClock(live.recordBindingResult("b-cache", { ok: true }));
-      now = 3_000;
-      await withClock(live.recordBindingResult("b-cache", { ok: true }));
-      expect((await withClock(live.getBinding("b-cache")))?.lastRunAt).toBe(3_000);
-      await withClock(live.clearOverrides());
-      expect((await withClock(live.getBinding("b-cache")))?.lastRunAt).toBe(2_000);
-
-      now = 4_000;
-      await withClock(live.recordBindingResult("b-cache", { ok: true }));
-      expect((await withClock(live.getBinding("b-cache")))?.lastRunAt).toBe(4_000);
-      now = 5_000;
-      const upserted = await withClock(
-        live.upsertBinding({
-          id: "b-cache",
-          artifactId: "art-live",
-          datasetSlot: "other-slot",
-          trigger: { kind: "routine", routineId: "r-live" },
-        }),
-      );
-      expect(upserted.lastRunAt).toBe(2_000);
-      expect((await withClock(live.getBinding("b-cache")))?.lastRunAt).toBe(2_000);
-
-      now = 6_000;
-      await withClock(live.recordBindingResult("b-cache", { ok: true }));
-      expect((await withClock(live.getBinding("b-cache")))?.lastRunAt).toBe(6_000);
-      await withClock(live.deleteBinding("b-cache"));
-      const recreated = await withClock(
-        live.upsertBinding({
-          id: "b-cache",
-          artifactId: "art-live",
-          datasetSlot: "releases",
-          trigger: { kind: "routine", routineId: "r-live" },
-        }),
-      );
-      expect(recreated.lastRunAt).toBeNull();
     });
   });
 
@@ -862,53 +774,7 @@ describe("partial D1 spillover keeps failed batches hot", () => {
   });
 });
 
-describe("ArtifactRecords filtered total + wrangler free-tier template", () => {
-  it("returns exact filtered total without buffering past limit", async () => {
-    const stub = testEnv.TOCK_DO.get(
-      testEnv.TOCK_DO.idFromName(`artifact-filter-total-${crypto.randomUUID()}@test`),
-    ) as DurableObjectStub<TockDO>;
-    await runInDurableObject(stub, async (_instance, state) => {
-      const sql = state.storage.sql;
-      ensureArtifactTablesOnce(sql);
-      for (let i = 1; i <= 10; i += 1) {
-        putArtifactRecord(
-          sql,
-          "art_filter_total",
-          "items",
-          { id: `r${i}`, data: { group: "even", idx: i }, sortKey: `k${String(i).padStart(2, "0")}` },
-          1000 + i,
-        );
-      }
-      const page = queryArtifactRecords(sql, "art_filter_total", "items", {
-        filter: { group: "even" },
-        limit: 2,
-        offset: 0,
-        order: "asc",
-      });
-      expect(page.items.map((item) => item.id)).toEqual(["r1", "r2"]);
-      expect(page.total).toBe(10);
-      expect(page.hasMore).toBe(true);
-      const last = queryArtifactRecords(sql, "art_filter_total", "items", {
-        filter: { group: "even" },
-        limit: 2,
-        offset: 8,
-        order: "asc",
-      });
-      expect(last.items.map((item) => item.id)).toEqual(["r9", "r10"]);
-      expect(last.total).toBe(10);
-      expect(last.hasMore).toBe(false);
-      const noTotal = queryArtifactRecords(sql, "art_filter_total", "items", {
-        filter: { group: "even" },
-        limit: 2,
-        offset: 0,
-        order: "asc",
-        includeTotal: false,
-      });
-      expect(noTotal.total).toBe(2);
-      expect(noTotal.hasMore).toBe(true);
-    });
-  });
-
+describe("wrangler free-tier template", () => {
   it("documents an R2 FILES / WORKFLOW_CHECKPOINTS bucket template next to AGENT_WORKFLOW", () => {
     const raw = Object.values(
       import.meta.glob("../wrangler.free.jsonc", {

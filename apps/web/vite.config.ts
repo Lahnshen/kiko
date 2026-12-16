@@ -14,6 +14,8 @@ const WORDS_WASM_FILE = fileURLToPath(new URL("../../packages/client/node_module
  * "update your browser" screen below it instead of a blank page. */
 const BROWSER_TARGET = ["chrome111", "edge111", "firefox114", "safari16.4", "ios16.4"]
 
+const backendTarget = "http://127.0.0.1:8787"
+
 const fixturesEnabled = process.env.VITE_FIXTURES === "1" || process.env.VITE_FIXTURES === "true"
 
 function resolveWebBuildId(): string {
@@ -273,8 +275,10 @@ export default defineConfig(({ command }) => {
   server: {
     port: 5174,
     proxy: {
-      "/api": "http://localhost:8787",
-      "/ws": { target: "ws://localhost:8787", ws: true },
+      "/api": backendTarget,
+      "/s": backendTarget,
+      "/slate-runtime": backendTarget,
+      "/ws": { target: backendTarget.replace(/^http/, "ws"), ws: true },
     },
   },
   build: {

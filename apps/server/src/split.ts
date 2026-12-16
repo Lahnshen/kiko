@@ -45,11 +45,6 @@ export class TockDO extends DurableObject<Env> implements Pick<Owner, PublicRpc>
   listFiles(...args: Parameters<Owner["listFiles"]>) { return this.#owner.listFiles(...args); }
   searchFiles(...args: Parameters<Owner["searchFiles"]>) { return this.#owner.searchFiles(...args); }
   renderHtmlVisual(...args: Parameters<Owner["renderHtmlVisual"]>) { return this.#owner.renderHtmlVisual(...args); }
-  artifactCommand(...args: Parameters<Owner["artifactCommand"]>) { return this.#owner.artifactCommand(...args); }
-  exportArtifactZip(...args: Parameters<Owner["exportArtifactZip"]>) { return this.#owner.exportArtifactZip(...args); }
-  importArtifactZip(...args: Parameters<Owner["importArtifactZip"]>) { return this.#owner.importArtifactZip(...args); }
-  listArtifactToolsForMcp(...args: Parameters<Owner["listArtifactToolsForMcp"]>) { return this.#owner.listArtifactToolsForMcp(...args); }
-  callArtifactToolForMcp(...args: Parameters<Owner["callArtifactToolForMcp"]>) { return this.#owner.callArtifactToolForMcp(...args); }
   renderSharedHtmlVisual(...args: Parameters<Owner["renderSharedHtmlVisual"]>) { return this.#owner.renderSharedHtmlVisual(...args); }
   exportBackup(...args: Parameters<Owner["exportBackup"]>) { return this.#owner.exportBackup(...args); }
   importBackup(...args: Parameters<Owner["importBackup"]>) { return this.#owner.importBackup(...args); }
@@ -86,9 +81,16 @@ export class TockDO extends DurableObject<Env> implements Pick<Owner, PublicRpc>
   chatPrompt(...args: Parameters<Owner["chatPrompt"]>) { return this.#owner.chatPrompt(...args); }
   getPackageFile(...args: Parameters<Owner["getPackageFile"]>) { return this.#owner.getPackageFile(...args); }
   dispatchPackageWebhook(...args: Parameters<Owner["dispatchPackageWebhook"]>) { return this.#owner.dispatchPackageWebhook(...args); }
+  slateHandlePublicOrAuthed(...args: Parameters<Owner["slateHandlePublicOrAuthed"]>) { return this.#owner.slateHandlePublicOrAuthed(...args); }
+  slateHandleManagement(...args: Parameters<Owner["slateHandleManagement"]>) { return this.#owner.slateHandleManagement(...args); }
+  slatePlatformMcpCall(...args: Parameters<Owner["slatePlatformMcpCall"]>) { return this.#owner.slatePlatformMcpCall(...args); }
+  slateHandleWebhook(...args: Parameters<Owner["slateHandleWebhook"]>) { return this.#owner.slateHandleWebhook(...args); }
+  runSlateCronJob(...args: Parameters<Owner["runSlateCronJob"]>) { return this.#owner.runSlateCronJob(...args); }
+  slateAuthorizeRealtime(...args: Parameters<Owner["slateAuthorizeRealtime"]>) { return this.#owner.slateAuthorizeRealtime(...args); }
+  runSlateIdleArchive(...args: Parameters<Owner["runSlateIdleArchive"]>) { return this.#owner.runSlateIdleArchive(...args); }
 }
 
-export class TockActorDO extends DurableObject<Env> {
+export class TockActorDO extends DurableObject<Env> implements Pick<ActorOwner, PublicActorRpc> {
   #actor!: ActorOwner;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -100,12 +102,25 @@ export class TockActorDO extends DurableObject<Env> {
   }
 
   override alarm() { return this.#actor.alarm(); }
+  override fetch(...args: Parameters<ActorOwner["fetch"]>) { return this.#actor.fetch(...args); }
+  override webSocketMessage(...args: Parameters<ActorOwner["webSocketMessage"]>) { return this.#actor.webSocketMessage(...args); }
+  override webSocketClose(...args: Parameters<ActorOwner["webSocketClose"]>) { return this.#actor.webSocketClose(...args); }
+  override webSocketError(...args: Parameters<ActorOwner["webSocketError"]>) { return this.#actor.webSocketError(...args); }
   initActor(...args: Parameters<ActorOwner["initActor"]>) { return this.#actor.initActor(...args); }
   callActor(...args: Parameters<ActorOwner["callActor"]>) { return this.#actor.callActor(...args); }
   getStatus(...args: Parameters<ActorOwner["getStatus"]>) { return this.#actor.getStatus(...args); }
   destroyActor(...args: Parameters<ActorOwner["destroyActor"]>) { return this.#actor.destroyActor(...args); }
+  slateApplyMigrations(...args: Parameters<ActorOwner["slateApplyMigrations"]>) { return this.#actor.slateApplyMigrations(...args); }
+  slateSqlQuery(...args: Parameters<ActorOwner["slateSqlQuery"]>) { return this.#actor.slateSqlQuery(...args); }
+  slateKvOp(...args: Parameters<ActorOwner["slateKvOp"]>) { return this.#actor.slateKvOp(...args); }
+  slateDestroyDb(...args: Parameters<ActorOwner["slateDestroyDb"]>) { return this.#actor.slateDestroyDb(...args); }
+  slateBroadcast(...args: Parameters<ActorOwner["slateBroadcast"]>) { return this.#actor.slateBroadcast(...args); }
+  slatePresence(...args: Parameters<ActorOwner["slatePresence"]>) { return this.#actor.slatePresence(...args); }
+  slateRecentEvents(...args: Parameters<ActorOwner["slateRecentEvents"]>) { return this.#actor.slateRecentEvents(...args); }
 }
 
 // Adding an owner RPC without forwarding it must fail the build.
 type RpcNames = { [K in keyof Owner]-?: Owner[K] extends (...args: never[]) => unknown ? K : never }[keyof Owner];
 type PublicRpc = Exclude<RpcNames, "onStart" | "onRequest">;
+type ActorRpcNames = { [K in keyof ActorOwner]-?: ActorOwner[K] extends (...args: never[]) => unknown ? K : never }[keyof ActorOwner];
+type PublicActorRpc = Exclude<ActorRpcNames, "onStart" | "onRequest">;

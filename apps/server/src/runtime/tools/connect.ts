@@ -164,6 +164,10 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
 
       // Helper to pause the durable turn with an inline OAuth / API-key card.
       const pauseWithCard = async (oauth: OAuthNeedsData, question: string) => {
+        const callId =
+          typeof (api as { callId?: unknown }).callId === "string"
+            ? (api as { callId: string }).callId
+            : undefined;
         await runEffect(
           deps,
           deps.onAsk(sessionId, api.taskId, {
@@ -172,6 +176,7 @@ export function createConnectTools(deps: KikoToolsDeps): ToolRegistration[] {
             summary: oauth.reason ?? oauth.serverUrl,
             options: ["connected", "declined"],
             oauth,
+            ...(callId ? { callId } : {}),
           }),
         );
         return { kind: "sleep" as const, signals: [OwnerAnswer.key("answer")] };

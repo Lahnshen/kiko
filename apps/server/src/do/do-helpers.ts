@@ -32,7 +32,6 @@ import { Guards } from "../runtime/Guards.js";
 import { OPENCODE_PROVIDER } from "../runtime/model-spec.js";
 import type { Scripts } from "../runtime/Scripts.js";
 import { isSafeModeRequest } from "../packages/edge.js";
-import type { ArtifactDoCommand } from "./artifact-ops.js";
 import type { KikoContext } from "./context.js";
 import { DoInstance } from "./DoInstance.js";
 import type { DoRuntime, DoServices } from "./runtime.js";
@@ -85,32 +84,6 @@ const originOfUrl = (raw: string): string => {
   }
 };
 
-/** Artifact ops that only read state (no rows written, no events announced). */
-export const READ_ONLY_ARTIFACT_OPS: ReadonlySet<ArtifactDoCommand["op"]> = new Set<ArtifactDoCommand["op"]>([
-  "list",
-  "get",
-  "listRevisions",
-  "getRevision",
-  "getState",
-  "listDatasets",
-  "listBindings",
-  "listPublications",
-  "listEventsAfter",
-  "dbListCollections",
-  "dbQuery",
-  "dbGet",
-  "listActionReceipts",
-  "listTools",
-  "exportBundle",
-  "resolvePublication",
-  "listErrors",
-  "publicDbList",
-  "publicDbGetByReceipt",
-  "listMcpGrants",
-]);
-
-export const isReadOnlyArtifactCommand = (cmd: ArtifactDoCommand): boolean => READ_ONLY_ARTIFACT_OPS.has(cmd.op);
-
 export type KikoCtxHost = Omit<KikoContext, "ctx" | "env" | "getOwner" | "getAppOrigin" | "startLifecycle" | "warn"> & {
   readonly owner: string;
 };
@@ -147,8 +120,7 @@ export const buildKikoCtx = (host: KikoCtxHost, callbacks: KikoCtxCallbacks): Ki
   pipelines: host.pipelines,
   reports: host.reports,
   surfaces: host.surfaces,
-  artifacts: host.artifacts,
-  artifactLive: host.artifactLive,
+  slate: host.slate,
   visuals: host.visuals,
   get emails() {
     return host.emails;

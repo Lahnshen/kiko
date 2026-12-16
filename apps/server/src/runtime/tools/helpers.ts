@@ -22,10 +22,7 @@ import type { PlatformServices } from "../../platform/PlatformLayer.js";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Layer from "effect/Layer";
-import type { ArtifactStreamEvent } from "@kiko/protocol/artifacts";
 import type { PackageId, PackageScope } from "@kiko/protocol/packages";
-import type { Artifacts } from "../../storage/Artifacts.js";
-import type { ArtifactLiveStore } from "../../storage/ArtifactLiveStore.js";
 import type { SurfaceRecord, Surfaces } from "../../storage/Surfaces.js";
 import type { Visuals } from "../../storage/Visuals.js";
 import type { Workspace } from "../../files/Workspace.js";
@@ -39,7 +36,7 @@ import type { Routines } from "../../automation/Routines.js";
 import type { FollowupRecord } from "../../automation/Followups.js";
 import type { FollowupWhenInput, ScheduleInvalid } from "../../automation/schedule.js";
 import type { Vault } from "../../storage/Vault.js";
-import type { NotificationUrgency, NotifyResult } from "../../types.js";
+import type { NotificationUrgency, NotifyResult, VerifiedChannelHandoff } from "../../types.js";
 import type {
   WebhookErrorRecord,
   WebhookRecord,
@@ -48,6 +45,7 @@ import type {
 import { clipToolResult, type Guards } from "../Guards.js";
 import type { Subagents } from "../Subagents.js";
 import type { Plugins } from "../../mcp/Plugins.js";
+import type { SlateStore } from "../../slate/store.js";
 
 export interface WorkspaceUpdatedEvent {
   readonly path: string;
@@ -55,6 +53,36 @@ export interface WorkspaceUpdatedEvent {
   readonly channelId: string | null;
   readonly toPath?: string;
 }
+
+export interface PostToChannelInput {
+  readonly fromConversationId?: string;
+  readonly channelId: string;
+  readonly text: string;
+  readonly expectReply?: boolean;
+  readonly replyMode?: import("../../types.js").ChannelReplyMode;
+  readonly replyToHandoffId?: string;
+}
+
+export type PostToChannelResult =
+  | {
+      readonly ok: true;
+      readonly channelId: string;
+      readonly handoffId: string;
+      readonly fromThreadId: string;
+      readonly depth: number;
+      readonly expectReply: boolean;
+      readonly replyMode?: import("../../types.js").ChannelReplyMode;
+      readonly replyToHandoffId?: string;
+      readonly replyText?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly channelId: string;
+      readonly taskId?: string;
+      readonly maxDepth?: number;
+      readonly hint?: string;
+    };
 
 export interface HistoryExcerpt {
   readonly channelId: string;
@@ -70,6 +98,10 @@ export interface OwnerAsk {
   options: string[];
   questions?: { question: string; options: string[]; multiple?: boolean }[];
   oauth?: OAuthNeedsData;
+  callId?: string;
+  method?: string;
+  groupKey?: string;
+  targetLabel?: string;
 }
 
 export const OwnerAnswer = defineSignal({
@@ -116,15 +148,15 @@ export interface KikoToolsDeps {
   skills: Skills["Service"];
   workspace: Workspace["Service"];
   surfaces: Surfaces["Service"];
-  artifacts: Artifacts["Service"];
-  artifactLive: ArtifactLiveStore["Service"];
   visuals: Visuals["Service"];
+  slate: SlateStore["Service"];
   tasks: Tasks["Service"];
   djs: Djs["Service"];
   scripts: Scripts["Service"];
   // What the Durable Object answers for the tools, as effects the tools run at their own boundary (`runEffect`).
   getLastUserQuery: (conversationId: string) => Effect.Effect<string>;
   getVisualContext: (conversationId: string) => Effect.Effect<string>;
+  getHandoffContext?: (conversationId: string) => Effect.Effect<VerifiedChannelHandoff | null>;
   isBackgroundSession: (conversationId: string) => boolean;
   getChannelForSession: (
     conversationId: string,
@@ -136,7 +168,7 @@ export interface KikoToolsDeps {
     brief?: string | null;
     emailAlias?: string | null;
   }) => Effect.Effect<{ channelId: string; title: string }>;
-  postToChannel: (channelId: string, text: string) => Effect.Effect<{ ok: boolean; channelId: string }>;
+  postToChannel: (input: PostToChannelInput) => Effect.Effect<PostToChannelResult>;
   readChannelHistory: (channelId: string, limit?: number) => Effect.Effect<HistoryExcerpt[]>;
   searchHistory: (query: string, channelId?: string, limit?: number) => Effect.Effect<HistoryExcerpt[]>;
   sendEmail: (input: {
@@ -160,7 +192,7 @@ export interface KikoToolsDeps {
     note?: string,
   ) => Effect.Effect<PipelineRunRecord, PipelineNotFound | PipelineRunNotWaiting>;
   onSurfaceUpdated: (surface: SurfaceRecord) => Effect.Effect<void>;
-  onArtifactEvent: (event: ArtifactStreamEvent) => Effect.Effect<void>;
+  onSlateEvent?: (ev: unknown) => Effect.Effect<void>;
   getOwner?: () => string;
   getAppOrigin?: () => string;
   callBackendRpc?: (tag: UnaryTag, payload: Record<string, unknown>) => Effect.Effect<unknown>;
@@ -181,6 +213,23 @@ export interface KikoToolsDeps {
   deleteWebhook: (id: string) => Effect.Effect<boolean>;
   listWebhookErrors: (hookId?: string, limit?: number) => Effect.Effect<WebhookErrorRecord[]>;
   onAsk: (sessionId: string, taskId: TaskId, ask: OwnerAsk | null) => Effect.Effect<void>;
+  resolveDestructiveLabels?: (
+    method: string,
+    payload: Record<string, unknown>,
+  ) => Effect.Effect<Readonly<Record<string, string>>>;
+  subscribeChannel?: (input: {
+    subscriberConversationId: string;
+    sourceChannelId: string;
+    mode?: "all" | "mentions" | "replies" | "errors";
+    delivery?: "wake" | "inbox_only";
+  }) => Effect.Effect<{ ok: boolean; subscriberThreadId: string; sourceThreadId: string; mode: string; delivery: string }>;
+  unsubscribeChannel?: (input: {
+    subscriberConversationId: string;
+    sourceChannelId: string;
+  }) => Effect.Effect<{ ok: boolean; removed: boolean }>;
+  listChannelSubscriptions?: (
+    subscriberConversationId: string,
+  ) => Effect.Effect<readonly { subscriberThreadId: string; sourceThreadId: string; sourceTitle: string; mode: string; delivery: string; createdAt: number }[]>;
   describeMention: (mention: Mention) => Effect.Effect<string | null>;
   onBeforeCompact: (sessionId: string) => Effect.Effect<void>;
   cancelSubagent: (taskId: string, conversationId?: string) => Effect.Effect<boolean>;

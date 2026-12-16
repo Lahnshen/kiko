@@ -116,6 +116,7 @@ describe("RunState asks", () => {
         yield* TestClock.setTime(5_000);
         yield* runs.trackAsk("s1", task(9), ask("Which branch?"));
         expect(yield* runs.getPendingAsk("s1")).toEqual({
+          askId: "9",
           taskId: 9,
           ask: ask("Which branch?"),
           createdAt: 5_000,
@@ -124,7 +125,26 @@ describe("RunState asks", () => {
           answeredAt: null,
         });
         expect([...(yield* runs.listPendingAsks).keys()]).toEqual(["s1"]);
-        expect(calls.announced).toEqual([{ event: "session.needs", payload: { sessionId: "s1", needs: "Which branch?", needsKind: "question" } }]);
+        expect(calls.announced).toEqual([
+          {
+            event: "session.needs",
+            payload: {
+              sessionId: "s1",
+              needs: "Which branch?",
+              needsKind: "question",
+              pendingAsks: [
+                {
+                  askId: "9",
+                  kind: "question",
+                  question: "Which branch?",
+                  options: ["a", "b"],
+                  createdAt: 5_000,
+                  answered: false,
+                },
+              ],
+            },
+          },
+        ]);
         expect(calls.armed).toEqual([{ when: 3600, callback: "sweepStuck", idempotent: true }]);
         yield* runs.trackAsk("s1", task(9), null);
         expect(yield* runs.getPendingAsk("s1")).toBeUndefined();
@@ -256,31 +276,31 @@ describe("RunState run context", () => {
       await runtime.runPromise(
         RunState.RunState.use((runs) =>
           Effect.gen(function* () {
-            expect(yield* runs.readRunContext("s1")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
+            expect(yield* runs.readRunContext("s1")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
             yield* runs.writeRunContext("s1", "plain question");
-            expect(yield* runs.readRunContext("s1")).toEqual({ lastUserQuery: "plain question", lastVisualContext: "" });
+            expect(yield* runs.readRunContext("s1")).toEqual({ lastUserQuery: "plain question", lastVisualContext: "", handoff: null });
             yield* runs.writeRunContext("s2", "about the chart", "chart: revenue");
           }),
         ),
       );
       await runtime.dispose();
-      expect(await read("s1")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
-      expect(await read("s2")).toEqual({ lastUserQuery: "about the chart", lastVisualContext: "chart: revenue" });
+      expect(await read("s1")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
+      expect(await read("s2")).toEqual({ lastUserQuery: "about the chart", lastVisualContext: "chart: revenue", handoff: null });
       const again = ManagedRuntime.make(Layer.merge(harness(state.storage).layer, TestClock.layer()));
       await again.runPromise(
         RunState.RunState.use((runs) =>
           Effect.gen(function* () {
             yield* runs.writeRunContext("s2", "no chart now");
-            expect(yield* runs.readRunContext("s2")).toEqual({ lastUserQuery: "no chart now", lastVisualContext: "" });
+            expect(yield* runs.readRunContext("s2")).toEqual({ lastUserQuery: "no chart now", lastVisualContext: "", handoff: null });
             yield* runs.writeRunContext("s3", "q", "v");
             yield* runs.clearRunContext("s3");
-            expect(yield* runs.readRunContext("s3")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
+            expect(yield* runs.readRunContext("s3")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
           }),
         ),
       );
       await again.dispose();
-      expect(await read("s2")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
-      expect(await read("s3")).toEqual({ lastUserQuery: "", lastVisualContext: "" });
+      expect(await read("s2")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
+      expect(await read("s3")).toEqual({ lastUserQuery: "", lastVisualContext: "", handoff: null });
     });
   });
 });

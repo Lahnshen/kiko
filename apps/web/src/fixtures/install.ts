@@ -249,12 +249,35 @@ class FixtureRpcTransport {
         if (row) Object.assign(row.meta, meta)
         return answer({ threadId, meta: row?.meta ?? null })
       }
+      case "ask.answer":
+        return answer({ answered: true })
       case "thread.delete": {
         const { threadId } = payload as unknown as { threadId: string }
         const idx = fixtureThreads.findIndex((t) => t.id === threadId)
         if (idx >= 0) fixtureThreads.splice(idx, 1)
         return answer({ deleted: true })
       }
+      case "thread.deleteMany": {
+        const { threadIds } = payload as unknown as { threadIds: readonly string[] }
+        const deleted: string[] = []
+        const missing: string[] = []
+        for (const id of threadIds) {
+          const idx = fixtureThreads.findIndex((t) => t.id === id)
+          if (idx >= 0) {
+            fixtureThreads.splice(idx, 1)
+            deleted.push(id)
+          } else {
+            missing.push(id)
+          }
+        }
+        return answer({ deleted, missing })
+      }
+      case "channel.subscriptions.set":
+        return answer({ subscription: { ...(payload as Record<string, unknown>) } })
+      case "channel.subscriptions.list":
+        return answer({ subscriptions: [] })
+      case "channel.inbox.list":
+        return answer({ items: [] })
       case "thread.read":
         return answer({ ok: true })
       default:
@@ -431,6 +454,11 @@ class FixtureRpcTransport {
     this.push(sessionId, [nextEntry("assistant", fullText)], null)
     return { deltas: rev }
   }
+
+  emitRawAppEvent(event: AppEvent["event"], payload: unknown): void {
+    const seq = ++this.version
+    Effect.runSync(PubSub.publish(this.appEvents, { seq, event, payload } as AppEvent))
+  }
 }
 
 export interface LiveVisualPatchPayload {
@@ -465,6 +493,8 @@ export interface KikoVerifyHandle {
   addFixtureSchedule: (name: string) => void
   addFixtureFile: (name: string) => void
   addFixtureChannel: (title: string) => string
+  injectGroupedApprovals: (sessionId: string, titles?: readonly string[]) => void
+  injectChannelInboxPush: (fromTitle: string, text: string, kind?: "reply" | "mention" | "failure" | "subscription") => void
 }
 
 let transportInstance: FixtureRpcTransport | undefined
@@ -1019,6 +1049,74 @@ export function installFixtures(): void {
         })
         transport.emitDomainChanged("threads", "upsert", id)
         return id
+      },
+      injectGroupedApprovals: (sessionId, titles = ["Haiku 5.5 Chat 1", "Haiku 5.5 Chat 2", "Chat A", "Chat B"]) => {
+        const sid = resolveSessionId(sessionId)
+        const seq = ++verifySeq
+        const now = Date.now()
+        const calls = titles.map((title, i) => ({
+          type: "toolCall" as const,
+          id: `fx-grp-${seq}-${i}`,
+          name: "backend_call",
+          arguments: { method: "thread.delete", payload: { threadId: `chat_fx_${seq}_${i}` } },
+        }))
+        const pendingAsks = titles.map((title, i) => ({
+          askId: `ask-fx-${seq}-${i}`,
+          callId: `fx-grp-${seq}-${i}`,
+          kind: "approval" as const,
+          question: `Delete chat "${title}"?`,
+          summary: `Permanently delete "${title}" (chat_fx_${seq}_${i})`,
+          options: ["Approve", "Deny"],
+          method: "thread.delete",
+          groupKey: "thread.delete",
+          targetLabel: title,
+          createdAt: now + i,
+          answered: false,
+        }))
+        transport.emitRawAppEvent("session.needs", {
+          sessionId: sid,
+          needs: `${titles.length} actions need approval`,
+          needsKind: "approval",
+          needsCount: titles.length,
+          pendingAsks,
+        })
+        transport.push(
+          sid,
+          [
+            {
+              id: `fx-grp-entry-${seq}`,
+              kind: "message",
+              model: [
+                {
+                  role: "assistant",
+                  stopReason: "toolUse",
+                  timestamp: now,
+                  content: calls,
+                },
+              ],
+            },
+          ],
+          { run: { taskId: `fx-grp-run-${seq}`, turns: 1 } },
+        )
+      },
+      injectChannelInboxPush: (fromTitle, text, kind = "reply") => {
+        const now = Date.now()
+        transport.emitRawAppEvent("channel.inbox", {
+          id: `inbox_fx_${now}`,
+          targetThreadId: MAIN_THREAD_ID,
+          sourceThreadId: DESIGN_THREAD_ID,
+          kind,
+          correlationId: null,
+          payload: {
+            fromThreadId: DESIGN_THREAD_ID,
+            fromTitle,
+            text,
+            ...(kind === "failure" ? { failed: true } : {}),
+          },
+          status: "delivered",
+          createdAt: now,
+          deliveredAt: now,
+        })
       },
     }
 

@@ -50,8 +50,10 @@ import {
   historyPageMs,
   prefetchHistory,
   isThreadWorking,
+  useThreadAnsweredAsks,
   useThreadCommitted,
   useThreadLiveStructure,
+  useThreadPendingAsks,
   useThreadPendingOAuth,
   useThreadSubagents,
 } from "~/state/app-store"
@@ -304,6 +306,8 @@ export const CommittedList = memo(function CommittedList({
   const liveStructure = useThreadLiveStructure(sessionId)
   const subagents = useThreadSubagents(sessionId)
   const pendingOAuth = useThreadPendingOAuth(sessionId)
+  const pendingAsks = useThreadPendingAsks(sessionId)
+  const answeredAsks = useThreadAnsweredAsks(sessionId)
   const connection = useConnection()
   const online = isConnected(connection)
 
@@ -389,6 +393,8 @@ export const CommittedList = memo(function CommittedList({
     parting: liveStructure.parting,
     subagentsByCallId,
     pendingOAuth,
+    pendingAsks,
+    answeredAsks,
     pending: committed.pending,
     online,
     expandedWorkGroupIds,
