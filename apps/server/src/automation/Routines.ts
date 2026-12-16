@@ -41,6 +41,19 @@ import {
 
 type ScheduleError = RoutineInvalid | ScheduleInvalid;
 
+export const ROUTINE_MAX_CONSECUTIVE_FAILURES = 5;
+export const ROUTINE_BACKOFF_BASE_MS = 5 * 60_000;
+export const ROUTINE_MAX_BACKOFF_MS = 24 * 60 * 60_000;
+const AUTH_FAILURE_RE = /(?:unauthorized|forbidden|invalid[_ ]?api[_ ]?key|authentication[_ ]?error|permission[_ ]?error|invalid[_ ]?credentials|http[_ ]?401|http[_ ]?403|(?<!\d)(?:401|403)(?!\d))/i;
+const ensuredBreakerSql = new WeakSet<SqlStorage>();
+function ensureBreakerColumns(sql: SqlStorage): void {
+  if (ensuredBreakerSql.has(sql)) return;
+  const cols = new Set(sql.exec<{ name: string }>("PRAGMA table_info(tock_routines)").toArray().map((r) => String(r.name)));
+  if (!cols.has("consecutive_failures")) sql.exec("ALTER TABLE tock_routines ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0");
+  if (!cols.has("next_run_at")) sql.exec("ALTER TABLE tock_routines ADD COLUMN next_run_at INTEGER");
+  ensuredBreakerSql.add(sql);
+}
+
 /** Scheduled and watch-driven routines: definitions, their alarms, the run ledger, and execution. */
 export class Routines extends Context.Service<
   Routines,
@@ -88,6 +101,11 @@ const make = Effect.gen(function* () {
   const { sql } = yield* DoStorage;
   const tasks = yield* DoTasks;
   const events = yield* DomainEvents;
+  ensureBreakerColumns(sql);
+  const readBreaker = (id: string) => {
+    const row = sql.exec<{ consecutive_failures: number | null; next_run_at: number | null }>(`SELECT consecutive_failures, next_run_at FROM tock_routines WHERE id = ?`, id).toArray()[0];
+    return { failures: Number(row?.consecutive_failures ?? 0), nextRunAt: row?.next_run_at == null ? null : Number(row.next_run_at) };
+  };
   // Resolved lazily from the operation context: ArchiveD1 is an optional sibling layer, so it is not visible while
   // this layer is being constructed. Cached once resolved; unbound archives stay on the synchronous prune path.
   let spillArchive:
@@ -146,6 +164,8 @@ const make = Effect.gen(function* () {
   const computeNextRunAt = Effect.fnUntraced(
     function* (routine: RoutineRecord, timezone: string, now: Date) {
       if (!routine.enabled) return null;
+      const breaker = readBreaker(routine.id);
+      if (breaker.nextRunAt !== null && breaker.nextRunAt > now.getTime()) return breaker.nextRunAt;
       switch (routine.scheduleType) {
         case "daily":
           return yield* occurrenceTime(evaluateSchedule(() => nextLocalOccurrence(routine.schedule, timezone, now)));
@@ -176,16 +196,12 @@ const make = Effect.gen(function* () {
     if (routine.scheduleType !== "delayed") return false;
     if (routine.lastRunAt !== null && !routine.schedulerJobId) return true;
     if (!routine.schedulerJobId) return false;
-    const job = yield* tasks.get(routine.schedulerJobId).pipe(Effect.catchCause(() => Effect.undefined));
+    const job = yield* tasks.get(routine.schedulerJobId).pipe(Effect.catchCause(() => Effect.succeed(null)));
     return !job;
   });
 
   const disable = Effect.fnUntraced(function* (routine: RoutineRecord) {
-    sql.exec(
-      `UPDATE tock_routines SET enabled = 0, scheduler_job_id = NULL, updated_at = ? WHERE id = ?`,
-      yield* Clock.currentTimeMillis,
-      routine.id,
-    );
+    sql.exec(`UPDATE tock_routines SET enabled = 0, scheduler_job_id = NULL, updated_at = ? WHERE id = ?`, yield* Clock.currentTimeMillis, routine.id);
     invalidateBuiltins(routine.id);
     yield* changed("upsert", routine.id, routine.channelId);
   });
@@ -268,9 +284,8 @@ const make = Effect.gen(function* () {
   });
 
   const upsert = Effect.fn("Routines.upsert")(function* (input: RoutineInput, timezone = "UTC", now?: Date) {
-    const name = input.name.trim();
+    const name = input.name.trim(), prompt = input.prompt.trim();
     if (!name) return yield* new RoutineInvalid({ reason: "name_required", schedule: input.schedule });
-    const prompt = input.prompt.trim();
     if (!prompt) return yield* new RoutineInvalid({ reason: "prompt_required", schedule: input.schedule });
     const id = input.id || newRoutineId();
     const existing = read(id);
@@ -369,19 +384,15 @@ const make = Effect.gen(function* () {
       yield* disable(routine);
       return read(id);
     }
-    const job = yield* tasks.schedule(next, "runRoutine", { routineId: routine.id });
+    const breaker = readBreaker(routine.id);
+    const desired = breaker.nextRunAt !== null && breaker.nextRunAt > at.getTime() ? DateTime.toDateUtc(DateTime.makeUnsafe(Math.max(next.getTime(), breaker.nextRunAt))) : next;
+    const job = yield* tasks.schedule(desired, "runRoutine", { routineId: routine.id });
     if (routine.schedulerJobId && routine.schedulerJobId !== job.id) yield* tasks.cancel(routine.schedulerJobId);
     const schedule =
       routine.scheduleType === "rrule" && !DTSTART_LINE_RE.test(routine.schedule)
         ? anchorRrule(routine.schedule, next, timezone)
         : routine.schedule;
-    sql.exec(
-      `UPDATE tock_routines SET scheduler_job_id = ?, schedule = ?, updated_at = ? WHERE id = ?`,
-      job.id,
-      schedule,
-      yield* Clock.currentTimeMillis,
-      id,
-    );
+    sql.exec(`UPDATE tock_routines SET scheduler_job_id = ?, schedule = ?, updated_at = ? WHERE id = ?`, job.id, schedule, yield* Clock.currentTimeMillis, id);
     invalidateBuiltins(id);
     yield* changed("upsert", id, routine.channelId);
     return read(id);
@@ -427,13 +438,46 @@ const make = Effect.gen(function* () {
       existing.scheduleType === "delayed"
         ? `UPDATE tock_routines SET last_hash = ?, last_run_at = ?, updated_at = ?, enabled = 0, scheduler_job_id = NULL WHERE id = ?`
         : `UPDATE tock_routines SET last_hash = ?, last_run_at = ?, updated_at = ? WHERE id = ?`,
-      nextHash,
-      now,
-      now,
-      id,
+      nextHash, now, now, id,
     );
     invalidateBuiltins(id);
     yield* changed("upsert", id, existing.channelId);
+  });
+
+  const swipeIgnore = <A, E>(fx: Effect.Effect<A, E>) => fx.pipe(Effect.catchCause(() => Effect.succeed(null)));
+  const recordBreakerOutcome = Effect.fnUntraced(function* (runId: string, outcome: RoutineRunOutcome, now: number) {
+    const run = sql.exec<{ routine_id: string }>(`SELECT routine_id FROM tock_routine_runs WHERE id = ?`, runId).toArray()[0];
+    if (!run) return;
+    const routineId = String(run.routine_id), routine = read(routineId), prev = readBreaker(routineId);
+    if (outcome.status !== "failed") {
+      if (prev.failures === 0 && prev.nextRunAt === null) return;
+      sql.exec(`UPDATE tock_routines SET consecutive_failures = 0, next_run_at = NULL, updated_at = ? WHERE id = ?`, now, routineId);
+      if (prev.nextRunAt !== null && routine?.enabled && routine.scheduleType === "interval") {
+        if (routine.schedulerJobId) yield* swipeIgnore(tasks.cancel(routine.schedulerJobId));
+        const secs = Number(routine.schedule);
+        const job = yield* swipeIgnore(tasks.every(Number.isFinite(secs) ? Math.max(10, secs) : 3600, "runRoutine", { routineId }));
+        if (job) sql.exec(`UPDATE tock_routines SET scheduler_job_id = ? WHERE id = ?`, job.id, routineId);
+      }
+      invalidateBuiltins(routineId);
+      if (routine) yield* changed("upsert", routineId, routine.channelId);
+      return;
+    }
+    const failures = prev.failures + 1;
+    const shouldBackoff = failures >= ROUTINE_MAX_CONSECUTIVE_FAILURES || AUTH_FAILURE_RE.test(outcome.error ?? "");
+    if (!shouldBackoff) {
+      sql.exec(`UPDATE tock_routines SET consecutive_failures = ?, updated_at = ? WHERE id = ?`, failures, now, routineId);
+      invalidateBuiltins(routineId);
+      return;
+    }
+    const delay = Math.min(ROUTINE_MAX_BACKOFF_MS, ROUTINE_BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1)), nextRunAt = now + delay;
+    sql.exec(`UPDATE tock_routines SET consecutive_failures = ?, next_run_at = ?, updated_at = ? WHERE id = ?`, failures, nextRunAt, now, routineId);
+    if (routine?.enabled) {
+      if (routine.schedulerJobId) yield* swipeIgnore(tasks.cancel(routine.schedulerJobId));
+      const job = yield* swipeIgnore(tasks.schedule(nextRunAt, "runRoutine", { routineId }));
+      if (job) sql.exec(`UPDATE tock_routines SET scheduler_job_id = ? WHERE id = ?`, job.id, routineId);
+    }
+    invalidateBuiltins(routineId);
+    if (routine) yield* changed("upsert", routineId, routine.channelId);
   });
 
   const hasActiveRun = Effect.fn("Routines.hasActiveRun")(function* (routineId: string) {
@@ -516,10 +560,15 @@ const make = Effect.gen(function* () {
     sessionId: string,
     outcome: { status: "done" | "failed"; error?: string | null; summary?: string | null },
   ) {
-    return Ledger.settleRun(sql, operationId, sessionId, outcome, yield* Clock.currentTimeMillis);
+    const now = yield* Clock.currentTimeMillis;
+    const record = Ledger.settleRun(sql, operationId, sessionId, outcome, now);
+    if (record) yield* recordBreakerOutcome(record.id, { status: outcome.status, changed: true, wokeModel: true, error: outcome.error ?? null, summary: outcome.summary ?? null }, now);
+    return record;
   });
   const finishRun = Effect.fn("Routines.finishRun")(function* (runId: string, outcome: RoutineRunOutcome) {
-    Ledger.finishRun(sql, runId, outcome, yield* Clock.currentTimeMillis);
+    const now = yield* Clock.currentTimeMillis;
+    Ledger.finishRun(sql, runId, outcome, now);
+    yield* recordBreakerOutcome(runId, outcome, now);
   });
   const listRuns = Effect.fn("Routines.listRuns")(function* (routineId?: string, limit = 25) {
     return Ledger.listRuns(sql, routineId, limit, yield* Clock.currentTimeMillis);
@@ -528,7 +577,20 @@ const make = Effect.gen(function* () {
     return Ledger.listRunningRuns(sql, limit, yield* Clock.currentTimeMillis);
   });
 
-  const execute = yield* makeExecute({ read, reschedule, remove, markRun, hasActiveRun, startRun, finishRun, attachOperation });
+  const runExecute = yield* makeExecute({ read, reschedule, remove, markRun, hasActiveRun, startRun, finishRun, attachOperation });
+  const execute = Effect.fn("Routines.execute")(function* (routineId: string, isRetry = false, opts?: { readonly manual?: boolean }) {
+    const now = yield* Clock.currentTimeMillis, routine = read(routineId), breaker = routine ? readBreaker(routineId) : null;
+    if (!opts?.manual && routine?.enabled && breaker?.nextRunAt != null && breaker.nextRunAt > now) {
+      return { ran: false, skippedUnchanged: false, wokeModel: false } satisfies RoutineExecution;
+    }
+    const result = yield* runExecute(routineId, isRetry, opts);
+    const after = readBreaker(routineId);
+    if (after.nextRunAt !== null && after.nextRunAt > now) {
+      const jobs = yield* swipeIgnore(tasks.list());
+      for (const job of jobs ?? []) if (job.callback === "retryRoutine" && (job.payload as { routineId?: string } | undefined)?.routineId === routineId) yield* swipeIgnore(tasks.cancel(job.id));
+    }
+    return result;
+  });
 
   return Routines.of({
     list,

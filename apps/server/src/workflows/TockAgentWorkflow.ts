@@ -1,9 +1,4 @@
-import {
-  WorkflowEntrypoint,
-  type WorkflowEvent,
-  type WorkflowStep,
-  type WorkflowStepConfig,
-} from "cloudflare:workers";
+import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepConfig } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
 import * as Schema from "effect/Schema";
 import type { ServerEnv } from "../env.js";
@@ -11,33 +6,15 @@ import { injectTicketSecretsForUrl } from "../edge/http-mcp-proxy.js";
 import { openEdgeIoTicket } from "../edge/io-ticket.js";
 import { proxyLlmSseStream, resolveLlmUpstreamUrl } from "../edge/llm-proxy.js";
 import {
-  applyInterruptResolution,
-  createInitialBurstState,
-  runPackedAgentBurst,
-  type BurstLlmResponse,
-  type BurstLimits,
-  type PackedBurstDeps,
-  type PackedBurstResult,
+  applyInterruptResolution, createInitialBurstState, runPackedAgentBurst,
+  type BurstLlmResponse, type BurstLimits, type PackedBurstDeps, type PackedBurstResult,
 } from "./burst-runner.js";
 import {
-  buildBurstReceipt,
-  CheckpointKeyError,
-  CheckpointSizeLimitError,
-  cleanupWorkflowCheckpoints,
-  loadWorkflowCheckpoint,
-  loadWorkflowCheckpointByKey,
-  saveWorkflowCheckpoint,
-  WORKFLOW_RUN_KINDS,
-  type AgentBurstState,
-  type AgentBurstStatus,
-  type AgentWorkflowParams,
-  type BurstReceipt,
-  type CheckpointBucket,
-  type CheckpointSizeLimits,
-  type DoToolOpResult,
-  type PendingDoToolOp,
-  type WorkflowInterruptResolution,
-  type WorkflowRunKind,
+  buildBurstReceipt, CheckpointKeyError, CheckpointSizeLimitError, cleanupWorkflowCheckpoints,
+  loadWorkflowCheckpoint, loadWorkflowCheckpointByKey, saveWorkflowCheckpoint, WORKFLOW_RUN_KINDS,
+  type AgentBurstState, type AgentBurstStatus, type AgentWorkflowParams, type BurstReceipt,
+  type CheckpointBucket, type CheckpointSizeLimits, type DoToolOpResult, type PendingDoToolOp,
+  type WorkflowInterruptResolution, type WorkflowRunKind,
 } from "./checkpoint.js";
 
 export {
@@ -61,40 +38,20 @@ export type {
 export const DEFAULT_MAX_BURSTS = 16;
 export const MAX_ALLOWED_BURSTS = 64;
 export const DEFAULT_HUMAN_WAIT_TIMEOUT = "24 hours" as const;
+export const MAX_CONSECUTIVE_ZERO_OUTPUT_STEPS = 5;
+export const MAX_CRASH_RECOVERIES = 5;
 
 export const DEFAULT_BURST_RETRY_CONFIG: WorkflowStepConfig = {
-  retries: {
-    limit: 3,
-    delay: "5 seconds",
-    backoff: "exponential",
-  },
-  timeout: "5 minutes",
+  retries: { limit: 3, delay: "5 seconds", backoff: "exponential" }, timeout: "5 minutes",
 };
-
 export const DEFAULT_COMMIT_RETRY_CONFIG: WorkflowStepConfig = {
-  retries: {
-    limit: 3,
-    delay: "5 seconds",
-    backoff: "exponential",
-  },
-  timeout: "2 minutes",
+  retries: { limit: 3, delay: "5 seconds", backoff: "exponential" }, timeout: "2 minutes",
 };
-
 export const DEFAULT_DLQ_RETRY_CONFIG: WorkflowStepConfig = {
-  retries: {
-    limit: 2,
-    delay: "5 seconds",
-    backoff: "exponential",
-  },
-  timeout: "1 minute",
+  retries: { limit: 2, delay: "5 seconds", backoff: "exponential" }, timeout: "1 minute",
 };
 
-export type NonRetryableFailureReason =
-  | "auth"
-  | "cancel"
-  | "quota"
-  | "invalid_params"
-  | "checkpoint_limit";
+export type NonRetryableFailureReason = "auth" | "cancel" | "quota" | "invalid_params" | "checkpoint_limit";
 
 export class WorkflowFatalError extends Schema.TaggedError<
   WorkflowFatalError,
@@ -182,69 +139,89 @@ export interface AgentWorkflowOrchestratorRuntime {
 
 const VALID_RUN_KINDS: ReadonlySet<string> = new Set(WORKFLOW_RUN_KINDS);
 
-function readNumericStatus(err: unknown): number | null {
-  if (!err || typeof err !== "object") return null;
-  if ("status" in err && typeof err.status === "number") return err.status;
-  if ("statusCode" in err && typeof err.statusCode === "number") return err.statusCode;
+const PROVIDER_STATUS_KEYS = ["status", "statusCode", "status_code", "httpStatus", "http_status"] as const;
+const NON_RETRYABLE_PROVIDER_RE = /invalid_request_error|authentication_error|permission_error|not_found_error|unprocessable_entity|invalid_api_key|model_not_found|context_length_exceeded|request_too_large/i;
+function readNumericStatus(err: unknown, depth = 0): number | null {
+  if (!err || typeof err !== "object" || depth > 2) return null;
+  const obj = err as Record<string, unknown>;
+  for (const key of PROVIDER_STATUS_KEYS) {
+    const raw = obj[key];
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    if (typeof raw === "string" && /^\d{3}$/.test(raw.trim())) return Number(raw.trim());
+  }
+  for (const key of ["response", "cause", "error", "data"]) {
+    const nested = readNumericStatus(obj[key], depth + 1);
+    if (nested !== null) return nested;
+  }
   return null;
 }
-
 function readErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
-  if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
-    return err.message;
-  }
+  if (err && typeof err === "object" && "message" in err && typeof err.message === "string") return err.message;
   return String(err);
 }
-
+/** True for provider 4xx responses that must fail fast; 408 and 429 stay retryable. */
+export function isNonRetryableProviderStatus(error: unknown): boolean {
+  const status = readNumericStatus(error);
+  if (status !== null) return status >= 400 && status < 500 && status !== 408 && status !== 429;
+  const message = readErrorMessage(error);
+  if (NON_RETRYABLE_PROVIDER_RE.test(message)) return true;
+  for (const match of message.matchAll(/(?<!\d)(4\d\d)(?!\d)/g)) {
+    const code = Number(match[1]);
+    if (code !== 408 && code !== 429) return true;
+  }
+  return false;
+}
+function circuitBreakerError(detail: string): NonRetryableError {
+  return new NonRetryableError(`workflow_circuit_breaker:quota:${detail}`, "NonRetryable:quota");
+}
+function makeProviderCircuitBreaker() {
+  let consecutiveEmpty = 0;
+  let crashRecoveries = 0;
+  return async function call(fn: () => Promise<BurstLlmResponse>): Promise<BurstLlmResponse> {
+    try {
+      const response = await fn();
+      const empty = response.assistantText.trim().length === 0 && !response.interrupt && (response.toolCalls?.length ?? 0) === 0;
+      consecutiveEmpty = empty ? consecutiveEmpty + 1 : 0;
+      crashRecoveries = 0;
+      if (consecutiveEmpty >= MAX_CONSECUTIVE_ZERO_OUTPUT_STEPS) throw circuitBreakerError(`zero_output_loop:${consecutiveEmpty}`);
+      return response;
+    } catch (err) {
+      if (err instanceof NonRetryableError || isWorkflowFatalError(err) || classifyNonRetryableFailure(err) !== null || isNonRetryableProviderStatus(err)) throw err;
+      if (readNumericStatus(err) === 503 || /\b503\b/.test(readErrorMessage(err))) throw err;
+      crashRecoveries += 1;
+      if (crashRecoveries >= MAX_CRASH_RECOVERIES) throw circuitBreakerError(`crash_loop:${crashRecoveries}`);
+      throw err;
+    }
+  };
+}
 /** Classifies fatal auth/cancel/quota/checkpoint errors that Cloudflare Workflows must never retry. */
 export function classifyNonRetryableFailure(err: unknown): NonRetryableFailureReason | null {
   if (isWorkflowFatalError(err)) return err.reason;
   if (isCheckpointSizeLimitError(err)) return "checkpoint_limit";
   if (isCheckpointKeyError(err)) return "invalid_params";
-
   const status = readNumericStatus(err);
   if (status === 401 || status === 403) return "auth";
   if (status === 402) return "quota";
-
   const message = readErrorMessage(err).toLowerCase();
   const name = err instanceof Error ? err.name.toLowerCase() : "";
   const combined = `${name} ${message}`;
-
-  if (
-    /\b(unauthorized|forbidden|invalid[_ ]?api[_ ]?key|authentication[_ ]?failed|auth[_ ]?failed|invalid[_ ]?credentials|access[_ ]?denied|http[_ ]?401|http[_ ]?403)\b/.test(
-      combined,
-    )
-  ) {
-    return "auth";
-  }
-
-  if (
-    /\b(cancelled|canceled|script_cancelled|run_cancelled|user_cancelled|workflow_cancelled|aborted)\b/.test(
-      combined,
-    )
-  ) {
-    return "cancel";
-  }
-
-  if (
-    /\b(quota|quota_exceeded|insufficient_quota|billing|payment_required|budget_exceeded|max_bursts_exceeded|daily_limit|out_of_credits|http[_ ]?402)\b/.test(
-      combined,
-    )
-  ) {
-    return "quota";
-  }
-
-  if (err instanceof NonRetryableError) {
-    return "invalid_params";
-  }
-
+  if (/(?:unauthorized|forbidden|invalid[_ ]?api[_ ]?key|authentication[_ ]?(?:failed|error)|permission[_ ]?error|auth[_ ]?failed|invalid[_ ]?credentials|access[_ ]?denied|http[_ ]?401|http[_ ]?403|(?<!\d)(?:401|403)(?!\d))/i.test(combined)) return "auth";
+  if (/\b(cancelled|canceled|script_cancelled|run_cancelled|user_cancelled|workflow_cancelled|aborted)\b/.test(combined)) return "cancel";
+  if (/\b(quota|quota_exceeded|insufficient_quota|billing|payment_required|budget_exceeded|max_bursts_exceeded|daily_limit|out_of_credits|http[_ ]?402)\b/.test(combined)) return "quota";
+  if (isNonRetryableProviderStatus(err)) return "invalid_params";
+  if (err instanceof NonRetryableError) return "invalid_params";
   return null;
 }
-
 function toNonRetryable(err: unknown, reason: NonRetryableFailureReason): NonRetryableError {
   if (err instanceof NonRetryableError) return err;
-  return new NonRetryableError(readErrorMessage(err), `NonRetryable:${reason}`);
+  const fatal = new NonRetryableError(readErrorMessage(err), `NonRetryable:${reason}`);
+  const status = readNumericStatus(err);
+  return status === null ? fatal : Object.assign(fatal, { status, statusCode: status });
+}
+function normalizeProviderError(err: unknown): unknown {
+  if (!isNonRetryableProviderStatus(err)) return err;
+  return toNonRetryable(err, classifyNonRetryableFailure(err) ?? "invalid_params");
 }
 
 function validateWorkflowParams(payload: unknown): AgentWorkflowParams {
@@ -319,6 +296,11 @@ export async function runAgentWorkflowOrchestration(
     ...runtime.burstLimits,
     ...(params.maxTurns !== undefined ? { maxTotalTurns: params.maxTurns } : {}),
   };
+  const providerCircuit = makeProviderCircuitBreaker();
+  const burstDeps: PackedBurstDeps = {
+    ...runtime.burstDeps,
+    callLlm: (input) => providerCircuit(() => runtime.burstDeps.callLlm(input)),
+  };
 
   let lastReceipt: BurstReceipt | null = null;
   let pendingResolution: WorkflowInterruptResolution | null = null;
@@ -371,7 +353,7 @@ export async function runAgentWorkflowOrchestration(
 
         let burstResult: PackedBurstResult;
         try {
-          burstResult = await runPackedAgentBurst(stateForBurst, runtime.burstDeps, burstLimits);
+          burstResult = await runPackedAgentBurst(stateForBurst, burstDeps, burstLimits);
         } catch (err) {
           const fatalReason = classifyNonRetryableFailure(err);
           if (fatalReason !== null) {
@@ -590,7 +572,7 @@ export class TockAgentWorkflow extends WorkflowEntrypoint<
     const metadataRequest = readWorkflowProviderRequest(meta.providerRequest ?? meta.provider_request);
     const metadataBody = metadataRequest?.body;
     const sessionId = params.conversationId ?? params.threadId ?? params.runId;
-    const callLlm = async (input: { readonly state: AgentBurstState; readonly turnIdx: number; readonly burstSeq: number }): Promise<BurstLlmResponse> => {
+    const callLlmOnce = async (input: { readonly state: AgentBurstState; readonly turnIdx: number; readonly burstSeq: number }): Promise<BurstLlmResponse> => {
       let provider = metadataRequest;
       let ticket = typeof meta.ticket === "string" ? meta.ticket : undefined;
       let aad = { owner: params.ownerHash, sessionId, turnId: params.runId };
@@ -656,7 +638,7 @@ export class TockAgentWorkflow extends WorkflowEntrypoint<
       });
       const proxied = await proxyLlmSseStream({ upstreamUrl: resolved, method: provider.method ?? "POST", headers, body });
       if (!proxied.ok) {
-        throw Object.assign(new Error(`workflow_llm_upstream_error:${proxied.reason}:${proxied.message}`), proxied.status !== undefined ? { status: proxied.status } : {});
+        throw normalizeProviderError(Object.assign(new Error(`workflow_llm_upstream_error:${proxied.reason}:${proxied.message}`), proxied.status !== undefined ? { status: proxied.status } : {}));
       }
       await proxied.response.arrayBuffer().catch(() => undefined);
       const summary = await proxied.summary;
@@ -669,6 +651,8 @@ export class TockAgentWorkflow extends WorkflowEntrypoint<
         }));
       return { assistantText: summary.text, ...(toolCalls.length > 0 ? { toolCalls } : {}), done: toolCalls.length === 0, subrequestsUsed: 1 };
     };
+    const providerCircuit = makeProviderCircuitBreaker();
+    const callLlm = (input: { readonly state: AgentBurstState; readonly turnIdx: number; readonly burstSeq: number }) => providerCircuit(() => callLlmOnce(input));
     const requireRpc = (name: "execWorkflowToolBatch" | "commitWorkflowRun" | "recordWorkflowDlq") => {
       if (typeof target[name] !== "function") throw new WorkflowFatalError({ reason: "invalid_params", detail: `do_${name}_not_implemented` });
       return target[name]!;
