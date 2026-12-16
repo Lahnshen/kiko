@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.20",
+    releasedAt: "2026-12-16",
+    headline: "Cloudflare Free-tier architecture, direct-to-R2 uploads & sub-50ms frontend boot",
+    summary: "Re-architected the runtime around stateless edge I/O and packed Durable Object storage so TockDO sleeps during LLM, HTTP, and MCP waits, added presigned direct-to-R2 uploads, and cut web startup to frame-0 hot snapshots with cache-first service worker navigation and coarse boot chunks.",
+    unwrappedTitle: "What’s new in 0.3.20",
+    highlights: [
+      { title: "Stateless edge agent loop & Free-tier DO storage", detail: "Moved multi-step LLM streaming, HTTP/MCP calls, and ETag polling off TockDO onto stateless edge leases and Cloudflare Workflows, paired with single-row TurnPack commits, CasR2 offloading, and unified memory budgets", icon: "sparkles" },
+      { title: "Direct-to-R2 presigned uploads", detail: "Files upload directly to R2 via WebCrypto SigV4 presigned PUTs and read via 302 redirects with automatic legacy fallback and bounded metadata caching", icon: "flash" },
+      { title: "Sub-50ms web boot & OPFS local collections", detail: "Added frame-0 active-thread hot snapshot hydration, cache-first service worker navigation, direct /ws dialing, coarse boot chunks (63 → 9 JS files), and an OPFS-backed local collection worker", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.19",
     releasedAt: "2026-12-15",
     headline: "Full Package System, durable scripts, self-healing visuals & faster startup",
