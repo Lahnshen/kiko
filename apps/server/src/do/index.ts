@@ -156,6 +156,7 @@ export class TockDO extends DurableObject<Env> {
   private cachedPlugins?: Plugins["Service"];
   private cachedEmails?: Email["Service"];
   private cachedKikoCtx?: KikoContext;
+  private cachedEdgeTools?: EdgeLease.EdgeToolDispatcher;
   readonly syncedModels = new Map<string, string>();
   private readonly lastOperationId = new Map<string, string>();
   owner: string;
@@ -269,6 +270,22 @@ export class TockDO extends DurableObject<Env> {
       startLifecycle: () => this.lifecycle.start(),
       warn: (k, m, c) => this.warn(k, m, c),
     }));
+  }
+
+  private get edgeTools(): EdgeLease.EdgeToolDispatcher {
+    if (this.cachedEdgeTools) return this.cachedEdgeTools;
+    const deps = {
+      ...kikoToolsDeps(this.kikoCtx),
+      isInBoxEnabled: (id: PackageId, scope: Parameters<PackageRegistry["Service"]["isEnabled"]>[1]) =>
+        this.isSafeModeActive() ? Effect.succeed(true) : this.packageRegistry.isEnabled(id, scope),
+    };
+    return (this.cachedEdgeTools = EdgeLease.createEdgeToolDispatcher([
+      createKikoExtension(deps),
+      createBackendAccessExtension(deps),
+      createScriptsExtension(deps),
+      createArtifactsExtension(deps),
+      createWebFetchExtension((effect, signal) => this.domain.runPromise(effect, { signal })),
+    ]));
   }
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -637,13 +654,14 @@ export class TockDO extends DurableObject<Env> {
     return this.readOnly(EdgeLease.mintEdgeIoTicket({ ...options, owner: options.owner ?? this.owner, masterKey: this.env.VAULT_MASTER_KEY ?? "" }, this.vault));
   }
   async prepareTurnLease?(request: EdgeLease.TurnLeaseRequest): Promise<EdgeLease.TurnLeaseResponse> {
-    return this.readOnly(EdgeLease.prepareTockTurnLease(request, this.env));
+    return this.readOnly(EdgeLease.prepareTockTurnLease(request, this.env, this.edgeTools));
   }
   async warmTurnContext?(request: EdgeLease.WarmTurnContextRequest): Promise<EdgeLease.WarmTurnContextResult> {
     return this.readOnly(EdgeLease.warmTurnContext(request));
   }
   async executeEdgeToolBatch?(request: EdgeLease.EdgeToolBatchRequest): Promise<EdgeLease.EdgeToolBatchResult> {
-    return this.started(EdgeLease.executeEdgeToolBatch(request, { owner: this.owner, masterKey: this.env.VAULT_MASTER_KEY ?? "" }));
+    const executeTool = (call: EdgeLease.PendingDoToolCall) => this.edgeTools.executeTool(call, { sessionId: request.sessionId });
+    return this.started(EdgeLease.executeEdgeToolBatch(request, { owner: this.owner, masterKey: this.env.VAULT_MASTER_KEY ?? "", executeTool }));
   }
   async commitTurnSlice?(commit: EdgeLease.TurnSliceCommit): Promise<EdgeLease.TurnSliceCommitResult> {
     return this.started(EdgeLease.commitTockTurnSlice(commit, this.env));

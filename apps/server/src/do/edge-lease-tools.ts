@@ -1,4 +1,6 @@
 import { ROOT_SESSION } from "agents/harness/pi";
+import { BACKGROUND_CONTEXT, awaitWithContext, withAbortSignal } from "@earendil-works/chord/context";
+import type { Extension, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import { MAIN_THREAD_ID } from "@kiko/protocol";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -161,6 +163,162 @@ export const warmTurnContext = Effect.fn("EdgeLease.warmTurnContext")(function* 
   } satisfies WarmTurnContextResult;
 });
 
+export type EdgeToolWireApi = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+export interface EdgeToolExecuteOptions { readonly sessionId?: string; readonly signal?: AbortSignal; }
+export interface EdgeToolSchemaSource { readonly toolSchemas: (api: EdgeToolWireApi | string) => readonly unknown[]; }
+export type EdgeToolSchemaInput = EdgeToolSchemaSource | ((api: EdgeToolWireApi | string) => readonly unknown[]);
+export interface EdgeToolDispatcher extends EdgeToolSchemaSource {
+  readonly executeTool: (call: PendingDoToolCall, options?: EdgeToolExecuteOptions) => Effect.Effect<TurnSliceToolResult>;
+}
+const isEdgeModelTool = (tool: ToolRegistration): boolean => tool.deferred !== true && (tool.callers === undefined || tool.callers.includes("model"));
+function collectEdgeTools(extensions: readonly Extension[]): ToolRegistration[] {
+  const byName = new Map<string, ToolRegistration>();
+  for (const extension of extensions) for (const tool of extension.tools ?? []) if (!byName.has(tool.name)) byName.set(tool.name, tool);
+  return [...byName.values()];
+}
+function formatEdgeWireTool(api: string, tool: ToolRegistration): unknown {
+  if (api === "anthropic-messages") return { name: tool.name, description: tool.description, input_schema: tool.parameters };
+  if (api === "openai-responses") return { type: "function", name: tool.name, description: tool.description, parameters: tool.parameters };
+  return { type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } };
+}
+function formatEdgeToolOutput(result: { readonly output?: unknown; readonly structuredOutput?: unknown }): string {
+  const output = result.output;
+  if (typeof output === "string") return output;
+  if (Array.isArray(output)) {
+    const parts: string[] = [];
+    for (const part of output) {
+      if (!part || typeof part !== "object") continue;
+      const block = part as { readonly type?: unknown; readonly text?: unknown; readonly mimeType?: unknown };
+      if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
+      else if (block.type === "image") parts.push(`[image:${typeof block.mimeType === "string" ? block.mimeType : "image"}]`);
+    }
+    if (parts.length > 0) return parts.join("\n");
+  }
+  const fallback = result.structuredOutput !== undefined ? result.structuredOutput : output;
+  if (fallback === undefined || fallback === null) return "";
+  if (typeof fallback === "string") return fallback;
+  try { return JSON.stringify(fallback); } catch { return String(fallback); }
+}
+function edgeToolApi(call: PendingDoToolCall, sessionId: string): ToolExecutionApi {
+  const reject = (what: string): Promise<never> => Promise.reject(new Error(`edge_tool_api_unavailable:${what}`));
+  return {
+    taskId: `edge_${call.id}`, conversationId: sessionId, callId: call.id, wake: undefined, checkpoint: undefined,
+    registry: { installed: () => [], extension: () => undefined, tools: () => [], sections: () => [], tasks: () => [], task: () => undefined },
+    models: undefined, env: undefined, now: () => Date.now(), output: () => {}, outputWindow: undefined,
+    retainedOutput: () => ({ text: "", truncated: false }), diagnostic: () => {}, details: async () => {},
+    commit: () => reject("commit"), memo: async (_name: string, second: unknown, third?: unknown) => (third === undefined ? undefined : second),
+    readSignal: async () => undefined, createTask: () => reject("createTask"), getTask: async () => undefined,
+    waitForTask: () => reject("waitForTask"), conversation: async () => undefined, executeTool: () => reject("executeTool"),
+  } as unknown as ToolExecutionApi;
+}
+async function runEdgeTool(tool: ToolRegistration, call: PendingDoToolCall, options?: EdgeToolExecuteOptions): Promise<TurnSliceToolResult> {
+  const { id, name } = call;
+  if (options?.signal?.aborted) return { id, name, ok: false, error: "aborted" };
+  const raw = call.arguments?.trim() ?? "";
+  let parsed: unknown = {};
+  if (raw) { try { parsed = JSON.parse(raw); } catch (cause) { return { id, name, ok: false, error: `invalid_tool_arguments:${errorMessage(cause)}` }; } }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { id, name, ok: false, error: "invalid_tool_arguments:expected_object" };
+  const sessionId = options?.sessionId?.trim() || ROOT_SESSION;
+  const context = options?.signal ? withAbortSignal(options.signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
+  try {
+    const returned = await awaitWithContext(Promise.resolve(tool.execute(parsed as never, edgeToolApi(call, sessionId), context)), context);
+    if (returned && typeof returned === "object" && "kind" in returned) {
+      const kind = (returned as { readonly kind?: unknown }).kind;
+      if (kind === "sleep" || kind === "wait") return { id, name, ok: false, error: `tool_parked:${kind}` };
+    }
+    const record = (returned ?? {}) as { readonly output?: unknown; readonly structuredOutput?: unknown; readonly isError?: boolean };
+    const text = formatEdgeToolOutput(record);
+    return record.isError === true ? { id, name, ok: false, error: text || "tool_error" } : { id, name, ok: true, output: text };
+  } catch (cause) { return { id, name, ok: false, error: errorMessage(cause) }; }
+}
+/** Builds provider wire tool schemas and a never-throwing executor over installed pi-durable extensions. */
+export function createEdgeToolDispatcher(extensions: readonly Extension[]): EdgeToolDispatcher {
+  const tools = collectEdgeTools(extensions);
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  const offered = tools.filter(isEdgeModelTool);
+  return {
+    toolSchemas: (api) => {
+      if (offered.length === 0) return [];
+      if (api === "google-generative-ai") return [{ functionDeclarations: offered.map((tool) => ({ name: tool.name, description: tool.description, parametersJsonSchema: tool.parameters })) }];
+      return offered.map((tool) => formatEdgeWireTool(api, tool));
+    },
+    executeTool: (call, options) => Effect.promise(async () => {
+      const tool = byName.get(call.name);
+      return tool ? runEdgeTool(tool, call, options) : ({ id: call.id, name: call.name, ok: false, error: `tool_unavailable:${call.name}` } satisfies TurnSliceToolResult);
+    }),
+  };
+}
+export interface EdgeHistoryMessage { readonly role: "user" | "assistant"; readonly content: string; }
+function edgeContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (typeof block === "string") parts.push(block);
+    else if (block && typeof block === "object") {
+      const record = block as { readonly type?: unknown; readonly text?: unknown };
+      if (record.type === "text" && typeof record.text === "string") parts.push(record.text);
+    }
+  }
+  return parts.join("");
+}
+/** Extracts the newest user/assistant text messages from pi transcript entries. */
+export function edgeHistoryMessages(entries: readonly unknown[], limit = 20): EdgeHistoryMessage[] {
+  const out: EdgeHistoryMessage[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as { readonly model?: readonly unknown[]; readonly role?: unknown; readonly content?: unknown };
+    const messages = Array.isArray(record.model) && record.model.length > 0 ? record.model : [{ role: record.role, content: record.content }];
+    for (const item of messages) {
+      if (!item || typeof item !== "object") continue;
+      const message = item as { readonly role?: unknown; readonly content?: unknown };
+      if (message.role !== "user" && message.role !== "assistant") continue;
+      const text = edgeContentText(message.content);
+      if (text.trim()) out.push({ role: message.role, content: text });
+    }
+  }
+  return out.slice(-Math.max(1, limit));
+}
+export interface EdgeSystemPromptSettings { readonly timezone?: string | null; readonly maxSubagents?: number; readonly memoryPaused?: boolean; }
+/** Builds the edge system prompt from stable core memory and owner runtime settings. */
+export function buildEdgeSystemPrompt(memoryContext: string, settings: EdgeSystemPromptSettings): string {
+  const parts: string[] = [];
+  if (memoryContext.trim()) parts.push(memoryContext.trim());
+  const lines = ["## Runtime", `- timezone: ${settings.timezone?.trim() || "UTC"}`];
+  if (typeof settings.maxSubagents === "number") lines.push(`- max_subagents: ${settings.maxSubagents}`);
+  if (settings.memoryPaused === true) lines.push("- memory_paused: true");
+  parts.push(lines.join("\n"));
+  return parts.join("\n\n");
+}
+export interface EdgeProviderPayloadInput {
+  readonly api: string; readonly modelId: string; readonly maxTokens?: number; readonly text: string;
+  readonly systemPrompt: string; readonly history: readonly EdgeHistoryMessage[]; readonly tools: readonly unknown[];
+}
+/** Formats a stateless edge request body with real tools, system context, and recent transcript history. */
+export function buildEdgeProviderPayload(input: EdgeProviderPayloadInput): unknown {
+  const messages = [...input.history, { role: "user" as const, content: input.text }];
+  const system = input.systemPrompt.trim();
+  const tools = input.tools.length > 0 ? input.tools : undefined;
+  if (input.api === "anthropic-messages") return { model: input.modelId, max_tokens: input.maxTokens ?? 4096, stream: true, ...(system ? { system } : {}), messages, ...(tools ? { tools } : {}) };
+  if (input.api === "google-generative-ai") return { contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })), ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}), ...(tools ? { tools } : {}) };
+  if (input.api === "openai-responses") return { model: input.modelId, stream: true, ...(system ? { instructions: system } : {}), input: messages, ...(tools ? { tools } : {}) };
+  return { model: input.modelId, stream: true, messages: [...(system ? [{ role: "system", content: system }] : []), ...messages], ...(tools ? { tools } : {}) };
+}
+export interface EdgeBlockCompactionResult { readonly blocksCreated: number; readonly entriesPacked: number; }
+/** Counts transcript rows without writing or opening the conversation store. */
+export function edgeTranscriptEntryCount(sql: SqlStorage): number {
+  try { return Math.max(0, Math.trunc(Number(sql.exec<{ n: number }>("SELECT count(*) AS n FROM pi_entries").toArray()[0]?.n ?? 0) || 0)); } catch { return 0; }
+}
+/** Best-effort call into the conversation store's cold-block compactor when it is available. */
+export async function compactEdgeTranscriptBlocks(storage: unknown): Promise<EdgeBlockCompactionResult> {
+  try {
+    const candidate = storage as { readonly compactColdBlocks?: () => unknown };
+    if (typeof candidate.compactColdBlocks !== "function") return { blocksCreated: 0, entriesPacked: 0 };
+    const result = await candidate.compactColdBlocks();
+    const record = result && typeof result === "object" ? (result as { readonly blocksCreated?: unknown; readonly entriesPacked?: unknown }) : {};
+    return { blocksCreated: Math.max(0, Math.trunc(Number(record.blocksCreated ?? 0) || 0)), entriesPacked: Math.max(0, Math.trunc(Number(record.entriesPacked ?? 0) || 0)) };
+  } catch { return { blocksCreated: 0, entriesPacked: 0 }; }
+}
 export type EdgeToolExecutor = (call: PendingDoToolCall) => Effect.Effect<TurnSliceToolResult>;
 
 export interface EdgeToolBatchRequest {
