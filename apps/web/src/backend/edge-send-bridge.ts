@@ -88,17 +88,21 @@ export function createEdgeSendBridge(options?: {
   const baseUrl = options?.baseUrl ?? ""
   const now = options?.now ?? Date.now
   const activeAborts = new Map<string, AbortController>()
+  const connectedStreams = new Set<string>()
   let unsupportedUntil = 0
 
   const abortSession = (sessionId: string): boolean => {
     const controller = activeAborts.get(sessionId)
     if (!controller) return false
     activeAborts.delete(sessionId)
+    connectedStreams.delete(sessionId)
     controller.abort()
     return true
   }
 
   const isStreaming = (sessionId: string): boolean => activeAborts.has(sessionId)
+  const isConnectedStreaming = (sessionId: string): boolean =>
+    activeAborts.has(sessionId) && connectedStreams.has(sessionId)
 
   const send = async (input: EdgeSendAttemptInput): Promise<EdgeSendAttemptOutcome> => {
     const fetchImpl = input.fetchImpl ?? options?.fetchImpl
@@ -132,6 +136,7 @@ export function createEdgeSendBridge(options?: {
     }
 
     const onDelta = (delta: EdgeChatStreamDelta) => {
+      connectedStreams.add(input.sessionId)
       switch (delta.type) {
         case "text": {
           if (
@@ -216,9 +221,10 @@ export function createEdgeSendBridge(options?: {
       input.signal?.removeEventListener("abort", onOuterAbort)
       if (activeAborts.get(input.sessionId) === controller) {
         activeAborts.delete(input.sessionId)
+        connectedStreams.delete(input.sessionId)
       }
     }
   }
 
-  return { send, abortSession, isStreaming }
+  return { send, abortSession, isStreaming, isConnectedStreaming }
 }
