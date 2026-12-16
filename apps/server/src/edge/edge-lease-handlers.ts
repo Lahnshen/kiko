@@ -2,11 +2,11 @@ import { ThinkingLevel } from "@kiko/protocol";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { runStatelessMultiStepLoop, type EdgeLoopStub } from "./edge-loop.js";
 import {
   MAX_PROXY_RESPONSE_BYTES,
   callStatelessMcpTool,
   createSubrequestBudget,
-  injectTicketSecretsForUrl,
   proxyHttpRequest,
 } from "./http-mcp-proxy.js";
 import {
@@ -19,9 +19,7 @@ import {
   createD1PollerStateAdapter,
   pollLivingSource,
 } from "./living-poller.js";
-import { proxyLlmSseStream, resolveLlmUpstreamUrl } from "./llm-proxy.js";
 import { parseJsonBody } from "../lib/http.js";
-import type { EdgeLeaseDoStub } from "../do/edge-lease.js";
 import type { WorkerEnv } from "../worker-env.js";
 
 const MAX_EDGE_IO_BODY_BYTES = 512 * 1024;
@@ -80,7 +78,17 @@ const ChatStreamBody = Schema.Struct({
   thinkingLevel: Schema.optionalKey(ThinkingLevel),
   secretNames: Schema.optionalKey(Schema.Array(Schema.String)),
 });
-type ChatStreamRequestPayload = typeof ChatStreamBody.Type;
+const decodeWarmBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+function warmSessionIdFromText(raw: string): string | undefined {
+  if (!raw.trim()) return undefined;
+  const decoded = decodeWarmBody(raw);
+  if (Option.isNone(decoded)) return undefined;
+  const value = decoded.value;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const candidate = (value as { readonly sessionId?: unknown }).sessionId;
+  return typeof candidate === "string" ? candidate : undefined;
+}
 
 const WatchManifestEntrySchema = Schema.Struct({
   routineId: Schema.String,
@@ -220,142 +228,41 @@ export const handleEdgeIoRequest = Effect.fn("Worker.edgeIo")(function* (
   );
 });
 
-async function executeEdgeChatStreamPayload(
-  body: ChatStreamRequestPayload,
-  owner: string,
+/** Handles optional `{ sessionId?: string }` warm pings with 0 writes and a best-effort read-only DO warm. */
+export const handleEdgeChatWarmRequest = Effect.fn("Worker.edgeChatWarm")(function* (
+  request: Request,
   env: WorkerEnv,
-  leaseStub: EdgeLeaseDoStub,
+  owner: string,
+  stub: DurableObjectStub<import("../do/index.js").TockDO>,
   nowMs: number,
-  signal: AbortSignal,
-  ctx?: ExecutionContext,
-): Promise<Response> {
-  const lease = await leaseStub.prepareTurnLease!({
-    owner,
-    sessionId: body.sessionId ?? "root",
-    ...(body.threadId !== undefined ? { threadId: body.threadId } : {}),
-    text: body.text,
-    ...(body.clientOpId !== undefined ? { clientOpId: body.clientOpId } : {}),
-    ...(body.model !== undefined ? { model: body.model } : {}),
-    ...(body.thinkingLevel !== undefined ? { thinkingLevel: body.thinkingLevel } : {}),
-    ...(body.secretNames !== undefined ? { secretNames: body.secretNames } : {}),
-  });
-
-  const opened = await openEdgeIoTicket(
-    lease.ticket,
-    env.VAULT_MASTER_KEY ?? "",
-    {
-      owner,
-      sessionId: lease.sessionId,
-      turnId: lease.turnId,
-    },
-    { now: nowMs },
-  );
-
-  if (!opened.ok) {
-    const status = opened.reason === "missing_master_key" ? 503 : 403;
-    return Response.json(
-      { ok: false, error: "invalid_ticket", reason: opened.reason },
-      { status, headers: { "cache-control": "no-store" } },
-    );
-  }
-
-  const aiGatewayUrl = lease.providerRequest.aiGatewayUrl;
-  const resolvedUrl = resolveLlmUpstreamUrl({
-    upstreamUrl: lease.providerRequest.url,
-    ...(aiGatewayUrl !== undefined ? { aiGatewayUrl } : {}),
-    ...(lease.providerRequest.aiGatewayBaseUrl !== undefined
-      ? { aiGatewayBaseUrl: lease.providerRequest.aiGatewayBaseUrl }
-      : {}),
-  });
-
-  if (!resolvedUrl) {
-    return Response.json(
-      { ok: false, error: "invalid_upstream_url" },
-      { status: 400, headers: { "cache-control": "no-store" } },
-    );
-  }
-
-  const upstreamHeaders = new Headers();
-  for (const [key, rawValue] of Object.entries(lease.providerRequest.headers)) {
-    const injected = injectTicketSecretsForUrl(resolvedUrl, rawValue, opened.payload.secrets);
-    if (!injected.ok) {
-      return Response.json(
-        { ok: false, error: "secret_refused", reason: injected.reason },
-        { status: 403, headers: { "cache-control": "no-store" } },
-      );
-    }
-    upstreamHeaders.set(key, injected.value);
-  }
-
-  const proxied = await proxyLlmSseStream({
-    upstreamUrl: resolvedUrl,
-    method: lease.providerRequest.method ?? "POST",
-    headers: upstreamHeaders,
-    body: lease.providerRequest.body,
-    signal,
-  });
-
-  if (!proxied.ok) {
-    const status =
-      proxied.reason === "invalid_url"
-        ? 400
-        : proxied.reason === "aborted"
-          ? 499
-          : proxied.status ?? 502;
-    return Response.json(
-      { ok: false, error: proxied.reason, message: proxied.message },
-      { status, headers: { "cache-control": "no-store" } },
-    );
-  }
-
-  const commitWork = proxied.summary
-    .then(async (summary) => {
-      if (summary.aborted && summary.text.length === 0 && summary.toolCalls.length === 0) {
-        return;
+) {
+  void env;
+  void nowMs;
+  const payload = yield* Effect.promise(async () => {
+    const raw = await request.text().catch(() => "");
+    const sessionId = warmSessionIdFromText(raw);
+    const warmStub = stub as unknown as EdgeLoopStub;
+    let warmed = false;
+    if (typeof warmStub.warmTurnContext === "function") {
+      try {
+        const result = await warmStub.warmTurnContext({ owner, sessionId });
+        if (result === undefined || result === true) {
+          warmed = true;
+        } else if (typeof result === "object" && result !== null) {
+          const record = result as Record<string, unknown>;
+          warmed = typeof record.warmed === "boolean" ? record.warmed : record.ok !== false;
+        }
+      } catch {
+        warmed = false;
       }
-      if (typeof leaseStub.commitTurnSlice !== "function") return;
-      await leaseStub.commitTurnSlice({
-        leaseId: lease.leaseId,
-        turnId: lease.turnId,
-        sessionId: lease.sessionId,
-        seq: 0,
-        entries: [
-          { role: "user", content: body.text },
-          ...(summary.text.length > 0 || summary.toolCalls.length > 0
-            ? [
-                {
-                  role: "assistant" as const,
-                  content: summary.text,
-                  ...(summary.reasoning ? { reasoning: summary.reasoning } : {}),
-                  ...(summary.toolCalls.length > 0 ? { toolCalls: summary.toolCalls } : {}),
-                  finishReason: summary.finishReason,
-                  usage: summary.usage,
-                },
-              ]
-            : []),
-        ],
-        commitToken: lease.commitToken,
-        aborted: summary.aborted,
-        ...(summary.aborted && summary.text.length > 0 ? { partialText: summary.text } : {}),
-        summary,
-      });
-    })
-    .catch(() => undefined);
-
-  if (ctx) {
-    ctx.waitUntil(commitWork);
-  }
-
-  const headers = new Headers(proxied.response.headers);
-  headers.set("cache-control", "no-store");
-  headers.set("x-kiko-lease-id", lease.leaseId);
-  headers.set("x-kiko-turn-id", lease.turnId);
-  return new Response(proxied.response.body, {
-    status: proxied.response.status,
-    statusText: proxied.response.statusText,
-    headers,
+    }
+    return { ok: true as const, warmed };
   });
-}
+  return Response.json(payload, {
+    status: 200,
+    headers: { "cache-control": "no-store" },
+  });
+});
 
 /** Handles authenticated `POST /api/chat/stream` via stateless edge SSE streaming with DO fallback. */
 export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(function* (
@@ -368,11 +275,38 @@ export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(fu
 ) {
   const parsed = yield* parseJsonBody(request, ChatStreamBody);
   if (!parsed.ok) return parsed.response;
-  const leaseStub = stub as unknown as EdgeLeaseDoStub;
+  const leaseStub = stub as unknown as EdgeLoopStub;
   if (typeof leaseStub.prepareTurnLease === "function") {
-    return yield* Effect.promise(() =>
-      executeEdgeChatStreamPayload(parsed.value, owner, env, leaseStub, nowMs, request.signal, ctx),
-    );
+    return yield* Effect.promise(async () => {
+      const lease = await leaseStub.prepareTurnLease!({
+        owner,
+        sessionId: parsed.value.sessionId ?? "root",
+        ...(parsed.value.threadId !== undefined ? { threadId: parsed.value.threadId } : {}),
+        text: parsed.value.text,
+        ...(parsed.value.clientOpId !== undefined ? { clientOpId: parsed.value.clientOpId } : {}),
+        ...(parsed.value.model !== undefined ? { model: parsed.value.model } : {}),
+        ...(parsed.value.thinkingLevel !== undefined
+          ? { thinkingLevel: parsed.value.thinkingLevel }
+          : {}),
+        ...(parsed.value.secretNames !== undefined ? { secretNames: parsed.value.secretNames } : {}),
+      });
+      const multiStep =
+        typeof leaseStub.executeEdgeToolBatch === "function" ||
+        typeof leaseStub.executeDoToolBatch === "function" ||
+        typeof leaseStub.executeStatelessTool === "function" ||
+        typeof leaseStub.buildNextRequest === "function";
+      return runStatelessMultiStepLoop({
+        owner,
+        env,
+        lease,
+        leaseStub,
+        requestBody: parsed.value,
+        nowMs,
+        signal: request.signal,
+        ...(ctx !== undefined ? { ctx } : {}),
+        enableMultiStep: multiStep,
+      });
+    });
   }
   const fallback = yield* Effect.promise(() =>
     stub.chatPrompt(parsed.value.text, parsed.value.sessionId, {
@@ -471,7 +405,7 @@ async function pollLivingManifests(
         if (result.kind !== "changed") continue;
 
         const stub = env.TOCK_DO.get(env.TOCK_DO.idFromName(owner));
-        const leaseStub = stub as unknown as EdgeLeaseDoStub;
+        const leaseStub = stub as unknown as EdgeLoopStub;
         if (typeof leaseStub.commitLivingDelta === "function") {
           const committed = await leaseStub.commitLivingDelta({
             routineId: watch.routineId,
