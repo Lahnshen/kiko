@@ -21,8 +21,8 @@ import type {
   LlmStreamSummary,
   LlmTokenUsage,
 } from "../edge/llm-proxy.js";
+import { Threads } from "../channels/Threads.js";
 import type { Env } from "../env.js";
-import { createHmacTokenCodec } from "../lib/crypto.js";
 import { allowedSpec, chatModelSpec, resolveModel } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
 import { ArchiveD1, hashOwner } from "../storage/ArchiveD1.js";
@@ -35,11 +35,20 @@ import {
 } from "../storage/Vault.js";
 import type { ThinkingLevelOption } from "../types.js";
 import { DoInstance } from "./DoInstance.js";
+import { foldEdgeThreadMeta, signCommitToken, verifyCommitToken } from "./edge-lease-tools.js";
+import type {
+  EdgeToolBatchRequest,
+  EdgeToolBatchResult,
+  ExecuteEdgeToolBatchDeps,
+  WarmTurnContextRequest,
+  WarmTurnContextResult,
+} from "./edge-lease-tools.js";
 import { setMetaValue } from "./session-meta.js";
+
+export * from "./edge-lease-tools.js";
 
 export const DEFAULT_TURN_LEASE_TTL_MS = 90_000;
 export const DEFAULT_TURN_MAX_SUBREQUESTS = 32;
-export const EDGE_COMMIT_TOKEN_PREFIX = "ect1.";
 
 const MIN_TURN_LEASE_TTL_MS = 1_000;
 
@@ -78,6 +87,9 @@ export interface TurnLeaseResponse {
   readonly commitToken: string;
   readonly expiresAt: number;
   readonly missingSecrets: readonly string[];
+  readonly edgeStatelessTools?: readonly string[];
+  readonly maxToolHops?: number;
+  readonly warmedContext?: { readonly modelId?: string; readonly providerId?: string };
 }
 
 export interface TurnSliceEntry {
@@ -162,15 +174,6 @@ export type LivingDeltaCommitResult =
       readonly message: string;
     };
 
-export interface CommitTokenPayload {
-  readonly v: 1;
-  readonly leaseId: string;
-  readonly owner: string;
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly exp: number;
-}
-
 export interface EdgeVaultPort {
   readonly exportGrantsForEdge: (
     names: readonly string[],
@@ -203,6 +206,9 @@ export interface BuiltProviderRequest {
   readonly providerRequest: TurnLeaseProviderRequest;
   readonly secretNames?: readonly string[];
   readonly extraGrants?: readonly SealedSecretGrant[];
+  readonly edgeStatelessTools?: readonly string[];
+  readonly maxToolHops?: number;
+  readonly warmedContext?: { readonly modelId?: string; readonly providerId?: string };
 }
 
 export interface PrepareTurnLeaseDeps {
@@ -246,6 +252,14 @@ export interface CommitTurnSliceDeps {
   readonly refreshExtraGrants?: readonly SealedSecretGrant[];
   readonly refreshMaxSubrequests?: number;
   readonly refreshTtlMs?: number;
+  readonly foldThreadMeta?: (
+    commit: TurnSliceCommit,
+    outcome: {
+      readonly committedEntries: number;
+      readonly toolResults: readonly TurnSliceToolResult[];
+      readonly aborted: boolean;
+    },
+  ) => Effect.Effect<void>;
   readonly now?: () => number;
   readonly createId?: () => string;
 }
@@ -268,21 +282,14 @@ export interface EdgeLeaseDoStub {
   readonly prepareTurnLease?: (request: TurnLeaseRequest) => Promise<TurnLeaseResponse>;
   readonly commitTurnSlice?: (commit: TurnSliceCommit) => Promise<TurnSliceCommitResult>;
   readonly commitLivingDelta?: (delta: LivingDeltaCommit) => Promise<LivingDeltaCommitResult>;
+  readonly warmTurnContext?: (request: WarmTurnContextRequest) => Promise<WarmTurnContextResult>;
+  readonly executeEdgeToolBatch?: (
+    request: EdgeToolBatchRequest,
+    deps?: ExecuteEdgeToolBatchDeps,
+  ) => Promise<EdgeToolBatchResult>;
 }
 
-const CommitTokenPayloadSchema = Schema.Struct({ v: Schema.Literal(1), leaseId: Schema.String, owner: Schema.String, sessionId: Schema.String, turnId: Schema.String, exp: Schema.Number });
-const decodeCommitTokenPayload = Schema.decodeUnknownOption(CommitTokenPayloadSchema);
 const isEdgeIoTicketError = Schema.is(EdgeIoTicketError);
-
-const commitTokenCodec = createHmacTokenCodec<CommitTokenPayload>({
-  domain: "tock:edge-commit:v1", tokenPrefix: EDGE_COMMIT_TOKEN_PREFIX, signingPrefix: "ect1:",
-  validate(value): CommitTokenPayload | null {
-    const decoded = decodeCommitTokenPayload(value);
-    if (Option.isNone(decoded)) return null;
-    const p = decoded.value;
-    return p.leaseId.trim() && p.owner.trim() && p.sessionId.trim() && p.turnId.trim() && Number.isFinite(p.exp) ? p : null;
-  },
-});
 
 function defaultCreateId(): string { return crypto.randomUUID(); }
 const clampTtlMs = (raw: number | undefined): number => { const v = raw === undefined || !Number.isFinite(raw) ? DEFAULT_TURN_LEASE_TTL_MS : Math.trunc(raw); return Math.max(MIN_TURN_LEASE_TTL_MS, Math.min(MAX_EDGE_IO_TICKET_TTL_MS, v)); };
@@ -306,16 +313,6 @@ async function sealTicketResult(payload: EdgeIoTicketPayload, masterKey: string,
   catch (cause) {
     return { ok: false, error: isEdgeIoTicketError(cause) ? cause : new EdgeIoTicketError({ reason: "invalid_payload", detail: cause instanceof Error ? cause.message : String(cause) }) };
   }
-}
-
-export async function signCommitToken(payload: CommitTokenPayload, masterKey: string): Promise<string> {
-  return commitTokenCodec.sign(payload, masterKey.trim());
-}
-
-export async function verifyCommitToken(token: string, masterKey: string, now: number = Date.now()): Promise<CommitTokenPayload | null> {
-  const trimmedKey = masterKey.trim(); if (!trimmedKey) return null;
-  const payload = await commitTokenCodec.verify(token, trimmedKey);
-  return payload && payload.exp > now ? payload : null;
 }
 
 /** Resolves origin-locked secrets via `Vault.exportGrantsForEdge` and seals them into an `EdgeIoTicket`. */
@@ -424,6 +421,9 @@ export const prepareTurnLease = Effect.fn("EdgeLease.prepareTurnLease")(function
     commitToken,
     expiresAt: minted.expiresAt,
     missingSecrets: minted.missingSecrets,
+    ...(built.edgeStatelessTools !== undefined ? { edgeStatelessTools: built.edgeStatelessTools } : {}),
+    ...(built.maxToolHops !== undefined ? { maxToolHops: built.maxToolHops } : {}),
+    ...(built.warmedContext !== undefined ? { warmedContext: built.warmedContext } : {}),
   };
 
   if (deps.recordLease) {
@@ -479,6 +479,10 @@ export const commitTurnSlice = Effect.fn("EdgeLease.commitTurnSlice")(function* 
 
   if (deps.broadcastUpdate) {
     yield* deps.broadcastUpdate(commit, toolResults);
+  }
+
+  if (deps.foldThreadMeta) {
+    yield* deps.foldThreadMeta(commit, { committedEntries, toolResults, aborted });
   }
 
   let refreshedTicket: string | undefined;
@@ -603,20 +607,22 @@ export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(
     masterKey: env.VAULT_MASTER_KEY ?? "", vault: yield* Vault,
     resolveExistingLease: (opId) => Effect.sync(() => leaseCache.get(`${owner}:${opId}`) ?? null),
     recordLease: (lease, opId) => Effect.sync(() => { if (opId) leaseCache.set(`${owner}:${opId}`, lease); }),
-    buildProviderRequest: () => Effect.succeed({ providerRequest: { url, method: "POST", headers, body: JSON.stringify(payload), providerId, modelId }, ...(extraGrants.length > 0 ? { extraGrants } : {}) }),
+    buildProviderRequest: () => Effect.succeed({ providerRequest: { url, method: "POST", headers, body: JSON.stringify(payload), providerId, modelId }, ...(extraGrants.length > 0 ? { extraGrants } : {}), warmedContext: { modelId, providerId } }),
   });
 });
 
 /** Verifies the commit token and idempotently appends the streamed slice into the session's pi transcript. */
 export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(function* (commit: TurnSliceCommit, env: Env) {
-  const instance = yield* DoInstance; const sql = instance.ctx.storage.sql; const masterKey = env.VAULT_MASTER_KEY ?? "";
+  const instance = yield* DoInstance; const threads = yield* Threads; const sql = instance.ctx.storage.sql; const masterKey = env.VAULT_MASTER_KEY ?? "";
   const now = yield* Clock.currentTimeMillis;
   const verified = yield* Effect.promise(() => verifyCommitToken(commit.commitToken, masterKey, now));
   const owner = verified?.owner ?? instance.owner();
+  let newlyPersisted = false;
   const persistEntries = (c: TurnSliceCommit): Effect.Effect<number> => Effect.promise(async () => {
     const key = `edge_turn:${c.leaseId}:${c.turnId}:${c.seq}`;
     const existing = sql.exec<{ value: string }>("SELECT value FROM tock_meta WHERE key = ?", key).toArray()[0];
     if (existing) return Number(existing.value) || c.entries.length;
+    newlyPersisted = true;
     const requested = !c.sessionId.trim() || c.sessionId === "root" ? ROOT_SESSION : c.sessionId;
     const resolveConv = async () => { try { return await instance.harness.conversation(requested); } catch { return instance.harness.conversation((await instance.harness.sessions.create()).id); } };
     const conv = await resolveConv(); const at = now;
@@ -641,7 +647,12 @@ export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(fu
     setMetaValue(sql, key, String(count));
     return count;
   });
-  return yield* commitTurnSlice(commit, { owner, masterKey, persistEntries });
+  return yield* commitTurnSlice(commit, {
+    owner,
+    masterKey,
+    persistEntries,
+    foldThreadMeta: (c) => (newlyPersisted ? foldEdgeThreadMeta(threads, c, now) : Effect.void),
+  });
 });
 
 /** Idempotently records a living-source delta without advancing the routine's last hash, so execute() still sees the change. */
