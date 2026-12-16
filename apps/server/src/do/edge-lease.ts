@@ -7,21 +7,17 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
-  EDGE_IO_TICKET_VERSION,
-  EdgeIoTicketError,
-  MAX_EDGE_IO_SUBREQUESTS,
-  MAX_EDGE_IO_TICKET_TTL_MS,
-  createSealedSecretGrant,
-  sealEdgeIoTicket,
-  type EdgeIoTicketPayload,
-  type SealedSecretGrant,
+  EDGE_IO_TICKET_VERSION, EdgeIoTicketError, MAX_EDGE_IO_SUBREQUESTS, MAX_EDGE_IO_TICKET_TTL_MS,
+  createSealedSecretGrant, sealEdgeIoTicket, type EdgeIoTicketPayload, type SealedSecretGrant,
 } from "../edge/io-ticket.js";
 import type {
   AccumulatedToolCall,
   LlmStreamSummary,
   LlmTokenUsage,
 } from "../edge/llm-proxy.js";
+import { Conversations } from "../channels/Conversations.js";
 import { Threads } from "../channels/Threads.js";
+import { Memory } from "../memory/Memory.js";
 import type { Env } from "../env.js";
 import { allowedSpec, chatModelSpec, resolveModel } from "../runtime/model-spec.js";
 import { Models } from "../runtime/Models.js";
@@ -35,15 +31,10 @@ import {
 } from "../storage/Vault.js";
 import type { ThinkingLevelOption } from "../types.js";
 import { DoInstance } from "./DoInstance.js";
-import { foldEdgeThreadMeta, signCommitToken, verifyCommitToken } from "./edge-lease-tools.js";
+import { buildEdgeProviderPayload, buildEdgeSystemPrompt, compactEdgeTranscriptBlocks, edgeHistoryMessages, edgeTranscriptEntryCount, foldEdgeThreadMeta, signCommitToken, verifyCommitToken } from "./edge-lease-tools.js";
 import type {
-  EdgeToolBatchRequest,
-  EdgeToolBatchResult,
-  ExecuteEdgeToolBatchDeps,
-  PendingDoToolCall,
-  TurnSliceToolResult,
-  WarmTurnContextRequest,
-  WarmTurnContextResult,
+  EdgeToolBatchRequest, EdgeToolBatchResult, EdgeToolSchemaInput, ExecuteEdgeToolBatchDeps,
+  PendingDoToolCall, TurnSliceToolResult, WarmTurnContextRequest, WarmTurnContextResult,
 } from "./edge-lease-tools.js";
 import { setMetaValue } from "./session-meta.js";
 
@@ -53,6 +44,7 @@ export const DEFAULT_TURN_LEASE_TTL_MS = 90_000;
 export const DEFAULT_TURN_MAX_SUBREQUESTS = 32;
 
 const MIN_TURN_LEASE_TTL_MS = 1_000;
+const EDGE_STATELESS_TOOLS = ["web_fetch", "webfetch"] as const;
 
 export interface TurnLeaseProviderRequest {
   readonly url: string;
@@ -569,8 +561,8 @@ const leaseCache = new Map<string, TurnLeaseResponse>();
 const parseToolArgs = (raw: string): JsonObject => { try { const value = JSON.parse(raw || "{}") as unknown; return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {}; } catch { return {}; } };
 
 /** Builds and records a turn lease on TockDO from the live model, vault and settings without starting the lifecycle. */
-export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(function* (request: TurnLeaseRequest, env: Env) {
-  const instance = yield* DoInstance; const models = yield* Models; const settings = yield* Settings; yield* models.ready();
+export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(function* (request: TurnLeaseRequest, env: Env, edgeTools?: EdgeToolSchemaInput) {
+  const instance = yield* DoInstance; const models = yield* Models; const settings = yield* Settings; const memory = yield* Memory; yield* models.ready();
   const owner = request.owner.trim() || instance.owner(); const sessionId = request.sessionId === "root" ? ROOT_SESSION : request.sessionId;
   const cfg = yield* settings.get(); const spec = allowedSpec(env, request.model) ?? chatModelSpec(env, cfg.model);
   const model = resolveModel(models.registry, spec, env);
@@ -590,12 +582,16 @@ export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(
   if (extraGrants.length > 0) headers[headerName] = bare ? "{{secret:LLM_KEY}}" : "Bearer {{secret:LLM_KEY}}";
   else if (named) headers[headerName] = bare ? `{{secret:${named}}}` : `Bearer {{secret:${named}}}`;
   if (api === "anthropic-messages") headers["anthropic-version"] ??= "2023-06-01";
-  const payload = api === "anthropic-messages" ? { model: modelId, max_tokens: model?.maxTokens ?? 4096, stream: true, messages: [{ role: "user", content: request.text }] } : api === "google-generative-ai" ? { contents: [{ role: "user", parts: [{ text: request.text }] }] } : api === "openai-responses" ? { model: modelId, stream: true, input: request.text } : { model: modelId, stream: true, messages: [{ role: "user", content: request.text }] };
+  const historyEntries = yield* Effect.promise(async () => { try { return instance.harness && typeof instance.harness.session === "function" ? await instance.harness.session(sessionId).messages() : []; } catch { return []; } });
+  const memoryContext = cfg.memoryPaused ? "" : yield* memory.renderStableContext(request.threadId?.trim() || null);
+  const systemPrompt = buildEdgeSystemPrompt(memoryContext, cfg);
+  const wireTools = typeof edgeTools === "function" ? edgeTools(api) : edgeTools?.toolSchemas(api) ?? [];
+  const payload = buildEdgeProviderPayload({ api, modelId, maxTokens: model?.maxTokens ?? 4096, text: request.text, systemPrompt, history: edgeHistoryMessages(historyEntries, 20), tools: wireTools });
   return yield* prepareTurnLease({ ...request, owner, sessionId }, {
     masterKey: env.VAULT_MASTER_KEY ?? "", vault: yield* Vault,
     resolveExistingLease: (opId) => Effect.sync(() => leaseCache.get(`${owner}:${opId}`) ?? null),
     recordLease: (lease, opId) => Effect.sync(() => { if (opId) leaseCache.set(`${owner}:${opId}`, lease); }),
-    buildProviderRequest: () => Effect.succeed({ providerRequest: { url, method: "POST", headers, body: JSON.stringify(payload), providerId, modelId }, ...(extraGrants.length > 0 ? { extraGrants } : {}), warmedContext: { modelId, providerId } }),
+    buildProviderRequest: () => Effect.succeed({ providerRequest: { url, method: "POST", headers, body: JSON.stringify(payload), providerId, modelId }, ...(extraGrants.length > 0 ? { extraGrants } : {}), warmedContext: { modelId, providerId }, edgeStatelessTools: EDGE_STATELESS_TOOLS, maxToolHops: 12 }),
   });
 });
 
@@ -654,17 +650,26 @@ export const commitTockLivingDelta = Effect.fn("EdgeLease.commitTockLivingDelta"
   });
 });
 
-export interface CompactColdArchiveOptions { readonly owner?: string; readonly maxAgeDays?: number; readonly limit?: number; }
-export interface CompactColdArchiveResult { readonly archived: number; readonly deleted: number; readonly skipped: boolean; }
+export interface CompactColdArchiveOptions { readonly owner?: string; readonly maxAgeDays?: number; readonly limit?: number; readonly compactTranscriptBlocks?: boolean; }
+export interface CompactColdArchiveResult { readonly archived: number; readonly deleted: number; readonly skipped: boolean; readonly blocksCreated?: number; readonly entriesPacked?: number; }
 
 /** Archives old routine runs and turn steps to D1 when bound; unbound archives skip with zero SQLite writes. */
 export const compactColdArchive = Effect.fn("EdgeLease.compactColdArchive")(function* (options?: CompactColdArchiveOptions) {
   const archive = yield* Effect.serviceOption(ArchiveD1);
-  if (Option.isNone(archive) || !(yield* archive.value.isAvailable())) return { archived: 0, deleted: 0, skipped: true } satisfies CompactColdArchiveResult;
-  const owner = options?.owner?.trim() || (yield* DoInstance).owner(); const ownerHash = yield* Effect.promise(() => hashOwner(owner));
+  const archiveReady = Option.isSome(archive) && (yield* archive.value.isAvailable());
+  const doInstance = yield* DoInstance; const sql = doInstance.ctx.storage.sql;
+  const compactTranscript = options?.compactTranscriptBlocks === true || edgeTranscriptEntryCount(sql) >= 64;
+  let blocksCreated = 0; let entriesPacked = 0;
+  if (compactTranscript) {
+    const storage = yield* (yield* Conversations).storage();
+    const blocks = yield* Effect.promise(() => compactEdgeTranscriptBlocks(storage));
+    blocksCreated = blocks.blocksCreated; entriesPacked = blocks.entriesPacked;
+  }
+  const withBlocks = compactTranscript ? { blocksCreated, entriesPacked } : {};
+  if (!archiveReady) return { archived: 0, deleted: 0, skipped: true, ...withBlocks } satisfies CompactColdArchiveResult;
+  const owner = options?.owner?.trim() || doInstance.owner(); const ownerHash = yield* Effect.promise(() => hashOwner(owner));
   const limit = Math.max(1, Math.min(500, Math.trunc(options?.limit ?? 100)));
   const cutoff = (yield* Clock.currentTimeMillis) - Math.max(1, Math.trunc(options?.maxAgeDays ?? 7)) * 86_400_000;
-  const sql = (yield* DoInstance).ctx.storage.sql;
   type RunRow = { id: string; routine_id: string; status: string; started_at: number; ended_at: number | null; changed: number; woke_model: number; error: string | null; summary: string | null; session_id: string | null; operation_id: string | null };
   const runs = sql.exec<RunRow>("SELECT id, routine_id, status, started_at, ended_at, changed, woke_model, error, summary, session_id, operation_id FROM tock_routine_runs WHERE ended_at IS NOT NULL AND ended_at < ? ORDER BY started_at ASC LIMIT ?", cutoff, limit).toArray();
   const turns = runs.length >= limit ? [] : sql.exec<{ session: string; turn_id: string; steps_json: string }>("SELECT session, turn_id, steps_json FROM tock_turn_steps WHERE CAST(json_extract(CASE WHEN json_valid(steps_json) THEN steps_json ELSE '[]' END, '$[0].startedAt') AS INTEGER) < ? ORDER BY turn_id ASC LIMIT ?", cutoff, limit - runs.length).toArray();
@@ -677,5 +682,5 @@ export const compactColdArchive = Effect.fn("EdgeLease.compactColdArchive")(func
     const res = yield* archive.value.archiveTurnSteps(ownerHash, turns.map((t) => ({ sessionId: t.session, turnId: t.turn_id, stepsJson: t.steps_json })));
     archived += res.archived; for (const t of turns) sql.exec("DELETE FROM tock_turn_steps WHERE session = ? AND turn_id = ?", t.session, t.turn_id); deleted += turns.length;
   }
-  return { archived, deleted, skipped: false } satisfies CompactColdArchiveResult;
+  return { archived, deleted, skipped: false, ...withBlocks } satisfies CompactColdArchiveResult;
 });
