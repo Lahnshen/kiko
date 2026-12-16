@@ -1,6 +1,9 @@
 import { concatBytes } from "../lib/crypto.js";
 import { publicUrl } from "../lib/http.js";
 import {
+  CLOUDFLARE_MAX_CONCURRENT_FETCHES, createFetchLimiter, type FetchLimiter,
+} from "./fetch-limiter.js";
+import {
   createSubrequestBudget,
   injectTicketSecretsForUrl,
   redactUnknownJson,
@@ -94,6 +97,7 @@ export interface ProxyHttpRequestOptions {
   readonly followRedirects?: boolean;
   readonly signal?: AbortSignal;
   readonly fetcher?: typeof fetch;
+  readonly fetchLimiter?: FetchLimiter;
 }
 
 export type ProxyHttpFailureReason =
@@ -152,6 +156,7 @@ export async function proxyHttpRequest(
   const maxBytes = options.maxResponseBytes ?? MAX_PROXY_RESPONSE_BYTES;
   const budget = options.budget ?? createSubrequestBudget(options.ticket.maxSubrequests);
   const fetcher = options.fetcher ?? globalThis.fetch;
+  const fetchLimiter = options.fetchLimiter ?? createFetchLimiter(CLOUDFLARE_MAX_CONCURRENT_FETCHES);
   const method = (options.method ?? "GET").toUpperCase();
   const followRedirects = options.followRedirects ?? true;
 
@@ -236,139 +241,155 @@ export async function proxyHttpRequest(
     }
     subrequestsThisCall += 1;
 
-    let response: Response;
+    let releaseSlot: (() => void) | null = null;
     try {
-      response = await fetcher(currentUrl.href, {
-        method: activeMethod,
-        headers: activeHeaders,
-        body: activeBody,
-        redirect: "manual",
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : String(err);
-      return {
-        ok: false,
-        reason: "network_error",
-        message: redactWithNeedles(rawMsg, secrets),
-      };
-    }
-
-    const location =
-      response.status >= 300 && response.status < 400
-        ? response.headers.get("location")
-        : null;
-
-    if (location !== null) {
-      let nextUrl: URL;
       try {
-        nextUrl = new URL(location, currentUrl);
-      } catch {
-        await response.body?.cancel().catch(() => undefined);
+        releaseSlot = await fetchLimiter.acquire(options.signal);
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
-          reason: secretsAttached ? "cross_origin_redirect_blocked" : "redirect_blocked",
-          status: response.status,
-          message: "Blocked redirect with unparseable Location header",
+          reason: "network_error",
+          message: redactWithNeedles(rawMsg, secrets),
         };
       }
 
-      if (secretsAttached) {
-        if (nextUrl.origin !== currentUrl.origin || nextUrl.protocol !== "https:") {
-          await response.body?.cancel().catch(() => undefined);
-          return {
-            ok: false,
-            reason: "cross_origin_redirect_blocked",
-            status: response.status,
-            message: redactWithNeedles(
-              `Blocked cross-origin redirect from ${currentUrl.origin} to ${nextUrl.origin} while secrets are attached`,
-              secrets,
-            ),
-          };
-        }
-        const safeNext = validatePublicProxyUrl(nextUrl.href);
-        if (!safeNext) {
-          await response.body?.cancel().catch(() => undefined);
-          return {
-            ok: false,
-            reason: "cross_origin_redirect_blocked",
-            status: response.status,
-            message: "Blocked redirect to non-public target while secrets are attached",
-          };
-        }
-        if (!followRedirects || hop >= MAX_PROXY_REDIRECTS) {
-          await response.body?.cancel().catch(() => undefined);
-          return {
-            ok: false,
-            reason: "redirect_blocked",
-            status: response.status,
-            message: "Redirect limit reached while secrets are attached",
-          };
-        }
-        await response.body?.cancel().catch(() => undefined);
-        currentUrl = safeNext;
-        if (response.status === 303) {
-          activeMethod = "GET";
-          activeBody = null;
-        }
-        continue;
+      let response: Response;
+      try {
+        response = await fetcher(currentUrl.href, {
+          method: activeMethod,
+          headers: activeHeaders,
+          body: activeBody,
+          redirect: "manual",
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          reason: "network_error",
+          message: redactWithNeedles(rawMsg, secrets),
+        };
       }
 
-      if (followRedirects && hop < MAX_PROXY_REDIRECTS) {
-        const safeNext = validatePublicProxyUrl(nextUrl.href);
-        if (!safeNext) {
-          await response.body?.cancel().catch(() => undefined);
-          return {
-            ok: false,
-            reason: "redirect_blocked",
-            status: response.status,
-            message: "Blocked redirect to private or non-public URL",
-          };
-        }
-        if (currentUrl.protocol === "https:" && safeNext.protocol === "http:") {
-          await response.body?.cancel().catch(() => undefined);
-          return {
-            ok: false,
-            reason: "redirect_blocked",
-            status: response.status,
-            message: "Blocked HTTPS-to-HTTP redirect downgrade",
-          };
-        }
-        await response.body?.cancel().catch(() => undefined);
-        currentUrl = safeNext;
-        activeHeaders = stripSensitiveHeaders(activeHeaders);
-        if (response.status === 303 || ((response.status === 301 || response.status === 302) && activeMethod === "POST")) {
-          activeMethod = "GET";
-          activeBody = null;
-        }
-        continue;
-      }
-    }
+      const location =
+        response.status >= 300 && response.status < 400
+          ? response.headers.get("location")
+          : null;
 
-    const capped = await readCappedResponseBytes(response, maxBytes);
-    if (!capped.ok) {
+      if (location !== null) {
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, currentUrl);
+        } catch {
+          await response.body?.cancel().catch(() => undefined);
+          return {
+            ok: false,
+            reason: secretsAttached ? "cross_origin_redirect_blocked" : "redirect_blocked",
+            status: response.status,
+            message: "Blocked redirect with unparseable Location header",
+          };
+        }
+
+        if (secretsAttached) {
+          if (nextUrl.origin !== currentUrl.origin || nextUrl.protocol !== "https:") {
+            await response.body?.cancel().catch(() => undefined);
+            return {
+              ok: false,
+              reason: "cross_origin_redirect_blocked",
+              status: response.status,
+              message: redactWithNeedles(
+                `Blocked cross-origin redirect from ${currentUrl.origin} to ${nextUrl.origin} while secrets are attached`,
+                secrets,
+              ),
+            };
+          }
+          const safeNext = validatePublicProxyUrl(nextUrl.href);
+          if (!safeNext) {
+            await response.body?.cancel().catch(() => undefined);
+            return {
+              ok: false,
+              reason: "cross_origin_redirect_blocked",
+              status: response.status,
+              message: "Blocked redirect to non-public target while secrets are attached",
+            };
+          }
+          if (!followRedirects || hop >= MAX_PROXY_REDIRECTS) {
+            await response.body?.cancel().catch(() => undefined);
+            return {
+              ok: false,
+              reason: "redirect_blocked",
+              status: response.status,
+              message: "Redirect limit reached while secrets are attached",
+            };
+          }
+          await response.body?.cancel().catch(() => undefined);
+          currentUrl = safeNext;
+          if (response.status === 303) {
+            activeMethod = "GET";
+            activeBody = null;
+          }
+          continue;
+        }
+
+        if (followRedirects && hop < MAX_PROXY_REDIRECTS) {
+          const safeNext = validatePublicProxyUrl(nextUrl.href);
+          if (!safeNext) {
+            await response.body?.cancel().catch(() => undefined);
+            return {
+              ok: false,
+              reason: "redirect_blocked",
+              status: response.status,
+              message: "Blocked redirect to private or non-public URL",
+            };
+          }
+          if (currentUrl.protocol === "https:" && safeNext.protocol === "http:") {
+            await response.body?.cancel().catch(() => undefined);
+            return {
+              ok: false,
+              reason: "redirect_blocked",
+              status: response.status,
+              message: "Blocked HTTPS-to-HTTP redirect downgrade",
+            };
+          }
+          await response.body?.cancel().catch(() => undefined);
+          currentUrl = safeNext;
+          activeHeaders = stripSensitiveHeaders(activeHeaders);
+          if (response.status === 303 || ((response.status === 301 || response.status === 302) && activeMethod === "POST")) {
+            activeMethod = "GET";
+            activeBody = null;
+          }
+          continue;
+        }
+      }
+
+      const capped = await readCappedResponseBytes(response, maxBytes);
+      if (!capped.ok) {
+        return {
+          ok: false,
+          reason: "response_too_large",
+          status: response.status,
+          limit: capped.limit,
+          message: `Response body exceeded ${capped.limit} byte cap`,
+        };
+      }
+
+      const decoded = utf8Decoder.decode(capped.bytes);
+      const redactedBody = redactWithNeedles(decoded, secrets);
+
       return {
-        ok: false,
-        reason: "response_too_large",
+        ok: true,
         status: response.status,
-        limit: capped.limit,
-        message: `Response body exceeded ${capped.limit} byte cap`,
+        url: redactWithNeedles(currentUrl.href, secrets),
+        headers: headersToRecord(response.headers, secrets),
+        body: redactedBody,
+        byteLength: capped.bytes.byteLength,
+        secretsAttached,
+        subrequestsUsed: subrequestsThisCall,
       };
+    } finally {
+      releaseSlot?.();
     }
-
-    const decoded = utf8Decoder.decode(capped.bytes);
-    const redactedBody = redactWithNeedles(decoded, secrets);
-
-    return {
-      ok: true,
-      status: response.status,
-      url: redactWithNeedles(currentUrl.href, secrets),
-      headers: headersToRecord(response.headers, secrets),
-      body: redactedBody,
-      byteLength: capped.bytes.byteLength,
-      secretsAttached,
-      subrequestsUsed: subrequestsThisCall,
-    };
   }
 }
 
@@ -385,6 +406,7 @@ export interface CallStatelessMcpToolOptions {
   readonly maxResponseBytes?: number;
   readonly signal?: AbortSignal;
   readonly fetcher?: typeof fetch;
+  readonly fetchLimiter?: FetchLimiter;
 }
 
 export type StatelessMcpToolResult =
@@ -485,6 +507,7 @@ export async function callStatelessMcpTool(
     ...(options.maxResponseBytes !== undefined ? { maxResponseBytes: options.maxResponseBytes } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+    ...(options.fetchLimiter ? { fetchLimiter: options.fetchLimiter } : {}),
   });
 
   if (!proxied.ok) {

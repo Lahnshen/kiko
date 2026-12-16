@@ -4,7 +4,10 @@ import type {
 } from "../do/edge-lease.js";
 import type { WorkerEnv } from "../worker-env.js";
 import {
-  MAX_PROXY_RESPONSE_BYTES, callStatelessMcpTool, createSubrequestBudget,
+  CLOUDFLARE_MAX_CONCURRENT_FETCHES, createFetchLimiter, type FetchLimiter,
+} from "./fetch-limiter.js";
+import {
+  MAX_PROXY_RESPONSE_BYTES, createSubrequestBudget,
   injectTicketSecretsForUrl, proxyHttpRequest, type SubrequestBudgetTracker,
 } from "./http-mcp-proxy.js";
 import { openEdgeIoTicket, type EdgeIoTicketPayload } from "./io-ticket.js";
@@ -13,6 +16,8 @@ import {
 } from "./llm-proxy.js";
 export const MAX_EDGE_TOOL_HOPS = 12;
 export const MAX_ZERO_OUTPUT_HOPS = 5;
+export const DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS = 45_000;
+export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 120_000;
 const MAX_TRANSIENT_ATTEMPTS = MAX_ZERO_OUTPUT_HOPS;
 const DEFAULT_STATELESS_EDGE_TOOLS: ReadonlySet<string> = new Set([
   "webfetch", "web_fetch", "http_request", "http_fetch", "mcp_call", "mcp_proxy",
@@ -38,7 +43,7 @@ export type EdgeToolBatchResult =
 export interface EdgeStatelessToolContext {
   readonly owner: string; readonly lease: TurnLeaseResponse; readonly ticket: EdgeIoTicketPayload;
   readonly budget: SubrequestBudgetTracker; readonly signal: AbortSignal;
-  readonly hop: number; readonly nowMs: number;
+  readonly hop: number; readonly nowMs: number; readonly fetchLimiter?: FetchLimiter;
 }
 export type EdgeStatelessToolExecutor = (
   call: AccumulatedToolCall, context: EdgeStatelessToolContext,
@@ -57,7 +62,12 @@ export interface EdgeLoopStub extends Omit<EdgeLeaseDoStub, "warmTurnContext" | 
   readonly executeStatelessTool?: EdgeStatelessToolExecutor;
   readonly warmTurnContext?: (request: { readonly owner: string; readonly sessionId?: string }) => Promise<unknown>;
 }
-export interface RunStatelessMultiStepLoopInput {
+export interface EdgeLlmStallOptions {
+  readonly fetchLimiter?: FetchLimiter;
+  readonly firstByteTimeoutMs?: number;
+  readonly streamIdleTimeoutMs?: number;
+}
+export interface RunStatelessMultiStepLoopInput extends EdgeLlmStallOptions {
   readonly owner: string; readonly env: WorkerEnv; readonly lease: TurnLeaseResponse;
   readonly leaseStub: EdgeLoopStub; readonly requestBody: EdgeChatTurnRequest;
   readonly nowMs: number; readonly signal?: AbortSignal; readonly ctx?: ExecutionContext;
@@ -79,6 +89,11 @@ type HopResult =
     }
   | HopFailure;
 interface BuiltNextRequest { readonly body: string; readonly url: string; readonly headers: Headers; }
+interface LlmHopOptions {
+  readonly fetchLimiter: FetchLimiter;
+  readonly firstByteTimeoutMs: number;
+  readonly streamIdleTimeoutMs: number;
+}
 interface LoopOutcome {
   readonly entries: readonly TurnSliceEntry[]; readonly summary: LlmStreamSummary;
   readonly aborted: boolean; readonly totalText: string;
@@ -140,43 +155,43 @@ function normalizeBatchResults(raw: unknown, tools: readonly PendingDoToolCall[]
   }
   return tools.map((tool, index) => ({ id: tool.id, name: tool.name, ...resolveToolOutput(raw[tool.id] ?? raw[tool.name] ?? raw[String(index)]) }));
 }
-async function executeBuiltinStatelessTool(
+/** Default stateless Worker tool executor: `webfetch`/`web_fetch` runs in-isolate with 0 DO wakes. */
+export async function executeDefaultStatelessTool(
   call: AccumulatedToolCall, context: EdgeStatelessToolContext,
 ): Promise<{ readonly ok: boolean; readonly output?: unknown; readonly error?: string }> {
-  const args = parseArgs(call.arguments), name = call.name.trim().toLowerCase();
-  const endpointRaw = args.endpointUrl ?? args.endpoint_url ?? args.url;
-  const isMcp = name === "mcp_call" || name === "mcp_proxy" || typeof args.toolName === "string" || typeof args.endpointUrl === "string" || typeof args.endpoint_url === "string";
-  const stringHeaders = (): Record<string, string> | undefined => isRecord(args.headers)
-    ? Object.fromEntries(Object.entries(args.headers).filter((e): e is [string, string] => typeof e[1] === "string")) : undefined;
-  if (isMcp) {
-    if (typeof endpointRaw !== "string" || !endpointRaw) return { ok: false, error: "mcp_call_missing_endpoint" };
-    const toolName = typeof args.toolName === "string" ? args.toolName : typeof args.tool_name === "string" ? args.tool_name : typeof args.name === "string" ? args.name : "";
-    if (!toolName) return { ok: false, error: "mcp_call_missing_tool_name" };
-    const headers = stringHeaders();
-    const result = await callStatelessMcpTool({
-      ticket: context.ticket, endpointUrl: endpointRaw, toolName,
-      arguments: isRecord(args.arguments) ? args.arguments : isRecord(args.args) ? args.args : {},
-      ...(headers !== undefined ? { headers } : {}),
-      ...(typeof args.mcpSessionId === "string" ? { sessionId: args.mcpSessionId } : typeof args.sessionId === "string" ? { sessionId: args.sessionId } : {}),
-      ...(typeof args.protocolVersion === "string" ? { protocolVersion: args.protocolVersion } : {}),
-      ...(typeof args.requestId === "string" || typeof args.requestId === "number" ? { requestId: args.requestId } : {}),
-      budget: context.budget, signal: context.signal,
-    });
-    if (!result.ok) return { ok: false, error: result.message || result.reason };
-    return { ok: true, output: "result" in result ? result.result : result };
-  }
-  if (typeof endpointRaw !== "string" || !endpointRaw) return { ok: false, error: `${call.name}: missing url` };
-  const headers = stringHeaders();
-  const body = typeof args.body === "string" ? args.body : args.body !== undefined && args.body !== null ? JSON.stringify(args.body) : undefined;
-  const maxResponseBytes = typeof args.maxResponseBytes === "number" && Number.isFinite(args.maxResponseBytes) ? Math.max(1, Math.min(Math.floor(args.maxResponseBytes), MAX_PROXY_RESPONSE_BYTES)) : MAX_PROXY_RESPONSE_BYTES;
+  const name = call.name.trim().toLowerCase();
+  if (name !== "webfetch" && name !== "web_fetch") return { ok: false, error: "unsupported_stateless_tool" };
+  const args = parseArgs(call.arguments);
+  const url = typeof args.url === "string"
+    ? args.url
+    : typeof args.endpointUrl === "string"
+      ? args.endpointUrl
+      : typeof args.endpoint_url === "string"
+        ? args.endpoint_url
+        : "";
+  if (!url) return { ok: false, error: `${call.name}: missing url` };
+  const headers = isRecord(args.headers)
+    ? Object.fromEntries(Object.entries(args.headers).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+    : undefined;
+  const body = typeof args.body === "string"
+    ? args.body
+    : args.body !== undefined && args.body !== null
+      ? JSON.stringify(args.body)
+      : undefined;
+  const maxResponseBytes = typeof args.maxResponseBytes === "number" && Number.isFinite(args.maxResponseBytes)
+    ? Math.max(1, Math.min(Math.floor(args.maxResponseBytes), MAX_PROXY_RESPONSE_BYTES))
+    : undefined;
   const result = await proxyHttpRequest({
-    ticket: context.ticket, url: endpointRaw, method: typeof args.method === "string" ? args.method : "GET",
-    budget: context.budget, maxResponseBytes, signal: context.signal, followRedirects: typeof args.followRedirects === "boolean" ? args.followRedirects : true,
-    ...(headers !== undefined ? { headers } : {}), ...(body !== undefined ? { body } : {}),
+    ticket: context.ticket, url, method: typeof args.method === "string" ? args.method : "GET",
+    budget: context.budget, signal: context.signal,
+    followRedirects: typeof args.followRedirects === "boolean" ? args.followRedirects : true,
+    ...(headers !== undefined ? { headers } : {}),
+    ...(body !== undefined ? { body } : {}),
+    ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
+    ...(context.fetchLimiter !== undefined ? { fetchLimiter: context.fetchLimiter } : {}),
   });
   if (!result.ok) return { ok: false, error: result.message || result.reason };
-  if (name === "webfetch" || name === "web_fetch") return { ok: true, output: result.body };
-  return { ok: true, output: { status: result.status, url: result.url, headers: result.headers, body: result.body } };
+  return { ok: true, output: result.status >= 400 ? `HTTP ${result.status}: ${result.body}` : result.body };
 }
 async function executeStatelessCall(
   call: AccumulatedToolCall, executor: EdgeStatelessToolExecutor | undefined, context: EdgeStatelessToolContext,
@@ -184,7 +199,7 @@ async function executeStatelessCall(
   const id = toolCallId(call);
   if (call.truncated) return { id, name: call.name, ok: false, error: "tool_arguments_truncated" };
   try {
-    const raw = executor ? await executor(call, context) : await executeBuiltinStatelessTool(call, context);
+    const raw = executor ? await executor(call, context) : await executeDefaultStatelessTool(call, context);
     return { id, name: call.name, ...resolveToolOutput(raw) };
   } catch (error) { return { id, name: call.name, ok: false, error: error instanceof Error ? error.message : String(error) }; }
 }
@@ -205,10 +220,14 @@ function appendOpenAiMessages(body: Record<string, unknown>, entries: readonly T
   const messages = Array.isArray(body.messages) ? [...body.messages] : [];
   for (const entry of entries) {
     if (entry.role === "assistant") {
-      if (!entry.toolCalls || entry.toolCalls.length === 0) continue;
+      const calls = entry.toolCalls ?? [];
+      if (entry.content.length === 0 && calls.length === 0) continue;
       messages.push({
-        role: "assistant", content: entry.content.length > 0 ? entry.content : null, ...(entry.reasoning ? { reasoning_content: entry.reasoning } : {}),
-        tool_calls: entry.toolCalls.map((call) => ({ id: toolCallId(call), type: "function", function: { name: call.name, arguments: call.arguments } })),
+        role: "assistant", content: entry.content.length > 0 ? entry.content : null,
+        ...(entry.reasoning ? { reasoning_content: entry.reasoning } : {}),
+        ...(calls.length > 0
+          ? { tool_calls: calls.map((call) => ({ id: toolCallId(call), type: "function", function: { name: call.name, arguments: call.arguments } })) }
+          : {}),
       });
     } else if (entry.role === "tool") {
       messages.push({ role: "tool", tool_call_id: entry.toolCallId ?? "tool", ...(entry.toolName ? { name: entry.toolName } : {}), content: entry.content });
@@ -220,11 +239,11 @@ function appendAnthropicMessages(body: Record<string, unknown>, entries: readonl
   const messages = Array.isArray(body.messages) ? [...body.messages] : [];
   for (const entry of entries) {
     if (entry.role === "assistant") {
-      if (!entry.toolCalls || entry.toolCalls.length === 0) continue;
+      const calls = entry.toolCalls ?? [];
       const blocks: Record<string, unknown>[] = [];
       if (entry.content) blocks.push({ type: "text", text: entry.content });
-      for (const call of entry.toolCalls) blocks.push({ type: "tool_use", id: toolCallId(call), name: call.name, input: parseArgs(call.arguments) });
-      messages.push({ role: "assistant", content: blocks });
+      for (const call of calls) blocks.push({ type: "tool_use", id: toolCallId(call), name: call.name, input: parseArgs(call.arguments) });
+      if (blocks.length > 0) messages.push({ role: "assistant", content: blocks });
     } else if (entry.role === "tool") {
       const block = { type: "tool_result", tool_use_id: entry.toolCallId ?? "tool", content: entry.content };
       const last = messages[messages.length - 1];
@@ -251,10 +270,11 @@ function appendGeminiContents(body: Record<string, unknown>, entries: readonly T
   const contents = Array.isArray(body.contents) ? [...body.contents] : [];
   for (const entry of entries) {
     if (entry.role === "assistant") {
-      if (!entry.toolCalls || entry.toolCalls.length === 0) continue;
+      const calls = entry.toolCalls ?? [];
+      if (!entry.content && calls.length === 0) continue;
       const parts: Record<string, unknown>[] = [];
       if (entry.content) parts.push({ text: entry.content });
-      for (const call of entry.toolCalls) parts.push({ functionCall: { name: call.name, args: parseArgs(call.arguments) } });
+      for (const call of calls) parts.push({ functionCall: { name: call.name, args: parseArgs(call.arguments) } });
       contents.push({ role: "model", parts });
     } else if (entry.role === "tool") {
       contents.push({ role: "user", parts: [{ functionResponse: { name: entry.toolName ?? "tool", response: { result: entry.content } } }] });
@@ -262,13 +282,21 @@ function appendGeminiContents(body: Record<string, unknown>, entries: readonly T
   }
   return { ...body, contents };
 }
-function buildDefaultNextRequest(input: EdgeNextRequestInput): string {
+function hasHeader(headers: Readonly<Record<string, string>>, name: string): boolean {
+  const target = name.toLowerCase();
+  return Object.keys(headers).some((key) => key.toLowerCase() === target);
+}
+/** Default wire-format adapter that appends assistant tool calls and tool outputs to any of the 4 LLM formats. */
+export function buildDefaultNextRequest(input: EdgeNextRequestInput): string {
   const parsed = parseJsonRecord(input.originalBody);
   if (!parsed) return input.originalBody;
   if (Array.isArray(parsed.contents)) return JSON.stringify(appendGeminiContents(parsed, input.entries));
   if ("input" in parsed && !Array.isArray(parsed.messages)) return JSON.stringify(appendResponsesInput(parsed, input.entries));
   if (Array.isArray(parsed.messages)) {
-    const anthropic = /\/messages(?:\?|$)/.test(input.providerRequest.url) || "max_tokens" in parsed;
+    const url = input.providerRequest.url;
+    const anthropic = hasHeader(input.providerRequest.headers, "anthropic-version") ||
+      /\/messages(?:\?|$)/.test(url) ||
+      (!/\/chat\/completions(?:\?|$)/.test(url) && "max_tokens" in parsed);
     return JSON.stringify(anthropic ? appendAnthropicMessages(parsed, input.entries) : appendOpenAiMessages(parsed, input.entries));
   }
   return input.originalBody;
@@ -322,10 +350,17 @@ function isRetryableFailure(result: HopFailure): boolean {
 }
 async function startLlmHop(
   url: string, method: string, headers: Headers, body: string, signal: AbortSignal | undefined,
+  hopOptions: LlmHopOptions,
 ): Promise<HopResult> {
   let lastFailure: HopFailure = { ok: false, reason: "network_error", message: "Upstream request failed" };
   for (let attempt = 0; attempt < MAX_TRANSIENT_ATTEMPTS; attempt += 1) {
-    const proxied = await proxyLlmSseStream({ upstreamUrl: url, method, headers: new Headers(headers), body, ...(signal ? { signal } : {}) });
+    const proxied = await proxyLlmSseStream({
+      upstreamUrl: url, method, headers: new Headers(headers), body,
+      ...(signal ? { signal } : {}),
+      fetchLimiter: hopOptions.fetchLimiter,
+      firstByteTimeoutMs: hopOptions.firstByteTimeoutMs,
+      streamIdleTimeoutMs: hopOptions.streamIdleTimeoutMs,
+    });
     if (proxied.ok) return proxied;
     lastFailure = { ok: false, reason: proxied.reason, ...(proxied.status !== undefined ? { status: proxied.status } : {}), message: proxied.message };
     if (!isRetryableFailure(lastFailure)) return lastFailure;
@@ -389,18 +424,24 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
   const signal = abortController.signal;
   const method = providerRequest.method ?? "POST";
   const originalBody = providerRequest.body;
-  const firstHop = await startLlmHop(resolvedUrl, method, baseHeaders, originalBody, signal);
+  const fetchLimiter = input.fetchLimiter ?? createFetchLimiter(CLOUDFLARE_MAX_CONCURRENT_FETCHES);
+  const hopOptions: LlmHopOptions = {
+    fetchLimiter,
+    firstByteTimeoutMs: input.firstByteTimeoutMs ?? DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS,
+    streamIdleTimeoutMs: input.streamIdleTimeoutMs ?? DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS,
+  };
+  const firstHop = await startLlmHop(resolvedUrl, method, baseHeaders, originalBody, signal, hopOptions);
   if (!firstHop.ok) {
     return Response.json({ ok: false, error: firstHop.reason, message: firstHop.message }, {
       status: failureStatus(firstHop), headers: { "cache-control": "no-store" },
     });
   }
   const batchExecutor = input.executeDoToolBatch ?? leaseStub.executeEdgeToolBatch?.bind(leaseStub) ?? leaseStub.executeDoToolBatch?.bind(leaseStub);
-  const builder = input.buildNextRequest ?? leaseStub.buildNextRequest?.bind(leaseStub);
-  const statelessExecutor = input.executeStatelessTool ?? leaseStub.executeStatelessTool?.bind(leaseStub);
+  const builder = input.buildNextRequest ?? leaseStub.buildNextRequest?.bind(leaseStub) ?? buildDefaultNextRequest;
+  const statelessExecutor = input.executeStatelessTool ?? leaseStub.executeStatelessTool?.bind(leaseStub) ?? executeDefaultStatelessTool;
   const continuationEnabled = input.enableMultiStep ?? (batchExecutor !== undefined || builder !== undefined || statelessExecutor !== undefined);
-  const statelessSet = toStringSet(input.statelessTools);
-  const maxToolHops = Math.max(1, Math.trunc(input.maxToolHops ?? MAX_EDGE_TOOL_HOPS));
+  const statelessSet = toStringSet(input.statelessTools ?? lease.edgeStatelessTools);
+  const maxToolHops = Math.max(1, Math.trunc(input.maxToolHops ?? lease.maxToolHops ?? MAX_EDGE_TOOL_HOPS));
   const maxZeroOutputHops = Math.max(1, Math.trunc(input.maxZeroOutputHops ?? MAX_ZERO_OUTPUT_HOPS));
   const budget = createSubrequestBudget(ticketPayload.maxSubrequests);
   const entries: TurnSliceEntry[] = [{ role: "user", content: requestBody.text }];
@@ -450,7 +491,7 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
                 break;
               }
               if (hopCount >= maxToolHops) { emit({ type: "edge_circuit_breaker", circuitBreaker: "max_tool_hops", hops: hopCount }); break; }
-              const retryHop = await startLlmHop(currentUrl, method, currentHeaders, currentBody, signal);
+              const retryHop = await startLlmHop(currentUrl, method, currentHeaders, currentBody, signal, hopOptions);
               if (!retryHop.ok) {
                 emit({ type: "edge_error", error: retryHop.reason, message: retryHop.message, ...(retryHop.status !== undefined ? { status: retryHop.status } : {}), circuitBreaker: "upstream_error" });
                 anyAborted ||= retryHop.reason === "aborted";
@@ -467,7 +508,9 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
               else statefulCalls.push(call);
             }
             const resultsById = new Map<string, NormalizedToolResult>();
-            const toolContext: EdgeStatelessToolContext = { owner, lease, ticket: ticketPayload, budget, signal, hop: hopCount, nowMs };
+            const toolContext: EdgeStatelessToolContext = {
+              owner, lease, ticket: ticketPayload, budget, signal, hop: hopCount, nowMs, fetchLimiter,
+            };
             for (const call of statelessCalls) {
               const result = await executeStatelessCall(call, statelessExecutor, toolContext);
               resultsById.set(result.id, result);
@@ -506,7 +549,7 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
             currentBody = built.body;
             currentUrl = built.url;
             currentHeaders = built.headers;
-            const nextHop = await startLlmHop(currentUrl, method, currentHeaders, currentBody, signal);
+            const nextHop = await startLlmHop(currentUrl, method, currentHeaders, currentBody, signal, hopOptions);
             if (!nextHop.ok) {
               emit({ type: "edge_error", error: nextHop.reason, message: nextHop.message, ...(nextHop.status !== undefined ? { status: nextHop.status } : {}), circuitBreaker: "upstream_error" });
               anyAborted ||= nextHop.reason === "aborted";
