@@ -90,7 +90,16 @@ export class SessionOps extends Context.Service<
     readonly prompt: (
       text: string,
       sessionId: string,
-      opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null; readonly safeMode?: boolean },
+      opts?: {
+        readonly model?: ModelSpec;
+        readonly thinkingLevel?: ThinkingLevelOption;
+        readonly threadId?: string | null;
+        readonly safeMode?: boolean;
+        readonly background?: boolean;
+        readonly handoff?: WakeSessionOptions["handoff"];
+        readonly runContextQuery?: string;
+        readonly entry?: WakeSessionOptions["entry"];
+      },
     ) => Effect.Effect<{ status: string; text?: string; reason?: string }, PiError>;
     /** A scheduled follow-up wakes its session in the background with the note. */
     readonly followup: (sessionId: string, note: string) => Effect.Effect<void, PiError>;
@@ -294,7 +303,7 @@ export const layer = Layer.effect(
         );
         state.wakingSessions.add(live);
         return yield* Effect.gen(function* () {
-          if (opts.background) {
+          if (opts.background && !opts.handoff) {
             const kind: WorkflowRunKind =
               opts.entry?.kind === "kiko.routine"
                 ? "routine"
@@ -388,30 +397,58 @@ export const layer = Layer.effect(
       const prompt = Effect.fn("SessionOps.prompt")(function* (
         text: string,
         sessionId: string,
-        opts?: { readonly model?: ModelSpec; readonly thinkingLevel?: ThinkingLevelOption; readonly threadId?: string | null; readonly safeMode?: boolean },
+        opts?: {
+          readonly model?: ModelSpec;
+          readonly thinkingLevel?: ThinkingLevelOption;
+          readonly threadId?: string | null;
+          readonly safeMode?: boolean;
+          readonly background?: boolean;
+          readonly handoff?: WakeSessionOptions["handoff"];
+          readonly runContextQuery?: string;
+          readonly entry?: WakeSessionOptions["entry"];
+        },
       ) {
         yield* pi(() => lifecycle.start());
         const live = yield* ensureLiveSession(sessionId, opts?.threadId ?? (yield* threads.threadOfSession(sessionId))).pipe(
           Effect.provideContext(turnContext),
         );
+        const alreadyBusy = state.runningSessions.has(live);
         yield* prepareWake(
-          { sessionId: live, threadId: opts?.threadId ?? null, text, model: opts?.model, thinkingLevel: opts?.thinkingLevel },
+          {
+            sessionId: live,
+            threadId: opts?.threadId ?? null,
+            text,
+            model: opts?.model,
+            thinkingLevel: opts?.thinkingLevel,
+            ...(opts?.background !== undefined ? { background: opts.background } : {}),
+            ...(opts?.handoff !== undefined ? { handoff: opts.handoff } : {}),
+            ...(opts?.runContextQuery !== undefined ? { runContextQuery: opts.runContextQuery } : {}),
+            ...(opts?.entry !== undefined ? { entry: opts.entry } : {}),
+          },
           yield* hub.viewed(live),
+          alreadyBusy,
         );
-        const channelId = opts?.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
-        const threadId = channelId ?? live;
-        const loopOutcome = yield* runSessionPackageLoop({
-          sessionId: live,
-          threadId,
-          channelId,
-          text,
-          model: opts?.model,
-          safeMode: opts?.safeMode ?? hasSafeModeSocket(ctx),
-        }).pipe(Effect.provideContext(loopContext));
-        if (loopOutcome.kind === "handled") {
-          return { status: "completed", text: loopOutcome.text };
+        if (!opts?.background) {
+          const channelId = opts?.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
+          const threadId = channelId ?? live;
+          const loopOutcome = yield* runSessionPackageLoop({
+            sessionId: live,
+            threadId,
+            channelId,
+            text,
+            model: opts?.model,
+            safeMode: opts?.safeMode ?? hasSafeModeSocket(ctx),
+          }).pipe(Effect.provideContext(loopContext));
+          if (loopOutcome.kind === "handled") {
+            return { status: "completed", text: loopOutcome.text };
+          }
         }
-        const res = yield* pi(() => harness.prompt(text, { session: live }));
+        const res = yield* pi(() =>
+          harness.prompt(text, {
+            session: live,
+            ...(opts?.entry ? { entry: opts.entry } : {}),
+          }),
+        );
         if (res.text) yield* guards.noteSpoke(live);
         return { status: res.status, text: res.text, reason: res.reason };
       });

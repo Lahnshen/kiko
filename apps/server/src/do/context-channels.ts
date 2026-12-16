@@ -49,6 +49,26 @@ export const normalizeChannelId = (raw: string): string => {
   return trimmed;
 };
 
+/**
+ * Resolves the session for a channel without failing on upgraded accounts where `ROOT_SESSION`
+ * is already bound to a legacy generated thread ID instead of `MAIN_THREAD_ID`.
+ */
+export const resolveChannelSession = Effect.fnUntraced(function* (
+  threads: Threads["Service"],
+  channelId: string,
+): Effect.fn.Return<string | undefined> {
+  const bound = yield* threads.session(channelId);
+  if (bound) return bound;
+  if (channelId === MAIN_THREAD_ID) {
+    const existingRootThread = yield* threads.threadOfSession(ROOT_SESSION);
+    if (!existingRootThread) {
+      yield* threads.bind(MAIN_THREAD_ID, ROOT_SESSION);
+    }
+    return ROOT_SESSION;
+  }
+  return undefined;
+});
+
 const readSessionEntriesDesc = (ctx: ChannelOpsContext, sessionId: string, limit = 25) =>
   pi(() => ctx.harness.session(sessionId).entries({ order: "descending" }, limit)).pipe(
     Effect.map((page) => page.items as readonly unknown[]),
@@ -87,11 +107,7 @@ export const postToChannel = Effect.fnUntraced(function* (
 ) {
   const channelId = normalizeChannelId(input.channelId);
   const { text } = input;
-  let targetSession = yield* ctx.threads.session(channelId);
-  if (!targetSession && channelId === MAIN_THREAD_ID) {
-    yield* ctx.threads.bind(MAIN_THREAD_ID, ROOT_SESSION);
-    targetSession = ROOT_SESSION;
-  }
+  const targetSession = yield* resolveChannelSession(ctx.threads, channelId);
   if (!targetSession) return yield* Effect.die(new Error(`unknown_channel:${channelId}`));
 
   const targetSubagent = yield* ctx.subagents.getByChildThreadId(channelId);
@@ -204,6 +220,13 @@ export const postToChannel = Effect.fnUntraced(function* (
   if (replyMode === "wait") {
     const res = yield* ctx.ops.prompt(`[channel-handoff] ${text}`, targetSession, {
       threadId: channelId,
+      background: true,
+      handoff,
+      runContextQuery: text,
+      entry: {
+        kind: "kiko.handoff",
+        data: { ...handoff, channelId },
+      },
     });
     return {
       ok: true,

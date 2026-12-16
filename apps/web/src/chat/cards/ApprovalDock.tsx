@@ -159,13 +159,15 @@ export const ApprovalDock = memo(function ApprovalDock({
 
   const handleDeclineAll = useCallback(() => {
     if (disabled || isResponding) return
-    void answerAsk(sessionId, "Deny", { all: true }).catch(unless(isRequestError))
-  }, [disabled, isResponding, sessionId])
+    const ids = approvals.map(askIdOf)
+    if (ids.length === 0) return
+    void answerAsk(sessionId, "Deny", { askIds: ids }).catch(unless(isRequestError))
+  }, [approvals, disabled, isResponding, sessionId])
 
   const handleApproveBatch = useCallback(() => {
     if (disabled || isResponding || selectedIds.length === 0) return
     if (selectedIds.length === approvals.length) {
-      void answerAsk(sessionId, "Approve", { all: true }).catch(unless(isRequestError))
+      void answerAsk(sessionId, "Approve", { askIds: selectedIds }).catch(unless(isRequestError))
       return
     }
     const excluded = approvals.map(askIdOf).filter((id) => !selectedIds.includes(id))

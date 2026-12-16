@@ -363,7 +363,10 @@ export const layer = (scheduler: AskScheduler) =>
         target?: AnswerAskTarget,
       ): readonly PendingAskRecord[] => {
         if (unanswered.length === 0) return [];
-        if (target?.all) return unanswered;
+        if (target?.all) {
+          const approvals = unanswered.filter((r) => r.ask.kind === "approval");
+          return approvals.length > 0 ? approvals : unanswered;
+        }
         if (target?.askIds && target.askIds.length > 0) {
           const wanted = new Set(target.askIds);
           return unanswered.filter((r) => wanted.has(r.askId) || (r.ask.callId !== undefined && wanted.has(r.ask.callId)));
@@ -374,7 +377,22 @@ export const layer = (scheduler: AskScheduler) =>
           );
           return match ? [match] : [];
         }
-        if (answer === "Deny") return unanswered;
+        if (answer === "Deny") {
+          const approvals = unanswered.filter((r) => r.ask.kind === "approval");
+          return approvals.length > 0 ? approvals : unanswered;
+        }
+        if (unanswered.length > 1) {
+          if (answer === "stored") {
+            const secret = unanswered.find((r) => r.ask.kind === "secret");
+            if (secret) return [secret];
+          } else if (answer === "connected") {
+            const oauth = unanswered.find((r) => r.ask.kind === "oauth");
+            if (oauth) return [oauth];
+          } else if (answer === "Approve") {
+            const approval = unanswered.find((r) => r.ask.kind === "approval");
+            if (approval) return [approval];
+          }
+        }
         return [unanswered[0]!];
       };
 

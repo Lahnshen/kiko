@@ -317,10 +317,7 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
           kind === "approval"
             ? ["Approve", "Deny"]
             : (args.options ?? questions?.[0]?.options ?? []).slice(0, 4);
-        const callId =
-          typeof (api as { callId?: unknown }).callId === "string"
-            ? (api as { callId: string }).callId
-            : undefined;
+        const callId = typeof (api as { callId?: unknown }).callId === "string" ? (api as { callId: string }).callId : undefined;
         await runEffect(deps, deps.onAsk(sessionId, api.taskId, {
           kind,
           question: args.question,
@@ -356,11 +353,13 @@ export function createCoreTools(deps: KikoToolsDeps): ToolRegistration[] {
               : { stored: false, reason: "the owner declined" },
           );
         }
+        const callId = typeof (api as { callId?: unknown }).callId === "string" ? (api as { callId: string }).callId : undefined;
         await runEffect(deps, deps.onAsk(sessionId, api.taskId, {
           kind: "secret",
           question: args.purpose,
           summary: args.url ?? args.origin,
           options: [args.name],
+          ...(callId ? { callId } : {}),
         }));
         return { kind: "sleep", signals: [OwnerAnswer.key("answer")] };
       },

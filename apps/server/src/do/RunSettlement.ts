@@ -1,6 +1,5 @@
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { MAIN_THREAD_ID, newChatId } from "@kiko/protocol";
-import { ROOT_SESSION } from "agents/harness/pi";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -25,6 +24,7 @@ import { classifyProviderFailure } from "../runtime/resilience.js";
 import { Subagents } from "../runtime/Subagents.js";
 import { DoInstance, pi } from "./DoInstance.js";
 import { DoState } from "./DoState.js";
+import { resolveChannelSession } from "./context-channels.js";
 import { McpIdle } from "./McpIdle.js";
 import { heartbeatSessionId, persistSettledTurnMarker, settledTurnMarker } from "./session-meta.js";
 import { inputText } from "./stream-diff.js";
@@ -38,11 +38,22 @@ const CONSOLIDATE_EVERY_MESSAGES = 10;
  * Turns pi run views into run state: busy and idle transitions, the session.status announcement, and settling a finished
  * turn (thread meta, routine runs, owner notification, memory consolidation) exactly once per conversation tail.
  */
+export interface RouteCrossChatPushInput {
+  readonly sessionId: string;
+  readonly threadId: string;
+  readonly sourceTitle: string;
+  readonly replyText: string;
+  readonly failure?: { readonly reason: string; readonly detail?: string };
+  readonly entries?: readonly unknown[];
+}
+
 export class RunSettlement extends Context.Service<
   RunSettlement,
   {
     /** A run's view changed: track busy/idle, report subagent progress, and settle a finished turn once. */
     readonly observe: (sessionId: string, view: ConversationView) => Effect.Effect<void>;
+    /** Route callback replies, @yuki / #channel mentions, and subscriptions for a completed turn. */
+    readonly routePush: (input: RouteCrossChatPushInput) => Effect.Effect<void>;
   }
 >()("@kiko/server/do/RunSettlement") {}
 
@@ -69,6 +80,138 @@ export const layer = Layer.effect(
             Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.interrupt : state.warn(key, message, Cause.squash(cause)))),
           ),
         );
+
+      const routePush = Effect.fn("RunSettlement.routePush")(function* (input: RouteCrossChatPushInput) {
+        const { sessionId, threadId, sourceTitle, replyText, failure } = input;
+        const failureText = failure ? (failure.detail ?? failure.reason) : "";
+        const outboundText = failure ? `Error in chat: ${failureText}` : replyText;
+        const descending = input.entries ? [...input.entries].reverse() : [];
+        const activeTurn = readActiveHandoffFromEntries(descending);
+        const turnHandoff = activeTurn.handoff;
+        const currentDepth = turnHandoff?.depth ?? 0;
+        const now = yield* Clock.currentTimeMillis;
+        const notifiedTargets = new Set<string>();
+
+        const pushToTarget = Effect.fnUntraced(function* (
+          targetThreadId: string,
+          kind: "reply" | "mention" | "failure" | "subscription",
+          shouldWake: boolean,
+          correlationId: string | null,
+        ) {
+          if (!targetThreadId || targetThreadId === threadId || notifiedTargets.has(targetThreadId)) return;
+          notifiedTargets.add(targetThreadId);
+          const clipped = (outboundText || "(no response)").slice(0, 4000);
+          const inboxItem = enqueueChatInboxItem(sql, {
+            targetThreadId,
+            sourceThreadId: threadId,
+            kind,
+            correlationId,
+            payload: {
+              fromThreadId: threadId,
+              fromTitle: sourceTitle,
+              text: clipped,
+              ...(failure ? { failed: true } : {}),
+              ...(correlationId ? { handoffId: correlationId } : {}),
+            },
+            now,
+          });
+          yield* hub.announce("channel.inbox", inboxItem);
+          if (!shouldWake || currentDepth >= MAX_HANDOFF_DEPTH) return;
+          const targetSession = yield* resolveChannelSession(threads, targetThreadId);
+          if (!targetSession) return;
+          const handoff: VerifiedChannelHandoff = {
+            handoffId: newChatId().replace(/^chat_/, "handoff_"),
+            fromThreadId: threadId,
+            fromTitle: sourceTitle,
+            fromKind: "channel",
+            toThreadId: targetThreadId,
+            depth: currentDepth + 1,
+            expectReply: false,
+            replyMode: "none",
+            replyToHandoffId: correlationId,
+            sentAt: now,
+          };
+          const prefix =
+            kind === "reply"
+              ? `[channel-reply from "${sourceTitle}" (${threadId})]`
+              : kind === "failure"
+                ? `[channel-failure from "${sourceTitle}" (${threadId})]`
+                : kind === "mention"
+                  ? `[channel-mention from "${sourceTitle}" (${threadId})]`
+                  : `[channel-update from "${sourceTitle}" (${threadId})]`;
+          yield* sessions.wake({
+            sessionId: targetSession,
+            threadId: targetThreadId,
+            text: `${prefix}\n${clipped}`,
+            runContextQuery: clipped,
+            background: true,
+            handoff,
+            entry: {
+              kind: "kiko.handoff",
+              data: { ...handoff, channelId: targetThreadId, inboxId: inboxItem.id, pushKind: kind },
+            },
+          });
+          markChatInboxDelivered(sql, [inboxItem.id], now);
+        });
+
+        // 1) Automatic callback reply (or failure report) for replyMode: "callback"
+        let callbackDispatchedTo: string | null = null;
+        if (
+          turnHandoff &&
+          turnHandoff.replyMode === "callback" &&
+          turnHandoff.fromThreadId &&
+          turnHandoff.fromKind !== "subagent" &&
+          (outboundText.length > 0 || failure !== undefined)
+        ) {
+          callbackDispatchedTo = turnHandoff.fromThreadId;
+          yield* background(
+            pushToTarget(
+              turnHandoff.fromThreadId,
+              failure ? "failure" : "reply",
+              true,
+              turnHandoff.handoffId,
+            ),
+            `channelCallback:${sessionId}`,
+            "channel callback delivery failed",
+          );
+        }
+
+        // 2) Explicit @yuki live mention pushes in assistant replies
+        const mentionedTargets = replyText ? extractNotifiableMentions(replyText, threadId) : [];
+        for (const targetThreadId of mentionedTargets) {
+          if (callbackDispatchedTo === targetThreadId) continue;
+          yield* background(
+            pushToTarget(targetThreadId, "mention", true, null),
+            `channelMention:${sessionId}:${targetThreadId}`,
+            "channel mention push failed",
+          );
+        }
+
+        // 3) Persistent channel subscriptions (tock_channel_subscriptions)
+        const subscribers = listSubscriptionsForSource(sql, threadId);
+        for (const sub of subscribers) {
+          if (notifiedTargets.has(sub.subscriberThreadId)) continue;
+          const matches =
+            sub.mode === "all"
+              ? Boolean(outboundText)
+              : sub.mode === "errors"
+                ? Boolean(failure)
+                : sub.mode === "mentions"
+                  ? mentionedTargets.includes(sub.subscriberThreadId)
+                  : Boolean(outboundText);
+          if (!matches) continue;
+          yield* background(
+            pushToTarget(
+              sub.subscriberThreadId,
+              failure ? "failure" : "subscription",
+              sub.delivery === "wake",
+              null,
+            ),
+            `channelSub:${sessionId}:${sub.subscriberThreadId}`,
+            "channel subscription push failed",
+          );
+        }
+      });
 
       const settle = Effect.fn("RunSettlement.settle")(function* (sessionId: string, failure: { reason: string; detail?: string } | undefined) {
         const entries = yield* pi(() => harness.session(sessionId).messages());
@@ -129,144 +272,16 @@ export const layer = Layer.effect(
         // Cross-chat push routing: deliver callback replies, @yuki / #channel mentions, and channel subscriptions.
         if (!alreadySettled && !triage && failure?.reason !== "aborted") {
           const replyText = reply ? inputText(reply.content).trim() : "";
-          const failureText = failure ? (failure.detail ?? failure.reason) : "";
-          const outboundText = failure ? `Error in chat: ${failureText}` : replyText;
-          const descending = [...entries].reverse();
-          const activeTurn = readActiveHandoffFromEntries(descending);
-          const turnHandoff = activeTurn.handoff;
-          const currentDepth = turnHandoff?.depth ?? 0;
           const sourceTitle =
             meta?.title?.trim() || summary.title?.trim() || (threadId === MAIN_THREAD_ID ? "Yuki" : "Untitled");
-          const now = yield* Clock.currentTimeMillis;
-          const notifiedTargets = new Set<string>();
-
-          const resolveTargetSession = Effect.fnUntraced(function* (targetThreadId: string) {
-            const bound = yield* threads.session(targetThreadId);
-            if (bound) return bound;
-            if (targetThreadId === MAIN_THREAD_ID) {
-              yield* threads.bind(MAIN_THREAD_ID, ROOT_SESSION);
-              return ROOT_SESSION;
-            }
-            return undefined;
+          yield* routePush({
+            sessionId,
+            threadId,
+            sourceTitle,
+            replyText,
+            ...(failure ? { failure } : {}),
+            entries,
           });
-
-          const pushToTarget = Effect.fnUntraced(function* (
-            targetThreadId: string,
-            kind: "reply" | "mention" | "failure" | "subscription",
-            shouldWake: boolean,
-            correlationId: string | null,
-          ) {
-            if (!targetThreadId || targetThreadId === threadId || notifiedTargets.has(targetThreadId)) return;
-            notifiedTargets.add(targetThreadId);
-            const clipped = (outboundText || "(no response)").slice(0, 4000);
-            const inboxItem = enqueueChatInboxItem(sql, {
-              targetThreadId,
-              sourceThreadId: threadId,
-              kind,
-              correlationId,
-              payload: {
-                fromThreadId: threadId,
-                fromTitle: sourceTitle,
-                text: clipped,
-                ...(failure ? { failed: true } : {}),
-                ...(correlationId ? { handoffId: correlationId } : {}),
-              },
-              now,
-            });
-            yield* hub.announce("channel.inbox", inboxItem);
-            if (!shouldWake || currentDepth >= MAX_HANDOFF_DEPTH) return;
-            const targetSession = yield* resolveTargetSession(targetThreadId);
-            if (!targetSession) return;
-            const handoff: VerifiedChannelHandoff = {
-              handoffId: newChatId().replace(/^chat_/, "handoff_"),
-              fromThreadId: threadId,
-              fromTitle: sourceTitle,
-              fromKind: "channel",
-              toThreadId: targetThreadId,
-              depth: currentDepth + 1,
-              expectReply: false,
-              replyMode: "none",
-              replyToHandoffId: correlationId,
-              sentAt: now,
-            };
-            const prefix =
-              kind === "reply"
-                ? `[channel-reply from "${sourceTitle}" (${threadId})]`
-                : kind === "failure"
-                  ? `[channel-failure from "${sourceTitle}" (${threadId})]`
-                  : kind === "mention"
-                    ? `[channel-mention from "${sourceTitle}" (${threadId})]`
-                    : `[channel-update from "${sourceTitle}" (${threadId})]`;
-            yield* sessions.wake({
-              sessionId: targetSession,
-              threadId: targetThreadId,
-              text: `${prefix}\n${clipped}`,
-              runContextQuery: clipped,
-              background: true,
-              handoff,
-              entry: {
-                kind: "kiko.handoff",
-                data: { ...handoff, channelId: targetThreadId, inboxId: inboxItem.id, pushKind: kind },
-              },
-            });
-            markChatInboxDelivered(sql, [inboxItem.id], now);
-          });
-
-          // 1) Automatic callback reply (or failure report) for replyMode: "callback"
-          if (
-            turnHandoff &&
-            turnHandoff.replyMode === "callback" &&
-            turnHandoff.fromThreadId &&
-            turnHandoff.fromKind !== "subagent" &&
-            (outboundText.length > 0 || failure !== undefined)
-          ) {
-            yield* background(
-              pushToTarget(
-                turnHandoff.fromThreadId,
-                failure ? "failure" : "reply",
-                true,
-                turnHandoff.handoffId,
-              ),
-              `channelCallback:${sessionId}`,
-              "channel callback delivery failed",
-            );
-          }
-
-          // 2) Explicit @yuki live mention pushes in assistant replies
-          const mentionedTargets = replyText ? extractNotifiableMentions(replyText, threadId) : [];
-          for (const targetThreadId of mentionedTargets) {
-            if (turnHandoff && turnHandoff.fromThreadId === targetThreadId) continue;
-            yield* background(
-              pushToTarget(targetThreadId, "mention", true, null),
-              `channelMention:${sessionId}:${targetThreadId}`,
-              "channel mention push failed",
-            );
-          }
-
-          // 3) Persistent channel subscriptions (tock_channel_subscriptions)
-          const subscribers = listSubscriptionsForSource(sql, threadId);
-          for (const sub of subscribers) {
-            if (notifiedTargets.has(sub.subscriberThreadId)) continue;
-            const matches =
-              sub.mode === "all"
-                ? Boolean(outboundText)
-                : sub.mode === "errors"
-                  ? Boolean(failure)
-                  : sub.mode === "mentions"
-                    ? mentionedTargets.includes(sub.subscriberThreadId)
-                    : Boolean(outboundText);
-            if (!matches) continue;
-            yield* background(
-              pushToTarget(
-                sub.subscriberThreadId,
-                failure ? "failure" : "subscription",
-                sub.delivery === "wake",
-                null,
-              ),
-              `channelSub:${sessionId}:${sub.subscriberThreadId}`,
-              "channel subscription push failed",
-            );
-          }
         }
         if (!alreadySettled && summary.messageCount > 0 && summary.messageCount % CONSOLIDATE_EVERY_MESSAGES === 0) {
           yield* background(
@@ -322,6 +337,6 @@ export const layer = Layer.effect(
       });
 
       yield* hub.observeRuns(observe);
-      return RunSettlement.of({ observe });
+      return RunSettlement.of({ observe, routePush });
     }),
   );

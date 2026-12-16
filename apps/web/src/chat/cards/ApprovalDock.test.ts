@@ -76,7 +76,7 @@ describe("ApprovalDock & TimelinePendingApprovalRow", () => {
     })
 
     expect(calls.answers).toEqual([
-      { sessionId: "chat_host_1", answer: "Approve", all: true },
+      { sessionId: "chat_host_1", answer: "Approve", askIds: ["ask-1", "ask-2", "ask-3"] },
     ])
   })
 

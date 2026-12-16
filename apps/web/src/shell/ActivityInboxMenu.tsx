@@ -10,6 +10,7 @@ import {
   titleOf,
   useChannelInbox,
   useSessions,
+  useThreadPendingAsks,
   useUnreadInboxCount,
 } from "~/state/app-store"
 
@@ -37,13 +38,32 @@ export const ActivityInboxMenu = memo(function ActivityInboxMenu({
 }: ActivityInboxMenuProps) {
   const [open, setOpen] = useState(false)
   const sessions = useSessions()
+  const mainPendingAsks = useThreadPendingAsks(MAIN_THREAD_ID)
   const inbox = useChannelInbox()
   const unreadInboxCount = useUnreadInboxCount()
 
-  const needsApproval = useMemo(
-    () => sessions.filter((s) => Boolean(s.needs)),
-    [sessions],
-  )
+  const needsApproval = useMemo(() => {
+    const rows = sessions
+      .filter((s) => Boolean(s.needs))
+      .map((s) => ({
+        id: s.id,
+        label: getChatDisplayTitle(s.id, titleOf(s)),
+        needs: s.needs ?? "",
+      }))
+    const hasMain = rows.some((s) => s.id === MAIN_THREAD_ID)
+    if (!hasMain && mainPendingAsks.length > 0) {
+      const firstAsk = mainPendingAsks[0]!
+      return [
+        {
+          id: MAIN_THREAD_ID,
+          label: "Yuki",
+          needs: firstAsk.question,
+        },
+        ...rows,
+      ]
+    }
+    return rows
+  }, [mainPendingAsks, sessions])
   const failedChats = useMemo(
     () => sessions.filter((s) => s.status === "failed"),
     [sessions],
@@ -99,7 +119,7 @@ export const ActivityInboxMenu = memo(function ActivityInboxMenu({
                 <AppIcon icon={Shield01Icon} size={14} className="shrink-0 text-warning" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-caption font-medium text-primary">
-                    {getChatDisplayTitle(session.id, titleOf(session))}
+                    {session.label}
                   </div>
                   <div className="truncate text-2xs text-secondary">{session.needs}</div>
                 </div>

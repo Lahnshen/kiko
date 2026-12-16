@@ -219,7 +219,11 @@ export function createBackendTools(deps: KikoToolsDeps): ToolRegistration[] {
       const access = classifyAgentRpc(tag, validatedPayload);
 
       const sessionId = String(api.conversationId);
-      if (deps.isBackgroundSession(sessionId) && !isReadOnlyRpc(tag, validatedPayload)) {
+      const isQueuedOrEvictedHandoff =
+        !deps.isBackgroundSession(sessionId) && deps.getHandoffContext
+          ? (await runEffect(deps, deps.getHandoffContext(sessionId), context.abortSignal)) !== null
+          : false;
+      if ((deps.isBackgroundSession(sessionId) || isQueuedOrEvictedHandoff) && !isReadOnlyRpc(tag, validatedPayload)) {
         return errJson("background_read_only", {
           method: tag,
           detail: `backend_call "${tag}" is blocked during background turns`,
