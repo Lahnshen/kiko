@@ -24,6 +24,13 @@ export interface EdgeChatStreamUsage {
   readonly totalTokens?: number
 }
 
+export interface EdgeChatStreamToolResult {
+  readonly id: string
+  readonly name: string
+  readonly ok: boolean
+  readonly error?: string
+}
+
 export type EdgeChatStreamDelta =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "reasoning"; readonly reasoning: string }
@@ -37,6 +44,10 @@ export type EdgeChatStreamDelta =
     }
   | { readonly type: "finish"; readonly finishReason: string }
   | { readonly type: "usage"; readonly usage: EdgeChatStreamUsage }
+  | { readonly type: "hop"; readonly hop: number }
+  | ({ readonly type: "tool_result" } & EdgeChatStreamToolResult)
+  | { readonly type: "circuit_breaker"; readonly reason: string }
+  | { readonly type: "error"; readonly error: string; readonly message?: string; readonly status?: number; readonly circuitBreaker?: string }
 
 export interface EdgeChatStreamToolCall {
   readonly index: number
@@ -183,11 +194,7 @@ export async function streamChatViaEdge(
   const { baseUrl, token, signal, onDelta } = options
   const fetcher = options.fetch ?? globalThis.fetch
   const abortedEmpty = (): EdgeChatStreamAbortedResult => ({
-    kind: "aborted",
-    text: "",
-    reasoning: "",
-    leaseId: null,
-    turnId: null,
+    kind: "aborted", text: "", reasoning: "", leaseId: null, turnId: null,
   })
 
   if (signal?.aborted) return abortedEmpty()
@@ -227,11 +234,7 @@ export async function streamChatViaEdge(
   const isEventStream = contentType.includes("text/event-stream")
 
   const abortedResponse = (): EdgeChatStreamAbortedResult => ({
-    kind: "aborted",
-    text: "",
-    reasoning: "",
-    leaseId,
-    turnId,
+    kind: "aborted", text: "", reasoning: "", leaseId, turnId,
   })
 
   const fallbackResult = async (
@@ -271,7 +274,10 @@ export async function streamChatViaEdge(
   const textChunks: string[] = []
   const reasoningChunks: string[] = []
   const toolCallsByIndex = new Map<number, MutableToolCall>()
-  const toolIndexByItemId = new Map<string, number>()
+  const localToolsByIndex = new Map<number, MutableToolCall>()
+  const localIndexByItemId = new Map<string, number>()
+  let toolIndexOffset = 0
+  let maxToolCallIndex = -1
   let finishReason: string | null = null
   let usage: EdgeChatStreamUsage | null = null
 
@@ -291,30 +297,36 @@ export async function streamChatViaEdge(
     emit({ type: "reasoning", reasoning: delta })
   }
 
+  const startNextHop = (): void => {
+    // Scope tool-call indices per hop so hop N's `index: 0` never collides with hop N-1.
+    toolIndexOffset = maxToolCallIndex + 1
+    localToolsByIndex.clear()
+    localIndexByItemId.clear()
+  }
+
   const setFinishReason = (reason: string | undefined): void => {
     if (!reason) return
     finishReason = reason
     emit({ type: "finish", finishReason: reason })
+    const normalized = reason.toLowerCase()
+    if (normalized === "tool_calls" || normalized === "tool_use") startNextHop()
   }
 
-  const getOrCreateToolCall = (index: number): { readonly call: MutableToolCall; readonly created: boolean } => {
-    const existing = toolCallsByIndex.get(index)
+  const getOrCreateToolCall = (localIndex: number): { readonly call: MutableToolCall; readonly created: boolean } => {
+    const existing = localToolsByIndex.get(localIndex)
     if (existing) return { call: existing, created: false }
+    const index = localIndex + toolIndexOffset
     const call: MutableToolCall = { index, id: "", name: "", chunks: [] }
+    localToolsByIndex.set(localIndex, call)
     toolCallsByIndex.set(index, call)
+    maxToolCallIndex = Math.max(maxToolCallIndex, index)
     return { call, created: true }
   }
 
   const appendToolArgs = (call: MutableToolCall, delta: string | undefined): void => {
     if (!delta) return
     call.chunks.push(delta)
-    emit({
-      type: "tool_call_delta",
-      index: call.index,
-      id: call.id,
-      name: call.name,
-      argumentsDelta: delta,
-    })
+    emit({ type: "tool_call_delta", index: call.index, id: call.id, name: call.name, argumentsDelta: delta })
   }
 
   const mergeUsage = (raw: unknown): void => {
@@ -369,7 +381,7 @@ export async function streamChatViaEdge(
         const fn = entry.function
         const name = isRecord(fn) ? asString(fn.name) : undefined
         if (name) call.name += name
-        if (created) emit({ type: "tool_call_start", index: idx, id: call.id, name: call.name })
+        if (created) emit({ type: "tool_call_start", index: call.index, id: call.id, name: call.name })
         const argsDelta = isRecord(fn) ? asString(fn.arguments) : undefined
         appendToolArgs(call, argsDelta)
       }
@@ -398,6 +410,56 @@ export async function streamChatViaEdge(
     return true
   }
 
+  const emitToolResult = (raw: unknown): void => {
+    if (!isRecord(raw)) return
+    const id = asString(raw.id) ?? asString(raw.toolCallId) ?? ""
+    const name = asString(raw.name) ?? asString(raw.toolName) ?? ""
+    const ok = typeof raw.ok === "boolean" ? raw.ok : typeof raw.isError === "boolean" ? !raw.isError : raw.error === undefined
+    const error = ok ? undefined : (asString(raw.error) ?? asString(raw.message))
+    emit({ type: "tool_result", id, name, ok, ...(error !== undefined ? { error } : {}) })
+  }
+
+  const handleEdgeEvent = (eventName: string | undefined, parsed: Record<string, unknown>): boolean => {
+    const name = (eventName ?? "").trim().toLowerCase()
+    switch (name) {
+      case "edge_hop":
+      case "kiko.hop": {
+        startNextHop()
+        emit({ type: "hop", hop: asNumber(parsed.hop) ?? 0 })
+        const toolResults = parsed.toolResults
+        if (Array.isArray(toolResults)) for (const result of toolResults) emitToolResult(result)
+        return true
+      }
+      case "edge_tool_result":
+      case "kiko.tool_result": {
+        const results = Array.isArray(parsed.toolResults)
+          ? parsed.toolResults
+          : parsed.toolResult !== undefined
+            ? [parsed.toolResult]
+            : [parsed]
+        for (const result of results) emitToolResult(result)
+        return true
+      }
+      case "edge_circuit_breaker":
+      case "kiko.circuit_breaker": {
+        const reason = asString(parsed.circuitBreaker) ?? asString(parsed.reason) ?? asString(parsed.error) ?? "circuit_breaker"
+        emit({ type: "circuit_breaker", reason })
+        return true
+      }
+      case "edge_error":
+      case "kiko.error": {
+        const error = asString(parsed.error) ?? asString(parsed.message) ?? "edge_error"
+        const message = asString(parsed.message)
+        const status = asNumber(parsed.status)
+        const circuitBreaker = asString(parsed.circuitBreaker)
+        emit({ type: "error", error, ...(message ? { message } : {}), ...(status !== undefined ? { status } : {}), ...(circuitBreaker ? { circuitBreaker } : {}) })
+        return true
+      }
+      default:
+        return false
+    }
+  }
+
   const handleTypedEvent = (parsed: Record<string, unknown>): void => {
     const eventType = asString(parsed.type)
     if (!eventType) return
@@ -408,7 +470,7 @@ export async function streamChatViaEdge(
         break
       }
       case "content_block_start": {
-        const idx = asNumber(parsed.index) ?? toolCallsByIndex.size
+        const idx = asNumber(parsed.index) ?? localToolsByIndex.size
         const block = parsed.content_block
         if (isRecord(block) && block.type === "tool_use") {
           const { call, created } = getOrCreateToolCall(idx)
@@ -416,7 +478,7 @@ export async function streamChatViaEdge(
           const name = asString(block.name)
           if (id) call.id = id
           if (name) call.name = name
-          if (created) emit({ type: "tool_call_start", index: idx, id: call.id, name: call.name })
+          if (created) emit({ type: "tool_call_start", index: call.index, id: call.id, name: call.name })
           if (isRecord(block.input) && Object.keys(block.input).length > 0) {
             appendToolArgs(call, JSON.stringify(block.input))
           }
@@ -433,7 +495,7 @@ export async function streamChatViaEdge(
         } else if (delta.type === "input_json_delta") {
           const idx = asNumber(parsed.index) ?? 0
           const { call, created } = getOrCreateToolCall(idx)
-          if (created) emit({ type: "tool_call_start", index: idx, id: call.id, name: call.name })
+          if (created) emit({ type: "tool_call_start", index: call.index, id: call.id, name: call.name })
           appendToolArgs(call, asString(delta.partial_json))
         }
         break
@@ -455,24 +517,24 @@ export async function streamChatViaEdge(
       case "response.output_item.added": {
         const item = parsed.item
         if (isRecord(item) && item.type === "function_call") {
-          const idx = asNumber(parsed.output_index) ?? toolCallsByIndex.size
+          const idx = asNumber(parsed.output_index) ?? localToolsByIndex.size
           const { call, created } = getOrCreateToolCall(idx)
           const callId = asString(item.call_id) ?? asString(item.id) ?? ""
           const name = asString(item.name) ?? ""
           if (callId) call.id = callId
           if (name) call.name = name
           const itemId = asString(item.id)
-          if (itemId) toolIndexByItemId.set(itemId, idx)
-          if (created) emit({ type: "tool_call_start", index: idx, id: call.id, name: call.name })
+          if (itemId) localIndexByItemId.set(itemId, idx)
+          if (created) emit({ type: "tool_call_start", index: call.index, id: call.id, name: call.name })
         }
         break
       }
       case "response.function_call_arguments.delta": {
         const itemId = asString(parsed.item_id)
         const idx =
-          asNumber(parsed.output_index) ?? (itemId !== undefined ? toolIndexByItemId.get(itemId) : undefined) ?? 0
+          asNumber(parsed.output_index) ?? (itemId !== undefined ? localIndexByItemId.get(itemId) : undefined) ?? 0
         const { call, created } = getOrCreateToolCall(idx)
-        if (created) emit({ type: "tool_call_start", index: idx, id: call.id, name: call.name })
+        if (created) emit({ type: "tool_call_start", index: call.index, id: call.id, name: call.name })
         appendToolArgs(call, asString(parsed.delta))
         break
       }
@@ -489,12 +551,20 @@ export async function streamChatViaEdge(
   }
 
   let dataLines: string[] = []
+  let frameEventName: string | null = null
 
   const dispatchEvent = (): void => {
+    const eventName = frameEventName
+    frameEventName = null
     if (dataLines.length === 0) return
     const payload = dataLines.join("\n")
     dataLines = []
-    if (!payload || payload === "[DONE]") return
+    if (!payload) return
+    if (payload === "[DONE]") {
+      // An intermediate hop ends here; keep reading because later hops reuse the same response body.
+      startNextHop()
+      return
+    }
     let parsed: unknown
     try {
       parsed = JSON.parse(payload)
@@ -502,18 +572,18 @@ export async function streamChatViaEdge(
       return
     }
     if (!isRecord(parsed)) return
+    const parsedType = asString(parsed.type)
+    if (handleEdgeEvent(parsedType, parsed) || handleEdgeEvent(eventName ?? undefined, parsed)) return
     if (!handleOpenAiChatEvent(parsed) && !handleGeminiEvent(parsed)) handleTypedEvent(parsed)
   }
 
   const processLine = (rawLine: string): void => {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
-    if (line === "") {
-      dispatchEvent()
-      return
-    }
-    if (line.startsWith(":")) return
-    if (!line.startsWith("data:")) return
-    dataLines.push(line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5))
+    if (line === "") dispatchEvent()
+    else if (line.startsWith(":")) return
+    else if (line.startsWith("event:")) frameEventName = line.charCodeAt(6) === 32 ? line.slice(7) : line.slice(6)
+    else if (line.startsWith("data:")) dataLines.push(line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5))
+    else if (line === "data") dataLines.push("")
   }
 
   let lineBuffer = ""

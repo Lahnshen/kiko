@@ -112,6 +112,129 @@ describe("edge-send-bridge", () => {
     expect(bridge.isStreaming("s-abort")).toBe(false)
   })
 
+  it("streams a 3-hop edge-loop turn without losing or corrupting earlier hop tool calls", async () => {
+    const sseLine = (payload: unknown): string => `data: ${JSON.stringify(payload)}\n\n`
+    const frames = [
+      sseLine({
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_fetch",
+                  function: {
+                    name: "webfetch",
+                    arguments: JSON.stringify({ url: "https://example.com/page" }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      sseLine({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }),
+      "data: [DONE]\n\n",
+      sseLine({
+        type: "edge_hop",
+        hop: 1,
+        toolResults: [{ id: "call_fetch", name: "webfetch", ok: true, output: "body" }],
+      }),
+      sseLine({
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_search",
+                  function: { name: "memory_search", arguments: JSON.stringify({ q: "tock" }) },
+                },
+                {
+                  index: 1,
+                  id: "call_notes",
+                  function: { name: "notes_read", arguments: JSON.stringify({ path: "todo.md" }) },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      sseLine({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }),
+      "data: [DONE]\n\n",
+      sseLine({
+        type: "edge_hop",
+        hop: 2,
+        toolResults: [
+          { id: "call_search", name: "memory_search", ok: true, output: "do:memory_search" },
+          { id: "call_notes", name: "notes_read", ok: true, output: "do:notes_read" },
+        ],
+      }),
+      sseLine({ choices: [{ delta: { content: "Done after 3 hops" } }] }),
+      sseLine({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+      "data: [DONE]\n\n",
+    ].join("")
+
+    const messages: AssistantMessage[] = []
+    const bridge = createEdgeSendBridge({
+      baseUrl: "https://tock.example",
+      fetchImpl: async () => sseResponse([frames]),
+    })
+
+    const outcome = await bridge.send({
+      sessionId: "main",
+      text: "multi-hop",
+      operationId: "op-multihop",
+      timestamp: 2_000,
+      onMessage: (msg) => messages.push(msg),
+    })
+
+    expect(outcome).toEqual({ kind: "completed", aborted: false })
+    expect(messages.at(-1)?.content).toEqual([
+      { type: "text", text: "Done after 3 hops" },
+      {
+        type: "toolCall",
+        id: "call_fetch",
+        name: "webfetch",
+        arguments: { url: "https://example.com/page" },
+      },
+      { type: "toolCall", id: "call_search", name: "memory_search", arguments: { q: "tock" } },
+      { type: "toolCall", id: "call_notes", name: "notes_read", arguments: { path: "todo.md" } },
+    ])
+  })
+
+  it("separates streamed text across hops and surfaces circuit breaker errors", async () => {
+    const sseLine = (payload: unknown): string => `data: ${JSON.stringify(payload)}\n\n`
+    const messages: AssistantMessage[] = []
+    const bridge = createEdgeSendBridge({
+      baseUrl: "https://tock.example",
+      fetchImpl: async () =>
+        sseResponse([
+          [
+            sseLine({ choices: [{ delta: { content: "Checking" } }] }),
+            sseLine({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }),
+            "data: [DONE]\n\n",
+            sseLine({ type: "edge_hop", hop: 1, toolResults: [] }),
+            sseLine({ choices: [{ delta: { content: "Done" } }] }),
+            sseLine({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+            "data: [DONE]\n\n",
+            sseLine({ type: "edge_circuit_breaker", circuitBreaker: "zero_output", hops: 2 }),
+          ].join(""),
+        ]),
+    })
+
+    await bridge.send({
+      sessionId: "main",
+      text: "two texts",
+      operationId: "op-text-hops",
+      timestamp: 3_000,
+      onMessage: (msg) => messages.push(msg),
+    })
+
+    expect(messages.at(-1)?.content).toEqual([{ type: "text", text: "Checking\nDone" }])
+    expect(messages.at(-1)?.errorMessage).toBe("circuit_breaker: zero_output")
+  })
+
   it("only treats idle chats with no queued sends as edge-eligible", () => {
     expect(isChatEligibleForEdgeStream(initialChatState)).toBe(true)
     expect(

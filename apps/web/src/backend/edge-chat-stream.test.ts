@@ -458,6 +458,232 @@ describe("streamChatViaEdge tool calls", () => {
   })
 })
 
+/** Exact SSE wire sequence emitted by `edge-loop.ts` for a 3-hop turn (2 tool hops + final text). */
+const edgeLoopThreeHopFrames = (): string =>
+  [
+    sseLine({
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_fetch",
+                function: {
+                  name: "webfetch",
+                  arguments: JSON.stringify({ url: "https://example.com/page" }),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    }),
+    sseLine({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }),
+    "data: [DONE]\n\n",
+    sseLine({
+      type: "edge_hop",
+      hop: 1,
+      toolResults: [
+        { id: "call_fetch", name: "webfetch", ok: true, output: "stateless webfetch body" },
+      ],
+    }),
+    sseLine({
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_search",
+                function: { name: "memory_search", arguments: JSON.stringify({ q: "tock" }) },
+              },
+              {
+                index: 1,
+                id: "call_notes",
+                function: { name: "notes_read", arguments: JSON.stringify({ path: "todo.md" }) },
+              },
+            ],
+          },
+        },
+      ],
+    }),
+    sseLine({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }),
+    "data: [DONE]\n\n",
+    sseLine({
+      type: "edge_hop",
+      hop: 2,
+      toolResults: [
+        { id: "call_search", name: "memory_search", ok: true, output: "do:memory_search" },
+        { id: "call_notes", name: "notes_read", ok: true, output: "do:notes_read" },
+      ],
+    }),
+    sseLine({ choices: [{ delta: { content: "Done after 3 hops" } }] }),
+    sseLine({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+    "data: [DONE]\n\n",
+  ].join("")
+
+describe("streamChatViaEdge multi-hop contract", () => {
+  it("reads across intermediate [DONE] frames and keeps hop 0/1/2 tool calls distinct", async () => {
+    const deltas: EdgeChatStreamDelta[] = []
+    const result = await streamChatViaEdge(request, {
+      baseUrl: BASE,
+      token: "jwt",
+      fetch: fetcherAnswering(
+        eventStream([edgeLoopThreeHopFrames()], { "x-kiko-lease-id": "lease-3h", "x-kiko-turn-id": "turn-3h" }),
+      ),
+      onDelta: (delta) => void deltas.push(delta),
+    })
+
+    expect(result).toEqual({
+      kind: "streamed",
+      text: "Done after 3 hops",
+      reasoning: "",
+      toolCalls: [
+        {
+          index: 0,
+          id: "call_fetch",
+          name: "webfetch",
+          arguments: JSON.stringify({ url: "https://example.com/page" }),
+        },
+        { index: 1, id: "call_search", name: "memory_search", arguments: JSON.stringify({ q: "tock" }) },
+        { index: 2, id: "call_notes", name: "notes_read", arguments: JSON.stringify({ path: "todo.md" }) },
+      ],
+      finishReason: "stop",
+      usage: null,
+      leaseId: "lease-3h",
+      turnId: "turn-3h",
+    })
+    expect(deltas).toContainEqual({ type: "hop", hop: 1 })
+    expect(deltas).toContainEqual({ type: "hop", hop: 2 })
+    expect(deltas).toContainEqual({ type: "tool_result", id: "call_fetch", name: "webfetch", ok: true })
+    expect(deltas).toContainEqual({ type: "tool_result", id: "call_search", name: "memory_search", ok: true })
+    expect(deltas).toContainEqual({ type: "tool_result", id: "call_notes", name: "notes_read", ok: true })
+    expect(deltas).toContainEqual({
+      type: "tool_call_start",
+      index: 0,
+      id: "call_fetch",
+      name: "webfetch",
+    })
+    expect(deltas).toContainEqual({
+      type: "tool_call_start",
+      index: 1,
+      id: "call_search",
+      name: "memory_search",
+    })
+    expect(deltas).toContainEqual({
+      type: "tool_call_start",
+      index: 2,
+      id: "call_notes",
+      name: "notes_read",
+    })
+    expect(deltas).toContainEqual({ type: "text", text: "Done after 3 hops" })
+    expect(deltas.filter((delta) => delta.type === "hop")).toEqual([
+      { type: "hop", hop: 1 },
+      { type: "hop", hop: 2 },
+    ])
+  })
+
+  it("handles custom SSE event names without discarding the event field", async () => {
+    const deltas: EdgeChatStreamDelta[] = []
+    const response = eventStream([
+      `event: kiko.hop\ndata: ${JSON.stringify({ hop: 7, toolResults: [{ id: "call_a", name: "lookup", ok: false, error: "boom" }] })}\n\n`,
+      `event: kiko.tool_result\ndata: ${JSON.stringify({ id: "call_b", name: "search", ok: true })}\n\n`,
+      `event: kiko.circuit_breaker\ndata: ${JSON.stringify({ reason: "max_tool_hops" })}\n\n`,
+      `event: kiko.error\ndata: ${JSON.stringify({ error: "upstream_error", message: "bad gateway", status: 502 })}\n\n`,
+    ])
+
+    await streamChatViaEdge(request, {
+      baseUrl: BASE,
+      token: "jwt",
+      fetch: fetcherAnswering(response),
+      onDelta: (delta) => void deltas.push(delta),
+    })
+
+    expect(deltas).toContainEqual({ type: "hop", hop: 7 })
+    expect(deltas).toContainEqual({ type: "circuit_breaker", reason: "max_tool_hops" })
+    expect(deltas).toContainEqual({
+      type: "error",
+      error: "upstream_error",
+      message: "bad gateway",
+      status: 502,
+    })
+    expect(deltas).toContainEqual({
+      type: "tool_result",
+      id: "call_a",
+      name: "lookup",
+      ok: false,
+      error: "boom",
+    })
+    expect(deltas).toContainEqual({ type: "tool_result", id: "call_b", name: "search", ok: true })
+  })
+
+  it("surfaces the edge-loop zero_output circuit breaker after repeated empty hops", async () => {
+    const deltas: EdgeChatStreamDelta[] = []
+    const frames = [
+      ...Array.from({ length: 5 }, () =>
+        [
+          sseLine({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+          "data: [DONE]\n\n",
+        ].join(""),
+      ),
+      sseLine({ type: "edge_circuit_breaker", circuitBreaker: "zero_output", hops: 5 }),
+    ].join("")
+
+    const result = await streamChatViaEdge(request, {
+      baseUrl: BASE,
+      token: "jwt",
+      fetch: fetcherAnswering(eventStream([frames])),
+      onDelta: (delta) => void deltas.push(delta),
+    })
+
+    expect(result).toMatchObject({ kind: "streamed", text: "", finishReason: "stop" })
+    expect(deltas).toContainEqual({ type: "circuit_breaker", reason: "zero_output" })
+  })
+
+  it("scopes Anthropic tool_use indices across hops on stop_reason tool_use", async () => {
+    const frames = [
+      sseLine({
+        type: "content_block_start",
+        index: 1,
+        content_block: { type: "tool_use", id: "toolu_0", name: "first", input: {} },
+      }),
+      sseLine({
+        type: "content_block_delta",
+        index: 1,
+        delta: { type: "input_json_delta", partial_json: '{"a":1}' },
+      }),
+      sseLine({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
+      sseLine({ type: "edge_hop", hop: 1, toolResults: [{ id: "toolu_0", name: "first", ok: true }] }),
+      sseLine({
+        type: "content_block_start",
+        index: 1,
+        content_block: { type: "tool_use", id: "toolu_1", name: "second", input: {} },
+      }),
+      sseLine({
+        type: "content_block_delta",
+        index: 1,
+        delta: { type: "input_json_delta", partial_json: '{"b":2}' },
+      }),
+      sseLine({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
+    ].join("")
+
+    const result = await streamChatViaEdge(request, {
+      baseUrl: BASE,
+      token: "jwt",
+      fetch: fetcherAnswering(eventStream([frames])),
+    })
+
+    expect(result).toMatchObject({
+      kind: "streamed",
+      toolCalls: [
+        { index: 1, id: "toolu_0", name: "first", arguments: '{"a":1}' },
+        { index: 3, id: "toolu_1", name: "second", arguments: '{"b":2}' },
+      ],
+    })
+  })
+})
+
 describe("streamChatViaEdge fallback detection", () => {
   it("falls back on 404 and 501", async () => {
     for (const status of [404, 501] as const) {
