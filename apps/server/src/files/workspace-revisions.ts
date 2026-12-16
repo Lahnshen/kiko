@@ -3,8 +3,9 @@ import { reversePatch } from "./workspace-text.js";
 import { SCRATCH_PREFIX, type WorkspaceFileEntry } from "./workspace-tree.js";
 
 export const MAX_REVISIONS_PER_FILE = 10;
+export const REVISION_PRUNE_SLACK = 4;
 const MAX_REVISION_DIFF_CHARS = 128 * 1024;
-const MAX_READ_CACHE_PATHS = 32;
+export const MAX_READ_CACHE_PATHS = 32;
 const MAX_READ_CACHE_BYTES = 512 * 1024;
 
 const utf8Encoder = new TextEncoder();
@@ -22,6 +23,9 @@ export interface WorkspaceReadCache {
   readonly cacheSet: (key: string, value: WorkspaceReadEntry | null) => void;
   readonly cacheInvalidateRange: (start: string, end: string) => void;
   readonly cacheInvalidateSubtree: (path: string) => void;
+  readonly bytes: () => number;
+  readonly entries: () => number;
+  readonly evict: (targetBytes: number) => number;
 }
 
 export function makeWorkspaceReadCache(): WorkspaceReadCache {
@@ -65,7 +69,31 @@ export function makeWorkspaceReadCache(): WorkspaceReadCache {
       if (key === path || (key >= start && key < end)) cacheDelete(key);
     }
   };
-  return { cacheDelete, cacheGet, cacheSet, cacheInvalidateRange, cacheInvalidateSubtree };
+  const cacheBytes = () => readCacheBytes;
+  const cacheEntries = () => readCache.size;
+  const cacheEvict = (targetBytes: number): number => {
+    if (!(targetBytes > 0)) return 0;
+    let freed = 0;
+    while (freed < targetBytes && readCache.size > 0) {
+      const oldest = readCache.keys().next();
+      if (oldest.done) break;
+      const existing = readCache.get(oldest.value);
+      const size = existing === null || existing === undefined ? 0 : entryBytes(existing);
+      cacheDelete(oldest.value);
+      freed += size;
+    }
+    return freed;
+  };
+  return {
+    cacheDelete,
+    cacheGet,
+    cacheSet,
+    cacheInvalidateRange,
+    cacheInvalidateSubtree,
+    bytes: cacheBytes,
+    entries: cacheEntries,
+    evict: cacheEvict,
+  };
 }
 
 export function recordWorkspaceRevision(
@@ -90,13 +118,18 @@ export function recordWorkspaceRevision(
     reversePatch(content, previousContent),
     at,
   );
-  pruneByCutoff(sql, {
-    table: "tock_workspace_revisions",
-    orderColumn: "id",
-    keep: MAX_REVISIONS_PER_FILE,
-    where: "path = ?",
-    params: [path],
-  });
+  const revisions = Number(
+    sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM tock_workspace_revisions WHERE path = ?`, path).one().n ?? 0,
+  );
+  if (revisions > MAX_REVISIONS_PER_FILE + REVISION_PRUNE_SLACK) {
+    pruneByCutoff(sql, {
+      table: "tock_workspace_revisions",
+      orderColumn: "id",
+      keep: MAX_REVISIONS_PER_FILE,
+      where: "path = ?",
+      params: [path],
+    });
+  }
 }
 
 export function pruneScratchRows(
