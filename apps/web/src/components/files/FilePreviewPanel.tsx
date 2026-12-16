@@ -303,11 +303,13 @@ export function FilePreviewPanel({
     }
 
     const currentPath = filePath
+    let lastPersistedContent: string | null = null
     const coordinator = new FileSaveCoordinator<unknown, unknown>({
       debounceMs: AUTOSAVE_DEBOUNCE_MS,
       persist: async (contents) => {
         try {
           const entry = await writeMutateRef.current({ path: currentPath, content: contents })
+          lastPersistedContent = contents
           return { ok: true, value: entry }
         } catch (error) {
           return { ok: false, error }
@@ -322,7 +324,9 @@ export function FilePreviewPanel({
       onConfirmed: () => {
         if (activeFilePathRef.current === currentPath) {
           setSaveError(null)
-          setLocalEdit((prev) => (prev && prev.path === currentPath ? null : prev))
+          setLocalEdit((prev) =>
+            prev && prev.path === currentPath && prev.content === lastPersistedContent ? null : prev,
+          )
         }
         return true
       },
@@ -625,7 +629,7 @@ export function FilePreviewPanel({
             </button>
           ) : null}
 
-          {isWorkspaceFile && effectiveWorkspaceData !== undefined ? (
+          {isWorkspaceFile && workspaceReadQuery.data !== undefined && !workspaceReadQuery.isError ? (
             <Button
               type="button"
               variant={editing ? "secondary" : "ghost-muted"}

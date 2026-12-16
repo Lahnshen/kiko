@@ -199,11 +199,13 @@ export function evictWorkspaceFileCache(path: string, recursive = false): void {
     dirtyPaths.delete(key)
     treeMetaByPath.delete(key)
     void idb.del("workspace_files", key)
+    emitPathChange(key)
   }
   if (!toDelete.includes(path)) {
     dirtyPaths.delete(path)
     treeMetaByPath.delete(path)
     void idb.del("workspace_files", path)
+    emitPathChange(path)
   }
 }
 
@@ -211,12 +213,14 @@ export function moveWorkspaceFileCache(
   moved: readonly { readonly from: string; readonly to: string; readonly size: number; readonly updatedAt: number }[],
 ): void {
   for (const item of moved) {
+    const wasDirty = dirtyPaths.has(item.from)
     const existing = ramFiles.get(item.from)
     deleteRamFile(item.from)
     dirtyPaths.delete(item.from)
     treeMetaByPath.delete(item.from)
     void idb.del("workspace_files", item.from)
-    if (existing) {
+    emitPathChange(item.from)
+    if (existing && !wasDirty && existing.size === item.size) {
       writeWorkspaceFileCache({
         path: item.to,
         content: existing.content,
@@ -224,7 +228,11 @@ export function moveWorkspaceFileCache(
         updatedAt: item.updatedAt,
       })
     } else {
+      deleteRamFile(item.to)
+      dirtyPaths.delete(item.to)
+      void idb.del("workspace_files", item.to)
       treeMetaByPath.set(item.to, { size: item.size, updatedAt: item.updatedAt })
+      emitPathChange(item.to)
     }
   }
 }

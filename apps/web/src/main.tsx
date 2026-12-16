@@ -32,7 +32,7 @@ import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
 import { router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
-import { bootApp, getThreadStreamCursor, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
+import { bootApp, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
 import { reloadPage } from "~/lib/reload"
 
@@ -116,14 +116,12 @@ function installHotSnapshotSync(): void {
     const owner = getBackendConfig()?.backendOrigin
     const activeId = state.activeThreadId
     const activeCommitted = activeId ? state.committed[activeId] : undefined
-    const activeStream = activeId ? getThreadStreamCursor(activeId) : null
     const activeThread =
       activeId && activeCommitted?.loaded && activeCommitted.entries.length > 0
         ? {
             id: activeId,
             entries: activeCommitted.entries,
             hasOlder: activeCommitted.hasOlder,
-            ...(activeStream ? { stream: activeStream } : {}),
           }
         : undefined
     return {
