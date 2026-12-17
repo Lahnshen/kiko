@@ -29,6 +29,7 @@ interface InheritedStyle {
   readonly color: string
   readonly fontFamily: string // typography-ignore: runtime computed snapshot style bridge
   readonly fontSize: string // typography-ignore: runtime computed snapshot style bridge
+  readonly fontStyle: string
   readonly fontWeight: string
   readonly lineHeight: string
   readonly letterSpacing: string
@@ -48,6 +49,7 @@ const BASE_INHERITED: InheritedStyle = {
   color: "rgb(243, 243, 243)",
   fontFamily: BASE_FONT, // typography-ignore: runtime computed snapshot style bridge
   fontSize: "14px", // typography-ignore: runtime computed snapshot style bridge
+  fontStyle: "normal",
   fontWeight: "400",
   lineHeight: "normal",
   letterSpacing: "normal",
@@ -63,13 +65,20 @@ const escapeHtml = (value: string): string =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
 
-/** Keep subpixel geometry: rounding a 25.4px title span to 25px makes it ellipsize. */
-const px = (value: number): string => `${Number(value.toFixed(2))}px`
+/** Keep subpixel geometry without ever truncating a box below its measured size. */
+const px = (value: number): string => `${Math.ceil(value * 100) / 100}px`
+
+const normalizeFlow = (value: string): string => {
+  if (value === "flow-start") return "flex-start"
+  if (value === "flow-end") return "flex-end"
+  return value
+}
 
 const inheritedOf = (cs: CSSStyleDeclaration): InheritedStyle => ({
   color: cs.color,
   fontFamily: cs.fontFamily, // typography-ignore: runtime computed snapshot style bridge
   fontSize: cs.fontSize, // typography-ignore: runtime computed snapshot style bridge
+  fontStyle: cs.fontStyle,
   fontWeight: cs.fontWeight,
   lineHeight: cs.lineHeight,
   letterSpacing: cs.letterSpacing,
@@ -116,15 +125,32 @@ function buildStyle(
   if (cs.flexGrow !== "0") add("flex-grow", cs.flexGrow)
   if (cs.flexShrink !== "1") add("flex-shrink", cs.flexShrink)
   if (cs.flexBasis !== "auto") add("flex-basis", cs.flexBasis)
-  if (cs.alignSelf !== "auto") add("align-self", cs.alignSelf)
+  if (cs.alignSelf !== "auto") add("align-self", normalizeFlow(cs.alignSelf))
   if (cs.order !== "0") add("order", cs.order)
-  if (cs.overflowX !== "visible") add("overflow-x", cs.overflowX)
-  if (cs.overflowY !== "visible") add("overflow-y", cs.overflowY)
+  if (cs.overflowX !== "visible") add("overflow-x", cs.overflowX === "auto" || cs.overflowX === "scroll" ? "hidden" : cs.overflowX)
+  if (cs.overflowY !== "visible") add("overflow-y", cs.overflowY === "auto" || cs.overflowY === "scroll" ? "hidden" : cs.overflowY)
   if (cs.flexDirection !== "row") add("flex-direction", cs.flexDirection)
   if (cs.flexWrap !== "nowrap") add("flex-wrap", cs.flexWrap)
-  if (cs.alignItems !== "normal") add("align-items", cs.alignItems)
-  if (cs.justifyContent !== "normal") add("justify-content", cs.justifyContent)
+  if (cs.alignItems !== "normal") add("align-items", normalizeFlow(cs.alignItems))
+  if (cs.justifyContent !== "normal") add("justify-content", normalizeFlow(cs.justifyContent))
+  if (cs.alignContent !== "normal") add("align-content", normalizeFlow(cs.alignContent))
+  if (cs.justifyItems !== "normal") add("justify-items", normalizeFlow(cs.justifyItems))
+  if (cs.justifySelf !== "auto") add("justify-self", normalizeFlow(cs.justifySelf))
   if (cs.gap !== "normal" && cs.gap !== "0px") add("gap", cs.gap)
+  for (const [key, value] of [
+    ["grid-template-columns", cs.gridTemplateColumns],
+    ["grid-template-rows", cs.gridTemplateRows],
+    ["grid-template-areas", cs.gridTemplateAreas],
+    ["grid-auto-flow", cs.gridAutoFlow],
+    ["grid-auto-columns", cs.gridAutoColumns],
+    ["grid-auto-rows", cs.gridAutoRows],
+    ["grid-column-start", cs.gridColumnStart],
+    ["grid-column-end", cs.gridColumnEnd],
+    ["grid-row-start", cs.gridRowStart],
+    ["grid-row-end", cs.gridRowEnd],
+  ] as const) {
+    if (value && value !== "normal" && value !== "none" && value !== "auto") add(key, value)
+  }
   if (isSvg) {
     if (cs.verticalAlign !== "baseline") add("vertical-align", cs.verticalAlign)
     return parts.join(";")
@@ -158,15 +184,12 @@ function buildStyle(
   if (cs.color !== inherited.color) add("color", cs.color)
   if (cs.fontFamily !== inherited.fontFamily) add("font-family", cs.fontFamily)
   if (cs.fontSize !== inherited.fontSize) add("font-size", cs.fontSize)
+  if (cs.fontStyle !== inherited.fontStyle) add("font-style", cs.fontStyle)
   if (cs.fontWeight !== inherited.fontWeight) add("font-weight", cs.fontWeight)
   if (cs.lineHeight !== inherited.lineHeight) add("line-height", cs.lineHeight)
-  if (cs.letterSpacing !== inherited.letterSpacing && cs.letterSpacing !== "normal") {
-    add("letter-spacing", cs.letterSpacing)
-  }
+  if (cs.letterSpacing !== inherited.letterSpacing) add("letter-spacing", cs.letterSpacing)
   if (cs.textAlign !== inherited.textAlign) add("text-align", cs.textAlign)
-  if (cs.textTransform !== inherited.textTransform && cs.textTransform !== "none") {
-    add("text-transform", cs.textTransform)
-  }
+  if (cs.textTransform !== inherited.textTransform) add("text-transform", cs.textTransform)
   if (cs.whiteSpace !== inherited.whiteSpace) add("white-space", cs.whiteSpace)
   if (cs.textDecorationLine !== "none") add("text-decoration", cs.textDecorationLine)
   if (cs.textOverflow !== "clip") add("text-overflow", cs.textOverflow)
@@ -183,8 +206,12 @@ function buildStyle(
     add("-webkit-box-orient", cs.getPropertyValue("-webkit-box-orient") || "vertical")
   }
   if (cs.verticalAlign !== "baseline") add("vertical-align", cs.verticalAlign)
-  if (cs.listStyleType !== "disc" && cs.listStyleType !== "none") {
+  if (outputTag === "ul" || outputTag === "ol" || outputTag === "li") {
     add("list-style-type", cs.listStyleType)
+    if (cs.listStylePosition !== "outside") add("list-style-position", cs.listStylePosition)
+  }
+  if (cs.transform !== "none" || cs.rotate !== "none" || cs.scale !== "none" || cs.translate !== "none") {
+    add("transform-origin", cs.transformOrigin)
   }
   return parts.join(";")
 }
@@ -275,7 +302,20 @@ function snapshotHtml(root: HTMLElement): string {
       return { html, visible }
     }
     const r = el.getBoundingClientRect()
-    if (el !== root && !intersects(r)) return { html: "", visible: false }
+    const rootSpacer =
+      el !== root &&
+      !intersects(r) &&
+      !el.firstElementChild &&
+      !Array.from(el.childNodes).some((n) => n.nodeType === 3 && (n.textContent ?? "").trim()) &&
+      r.width > 0 &&
+      r.height > 0 &&
+      cs.position !== "fixed" &&
+      cs.position !== "absolute" &&
+      cs.display !== "inline" &&
+      cs.display !== "none"
+    // Cull offscreen text/icons/rows, but keep empty in-flow spacers (e.g. transcript header/footer)
+    // that determine where the visible rows sit.
+    if (el !== root && !intersects(r) && !rootSpacer) return { html: "", visible: false }
     const semanticTags: Record<string, string> = {
       P: "p",
       SPAN: "span",
@@ -371,10 +411,10 @@ function snapshotHtml(root: HTMLElement): string {
       parseFloat(cs.borderRightWidth) > 0 ||
       cs.boxShadow !== "none" ||
       cs.clipPath !== "none"
-    if (!childVisible && !ownBg) return { html: "", visible: false }
+    if (!childVisible && !ownBg && !rootSpacer) return { html: "", visible: false }
     const style = buildStyle(r, cs, inherited, false, tag)
     if (el.scrollTop > 0 || el.scrollLeft > 0) {
-      children = `<div style="position:absolute;inset:0;width:100%;height:100%;transform:translate(${px(-el.scrollLeft)},${px(-el.scrollTop)});transform-origin:0 0">${children}</div>`
+      children = `<div style="position:relative;top:${px(-el.scrollTop)};left:${px(-el.scrollLeft)}">${children}</div>`
     }
     return {
       html: `<${tag} style="${escapeHtml(style)}">${children}</${tag}>`,
@@ -408,6 +448,7 @@ function captureSnapshot(): boolean {
   try {
     if ((window as unknown as { __kikoScreenSuspended?: boolean }).__kikoScreenSuspended) return false
     if (!window.__kikoBooted || document.getElementById("kiko-l0")) return false
+    if (document.fonts && document.fonts.status !== "loaded") return false
     if (/^\/(?:a(?:\/|$)|mcp\/oauth\/callback|connect\/callback)/.test(location.pathname)) return false
     if (
       document.querySelector(
