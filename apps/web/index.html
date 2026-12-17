@@ -76,7 +76,6 @@
       })(window, document);
     </script>
     <script>
-      // L0 shell: shimmering skeleton at 0ms; retired by lib/l0.ts.
       (function (w, d) {
         try {
           var p = location.pathname;
@@ -90,96 +89,43 @@
             var hasOnb = !!localStorage.getItem("kiko.onboarding.done.v1");
             if (!hasSession && !hasGw && !hasBackend && !hasOnb) return;
           }
+          var st = {};
+          try {
+            var ws = JSON.parse(localStorage.getItem("kiko.react.workspace.v1") || "null");
+            st = (ws && ws.state) || ws || {};
+          } catch (e) {}
           var sw = Number(localStorage.getItem("kiko.sidebar.width.v1")) || 272;
           if (sw < 220 || sw > 360) sw = 272;
-          var sidebarOpen = true;
-          try {
-            var wsRaw = localStorage.getItem("kiko.react.workspace.v1");
-            if (wsRaw) {
-              var ws = JSON.parse(wsRaw);
-              if (ws && ws.state && ws.state.sidebarOpen === false) sidebarOpen = false;
-            }
-          } catch (e) {}
-          var isRoutines = p.indexOf("/routines") === 0 || p.indexOf("/scheduled") === 0;
-          var isExplore = p === "/explore" || p.indexOf("/explore/") === 0;
-          var side = sidebarOpen
-            ? '<aside class="l0-side">' +
-                '<div class="l0-top"><i class="l0-b" style="flex:1;height:34px;border-radius:6px"></i><i class="l0-b" style="width:34px;height:34px;border-radius:6px"></i></div>' +
-                '<div class="l0-yuki"><img src="/brand/yuki-fuji.svg" alt="" width="36" height="38" style="flex:none;opacity:.85"><div style="flex:1;display:flex;flex-direction:column;gap:6px"><i class="l0-b" style="width:46%;height:12px"></i><i class="l0-b" style="width:78%;height:10px"></i></div></div>' +
-                '<div class="l0-nav">' +
-                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:44%;height:12px"></i></div>' +
-                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:38%;height:12px"></i></div>' +
-                '</div>' +
-                '<div class="l0-sec"><i class="l0-b" style="width:48px;height:10px"></i></div>' +
-                '<div class="l0-list">' +
-                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:62%;height:12px"></i></div>' +
-                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:74%;height:12px"></i></div>' +
-                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:48%;height:12px"></i></div>' +
-                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:68%;height:12px"></i></div>' +
-                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:54%;height:12px"></i></div>' +
-                '</div>' +
-                '<div class="l0-foot"><i class="l0-b" style="width:26px;height:26px;border-radius:9999px;flex:none"></i><i class="l0-b" style="width:92px;height:12px"></i></div>' +
-              '</aside>'
-            : "";
-          var main = isRoutines
-            ? '<main class="l0-main l0-page"><div class="l0-col l0-routines">' +
-                '<div class="l0-rh"><i class="l0-b" style="width:140px;height:30px;border-radius:6px"></i><div style="display:flex;gap:8px"><i class="l0-b" style="width:32px;height:32px;border-radius:9999px"></i><i class="l0-b" style="width:118px;height:32px;border-radius:9999px"></i></div></div>' +
-                '<div class="l0-band"><i class="l0-b" style="width:88px;height:12px"></i></div>' +
-                '<div class="l0-rrow"><i class="l0-b" style="width:34%;height:13px"></i><i class="l0-b" style="width:18%;height:11px;margin-left:auto"></i></div>' +
-                '<div class="l0-rrow"><i class="l0-b" style="width:46%;height:13px"></i><i class="l0-b" style="width:15%;height:11px;margin-left:auto"></i></div>' +
-                '<div class="l0-rrow"><i class="l0-b" style="width:28%;height:13px"></i><i class="l0-b" style="width:20%;height:11px;margin-left:auto"></i></div>' +
-                '<div class="l0-rrow"><i class="l0-b" style="width:40%;height:13px"></i><i class="l0-b" style="width:16%;height:11px;margin-left:auto"></i></div>' +
-              '</div></main>'
-            : isExplore
-              ? '<main class="l0-main l0-page"><div class="l0-col l0-explore">' +
-                  '<div class="l0-rh"><i class="l0-b" style="width:128px;height:30px;border-radius:6px"></i><i class="l0-b" style="width:240px;height:36px;border-radius:9999px"></i></div>' +
-                  '<div class="l0-grid"><i class="l0-b l0-card"></i><i class="l0-b l0-card"></i><i class="l0-b l0-card"></i><i class="l0-b l0-card"></i></div>' +
-                '</div></main>'
-              : '<main class="l0-main">' +
-                  '<header class="l0-hdr"><i class="l0-b l0-menu"></i><i class="l0-b" style="width:132px;height:14px;border-radius:6px"></i><i class="l0-b" style="width:28px;height:28px;border-radius:6px"></i></header>' +
-                  '<div class="l0-chat">' +
-                    '<div class="l0-msg l0-me"><div class="l0-bub" style="width:min(68%,380px)"><i class="l0-b" style="width:100%;height:13px"></i><i class="l0-b" style="width:64%;height:13px"></i></div></div>' +
-                    '<div class="l0-msg"><div class="l0-bub" style="width:min(86%,560px)"><i class="l0-b" style="width:94%;height:13px"></i><i class="l0-b" style="width:100%;height:13px"></i><i class="l0-b" style="width:76%;height:13px"></i></div></div>' +
-                    '<div class="l0-msg l0-me"><div class="l0-bub" style="width:min(54%,290px)"><i class="l0-b" style="width:100%;height:13px"></i></div></div>' +
-                    '<div class="l0-msg"><div class="l0-bub" style="width:min(78%,480px)"><i class="l0-b" style="width:92%;height:13px"></i><i class="l0-b" style="width:82%;height:13px"></i></div></div>' +
-                  '</div>' +
-                  '<div class="l0-comp-wrap"><div class="l0-comp"><i class="l0-b" style="width:28px;height:28px;border-radius:9999px"></i><i class="l0-b" style="width:140px;height:13px"></i><i class="l0-b" style="width:30px;height:30px;border-radius:9999px;margin-left:auto"></i></div></div>' +
-                '</main>';
+          var sidebarOpen = st.sidebarOpen !== false;
+          var thread = p === "/" || p === "" || p.indexOf("/c/") === 0;
+          var vw = w.innerWidth || 1250;
+          var rightOpen = thread && st.rightSidebarOpen === true && vw > 980;
+          var rw = 540;
+          if (rightOpen) {
+            var rr = Number(localStorage.getItem("kiko:right-panel-width"));
+            if (!(rr > 0)) rr = Number(st.rightSidebarWidth);
+            if (!(rr > 0)) rr = 540;
+            var cap = Math.max(360, Math.min(Math.floor(vw * 0.7), vw - (sidebarOpen ? sw : 0) - 360));
+            rw = Math.max(360, Math.min(cap, Math.round(rr)));
+          }
+          var bars = function (s, b) {
+            return s.split("|").map(function (v) {
+              var p = v.split(",");
+              var c = (p[4] || "").split(" ").filter(Boolean).map(function (x) { return "l0-" + x; }).join(" ");
+              return '<i class="l0-b ' + c + '" style="left:' + p[0] + 'px;' + (b ? "bottom:" : "top:") + p[1] + 'px;width:' + p[2] + 'px;height:' + p[3] + 'px"></i>';
+            }).join("");
+          };
+          var html = '<style>#kiko-l0{position:fixed;inset:0;z-index:50;overflow:hidden;background:#141414;color:#f3f3f3;transition:opacity 120ms cubic-bezier(.165,.84,.44,1)}#kiko-l0 *{box-sizing:border-box}#kiko-l0 .l0-app{position:absolute;inset:0;display:flex;overflow:hidden}#kiko-l0 .l0-side,#kiko-l0 .l0-main,#kiko-l0 .l0-right{position:relative;overflow:hidden;background:#141414}#kiko-l0 .l0-side{flex:none}#kiko-l0 .l0-main{flex:1;min-width:0}#kiko-l0 .l0-right{flex:none;border-left:1px solid rgba(255,255,255,.06)}#kiko-l0 .l0-b{position:absolute;display:block;border-radius:6px;background:#ffffff14}#kiko-l0 .l0-k{border-radius:10px}#kiko-l0 .l0-q{border-radius:4px}#kiko-l0 .l0-c{border-radius:50%}#kiko-l0 .l0-p{border-radius:999px}#kiko-l0 .l0-s{background:rgba(255,255,255,.07)!important;animation:none!important}#kiko-l0 .l0-bag,#kiko-l0 .l0-bme{background:#ffffff0a!important;animation:none!important;border-radius:18px}#kiko-l0 .l0-bag{border-bottom-left-radius:4px}#kiko-l0 .l0-bme{border-bottom-right-radius:4px}#kiko-l0 .l0-comp{left:48px;right:50px;top:auto;bottom:48px;height:42px;max-width:744px}#kiko-l0 .l0-r1{left:auto!important;right:11px}#kiko-l0 .l0-r2{left:auto!important;right:23px}#kiko-l0 .l0-w1{width:calc(100% - 60px)!important}#kiko-l0 .l0-w2{width:calc(100% - 20px)!important}@media (prefers-reduced-motion:no-preference){#kiko-l0 .l0-app .l0-b:not(.l0-s):not(.l0-bag):not(.l0-bme){background:#ffffff14 linear-gradient(90deg,transparent 0,#ffffff1a 15%,transparent 30%) no-repeat fixed;background-size:200% 100%;animation:l0-shimmer 1.8s ease-in-out infinite}}@keyframes l0-shimmer{from{background-position:130% 0}to{background-position:-70% 0}}@media (max-width:767px){#kiko-l0 .l0-side{display:none}}</style><div class="l0-app">';
+          if (sidebarOpen) html += '<aside class="l0-side" style="width:' + sw + 'px">' + bars("10,20,212,32,k w1|228,20,33,32,k r1|21,75,33,33,c|68,78,34,10,|68,100,96,9,|23,138,15,15,q|50,140,55,10,|23,172,15,15,q|50,174,48,10,|20,214,48,8,|237,213,10,10,q|22,242,15,15,q|48,244,35,10,|22,276,15,15,q|48,278,79,10,|20,316,45,8,|10,333,252,32,k s w2|22,342,15,15,q|48,344,79,10,|22,376,15,15,q|48,378,83,10,|22,410,15,15,q|48,412,148,10,") + bars("12,10,26,26,c|48,18,42,10,|119,16,15,15,q|149,16,15,15,q|179,16,15,15,q|209,16,15,15,q|241,19,10,10,q", 1) + '</aside>';
+          html += '<main class="l0-main">' + bars("28,28,76,11,|115,29,9,9,q|323,26,15,15,q r2|128,238,183,40,bme|142,247,150,10,|142,261,92,10,|54,300,186,116,bag|68,311,160,10,|68,331,148,10,|68,351,156,10,|68,371,120,10,|68,391,80,10,|180,430,131,32,bme|194,441,104,10,|54,476,186,214,bag|68,487,150,10,|68,507,140,10,|88,527,136,10,|88,547,122,10,|88,567,140,10,|88,587,110,10,|68,611,84,10,|68,630,150,12,|68,650,140,12,|68,671,66,10,") +
+            '<div class="l0-b l0-p l0-comp"><i class="l0-b" style="left:16px;top:17px;width:140px;height:11px"></i><i class="l0-b l0-c" style="right:5px;top:7px;width:30px;height:30px"></i></div>' +
+            bars("62,19,13,13,q|136,20,11,11,q|154,20,144,11,", 1) + '</main>';
+          if (rightOpen) html += '<section class="l0-right" style="width:' + rw + 'px">' + bars("7,21,58,24,k|78,27,12,12,q|94,28,110,10,|226,27,12,12,q|242,28,90,10,|353,27,12,12,q|368,28,99,10,|488,28,10,10,q|508,28,10,10,q|534,28,10,10,q|560,27,13,13,q|587,27,13,13,q|13,69,15,15,q|42,70,13,13,q|62,71,66,10,|533,69,15,15,q|561,69,15,15,q|590,69,15,15,q|26,106,10,10,q|44,106,282,10,|26,130,10,10,q|44,130,37,10,") + '</section>';
+          html += '</div>';
           var root = d.createElement("div");
           root.id = "kiko-l0";
           root.setAttribute("aria-busy", "true");
-          root.innerHTML =
-            "<style>" +
-            "#kiko-l0{position:fixed;inset:0;z-index:50;display:flex;overflow:hidden;background:#141414;transition:opacity 120ms cubic-bezier(.165,.84,.44,1)}" +
-            "#kiko-l0 *{box-sizing:border-box}" +
-            "#kiko-l0 .l0-b{position:relative;display:block;overflow:hidden;border-radius:4px;background:#ffffff14}" +
-            "@media (prefers-reduced-motion:no-preference){#kiko-l0 .l0-b::after{content:'';position:absolute;inset-block:0;left:0;width:30vw;background:linear-gradient(90deg,transparent,#ffffff1a,transparent);animation:kiko-l0-s 1.8s ease-in-out infinite;will-change:transform}}" +
-            "@keyframes kiko-l0-s{0%{transform:translate3d(-35vw,0,0)}100%{transform:translate3d(115vw,0,0)}}" +
-            "#kiko-l0 .l0-side{width:" + sw + "px;flex:none;display:flex;flex-direction:column;background:#171717;padding:12px 10px 10px}" +
-            "#kiko-l0 .l0-top{display:flex;gap:6px;margin-bottom:10px}" +
-            "#kiko-l0 .l0-yuki{height:60px;display:flex;align-items:center;gap:12px;padding:0 10px;margin-bottom:4px;border-radius:6px;background:rgba(255,255,255,.04)}" +
-            "#kiko-l0 .l0-nav,#kiko-l0 .l0-list{display:flex;flex-direction:column;gap:2px}" +
-            "#kiko-l0 .l0-sec{padding:14px 10px 6px}" +
-            "#kiko-l0 .l0-row{height:32px;display:flex;align-items:center;gap:10px;padding:0 10px}" +
-            "#kiko-l0 .l0-ico{width:16px;height:16px;border-radius:9999px;flex:none}" +
-            "#kiko-l0 .l0-foot{margin-top:auto;height:48px;display:flex;align-items:center;gap:10px;padding:0 8px}" +
-            "#kiko-l0 .l0-main{flex:1;min-width:0;display:flex;flex-direction:column;background:#141414}" +
-            "#kiko-l0 .l0-hdr{height:52px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px}" +
-            "#kiko-l0 .l0-menu{width:28px;height:28px;border-radius:6px;visibility:hidden}" +
-            "#kiko-l0 .l0-chat{flex:1;width:100%;max-width:784px;margin:0 auto;padding:16px 24px;display:flex;flex-direction:column;justify-content:flex-end;gap:18px;overflow:hidden}" +
-            "#kiko-l0 .l0-msg{display:flex}#kiko-l0 .l0-me{justify-content:flex-end}" +
-            "#kiko-l0 .l0-bub{display:flex;flex-direction:column;gap:9px;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.03)}" +
-            "#kiko-l0 .l0-comp-wrap{flex:none;width:100%;max-width:784px;height:90px;margin:0 auto;padding:0 24px 12px;display:flex;align-items:flex-end}" +
-            "#kiko-l0 .l0-comp{width:100%;height:78px;border-radius:24px;background:#1c1c1c;border:1px solid rgba(255,255,255,.08);padding:0 16px;display:flex;align-items:center;gap:12px}" +
-            "#kiko-l0 .l0-page{overflow:hidden}#kiko-l0 .l0-col{width:100%;max-width:840px;margin:0 auto;padding:120px 24px 24px}" +
-            "#kiko-l0 .l0-rh{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px}" +
-            "#kiko-l0 .l0-band{height:36px;display:flex;align-items:center;padding:0 16px;border-radius:6px;background:rgba(255,255,255,.03);margin-bottom:4px}" +
-            "#kiko-l0 .l0-rrow{height:42px;display:flex;align-items:center;padding:0 16px}" +
-            "#kiko-l0 .l0-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}" +
-            "#kiko-l0 .l0-card{height:88px;border-radius:10px}" +
-            "@media (max-width:767px){#kiko-l0 .l0-side{display:none}#kiko-l0 .l0-menu{visibility:visible}#kiko-l0 .l0-chat,#kiko-l0 .l0-comp-wrap{padding-inline:12px}#kiko-l0 .l0-col{padding-top:64px}#kiko-l0 .l0-grid{grid-template-columns:1fr}}" +
-            "</style>" +
-            side + main;
+          root.innerHTML = html;
           d.body.appendChild(root);
           w.__kikoL0 = root;
         } catch (e) {}
