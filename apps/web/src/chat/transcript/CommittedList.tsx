@@ -759,25 +759,19 @@ export const CommittedList = memo(function CommittedList({
   )
 
   // History ahead of the reader: a page or five once the chat is open, two more whenever the top comes near.
+  // Background only: never gate the visible screen or call chat.history before the socket is connected
+  // (callBackend would otherwise wait up to WAIT_OPEN = 5s while the first screen is already usable).
   const entryCount = committed.entries.length
-  const needsInitialHistory = committed.loaded && hasOlder && entryCount < HISTORY_ON_OPEN
-  const [initialHistorySettledSession, setInitialHistorySettledSession] = useState<string | null>(null)
+  const initialHistoryNeeded =
+    online && committed.loaded && hasOlder && entryCount < HISTORY_ON_OPEN
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- starts loading this chat's older history once its window is in, so scrolling up never waits
   useEffect(() => {
-    if (!needsInitialHistory || initialHistorySettledSession === sessionId) return
-    let cancelled = false
-    void prefetchHistory(sessionId, HISTORY_ON_OPEN).finally(() => {
-      if (!cancelled) setInitialHistorySettledSession(sessionId)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [initialHistorySettledSession, needsInitialHistory, sessionId])
-  const historyReady =
-    !hasOlder || entryCount >= HISTORY_ON_OPEN || initialHistorySettledSession === sessionId
+    if (!initialHistoryNeeded) return
+    void prefetchHistory(sessionId, HISTORY_ON_OPEN)
+  }, [initialHistoryNeeded, sessionId])
   const loadAhead = useCallback(() => {
-    if (hasOlder) void prefetchHistory(sessionId, entryCount + HISTORY_AHEAD_ENTRIES)
-  }, [entryCount, hasOlder, sessionId])
+    if (online && hasOlder) void prefetchHistory(sessionId, entryCount + HISTORY_AHEAD_ENTRIES)
+  }, [entryCount, hasOlder, online, sessionId])
 
   // Upward speed in px/ms, smoothed; with the page round trip it sets how much runway the reader needs.
   const [scrollMotion] = useState(() => ({ top: 0, at: 0, speed: 0 }))
@@ -836,7 +830,6 @@ export const CommittedList = memo(function CommittedList({
     !committed.error &&
     committed.loaded &&
     rows.length > 0 &&
-    historyReady &&
     laidOutSession === sessionId
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- holds the L0 paint until the list has committed its first complete layout
   useEffect(() => {

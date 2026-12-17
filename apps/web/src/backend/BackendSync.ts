@@ -8,6 +8,7 @@ import * as Schedule from "effect/Schedule"
 import * as Stream from "effect/Stream"
 import * as SubscriptionRef from "effect/SubscriptionRef"
 import { clearHotSnapshot } from "~/lib/hot-snapshot"
+import { clearInstantScreen } from "~/lib/instant-screen-key"
 import { forgetRememberedScreen } from "~/lib/l0"
 import { clearFileContentMemoryCache } from "~/components/files/fileContentCache"
 import { clearPersistedQueries } from "~/lib/query-cache"
@@ -96,14 +97,15 @@ export const layer = Layer.effect(
     }
 
     const signedOut = Effect.gen(function* () {
-      yield* config.set(Option.none())
-      yield* Effect.ignore(controlPlane.signout)
       yield* Effect.sync(() => {
+        clearInstantScreen()
         clearHotSnapshot()
         forgetRememberedScreen()
         clearPersistedQueries()
         clearFileContentMemoryCache()
       })
+      yield* config.set(Option.none())
+      yield* Effect.ignore(controlPlane.signout)
     })
 
     // The page holds the previous backend's threads in memory; a different backend starts from a fresh document,
@@ -113,7 +115,12 @@ export const layer = Layer.effect(
       Stream.changes,
       Stream.zipWithPrevious,
       Stream.filter(([previous, next]) => Option.isSome(Option.flatten(previous)) && Option.isSome(next)),
-      Stream.runForEach(() => Effect.sync(() => reloadPage("backend-switched"))),
+      Stream.runForEach(() =>
+        Effect.sync(() => {
+          clearInstantScreen()
+          reloadPage("backend-switched")
+        }),
+      ),
       Effect.forkScoped,
     )
 

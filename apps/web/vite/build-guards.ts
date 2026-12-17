@@ -176,11 +176,34 @@ export function asyncAppStylesheet(): Plugin {
     apply: "build",
     transformIndexHtml: {
       order: "post",
-      handler: (html) =>
-        html.replace(
-          /<link rel="stylesheet" crossorigin href="(\/assets\/index-[\w-]+\.css)">/,
-          `<link rel="preload" as="style" crossorigin href="$1" id="kiko-app-css" onload="this.onload=null;this.rel='stylesheet'">`,
-        ),
+      handler: (html) => {
+        const CSS_LINK = /<link rel="stylesheet" crossorigin href="(\/assets\/index-[\w-]+\.css)">/
+        if (!CSS_LINK.test(html)) throw new Error("kiko:async-app-stylesheet: stylesheet link not found")
+        // Keep the href discoverable to the inline snapshot validator, but don't fetch/apply the full sheet
+        // before the first snapshot frame has painted.
+        let out = html.replace(
+          CSS_LINK,
+          `<link crossorigin href="$1" id="kiko-app-css">`,
+        )
+        const SCRIPT = /<script type="module" crossorigin src="(\/assets\/index-[\w-]+\.js)"><\/script>/
+        const match = out.match(SCRIPT)
+        if (!match) throw new Error("kiko:async-app-stylesheet: entry module script not found")
+        const src = match[1]!
+        const preloads = [...out.matchAll(/<link rel="modulepreload"[^>]*>\s*/g)].map((m) => m[0].trim())
+        out = out.replace(/<link rel="modulepreload"[^>]*>\s*/g, "").replace(SCRIPT, "")
+        preloads.push(`<link rel="modulepreload" crossorigin href="${src}">`)
+        const loader =
+          `<script>(function(){var b=false,t,P=${JSON.stringify(preloads.join(""))};function g(){if(b)return;b=true;if(t)clearTimeout(t);` +
+          `var l=document.getElementById("kiko-app-css");if(l&&l.rel!=="stylesheet")l.rel="stylesheet";` +
+          `if(P)document.head.insertAdjacentHTML("beforeend",P);` +
+          `var s=document.createElement("script");s.type="module";s.crossOrigin="";s.src="${src}";document.body.appendChild(s)}` +
+          `if(document.visibilityState==="hidden"){g()}else{t=setTimeout(g,1500);` +
+          `document.addEventListener("visibilitychange",function(){if(document.visibilityState==="hidden")g()});` +
+          `try{requestAnimationFrame(function(){requestAnimationFrame(function(){setTimeout(g,0)})})}catch(e){g()}}})()</script>`
+        if (!out.includes("</body>")) throw new Error("kiko:async-app-stylesheet: body closing tag not found")
+        // After the body's inline snapshot/error scripts so a fast failure still reaches the error screen.
+        return out.replace("</body>", `${loader}</body>`)
+      },
     },
   }
 }

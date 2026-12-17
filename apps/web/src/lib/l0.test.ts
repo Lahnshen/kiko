@@ -22,9 +22,13 @@ const paint = (path = "/c/chat-1") => {
 
 afterEach(() => {
   document.getElementById("kiko-l0")?.remove()
+  document.getElementById("kiko-instant-style")?.remove()
+  document.getElementById("app")?.removeAttribute("inert")
+  document.getElementById("app")?.removeAttribute("aria-hidden")
   window.__kikoL0 = undefined
   localStorage.clear()
   document.body.innerHTML = ""
+  document.head.innerHTML = ""
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -84,6 +88,127 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     expect(paint("/a/s/public-demo")).toBeNull()
     expect(paint("/mcp/oauth/callback")).toBeNull()
     expect(paint("/connect/callback")).toBeNull()
+  })
+
+  it("paints the cached real screen synchronously for the same owner, build, route and viewport", () => {
+    document.head.innerHTML = '<link id="kiko-app-css" href="/assets/index-test.css">'
+    localStorage.setItem(
+      "kiko.backend.config.v1",
+      JSON.stringify({ backendOrigin: "https://backend.test", clerkUserId: "user_1" }),
+    )
+    localStorage.setItem(
+      "kiko:screen.v1",
+      JSON.stringify({
+        v: 1,
+        savedAt: Date.now(),
+        owner: "https://backend.test|user_1",
+        path: "/",
+        w: window.innerWidth,
+        h: window.innerHeight,
+        cssHref: "/assets/index-test.css",
+        bubbles: "",
+        html: '<div style="width:100%;height:100%;background-color:rgb(20,20,20)"><p>Real cached screen</p><script>bad()</script></div>',
+      }),
+    )
+    history.replaceState(null, "", "/")
+    painter()
+    const l0 = document.getElementById("kiko-l0")
+    expect(l0).not.toBeNull()
+    expect(window.__kikoL0).toBe(l0)
+    expect(l0?.classList.contains("l0-instant")).toBe(true)
+    expect(l0?.textContent).toContain("Real cached screen")
+    expect(l0?.querySelector("script")).toBeNull()
+    expect(l0?.querySelector(".l0-side")).toBeNull()
+    expect(document.getElementById("kiko-instant-style")).not.toBeNull()
+    if (document.getElementById("app")) {
+      expect(document.getElementById("app")?.hasAttribute("inert")).toBe(true)
+    }
+  })
+
+  it("removes the snapshot stylesheet and frees the app when the paint retires", () => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({ matches: query.includes("reduce"), media: query }) as MediaQueryList)
+    document.head.innerHTML = '<link id="kiko-app-css" href="/assets/index-test.css">'
+    localStorage.setItem(
+      "kiko.backend.config.v1",
+      JSON.stringify({ backendOrigin: "https://backend.test", clerkUserId: "user_1" }),
+    )
+    localStorage.setItem(
+      "kiko:screen.v1",
+      JSON.stringify({
+        v: 1,
+        savedAt: Date.now(),
+        owner: "https://backend.test|user_1",
+        path: "/",
+        w: window.innerWidth,
+        h: window.innerHeight,
+        cssHref: "/assets/index-test.css",
+        bubbles: "",
+        html: "<div>screen</div>",
+      }),
+    )
+    history.replaceState(null, "", "/")
+    painter()
+    const l0 = document.getElementById("kiko-l0")!
+    retireL0Paint(true)
+    expect(l0.isConnected).toBe(false)
+    expect(document.getElementById("kiko-instant-style")).toBeNull()
+    if (document.getElementById("app")) {
+      expect(document.getElementById("app")?.hasAttribute("inert")).toBe(false)
+    }
+  })
+
+  it("does not restore a snapshot captured for different query parameters", () => {
+    document.head.innerHTML = '<link id="kiko-app-css" href="/assets/index-test.css">'
+    localStorage.setItem(
+      "kiko.backend.config.v1",
+      JSON.stringify({ backendOrigin: "https://backend.test", clerkUserId: "user_1" }),
+    )
+    localStorage.setItem(
+      "kiko:screen.v1",
+      JSON.stringify({
+        v: 1,
+        savedAt: Date.now(),
+        owner: "https://backend.test|user_1",
+        path: "/?tab=other",
+        w: window.innerWidth,
+        h: window.innerHeight,
+        cssHref: "/assets/index-test.css",
+        bubbles: "",
+        html: "<div>Other query screen</div>",
+      }),
+    )
+    history.replaceState(null, "", "/")
+    painter()
+    const l0 = document.getElementById("kiko-l0")
+    expect(l0?.classList.contains("l0-instant")).toBe(false)
+    expect(l0?.textContent).not.toContain("Other query screen")
+  })
+
+  it("falls back to the skeleton when the cached screen owner or viewport no longer matches", () => {
+    document.head.innerHTML = '<link id="kiko-app-css" href="/assets/index-test.css">'
+    localStorage.setItem(
+      "kiko.backend.config.v1",
+      JSON.stringify({ backendOrigin: "https://backend.test", clerkUserId: "user_2" }),
+    )
+    localStorage.setItem(
+      "kiko:screen.v1",
+      JSON.stringify({
+        v: 1,
+        savedAt: Date.now(),
+        owner: "https://backend.test|user_1",
+        path: "/",
+        w: window.innerWidth,
+        h: window.innerHeight,
+        cssHref: "/assets/index-test.css",
+        bubbles: "",
+        html: "<div>Other user's chat</div>",
+      }),
+    )
+    history.replaceState(null, "", "/")
+    painter()
+    const l0 = document.getElementById("kiko-l0")
+    expect(l0?.querySelector(".l0-side")).not.toBeNull()
+    expect(l0?.textContent).not.toContain("Other user's chat")
   })
 })
 

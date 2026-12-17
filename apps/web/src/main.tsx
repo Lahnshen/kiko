@@ -200,6 +200,19 @@ function seedServiceWorkerCache(): void {
   navigator.serviceWorker.addEventListener("controllerchange", () => send(unsent.splice(0)), { once: true })
 }
 
+/** Loaded after the first screen settles so snapshot capture stays out of the boot bundle. */
+function scheduleInstantScreenCapture(): void {
+  const load = () => {
+    void import("~/lib/instant-screen")
+      .then((module) => module.installInstantScreen())
+      .catch(reportAndNull)
+  }
+  window.setTimeout(() => {
+    if (typeof requestIdleCallback === "function") requestIdleCallback(load, { timeout: 1_500 })
+    else load()
+  }, 700)
+}
+
 async function start(): Promise<void> {
   if (window.__kikoUnsupported) return
   const chatBoot = true
@@ -269,6 +282,7 @@ async function start(): Promise<void> {
       </StrictMode>,
     )
     window.__kikoBooted = true
+    if (!fixturesEnabled) scheduleInstantScreenCapture()
   }
 }
 

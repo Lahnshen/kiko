@@ -56,13 +56,28 @@ const KB = 1024
 // JS 331 -> 332 KB (Dec 14): /mcp/oauth/callback SPA bridge route, ChatSynced.pendingOAuth, cross-tab OAuth sync, and thread-timeline/app-store resilience guards (+0.3 KB gz); boot-closure stays ~290.2 KB brotli (< 293 KB).
 // JS 332 -> 333 KB (Dec 15): replayable script RPCs and 18 typed `package.*` RPC schemas.
 // JS 333 -> 334 KB (Dec 15): Phase 2 lazy frontend package slot store, PackageErrorBoundary, SlotOutlet, `/p/$packageId` lazy route, and `?safe=1` WS forwarding.
-const BUDGET = { initialJs: 334 * KB, css: 64 * KB, html: 6.5 * KB, lazyChunk: 120 * KB, routeChunk: 145 * KB, editor: 165 * KB, serverWorkerRaw: 16 * 1024 * KB }
+// html 6.5 -> 8.5 KB gz (Dec 17): inline owner/build/viewport-gated real-screen snapshot restore (paints cached screen before JS) and paint-fence loader.
+const BUDGET = { initialJs: 334 * KB, css: 64 * KB, html: 7.5 * KB, lazyChunk: 120 * KB, routeChunk: 145 * KB, editor: 165 * KB, serverWorkerRaw: 16 * 1024 * KB }
 
 const htmlPath = join(DIST, "index.html")
 const html = readFileSync(htmlPath, "utf8")
 const htmlRaw = Buffer.byteLength(html, "utf8")
 const htmlGz = gzipSync(Buffer.from(html, "utf8")).length
 const initial = new Set([...html.matchAll(/(?:src|href)="\/assets\/([^"]+\.(?:js|css))"/g)].map((match) => match[1]!))
+// The build defers modulepreload injection until after first paint, so read the boot closure report for the
+// real initial JS files instead of relying on HTML preload tags.
+try {
+  const report = JSON.parse(
+    readFileSync(join(import.meta.dir, "../apps/web/node_modules/.cache/kiko-web/boot-closure.json"), "utf8"),
+  ) as { readonly entry?: string; readonly files?: readonly string[] }
+  for (const file of [report.entry, ...(report.files ?? [])]) {
+    if (typeof file === "string" && file.startsWith("assets/") && file.endsWith(".js")) {
+      initial.add(file.slice("assets/".length))
+    }
+  }
+} catch {
+  // Fall back to the HTML references if the report is unavailable.
+}
 // The app's stylesheet travels with its chunk (t3code's shape), so it is not named by index.html; count it as initial.
 const appJs = [...initial].filter((file) => file.endsWith(".js")).map((file) => file.replace(/-[\w-]+\.js$/, ""))
 for (const file of readdirSync(join(DIST, "assets")))
