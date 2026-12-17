@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.24",
+    releasedAt: "2026-12-17",
+    headline: "Pure Tempo Slate & @tempoxyz/ds with zero custom wrapper styles",
+    summary: "Deleted all custom Kiko /a/* iframe wrapper pages, stripped custom inline <style> resets and fake color-scheme scripts in favor of the verbatim @tempoxyz/ds Zyzz initializer, and switched Product Slate guides to pure TDS layout primitives (Container, AppShell, Stack, Inline, Grid, Inset, Separator).",
+    unwrappedTitle: "What’s new in 0.3.24",
+    highlights: [
+      { title: "Zero custom wrapper styles or iframe pages", detail: "Deleted /a/$slug and /a wrapper UI plus custom HTML <style> overrides; apps run purely on https://a-<slug>.kiko.works/ with stock @tempoxyz/ds CSS", icon: "sparkles" },
+      { title: "Official @tempoxyz/ds Zyzz bootstrap", detail: "Product pages now use the verbatim @tempoxyz/ds/dist/zyzz.js color-scheme initializer and standard light-first meta tags matching Tempo Slate", icon: "tick" },
+      { title: "Pure TDS layout primitives", detail: "Agent guides compose Container, AppShell, AdminShell, Stack, Inline, Grid, Inset, and Separator directly instead of custom CSS wrappers", icon: "flash" },
+    ],
+  },
+  {
     version: "0.3.23",
     releasedAt: "2026-12-17",
     headline: "Full-screen Tempo Light Slate apps on direct a-<slug>.kiko.works links",

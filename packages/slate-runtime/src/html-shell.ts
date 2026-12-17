@@ -93,6 +93,10 @@ function colorSchemeFor(theme: SlateTheme | undefined): string {
   return "light dark";
 }
 
+/** Official `@tempoxyz/ds/dist/zyzz.js` pre-paint color-scheme initializer. */
+const ZYZZ_INIT_SCRIPT =
+  '(()=>{try{const value=JSON.parse(localStorage.getItem("zyzz")||"null");if(!value||typeof value!=="object"||Array.isArray(value))return;const root=document.documentElement;const catalog=new Map([]);if(Object.hasOwn(value,"set")&&typeof value.set==="string"&&catalog.has(value.set)){root.classList.remove(...catalog.values());root.classList.add(catalog.get(value.set))}const schemes=new Map([["dark","z_scheme-dark"],["light","z_scheme-light"],["light dark","z_scheme-light-dark"]]);if(Object.hasOwn(value,"colorScheme")){if(value.colorScheme===null){root.classList.remove(...schemes.values());root.style.removeProperty("color-scheme")}else if(schemes.has(value.colorScheme)){root.classList.remove(...schemes.values());root.classList.add(schemes.get(value.colorScheme));root.style.colorScheme=value.colorScheme}}}catch{}})();';
+
 function productBootstrapScript(entryUrl: string): string {
   const spec = serializeForScript(entryUrl);
   return `<script type="module">
@@ -104,10 +108,9 @@ class SlateErrorBoundary extends React.Component {
   componentDidCatch(error) { console.error(error); window.__SLATE_CRASH__?.(error); }
   render() {
     if (this.state.error) {
-      return React.createElement("div", { role: "alert", "data-slate-crash": "1", style: { maxWidth: 560, margin: "48px auto", padding: "20px 24px", borderRadius: 12, border: "1px solid rgba(248,113,113,0.35)", background: "rgba(248,113,113,0.08)", fontFamily: "system-ui, sans-serif", lineHeight: 1.5 } },
-        React.createElement("h2", { style: { margin: "0 0 8px", fontSize: 16, fontWeight: 600 } }, "This app failed to render"),
-        React.createElement("pre", { style: { margin: "0 0 8px", padding: "10px 12px", borderRadius: 8, background: "rgba(0,0,0,0.25)", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word" } }, String(this.state.error?.message || this.state.error)),
-        React.createElement("p", { style: { margin: 0, fontSize: 12, opacity: 0.75 } }, "This error was logged automatically. Ask Yuki to fix and republish this app.")
+      return React.createElement("div", { role: "alert", "data-slate-crash": "1" },
+        React.createElement("h2", null, "This app failed to render"),
+        React.createElement("pre", null, String(this.state.error?.message || this.state.error))
       );
     }
     return this.props.children;
@@ -148,16 +151,17 @@ export function buildProductHtml(options: SlateProductHtmlOptions): string {
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e");
   const scheme = colorSchemeFor(theme);
-  const htmlTheme = theme === "dark" || theme === "light" ? theme : "system";
+  const themeColor = theme === "dark" ? "#141414" : "#ffffff";
   return `<!doctype html>
-<html lang="en" data-theme="${escapeAttribute(htmlTheme)}" style="color-scheme: ${scheme}">
+<html lang="en">
 <head>
+<script>${ZYZZ_INIT_SCRIPT}</script>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="${scheme}" />
+<meta name="theme-color" content="${themeColor}" />
 <meta name="slate-base" content="${escapeAttribute(basePath)}">
 <title>${escapeHtml(options.title)}</title>
-<style>html,body,#root{min-height:100%}body{margin:0;background:var(--z-tds_2f_web-color-background-primary,#fff);color:var(--z-tds_2f_web-color-content-primary,#000)}#root{display:flow-root}</style>
 <link rel="stylesheet" href="${escapeAttribute(assets.tdsCss)}" />
 <script type="importmap">${importMap}</script>
 <script>window.__SLATE__ = ${serializeForScript(context)}; window.__SLATE_VIEWER__ = window.__SLATE__.viewer;</script>

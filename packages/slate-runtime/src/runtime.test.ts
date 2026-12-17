@@ -76,8 +76,9 @@ describe("buildProductHtml", () => {
       theme: "dark",
     });
     expect(html).toContain("<!doctype html>");
-    expect(html).toContain('data-theme="dark"');
-    expect(html).toContain("color-scheme: dark");
+    expect(html).toContain('<meta name="color-scheme" content="dark" />');
+    expect(html).toContain('localStorage.getItem("zyzz")');
+    expect(html).not.toContain("<style>");
     expect(html).toContain('<title>Demo &lt;"App"&gt; &amp; Co</title>');
     expect(html).toContain('href="https://cdn.example.test/slate-runtime/v2/tds.css"');
     expect(html).toContain('src="https://cdn.example.test/slate-runtime/v2/probe.js"');
@@ -125,8 +126,10 @@ describe("buildProductHtml", () => {
       runtimeBaseUrl: "/slate-runtime/v2",
       entryUrl: "/app.js",
     });
-    expect(html).toContain('data-theme="light"');
-    expect(html).toContain("color-scheme: light");
+    expect(html).toContain('<meta name="color-scheme" content="light" />');
+    expect(html).toContain('<meta name="theme-color" content="#ffffff" />');
+    expect(html).toContain('localStorage.getItem("zyzz")');
+    expect(html).not.toContain("<style>");
     expect(html).toContain('href="/slate-runtime/v2/tds.css"');
     expect(html).toContain('<meta name="slate-base" content="/">');
   });

@@ -34,7 +34,11 @@ function slateBaseMetaTag(input: BuildSlateHtmlOptions): string {
   return `<meta name="slate-base" content="${escapeAttribute(slateBasePath(input))}">`;
 }
 
-const SLATE_RUNTIME_REV = "20261217";
+const SLATE_RUNTIME_REV = "20261217b";
+
+/** Official `@tempoxyz/ds/dist/zyzz.js` pre-paint color-scheme initializer. */
+const ZYZZ_INIT_SCRIPT =
+  '(()=>{try{const value=JSON.parse(localStorage.getItem("zyzz")||"null");if(!value||typeof value!=="object"||Array.isArray(value))return;const root=document.documentElement;const catalog=new Map([]);if(Object.hasOwn(value,"set")&&typeof value.set==="string"&&catalog.has(value.set)){root.classList.remove(...catalog.values());root.classList.add(catalog.get(value.set))}const schemes=new Map([["dark","z_scheme-dark"],["light","z_scheme-light"],["light dark","z_scheme-light-dark"]]);if(Object.hasOwn(value,"colorScheme")){if(value.colorScheme===null){root.classList.remove(...schemes.values());root.style.removeProperty("color-scheme")}else if(schemes.has(value.colorScheme)){root.classList.remove(...schemes.values());root.classList.add(schemes.get(value.colorScheme));root.style.colorScheme=value.colorScheme}}}catch{}})();';
 
 function runtimeAssetUrl(name: string, runtimeOrigin: string | undefined): string {
   const base = `${runtimeBaseUrl(runtimeOrigin)}/${name}`;
@@ -212,10 +216,9 @@ class SlateErrorBoundary extends React.Component {
   componentDidCatch(error) { console.error(error); window.__SLATE_CRASH__?.(error); }
   render() {
     if (this.state.error) {
-      return React.createElement("div", { role: "alert", "data-slate-crash": "1", style: { maxWidth: 560, margin: "48px auto", padding: "20px 24px", borderRadius: 12, border: "1px solid rgba(248,113,113,0.35)", background: "rgba(248,113,113,0.08)", fontFamily: "system-ui, sans-serif", lineHeight: 1.5 } },
-        React.createElement("h2", { style: { margin: "0 0 8px", fontSize: 16, fontWeight: 600 } }, "This app failed to render"),
-        React.createElement("pre", { style: { margin: "0 0 8px", padding: "10px 12px", borderRadius: 8, background: "rgba(0,0,0,0.25)", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word" } }, String(this.state.error?.message || this.state.error)),
-        React.createElement("p", { style: { margin: 0, fontSize: 12, opacity: 0.75 } }, "This error was logged automatically. Ask Yuki to fix and republish this app.")
+      return React.createElement("div", { role: "alert", "data-slate-crash": "1" },
+        React.createElement("h2", null, "This app failed to render"),
+        React.createElement("pre", null, String(this.state.error?.message || this.state.error))
       );
     }
     return this.props.children;
@@ -254,10 +257,10 @@ function buildProductHtml(input: BuildSlateHtmlOptions, title: string): string {
     theme: "light",
     surface: "product",
   });
-  const prepaint = `(() => { try { const root = document.documentElement; const stored = localStorage.getItem("zyzz-color-scheme"); const scheme = stored === "dark" || stored === "light" ? stored : "light"; root.style.colorScheme = scheme; root.dataset.colorScheme = scheme; root.dataset.theme = scheme; } catch {} })();`;
   return `<!doctype html>
-<html lang="en" data-theme="light" style="color-scheme: light">
+<html lang="en">
   <head>
+    <script>${ZYZZ_INIT_SCRIPT}</script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
@@ -266,8 +269,6 @@ function buildProductHtml(input: BuildSlateHtmlOptions, title: string): string {
     ${meta}
     ${slateBase}
     ${base}
-    <style>html,body,#root{min-height:100%}body{margin:0;background:var(--z-tds_2f_web-color-background-primary,#fff);color:var(--z-tds_2f_web-color-content-primary,#000)}#root{display:flow-root}</style>
-    <script data-zyzz="color-scheme">${prepaint}</script>
     <link rel="stylesheet" href="${escapeAttribute(runtimeAssetUrl("tds.css", input.runtimeOrigin))}">
     <script type="importmap">${JSON.stringify({ imports: productImportMap(input.runtimeOrigin) }, null, 2)}</script>
     ${context}

@@ -47,8 +47,6 @@ const LazyScheduledTasksPage = lazyChunk(loadRoutines, (m) => m.ScheduledTasksPa
 const LazyRoutineDetailPage = lazyChunk(() =>
   loadRoutineDetail().then((m) => ({ default: m.RoutineDetailPage })),
 )
-const LazySlatePage = lazyChunk(() => import("~/slate/SlatePage"), (m) => m.SlatePage)
-const LazySlateIndexPage = lazyChunk(() => import("~/slate/SlateIndexPage"))
 const LazyPackagePage = lazyChunk(() => import("~/packages/PackagePage"), (m) => m.PackagePage)
 const LazyMcpOAuthCallbackPage = lazyChunk(() => import("~/pages/McpOAuthCallbackPage"))
 
@@ -83,11 +81,9 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
   )
 }
 
-const isSlatePath = (pathname: string) => pathname === "/a" || pathname.startsWith("/a/")
-
 if (typeof window !== "undefined") {
   const path = window.location.pathname
-  if (path !== "/mcp/oauth/callback" && !isSlatePath(path)) {
+  if (path !== "/mcp/oauth/callback") {
     void loadAppShell()
       .then(() => {
         if (path === "/" || path.startsWith("/c/")) {
@@ -158,7 +154,6 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
     }, 240)
   }, [flagUser])
 
-  const isSlateRoute = isSlatePath(pathname)
   const isCallbackRoute = pathname === "/connect/callback"
   // Stale-while-revalidate: a returning user's app renders from cache at once; only a confirmed sign-out or another
   // user's backend (BackendSync clears it) sends them to onboarding. Clerk loading never blocks or flips the app.
@@ -175,32 +170,26 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
       <ToastProvider position="top-right">
         <AnchoredToastProvider>
           {!needsOnboarding && (
-            isSlateRoute ? (
-              <div className="h-dvh w-full overflow-hidden">
-                <Outlet />
-              </div>
-            ) : (
-              <div
-                className={cn(
-                  // Opacity only: only active during the brief post-onboarding reveal.
-                  "h-dvh w-full",
-                  revealPhase !== "idle" && "transition-opacity duration-200 ease-out",
-                  revealPhase === "revealing" ? "opacity-0" : "opacity-100",
-                )}
-              >
-                <Suspense fallback={<YukiBootSplash />}>
-                  <LazyAppShell pathname={pathname} onNavigateThread={handleNavigateThread}>
-                    <Outlet />
-                  </LazyAppShell>
+            <div
+              className={cn(
+                // Opacity only: only active during the brief post-onboarding reveal.
+                "h-dvh w-full",
+                revealPhase !== "idle" && "transition-opacity duration-200 ease-out",
+                revealPhase === "revealing" ? "opacity-0" : "opacity-100",
+              )}
+            >
+              <Suspense fallback={<YukiBootSplash />}>
+                <LazyAppShell pathname={pathname} onNavigateThread={handleNavigateThread}>
+                  <Outlet />
+                </LazyAppShell>
+              </Suspense>
+              {/* Isolated boundary: a Lightbox chunk failure must never take down AppShell. */}
+              <ErrorBoundary variant="silent" label="lightbox">
+                <Suspense fallback={null}>
+                  <LazyLightboxHost />
                 </Suspense>
-                {/* Isolated boundary: a Lightbox chunk failure must never take down AppShell. */}
-                <ErrorBoundary variant="silent" label="lightbox">
-                  <Suspense fallback={null}>
-                    <LazyLightboxHost />
-                  </Suspense>
-                </ErrorBoundary>
-              </div>
-            )
+              </ErrorBoundary>
+            </div>
           )}
 
           {(needsOnboarding || revealPhase !== "idle") && (
@@ -246,23 +235,6 @@ function PackagePageRoute() {
   return (
     <PageSuspense>
       <LazyPackagePage packageId={params._splat ?? ""} />
-    </PageSuspense>
-  )
-}
-
-function SlatePageRoute() {
-  const { slug } = useParams({ from: "/a/$slug" })
-  return (
-    <PageSuspense>
-      <LazySlatePage slug={slug} />
-    </PageSuspense>
-  )
-}
-
-function SlateIndexRoute() {
-  return (
-    <PageSuspense>
-      <LazySlateIndexPage />
     </PageSuspense>
   )
 }
@@ -434,18 +406,6 @@ const packageRoute = createRoute({
   component: PackagePageRoute,
 })
 
-const slateIndexRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/a",
-  component: SlateIndexRoute,
-})
-
-const slateRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/a/$slug",
-  component: SlatePageRoute,
-})
-
 function FallbackRoute() {
   return (
     <PageSuspense>
@@ -474,8 +434,6 @@ const routeTree = rootRoute.addChildren([
   routineDetailRoute,
   routineRunRoute,
   packageRoute,
-  slateIndexRoute,
-  slateRoute,
   fallbackRoute,
 ])
 

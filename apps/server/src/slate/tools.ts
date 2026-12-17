@@ -172,64 +172,48 @@ Minimal brief:
     case "product":
       return `## Product surface (app.tsx)
 
-The Product page renders full-screen on a crisp Tempo Light canvas (\`#ffffff\` background, \`#000000\` primary ink, Inter + JetBrains Mono fonts) and auto-mounts your default export inside an ErrorBoundary. Build wide, full-viewport layouts — NEVER wrap the whole page in a single \`<Surface>\` card or a narrow left-aligned box:
+The Product page loads \`@tempoxyz/ds\` (\`tds.css\` + official Zyzz initializer + import map) and mounts your default export directly into \`#root\`. Compose TDS layout primitives (\`Container\`, \`AppShell\`, \`AdminShell\`, \`Stack\`, \`Inline\`, \`Grid\`, \`Inset\`, \`Separator\`) directly — do NOT write custom page wrapper styles or wrap the whole page in \`<Surface>\`:
 
 \`\`\`tsx
-import { Button, Separator, Stack, TextInput, style } from "@tempoxyz/ds";
-
-const shell = style({ minHeight: "100dvh !custom", backgroundColor: "background.primary", color: "content.primary" });
-const inner = style({ maxWidth: "1200px !custom", marginInline: "auto !custom", paddingInline: "32" });
-const topbar = style({
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: "16",
-  paddingBlock: "20",
-  borderBottom: "1px solid var(--z-tds_2f_web-color-line-primary) !custom",
-});
-const mainGrid = style({
-  display: "grid",
-  gridTemplateColumns: "minmax(0, 1.35fr) minmax(0, 1fr) !custom",
-  gap: "40",
-  paddingBlock: "32",
-  alignItems: "start",
-});
-const monoLabel = style({ typography: "mono.m1", color: "content.secondary" });
+import { Button, Container, Grid, Inline, Inset, Separator, Stack, TextInput } from "@tempoxyz/ds";
 
 export default function App() {
   return (
-    <div {...shell()}>
-      <div {...inner()}>
-        <header {...topbar()}>
-          <strong {...style({ typography: "heading.h3" })()}>App Title</strong>
-          <Button>Primary action</Button>
-        </header>
-        <main {...mainGrid()}>
-          <Stack gap="20">
-            <span {...monoLabel()}>SECTION · LIVE</span>
-            <TextInput.Group>
-              <TextInput.Control placeholder="Search or add..." aria-label="Search or add" />
-            </TextInput.Group>
-          </Stack>
-          <Stack gap="16">
-            <Separator />
-          </Stack>
-        </main>
-      </div>
-    </div>
+    <Container render={<main />} size="wide">
+      <Inset block="24">
+        <Stack gap="24">
+          <Inline render={<header />} align="center" justify="between" gap="16">
+            <h1>App Title</h1>
+            <Button>Primary action</Button>
+          </Inline>
+          <Separator />
+          <Grid fit="large" gap="24">
+            <Stack gap="16">
+              <TextInput.Group>
+                <TextInput.Control placeholder="Search or add..." aria-label="Search or add" />
+              </TextInput.Group>
+            </Stack>
+            <Stack gap="16">
+              <p>Secondary panel</p>
+            </Stack>
+          </Grid>
+        </Stack>
+      </Inset>
+    </Container>
   );
 }
 \`\`\`
 
 Allowed imports only: ${ALLOWED_PRODUCT_IMPORTS}. No other packages, CSS files, or external scripts. Relative imports must resolve to a file in the app.
 
-Layout & visual craft rules (Tempo editorial standard):
-- Always build **full-screen, centered wide layouts** (\`maxWidth: "1200px !custom"\`, \`marginInline: "auto !custom"\`, generous \`paddingInline: "32"\` or \`<AppShell.Root>\` for multi-view tools). NEVER wrap the entire app in \`<Surface>\` (which renders a bordered card) and NEVER left-align a narrow \`maxWidth\` block.
-- Use whitespace, hairline \`<Separator />\` dividers, crisp typography (\`heading.h1..h3\`, \`body.b1..b2\`), and tabular monospace (\`typography: "mono.m1"\`) for counts, dates, and indices instead of nesting gray boxes inside gray boxes. Use \`<Surface>\` only for discrete secondary panels or hero cards.
-- Default canvas is crisp Tempo Light (\`#ffffff\`, pure black primary buttons, high-contrast ink). Use responsive multi-column grids on desktop (e.g. controls/list on the left, visual/chart/summary on the right) that collapse cleanly on mobile.
+TDS layout primitives (use these instead of custom CSS wrappers):
+- \`<Container size="wide" | "medium" | "narrow" | "full" gutter render={<main />}>\` — centers content at TDS breakpoints (\`wide\` = \`1280px\` default) with responsive inline gutters (\`24px\` → \`32px\`).
+- \`<AppShell.Root>\` (\`Sidebar\`, \`Main\`, \`Header\`, \`Title\`, \`Trigger\`) or \`<AdminShell>\` (from \`@tempoxyz/ds/admin\`) — full multi-view application frame with sticky sidebar and mobile drawer.
+- \`<Stack gap="0|4|8|12|16|24|32|48|64">\`, \`<Inline align="..." justify="start|center|end|between" gap="..." wrap>\`, \`<Grid fit="small|medium|large" | columns={...} gap="...">\`, \`<Inset space|inline|block="...">\`, \`<Separator />\`.
+- \`<Surface size="small|medium|large">\` — use ONLY for discrete cards/panels inside a \`Grid\` or \`Stack\`, NEVER to wrap the whole page.
 
 TDS rules:
-- Compose \`@tempoxyz/ds\` components and layout primitives first. Do not rebuild buttons, inputs, dialogs, menus, tables, or charts from raw HTML.
+- Compose \`@tempoxyz/ds\` components and layout primitives first. Do not rebuild buttons, inputs, dialogs, menus, tables, or charts from raw HTML, and avoid custom wrapper styles.
 - Many \`@tempoxyz/ds\` exports are compound namespace objects (never render the bare namespace as \`<TextInput />\`, \`<Tabs />\`, \`<Dialog />\`, \`<Select />\`, \`<Progress />\`, \`<Field />\`, etc., which throws React #130). Always use their subcomponents:
   - \`<TextInput.Group><TextInput.Control value={v} onChange={(e) => setV(e.target.value)} placeholder="..." /></TextInput.Group>\` (parts: \`Group, Control, Prefix, Suffix, Clear\`)
   - \`<Tabs.Root defaultValue="a"><Tabs.List><Tabs.Tab value="a">Tab</Tabs.Tab></Tabs.List><Tabs.Panel value="a">...</Tabs.Panel></Tabs.Root>\`
@@ -237,11 +221,11 @@ TDS rules:
   - \`<Select.Root><Select.Trigger><Select.Value /></Select.Trigger><Select.Popup><Select.Item value="a">A</Select.Item></Select.Popup></Select.Root>\`
   - \`<Progress.Root value={pct}><Progress.Track><Progress.Indicator /></Progress.Track></Progress.Root>\`
   - \`<Field.Root><Field.Label>Label</Field.Label>...<Field.Error /></Field.Root>\`
-- Use \`style({...})\` for app-specific layout and typography. Write real TDS tokens without the category prefix:
+- Only use \`style({...})\` for component-specific TDS tokens when a primitive prop isn't enough:
   - Colors: \`background.primary | background.secondary | background.elevated | container.regular | container.subtle | container.strong | content.primary | content.secondary | content.tertiary | content.accent | content.positive | content.negative | content.warning | line.primary | line.secondary | line.card\`
-  - Radii: \`none | 3xs | 2xs | xs | sm | md | lg | xl | 2xl | full\` (not \`s\`, \`m\`, or \`max\`)
+  - Radii: \`none | 3xs | 2xs | xs | sm | md | lg | xl | 2xl | full\`
   - Typography: \`display.d1..d2 | heading.h1..h4 | body.b1..b3 | body.b1Strong..b3Strong | label.l2..l3 | mono.m1 | value.v1..v3\`
-  - Spacing: \`0 | 4 | 8 | 12 | 16 | 20 | 24 | 32 | 40 | 48\`, Shadows: \`small | regular | large\`, Borders: \`thin | regular | thick\`. Use \`!custom\` for literal values such as \`"12px !custom"\`.
+  - Spacing: \`0 | 4 | 8 | 12 | 16 | 20 | 24 | 32 | 40 | 48\`, Shadows: \`small | regular | large\`, Borders: \`thin | regular | thick\`.
 - Icons from \`@tempoxyz/ds/icons\` use bare PascalCase names without an \`Icon\` suffix (e.g. \`Plus\`, \`Check\`, \`Delete\`, \`Search\`, \`Settings\`, \`Refresh\`, \`Edit\`, \`ExternalLink\`).
 - Do not use inline \`style\` with raw colors or lengths. Use \`style()\` and tokens.
 - Do not render \`<style>\` tags. Do not use \`asChild\`; use the \`render\` prop.

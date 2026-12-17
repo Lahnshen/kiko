@@ -30,41 +30,29 @@ export const TDS_EXPORT_MANIFEST: TdsExportManifest = {
 const SLATE_DOC_SECTIONS = {
   product: `## Product surface (app.tsx)
 
-The Product page loads \`/slate-runtime/v2/tds.css\`, an import map, and your entry module in crisp Tempo Light (\`#fff\` canvas, \`#000\` ink). Mount React yourself into \`#root\`:
+The Product page loads \`/slate-runtime/v2/tds.css\`, the official Zyzz initializer, an import map, and your entry module. Compose TDS layout primitives (\`Container\`, \`AppShell\`, \`AdminShell\`, \`Stack\`, \`Inline\`, \`Grid\`, \`Inset\`, \`Separator\`) directly with zero custom wrapper styles:
 
 \`\`\`tsx
 import { createRoot } from "react-dom/client";
-import { Button, Stack, style } from "@tempoxyz/ds";
-
-const shell = style({
-  maxWidth: "1200px !custom",
-  marginInline: "auto !custom",
-  paddingInline: "32px !custom",
-  paddingBlock: "24px !custom",
-  display: "grid",
-  gap: "32",
-});
-const topbar = style({
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  paddingBottom: "20",
-  borderBottom: "1px solid rgba(0, 0, 0, 0.12) !custom",
-});
+import { Button, Container, Grid, Inline, Inset, Separator, Stack } from "@tempoxyz/ds";
 
 function App() {
   return (
-    <div {...shell()}>
-      <header {...topbar()}>
-        <h1>Workspace</h1>
-        <Button>New item</Button>
-      </header>
-      <main>
-        <Stack gap="16">
-          <p>Full-screen editorial layout on the open canvas.</p>
+    <Container render={<main />} size="wide">
+      <Inset block="24">
+        <Stack gap="24">
+          <Inline render={<header />} align="center" justify="between" gap="16">
+            <h1>Workspace</h1>
+            <Button>New item</Button>
+          </Inline>
+          <Separator />
+          <Grid fit="large" gap="24">
+            <section>Primary</section>
+            <section>Secondary</section>
+          </Grid>
         </Stack>
-      </main>
-    </div>
+      </Inset>
+    </Container>
   );
 }
 
@@ -76,11 +64,10 @@ Allowed imports only: ${[...TDS_ALLOWED_IMPORTS].join(", ")}. No other packages,
 Components available from @tempoxyz/ds: ${manifest.web.join(", ")}.
 
 Rules:
-- Full-screen wide layout first: NEVER wrap the whole app in a \`<Surface>\` box or narrow left-aligned card. Center a wide \`1200px\`–\`1280px\` editorial shell directly on the clean white canvas with generous whitespace, hairline dividers, and multi-column desktop grids (\`repeat(auto-fit, ...)\` or \`1.2fr 0.8fr\`).
-- Compose TDS components and layout primitives first. Do not rebuild buttons, inputs, dialogs, menus, tables, or charts from raw HTML.
+- Use TDS's built-in layout primitives (\`Container\`, \`AppShell\`, \`AdminShell\`, \`Stack\`, \`Inline\`, \`Grid\`, \`Inset\`, \`Separator\`) instead of custom page wrapper styles. NEVER wrap the whole page in \`<Surface>\`.
+- Compose TDS components first. Do not rebuild buttons, inputs, dialogs, menus, tables, or charts from raw HTML.
 - Compound TDS namespaces (never render the bare namespace directly, which causes React #130): \`TextInput\` (\`<TextInput.Group><TextInput.Control /></TextInput.Group>\`), \`Tabs\` (\`Root/List/Tab/Panel\`), \`Dialog\` (\`Root/Trigger/Popup/Header/Title/Body/Close\`), \`Select\` (\`Root/Trigger/Value/Popup/Item\`), \`Progress\` (\`Root/Track/Indicator\`), \`Field\` (\`Root/Label/Error\`), \`Empty\` (\`Root/Title/Description/Actions\`), \`Accordion\`, \`Popover\`, \`Menu\`, \`Drawer\`, \`Tooltip\`, \`Slider\`, \`RadioGroup\`, \`NumberField\`, \`DatePicker\`, \`Fieldset\`, \`AppShell\`, \`AdminShell\`.
-- Use \`style({...})\` for app-specific layout and typography. The runtime shim resolves TDS tokens to CSS variables; no Zyzz compiler step is needed.
-- Token values are written without the category prefix: \`padding: "24"\`, \`color: "content.primary"\`, \`borderRadius: "xs"\`, \`boxShadow: "regular"\`, \`typography: "body.b2"\` (and \`mono.m1\` for dates/counts/indices). Use \`!custom\` for a literal value (for example \`"12px !custom"\`).
+- Only reach for \`style({...})\` when a component prop isn't enough; token values are written without the category prefix (\`padding: "24"\`, \`color: "content.primary"\`, \`borderRadius: "xs"\`, \`typography: "body.b2"\`, \`mono.m1\`).
 - Keep one primary action per section, label icon-only controls with aria-label, and preserve native semantics.
 - Crypto and Tempo-branded TDS exports are intentionally unavailable. Build generic layouts instead.`,
 
