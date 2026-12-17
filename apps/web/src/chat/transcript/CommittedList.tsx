@@ -45,6 +45,7 @@ import { L0_HOLD_ATTRIBUTE, retireL0Paint } from "~/lib/l0"
 import { installColumnSlide, installRowGlide } from "./stream-motion"
 import { cn } from "~/lib/utils"
 import {
+  HISTORY_ON_OPEN,
   useConnection,
   historyPageMs,
   prefetchHistory,
@@ -222,7 +223,6 @@ const TIMELINE_MAINTAIN_VISIBLE_CONTENT_POSITION = {
  * covers in two page round trips (measured per backend). Whenever the runway is shorter, pages chain back to back.
  * Rows outside DRAW_DISTANCE_PX of the viewport are not rendered, so a long chat costs what is near the screen.
  */
-const HISTORY_ON_OPEN = 300
 const HISTORY_AHEAD_SCREENS = 4
 const HISTORY_AHEAD_ENTRIES = 120
 const DRAW_DISTANCE_PX = 1_200
@@ -760,10 +760,21 @@ export const CommittedList = memo(function CommittedList({
 
   // History ahead of the reader: a page or five once the chat is open, two more whenever the top comes near.
   const entryCount = committed.entries.length
+  const needsInitialHistory = committed.loaded && hasOlder && entryCount < HISTORY_ON_OPEN
+  const [initialHistorySettledSession, setInitialHistorySettledSession] = useState<string | null>(null)
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- starts loading this chat's older history once its window is in, so scrolling up never waits
   useEffect(() => {
-    if (committed.loaded && hasOlder) void prefetchHistory(sessionId, HISTORY_ON_OPEN)
-  }, [committed.loaded, hasOlder, sessionId])
+    if (!needsInitialHistory || initialHistorySettledSession === sessionId) return
+    let cancelled = false
+    void prefetchHistory(sessionId, HISTORY_ON_OPEN).finally(() => {
+      if (!cancelled) setInitialHistorySettledSession(sessionId)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [initialHistorySettledSession, needsInitialHistory, sessionId])
+  const historyReady =
+    !hasOlder || entryCount >= HISTORY_ON_OPEN || initialHistorySettledSession === sessionId
   const loadAhead = useCallback(() => {
     if (hasOlder) void prefetchHistory(sessionId, entryCount + HISTORY_AHEAD_ENTRIES)
   }, [entryCount, hasOlder, sessionId])
@@ -816,9 +827,31 @@ export const CommittedList = memo(function CommittedList({
 
   const viewportHeight = viewportElement?.clientHeight ?? 1
 
-  // index.html's skeleton of this screen stays up until the rows under it are laid out, then fades into them.
+  // index.html's skeleton of this screen stays up until the full first window (not just a hot suffix) is laid
+  // out and the list has settled, then fades into it. No partial transcript flash, no scroll jump.
   const [laidOutSession, setLaidOutSession] = useState<string | null>(null)
-  const holdL0 = !showEmptyState && !committed.error && (!committed.loaded || (rows.length > 0 && laidOutSession !== sessionId))
+  const [l0ReleasedSession, setL0ReleasedSession] = useState<string | null>(null)
+  const canReleaseL0 =
+    !showEmptyState &&
+    !committed.error &&
+    committed.loaded &&
+    rows.length > 0 &&
+    historyReady &&
+    laidOutSession === sessionId
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- holds the L0 paint until the list has committed its first complete layout
+  useEffect(() => {
+    if (l0ReleasedSession === sessionId || !canReleaseL0) return
+    let first = 0
+    let second = 0
+    first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setL0ReleasedSession(sessionId))
+    })
+    return () => {
+      cancelAnimationFrame(first)
+      cancelAnimationFrame(second)
+    }
+  }, [canReleaseL0, l0ReleasedSession, sessionId])
+  const holdL0 = !showEmptyState && !committed.error && l0ReleasedSession !== sessionId
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fades the inline L0 boot paint once this transcript stops holding it
   useLayoutEffect(() => {
     if (!holdL0) retireL0Paint()

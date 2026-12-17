@@ -158,16 +158,17 @@ describe("generated service worker caches", () => {
   const matchingShell = (label: string) =>
     shellResponse(`<html><script type="module" src="/assets/index-abc.js"></script>${label}</html>`)
 
-  it("serves fresh network HTML on navigation and falls back to cached shell when network stalls or fails", async () => {
+  it("serves the cached shell immediately on navigation and revalidates it in the background", async () => {
     const fetchMock = vi.fn(async () => matchingShell("fresh-network"))
     const harness = createHarness(fetchMock)
     await harness.cacheFor("yuki-shell-build-1").put("/", matchingShell("cached-shell"))
 
-    const fresh = await harness.dispatch("fetch", { request: request("/c/thread/123", "GET", "navigate") })
-    expect(await (await fresh.response!).text()).toContain("fresh-network")
+    const first = await harness.dispatch("fetch", { request: request("/c/thread/123", "GET", "navigate") })
+    expect(await (await first.response!).text()).toContain("cached-shell")
     expect(await (await harness.cacheFor("yuki-shell-build-1").match("/"))!.text()).toContain("fresh-network")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
 
-    // When offline / network fails, serve the cached shell immediately.
+    // When offline / network fails, still serve the cached shell immediately.
     const offlineHarness = createHarness(
       vi.fn(async () => {
         throw new Error("offline")
@@ -176,8 +177,9 @@ describe("generated service worker caches", () => {
     await offlineHarness.cacheFor("yuki-shell-build-1").put("/", matchingShell("cached-shell"))
     const offline = await offlineHarness.dispatch("fetch", { request: request("/c/thread/123", "GET", "navigate") })
     expect(await (await offline.response!).text()).toContain("cached-shell")
+    expect(await (await offlineHarness.cacheFor("yuki-shell-build-1").match("/"))!.text()).toContain("cached-shell")
 
-    // When network stalls past timeout, abort timer triggers fallback to cached shell.
+    // A stalled revalidation never delays the cached shell response.
     const stalledHarness = createHarness((_input, init) => {
       return new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(new Error("aborted")))
@@ -189,8 +191,10 @@ describe("generated service worker caches", () => {
       { request: request("/c/thread/123", "GET", "navigate") },
       { awaitWaits: false },
     )
-    for (const fire of stalledHarness.timers.values()) fire()
     expect(await (await stalled.response!).text()).toContain("stalled-fallback")
+    for (const fire of stalledHarness.timers.values()) fire()
+    await Promise.all(stalled.waits)
+    expect(await (await stalledHarness.cacheFor("yuki-shell-build-1").match("/"))!.text()).toContain("stalled-fallback")
   })
 
   it("never poisons an old build's shell cache with HTML referencing a different entry asset", async () => {
@@ -202,12 +206,12 @@ describe("generated service worker caches", () => {
     await cache.put("/", matchingShell("build-1-shell"))
 
     const first = await harness.dispatch("fetch", { request: request("/c/thread/123", "GET", "navigate") })
-    expect(await (await first.response!).text()).toContain("newer-build")
+    expect(await (await first.response!).text()).toContain("build-1-shell")
     expect(await (await cache.match("/"))!.text()).toContain("build-1-shell")
     expect(harness.self.registration.update).toHaveBeenCalledTimes(1)
   })
 
-  it("uses navigation preload when available", async () => {
+  it("uses navigation preload to refresh the cached shell in the background and on a cold miss", async () => {
     const fetchMock = vi.fn(async () => matchingShell("network"))
     const harness = createHarness(fetchMock)
     const cache = harness.cacheFor("yuki-shell-build-1")
@@ -217,12 +221,21 @@ describe("generated service worker caches", () => {
       request: request("/", "GET", "navigate"),
       preloadResponse: Promise.resolve(matchingShell("preloaded-shell")),
     })
+    expect(await (await result.response!).text()).toContain("old-shell")
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(await (await result.response!).text()).toContain("preloaded-shell")
     expect(await (await cache.match("/"))!.text()).toContain("preloaded-shell")
+
+    const coldHarness = createHarness(fetchMock)
+    const cold = await coldHarness.dispatch("fetch", {
+      request: request("/", "GET", "navigate"),
+      preloadResponse: Promise.resolve(matchingShell("preloaded-cold")),
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await (await cold.response!).text()).toContain("preloaded-cold")
+    expect(await (await coldHarness.cacheFor("yuki-shell-build-1").match("/"))!.text()).toContain("preloaded-cold")
   })
 
-  it("falls back to cached shell on non-HTML, non-basic, or 500 navigation responses", async () => {
+  it("keeps serving the cached shell when revalidation returns non-HTML, non-basic, or failing responses", async () => {
     for (const fetchImpl of [
       vi.fn(async () => {
         throw new Error("offline")

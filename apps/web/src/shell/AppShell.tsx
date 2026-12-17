@@ -121,6 +121,7 @@ export function AppShell({
   const activeThreadId = useActiveThreadId()
   const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen)
   const rightSidebarOpen = useWorkspaceStore((s) => s.rightSidebarOpen)
+  const rightSidebarWidth = useWorkspaceStore((s) => s.rightSidebarWidth)
   const rightSidebarExpanded = useWorkspaceStore((s) => s.rightSidebarExpanded)
   const paletteOpen = useWorkspaceStore((s) => s.paletteOpen)
   const shortcutsOpen = useWorkspaceStore((s) => s.shortcutsOpen)
@@ -474,7 +475,16 @@ export function AppShell({
 
         {rightPanelMounted && (
           <ErrorBoundary variant="panel" label="right panel">
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <div
+                  aria-hidden="true"
+                  data-l0-hold=""
+                  className="hidden h-full shrink-0 border-s border-hairline bg-page min-[981px]:block"
+                  style={{ width: rightSidebarWidth }}
+                />
+              }
+            >
               <LazyChatRightPanel
                 ref={rightPanelTabsRef}
                 currentChannelId={activeThreadId || null}

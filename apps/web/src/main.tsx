@@ -232,6 +232,10 @@ async function start(): Promise<void> {
   // backend is known: at once for a returning user's cached config, after onboarding for a new one.
   if (chatBoot) {
     runtime.runFork(Layer.launch(LiveSync.layer))
+    // A returning user's stored config is already known: start the IndexedDB boot read immediately so the full
+    // cached transcript and stream cursor are in memory before the socket opens. Onboarding users still wait for
+    // their backend config through the stream below.
+    if (getBackendConfig() !== null) bootApp()
     runtime.runFork(
       Effect.flatMap(BackendConfig, (config) =>
         config.connectionChanges.pipe(

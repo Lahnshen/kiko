@@ -114,10 +114,25 @@ describe("retiring the L0 paint", () => {
     loading.setAttribute(L0_HOLD_ATTRIBUTE, "")
     document.body.appendChild(loading)
     retireL0Paint()
-    vi.advanceTimersByTime(1_200)
+    vi.advanceTimersByTime(7_999)
+    expect(window.__kikoL0).toBe(l0)
+    vi.advanceTimersByTime(1)
     expect(window.__kikoL0).toBeUndefined()
     vi.advanceTimersByTime(150)
     expect(l0.isConnected).toBe(false)
+  })
+
+  it("releases automatically when the last subtree holding the paint stops loading", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({ matches: false, media: query }) as MediaQueryList)
+    const l0 = paint("/c/chat-1")!
+    const loading = document.createElement("div")
+    loading.setAttribute(L0_HOLD_ATTRIBUTE, "")
+    document.body.appendChild(loading)
+    retireL0Paint()
+    expect(window.__kikoL0).toBe(l0)
+    loading.removeAttribute(L0_HOLD_ATTRIBUTE)
+    await vi.waitFor(() => expect(window.__kikoL0).toBeUndefined())
+    expect(l0.style.opacity).toBe("0")
   })
 
   it("removes immediately with zero fade delay under prefers-reduced-motion: reduce", () => {
