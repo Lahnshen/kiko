@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Backends from "../src/Backends.js";
 import type { ControlPlaneEnv } from "../src/env.js";
+import * as GatewaySession from "../src/GatewaySession.js";
 import worker from "../src/index.js";
 import * as SlateRouter from "../src/SlateRouter.js";
 import type { RegisterSlateAppInput } from "../src/SlateRouter.js";
@@ -516,30 +517,49 @@ describe("SlateRouter subdomain requests", () => {
     expect(seen[0]!.url).toBe(`https://yuki.fake-sub.workers.dev/s/${slug}/`);
   });
 
-  it("serves /slate-runtime assets from ASSETS with immutable cross-origin caching", async () => {
+  it("serves /slate-runtime JS with short revalidation and fonts as immutable cross-origin assets", async () => {
     const slug = "router-runtime-assets";
     await register(slug, { visibility: "public" });
-    let fetchedPath = "";
+    const fetchedPaths: string[] = [];
     const assets = {
       fetch: async (request: Request) => {
-        fetchedPath = new URL(request.url).pathname;
-        return new Response("console.log('tds')", {
-          headers: { "content-type": "application/javascript" },
+        const pathname = new URL(request.url).pathname;
+        fetchedPaths.push(pathname);
+        return new Response(pathname.endsWith(".woff2") ? "font" : "console.log('tds')", {
+          headers: {
+            "content-type": pathname.endsWith(".woff2") ? "font/woff2" : "application/javascript",
+          },
         });
       },
     } as unknown as ControlPlaneEnv["ASSETS"];
-    const response = await run(
+    const jsRes = await run(
       SlateRouter.routeSubdomainRequest(
         new Request(`https://${slug}.tock.site/slate-runtime/v2/tds.js`),
         { ...env, ASSETS: assets },
         slug,
       ),
     );
-    expect(fetchedPath).toBe("/slate-runtime/v2/tds.js");
-    expect(response.status).toBe(200);
-    expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-    expect(response.headers.get("access-control-allow-origin")).toBe("*");
-    expect(response.headers.get("content-type")).toBe("application/javascript");
+    expect(jsRes.status).toBe(200);
+    expect(jsRes.headers.get("cache-control")).toBe(
+      "public, max-age=300, stale-while-revalidate=86400",
+    );
+    expect(jsRes.headers.get("access-control-allow-origin")).toBe("*");
+    expect(jsRes.headers.get("content-type")).toBe("application/javascript");
+
+    const fontRes = await run(
+      SlateRouter.routeSubdomainRequest(
+        new Request(`https://${slug}.tock.site/slate-runtime/v2/fonts/inter-var.woff2`),
+        { ...env, ASSETS: assets },
+        slug,
+      ),
+    );
+    expect(fontRes.status).toBe(200);
+    expect(fontRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(fontRes.headers.get("access-control-allow-origin")).toBe("*");
+    expect(fetchedPaths).toEqual([
+      "/slate-runtime/v2/tds.js",
+      "/slate-runtime/v2/fonts/inter-var.woff2",
+    ]);
   });
 
   it("invalidates the 15s L1 cache on register and unregister", async () => {
@@ -873,22 +893,77 @@ describe("Slate control-plane registry routes", () => {
     expect(seen).toEqual(["https://clerk.kiko.works/.well-known/jwks.json"]);
   });
 
-  it("redirects top-level browser visits from app.kiko.works/s/<slug>/ to /a/<slug>", async () => {
+  it("bounces browser HTML visits to unregistered or private a-<slug>.kiko.works through /api/control/slate/open/:slug", async () => {
+    const slug = "direct-open-bounce";
+    const bounceRes = await worker.fetch(
+      new Request(`https://a-${slug}.kiko.works/?tab=today`, {
+        headers: { accept: "text/html,application/xhtml+xml" },
+      }),
+      env,
+    );
+    expect(bounceRes.status).toBe(302);
+    expect(bounceRes.headers.get("location")).toBe(
+      `https://app.kiko.works/api/control/slate/open/${slug}?next=%2F%3Ftab%3Dtoday`,
+    );
+
+    const apiRes = await worker.fetch(
+      new Request(`https://a-${slug}.kiko.works/api/tasks`, {
+        headers: { accept: "application/json" },
+      }),
+      env,
+    );
+    expect(apiRes.status).toBe(404);
+  });
+
+  it("auto-registers and redirects private apps from /api/control/slate/open/:slug using the owner gateway cookie", async () => {
+    const slug = "direct-open-private";
+    const setCookie = await run(
+      GatewaySession.issue(
+        {
+          clerkUserId: "user_direct_open",
+          backendOrigin: "https://yuki.fake-sub.workers.dev",
+          accessKey: "direct-open-key",
+        },
+        MASTER_KEY,
+      ),
+    );
+    const gwCookie = setCookie.split(";")[0]!;
+
+    const seen: Request[] = [];
+    stubUpstream(
+      (request) => seen.push(request),
+      () =>
+        new Response(JSON.stringify({ ok: true, app: { slug, visibility: "private" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
     const res = await worker.fetch(
-      new Request("https://app.kiko.works/s/daily-momentum-m1zmzi/", {
-        headers: { accept: "text/html", "sec-fetch-dest": "document" },
+      new Request(`https://app.kiko.works/api/control/slate/open/${slug}?next=%2Fview`, {
+        headers: { cookie: gwCookie },
       }),
       env,
     );
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toBe("https://app.kiko.works/a/daily-momentum-m1zmzi");
+    const location = res.headers.get("location") ?? "";
+    const target = new URL(location);
+    expect(target.origin).toBe(`https://a-${slug}.kiko.works`);
+    expect(target.pathname).toBe("/view");
+    expect(target.searchParams.get(SlateRouter.SLATE_TICKET_PARAM)).toBeTruthy();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toBe(`https://yuki.fake-sub.workers.dev/api/slate/apps/${slug}`);
+    expect(seen[0]!.headers.get("authorization")).toBe("Bearer direct-open-key");
+    expect(await registryRow(slug)).toMatchObject({
+      clerk_user_id: "user_direct_open",
+      owner_key: "direct-open-key",
+      visibility: "private",
+    });
 
-    const iframeRes = await worker.fetch(
-      new Request("https://app.kiko.works/s/daily-momentum-m1zmzi/", {
-        headers: { accept: "text/html", "sec-fetch-dest": "iframe" },
-      }),
+    const unauth = await worker.fetch(
+      new Request(`https://app.kiko.works/api/control/slate/open/${slug}`),
       env,
     );
-    expect(iframeRes.status).toBe(401);
+    expect(unauth.status).toBe(401);
   });
 });

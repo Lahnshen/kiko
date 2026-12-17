@@ -103,8 +103,6 @@ export type SlatePublishResult =
       readonly ok: true;
       readonly app: SlateApp;
       readonly url: string;
-      readonly appUrl: string;
-      readonly publicUrl: string;
       readonly versionNumber: number;
       readonly warnings: readonly string[];
     }
@@ -328,14 +326,6 @@ function slateStoreFailure(error: SlateStoreError): SlatePublishError {
 }
 
 function slateLocalUrl(slug: string): string {
-  return `/s/${encodeURIComponent(slug)}/`;
-}
-
-function slateAppPageUrl(slug: string): string {
-  return `/a/${encodeURIComponent(slug)}`;
-}
-
-function slatePublicSubdomainUrl(slug: string): string {
   return `https://a-${encodeURIComponent(slug)}.kiko.works/`;
 }
 
@@ -415,8 +405,6 @@ export function publishSlateApp(
       ok: true,
       app,
       url,
-      appUrl: slateAppPageUrl(app.slug),
-      publicUrl: slatePublicSubdomainUrl(app.slug),
       versionNumber,
       warnings,
     };

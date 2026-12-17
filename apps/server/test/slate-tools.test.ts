@@ -378,9 +378,7 @@ describe("slate_publish success", () => {
       expect(asString(app.slug)).toMatch(/^weekly-brief-[a-z0-9]{6}$/);
       expect(app.versionNumber).toBe(1);
       expect(result.data.versionNumber).toBe(1);
-      expect(result.data.url).toBe(`/s/${asString(app.slug)}/`);
-      expect(result.data.appUrl).toBe(`/a/${asString(app.slug)}`);
-      expect(result.data.publicUrl).toBe(`https://a-${asString(app.slug)}.kiko.works/`);
+      expect(result.data.url).toBe(`https://a-${asString(app.slug)}.kiko.works/`);
       expect(result.data.warnings).toEqual([]);
       expect(events).toEqual([
         {
@@ -661,7 +659,9 @@ describe("slate_manage share links and event subscriptions", () => {
       expect(created.data.pinnedVersionId).toBe(v1VersionId);
       const token = asString(created.data.shareToken);
       expect(token.startsWith("slk_")).toBe(true);
-      expect(created.data.shareUrl).toBe(`/s/${slug}/?__slate_share=${encodeURIComponent(token)}`);
+      expect(created.data.shareUrl).toBe(
+        `https://a-${slug}.kiko.works/?__slate_share=${encodeURIComponent(token)}`,
+      );
       expect(asRecord(created.data.app)).toMatchObject({
         id: appId,
         hasShareLink: true,

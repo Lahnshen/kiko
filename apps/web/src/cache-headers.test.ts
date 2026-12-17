@@ -75,19 +75,19 @@ describe("web cache headers", () => {
     })
   })
 
-  it("serves Slate runtime v2 entries as immutable with CORS and security headers intact", () => {
-    for (const pathname of [
-      "/slate-runtime/v2/tds.js",
-      "/slate-runtime/v2/tds.css",
-      "/slate-runtime/v2/fonts/Inter-latin.woff2",
-    ]) {
+  it("serves Slate runtime v2 JS/CSS with short revalidation and fonts as immutable with CORS", () => {
+    for (const pathname of ["/slate-runtime/v2/tds.js", "/slate-runtime/v2/tds.css"]) {
       const headers = effectiveHeaders(pathname)
-      expect(headers["cache-control"]).toBe("public, max-age=31536000, immutable")
+      expect(headers["cache-control"]).toBe("public, max-age=300, stale-while-revalidate=86400")
       expect(headers["access-control-allow-origin"]).toBe("*")
       expect(headers["x-content-type-options"]).toBe("nosniff")
       expect(headers["referrer-policy"]).toBe("strict-origin-when-cross-origin")
       expect(headers["permissions-policy"]).toBe("camera=(), geolocation=()")
     }
+    const fontHeaders = effectiveHeaders("/slate-runtime/v2/fonts/Inter-latin.woff2")
+    expect(fontHeaders["cache-control"]).toBe("public, max-age=31536000, immutable")
+    expect(fontHeaders["access-control-allow-origin"]).toBe("*")
+    expect(fontHeaders["x-content-type-options"]).toBe("nosniff")
   })
 
   it("keeps the shell and mutable metadata uncached", () => {

@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Button, buttonClass, IconButton } from "~/components/ui/button";
 import { AppIcon } from "~/components/ui/huge-icon";
-import { slateApi } from "./slate-api";
+import { buildSlateAppUrl, slateApi } from "./slate-api";
 
 type ListState =
   | { readonly status: "loading" }
@@ -52,10 +52,21 @@ function VisibilityBadge({ visibility }: { readonly visibility: SlateApp["visibi
 }
 
 function AppRow({ app }: { readonly app: SlateApp }) {
+  const directUrl = buildSlateAppUrl({ slug: app.slug });
+  const isDirectSubdomain = /^https?:\/\//i.test(directUrl);
+  const href =
+    app.visibility === "private" && isDirectSubdomain
+      ? `/api/control/slate/open/${encodeURIComponent(app.slug)}`
+      : directUrl;
+  const hostLabel = isDirectSubdomain
+    ? directUrl.replace(/^https?:\/\//, "").replace(/\/$/, "")
+    : directUrl;
+
   return (
-    <Link
-      to="/a/$slug"
-      params={{ slug: app.slug }}
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
       className="group flex items-center gap-3 rounded-xl border border-line bg-surface-subtle px-4 py-3 text-primary no-underline transition-colors duration-fast hover:bg-fill-ghost-hover"
     >
       <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -67,7 +78,7 @@ function AppRow({ app }: { readonly app: SlateApp }) {
           <VisibilityBadge visibility={app.visibility} />
         </div>
         <div className="flex min-w-0 items-center gap-2 text-caption text-muted">
-          <span className="truncate">/{app.slug}</span>
+          <span className="truncate">{hostLabel}</span>
           <span aria-hidden="true">·</span>
           <span className="shrink-0">{formatUpdatedAt(app.updatedAt)}</span>
         </div>
@@ -76,7 +87,7 @@ function AppRow({ app }: { readonly app: SlateApp }) {
         icon={ArrowRight01Icon}
         className="size-4 shrink-0 text-muted transition-transform duration-fast group-hover:translate-x-0.5"
       />
-    </Link>
+    </a>
   );
 }
 

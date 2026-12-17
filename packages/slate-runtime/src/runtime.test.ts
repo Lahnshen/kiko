@@ -116,7 +116,7 @@ describe("buildProductHtml", () => {
     );
   });
 
-  it("defaults to system theme", () => {
+  it("defaults to light theme", () => {
     const html = buildProductHtml({
       appId: "a",
       slug: "s",
@@ -125,8 +125,8 @@ describe("buildProductHtml", () => {
       runtimeBaseUrl: "/slate-runtime/v2",
       entryUrl: "/app.js",
     });
-    expect(html).toContain('data-theme="system"');
-    expect(html).toContain("color-scheme: light dark");
+    expect(html).toContain('data-theme="light"');
+    expect(html).toContain("color-scheme: light");
     expect(html).toContain('href="/slate-runtime/v2/tds.css"');
     expect(html).toContain('<meta name="slate-base" content="/">');
   });

@@ -6,7 +6,6 @@ import {
   createRouter,
   Link,
   Outlet,
-  redirect,
   useLocation,
   useNavigate,
   useParams,
@@ -84,8 +83,7 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
   )
 }
 
-const isSlatePath = (pathname: string) =>
-  pathname === "/a" || pathname.startsWith("/a/") || pathname.startsWith("/s/")
+const isSlatePath = (pathname: string) => pathname === "/a" || pathname.startsWith("/a/")
 
 if (typeof window !== "undefined") {
   const path = window.location.pathname
@@ -448,22 +446,6 @@ const slateRoute = createRoute({
   component: SlatePageRoute,
 })
 
-const slateLegacyRedirectRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/s/$slug",
-  beforeLoad: ({ params }) => {
-    throw redirect({ to: "/a/$slug", params: { slug: params.slug }, replace: true })
-  },
-})
-
-const slateLegacySubpathRedirectRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/s/$slug/$",
-  beforeLoad: ({ params }) => {
-    throw redirect({ to: "/a/$slug", params: { slug: params.slug }, replace: true })
-  },
-})
-
 function FallbackRoute() {
   return (
     <PageSuspense>
@@ -494,8 +476,6 @@ const routeTree = rootRoute.addChildren([
   packageRoute,
   slateIndexRoute,
   slateRoute,
-  slateLegacyRedirectRoute,
-  slateLegacySubpathRedirectRoute,
   fallbackRoute,
 ])
 

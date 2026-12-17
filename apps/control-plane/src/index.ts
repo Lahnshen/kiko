@@ -329,24 +329,84 @@ const isArtifactsHost = (url: URL, env: ControlPlaneEnv): boolean => {
   return host !== null && url.hostname === host;
 };
 
-/** Redirects top-level browser navigations to `/s/<slug>` on app.kiko.works into `/a/<slug>`. */
-const bareSlateRedirect = (request: Request, url: URL): Response | null => {
-  if (request.method !== "GET") return null;
-  const match = /^\/s\/([^/]+)\/?$/.exec(url.pathname);
-  if (!match) return null;
-  const fetchDest = request.headers.get("sec-fetch-dest");
-  const wantsHtml =
-    fetchDest === "document" ||
-    (fetchDest !== "iframe" && (request.headers.get("accept") ?? "").includes("text/html"));
-  if (!wantsHtml) return null;
-  try {
-    const slug = normalizeSlateSlug(decodeURIComponent(match[1]!));
-    if (!slug) return null;
-    return Response.redirect(new URL(`/a/${encodeURIComponent(slug)}${url.search}`, url.origin).href, 302);
-  } catch {
-    return null;
-  }
+const SLATE_OPEN_ROUTE = /^\/api\/control\/slate\/open\/([^/]+)\/?$/;
+
+const safeRelativeNext = (raw: string | null): string => {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/";
+  return raw;
 };
+
+/** Direct browser entry for `a-<slug>.kiko.works`: uses the owner's gateway cookie to sync D1 + mint a ticket and redirect full-screen. */
+const openSlateSubdomain = Effect.fn("ControlPlane.openSlateSubdomain")(function* (
+  request: Request,
+  env: ControlPlaneEnv,
+  rawSlug: string,
+  nextRaw: string | null,
+) {
+  const decoded = decodePathSegment(rawSlug);
+  const slug = decoded ? normalizeSlateSlug(decoded) : null;
+  if (!slug) return json({ ok: false, error: "invalid_slug" }, 400);
+  const masterKey = env.CONTROL_PLANE_MASTER_KEY?.trim();
+  if (!masterKey) return json({ ok: false, error: "not_configured" }, 503);
+  const session = yield* GatewaySession.read(request.headers, masterKey);
+  if (Option.isNone(session)) {
+    return new Response("Sign in at https://app.kiko.works to view this app.", {
+      status: 401,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
+    });
+  }
+  const owner = session.value;
+  const existing = yield* SlateRouter.getRegisteredApp(env.AUTH_DB, slug);
+  let visibility: SlateVisibility = existing?.visibility ?? "private";
+  if (!existing || existing.clerkUserId !== owner.sub) {
+    // Check if the signed-in owner actually owns this app on their backend and sync D1 on demand.
+    const lookup = yield* Effect.tryPromise({
+      try: () =>
+        // @effect-diagnostics-next-line globalFetchInEffect:off
+        fetch(`${owner.origin}/api/slate/apps/${encodeURIComponent(slug)}`, {
+          headers: { authorization: `Bearer ${owner.key}` },
+        }),
+      catch: () => null,
+    }).pipe(Effect.result);
+    if (lookup._tag !== "Success" || !lookup.success.ok) {
+      return new Response("App not found.", {
+        status: 404,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
+      });
+    }
+    const payload = yield* Effect.tryPromise({
+      try: () => lookup.success.json() as Promise<{ app?: { visibility?: unknown } }>,
+      catch: () => null,
+    }).pipe(Effect.result);
+    const vis = payload._tag === "Success" ? payload.success?.app?.visibility : undefined;
+    visibility = vis === "public" ? "public" : "private";
+    const synced = yield* SlateRouter.registerApp(env.AUTH_DB, {
+      slug,
+      clerkUserId: owner.sub,
+      ownerKey: owner.key,
+      backendOrigin: owner.origin,
+      visibility,
+    });
+    if (!synced) {
+      return new Response("App unavailable.", {
+        status: 404,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
+      });
+    }
+  }
+  const domain = slateAppsDomain(env);
+  const prefix = slateSubdomainPrefix(env);
+  const nextPath = safeRelativeNext(nextRaw);
+  const target = new URL(`https://${prefix}${slug}.${domain}${nextPath}`);
+  if (visibility === "private") {
+    const ticket = yield* SlateRouter.mintSubdomainTicket(masterKey, { clerkUserId: owner.sub, slug });
+    target.searchParams.set(SlateRouter.SLATE_TICKET_PARAM, ticket);
+  }
+  return new Response(null, {
+    status: 302,
+    headers: { location: target.href, "cache-control": "no-store" },
+  });
+});
 
 const route = Effect.fn("ControlPlane.fetch")(function* (
   request: Request,
@@ -393,8 +453,12 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
     });
   }
 
-  const slateRedirect = bareSlateRedirect(request, url);
-  if (slateRedirect) return slateRedirect;
+  if (request.method === "GET") {
+    const openMatch = SLATE_OPEN_ROUTE.exec(url.pathname);
+    if (openMatch) {
+      return yield* openSlateSubdomain(request, env, openMatch[1]!, url.searchParams.get("next"));
+    }
+  }
 
   if (Gateway.isGatewayPath(url.pathname)) return yield* Gateway.forward(request, env, url);
   // Packaged backend bundles are read through the ASSETS binding by the deploy code and never served publicly.

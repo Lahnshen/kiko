@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.23",
+    releasedAt: "2026-12-17",
+    headline: "Full-screen Tempo Light Slate apps on direct a-<slug>.kiko.works links",
+    summary: "Switched Product Slate apps to crisp Tempo Light (#fff/#000) full-screen wide layouts (matching repo-wrapped.tmpo.site), removed user-facing /s/ and inline iframe wrapper links in favor of direct https://a-<slug>.kiko.works/ links with seamless /api/control/slate/open/:slug auto-auth & D1 sync, and added cache-busting for the Slate browser runtime.",
+    unwrappedTitle: "What’s new in 0.3.23",
+    highlights: [
+      { title: "Direct full-screen a-<slug>.kiko.works links", detail: "Yuki now returns only the direct https://a-<slug>.kiko.works/ URL (no /s/ or iframe chrome), and browser visits auto-sync D1 + authenticate private apps seamlessly", icon: "flash" },
+      { title: "Tempo Light & full-screen editorial layout", detail: "Product apps default to crisp Tempo Light (#ffffff canvas, #000000 ink) and wide centered 1200px shells instead of narrow left-aligned dark cards", icon: "sparkles" },
+      { title: "Cache-busted Slate runtime", detail: "Shortened JS/CSS runtime caching with revision query strings so style token fixes take effect immediately without stale 1-year browser caches", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.22",
     releasedAt: "2026-12-17",
     headline: "Bulletproof Slate artifacts: TDS validation, auto-mount, crash fallback & inline chat cards",

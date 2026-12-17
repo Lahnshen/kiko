@@ -430,6 +430,25 @@ class SlateUpstreamUnreachable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SlateUpstreamUnreachable", { cause: Schema.Defect() }) {}
 
+const isBrowserHtmlNavigation = (request: Request, url: URL): boolean =>
+  request.method === "GET" &&
+  (request.headers.get("accept") ?? "").includes("text/html") &&
+  !url.pathname.startsWith("/api/") &&
+  !url.pathname.startsWith("/_app/") &&
+  !url.pathname.startsWith("/slate-runtime/") &&
+  url.pathname !== "/mcp" &&
+  !url.pathname.startsWith("/webhook/");
+
+const openBounceRedirect = (url: URL, slug: string): Response | null => {
+  if (!url.hostname.toLowerCase().endsWith(".kiko.works")) return null;
+  const next = `${url.pathname}${url.search}`;
+  const location = `https://app.kiko.works/api/control/slate/open/${encodeURIComponent(slug)}?next=${encodeURIComponent(next)}`;
+  return new Response(null, {
+    status: 302,
+    headers: { location, "cache-control": "no-store" },
+  });
+};
+
 export const routeSubdomainRequest = Effect.fn("SlateRouter.routeSubdomainRequest")(function* (
   request: Request,
   env: SlateRouterEnv,
@@ -437,10 +456,15 @@ export const routeSubdomainRequest = Effect.fn("SlateRouter.routeSubdomainReques
 ) {
   const slug = normalizeSlateSlug(requestedSlug);
   if (!slug) return errorResponse("not_found", 404);
-  const entry = yield* readRegistryEntry(env.AUTH_DB, slug);
-  if (!entry) return errorResponse("not_found", 404);
-
   const url = new URL(request.url);
+  const entry = yield* readRegistryEntry(env.AUTH_DB, slug);
+  if (!entry) {
+    if (isBrowserHtmlNavigation(request, url)) {
+      const bounce = openBounceRedirect(url, slug);
+      if (bounce) return bounce;
+    }
+    return errorResponse("not_found", 404);
+  }
   const masterKey = env.CONTROL_PLANE_MASTER_KEY?.trim() || undefined;
   const now = yield* Clock.currentTimeMillis;
   const ticket = url.searchParams.get(SLATE_TICKET_PARAM);
@@ -512,6 +536,10 @@ export const routeSubdomainRequest = Effect.fn("SlateRouter.routeSubdomainReques
       // The backend verifies the share token and serves its pinned version read-only.
       viewer = "share";
     } else {
+      if (isBrowserHtmlNavigation(request, url)) {
+        const bounce = openBounceRedirect(url, slug);
+        if (bounce) return bounce;
+      }
       return errorResponse("session_required", 401);
     }
   } else {
@@ -522,7 +550,11 @@ export const routeSubdomainRequest = Effect.fn("SlateRouter.routeSubdomainReques
     if (!isReadMethod(request.method)) return errorResponse("method_not_allowed", 405);
     const asset = yield* Effect.promise(() => env.ASSETS.fetch(request));
     const response = new Response(request.method === "HEAD" ? null : asset.body, asset);
-    response.headers.set("cache-control", "public, max-age=31536000, immutable");
+    const isFont = url.pathname.startsWith("/slate-runtime/v2/fonts/");
+    response.headers.set(
+      "cache-control",
+      isFont ? "public, max-age=31536000, immutable" : "public, max-age=300, stale-while-revalidate=86400",
+    );
     response.headers.set("access-control-allow-origin", "*");
     response.headers.set("x-content-type-options", "nosniff");
     return response;

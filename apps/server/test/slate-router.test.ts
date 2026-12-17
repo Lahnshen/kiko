@@ -615,7 +615,7 @@ describe("Slate per-app router", () => {
     expect(html).toContain(`<meta name="tock-slate" content='{"viewer":"public"}'>`);
     expect(html).toContain('data-zyzz="color-scheme"');
     expect(html).toContain("zyzz-color-scheme");
-    expect(html).toContain('rel="stylesheet" href="/slate-runtime/v2/tds.css"');
+    expect(html).toContain('rel="stylesheet" href="/slate-runtime/v2/tds.css');
     expect(html).toContain('<script type="importmap">');
     expect(html).toContain("/slate-runtime/v2/tds.js");
     expect(html).toContain("/slate-runtime/v2/react.js");

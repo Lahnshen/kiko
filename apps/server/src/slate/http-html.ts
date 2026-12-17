@@ -34,8 +34,11 @@ function slateBaseMetaTag(input: BuildSlateHtmlOptions): string {
   return `<meta name="slate-base" content="${escapeAttribute(slateBasePath(input))}">`;
 }
 
+const SLATE_RUNTIME_REV = "20261217";
+
 function runtimeAssetUrl(name: string, runtimeOrigin: string | undefined): string {
-  return `${runtimeBaseUrl(runtimeOrigin)}/${name}`;
+  const base = `${runtimeBaseUrl(runtimeOrigin)}/${name}`;
+  return name.endsWith(".js") || name.endsWith(".css") ? `${base}?r=${SLATE_RUNTIME_REV}` : base;
 }
 
 function serializeForScript(value: unknown): string {
@@ -248,21 +251,22 @@ function buildProductHtml(input: BuildSlateHtmlOptions, title: string): string {
     entryUrl: appScript,
     viewer: input.viewer,
     hosts,
-    theme: "system",
+    theme: "light",
     surface: "product",
   });
-  const prepaint = `(() => { try { const root = document.documentElement; const stored = localStorage.getItem("zyzz-color-scheme"); const scheme = stored === "dark" || stored === "light" ? stored : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; root.style.colorScheme = scheme; root.dataset.colorScheme = scheme; } catch {} })();`;
+  const prepaint = `(() => { try { const root = document.documentElement; const stored = localStorage.getItem("zyzz-color-scheme"); const scheme = stored === "dark" || stored === "light" ? stored : "light"; root.style.colorScheme = scheme; root.dataset.colorScheme = scheme; root.dataset.theme = scheme; } catch {} })();`;
   return `<!doctype html>
-<html lang="en" data-theme="system" style="color-scheme: light dark">
+<html lang="en" data-theme="light" style="color-scheme: light">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="color-scheme" content="light dark">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#ffffff">
     <title>${escapeHtml(title)}</title>
     ${meta}
     ${slateBase}
     ${base}
-    <style>html,body,#root{min-height:100%}body{margin:0}#root{display:flow-root}</style>
+    <style>html,body,#root{min-height:100%}body{margin:0;background:var(--z-tds_2f_web-color-background-primary,#fff);color:var(--z-tds_2f_web-color-content-primary,#000)}#root{display:flow-root}</style>
     <script data-zyzz="color-scheme">${prepaint}</script>
     <link rel="stylesheet" href="${escapeAttribute(runtimeAssetUrl("tds.css", input.runtimeOrigin))}">
     <script type="importmap">${JSON.stringify({ imports: productImportMap(input.runtimeOrigin) }, null, 2)}</script>

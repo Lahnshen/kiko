@@ -129,7 +129,7 @@ import(${spec}).then((mod) => {
 
 export function buildProductHtml(options: SlateProductHtmlOptions): string {
   const assets = runtimeAssets(options.runtimeBaseUrl);
-  const theme: SlateTheme = options.theme ?? "system";
+  const theme: SlateTheme = options.theme ?? "light";
   const basePath = options.basePath ?? "/";
   const hosts = options.hosts ? [...options.hosts] : [];
   const context = {
@@ -154,10 +154,10 @@ export function buildProductHtml(options: SlateProductHtmlOptions): string {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta name="color-scheme" content="light dark" />
+<meta name="color-scheme" content="${scheme}" />
 <meta name="slate-base" content="${escapeAttribute(basePath)}">
 <title>${escapeHtml(options.title)}</title>
-<style>html,body,#root{min-height:100%}body{margin:0}#root{display:flow-root}</style>
+<style>html,body,#root{min-height:100%}body{margin:0;background:var(--z-tds_2f_web-color-background-primary,#fff);color:var(--z-tds_2f_web-color-content-primary,#000)}#root{display:flow-root}</style>
 <link rel="stylesheet" href="${escapeAttribute(assets.tdsCss)}" />
 <script type="importmap">${importMap}</script>
 <script>window.__SLATE__ = ${serializeForScript(context)}; window.__SLATE_VIEWER__ = window.__SLATE__.viewer;</script>

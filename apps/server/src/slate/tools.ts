@@ -172,29 +172,61 @@ Minimal brief:
     case "product":
       return `## Product surface (app.tsx)
 
-The Product page loads the TDS stylesheet, a pinned import map, and your compiled entry module. Mount React yourself into \`#root\`:
+The Product page renders full-screen on a crisp Tempo Light canvas (\`#ffffff\` background, \`#000000\` primary ink, Inter + JetBrains Mono fonts) and auto-mounts your default export inside an ErrorBoundary. Build wide, full-viewport layouts — NEVER wrap the whole page in a single \`<Surface>\` card or a narrow left-aligned box:
 
 \`\`\`tsx
-import { createRoot } from "react-dom/client";
-import { Button, Stack, Surface, style } from "@tempoxyz/ds";
+import { Button, Separator, Stack, TextInput, style } from "@tempoxyz/ds";
 
-const page = style({ padding: "24", gap: "16", display: "grid" });
+const shell = style({ minHeight: "100dvh !custom", backgroundColor: "background.primary", color: "content.primary" });
+const inner = style({ maxWidth: "1200px !custom", marginInline: "auto !custom", paddingInline: "32" });
+const topbar = style({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "16",
+  paddingBlock: "20",
+  borderBottom: "1px solid var(--z-tds_2f_web-color-line-primary) !custom",
+});
+const mainGrid = style({
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1.35fr) minmax(0, 1fr) !custom",
+  gap: "40",
+  paddingBlock: "32",
+  alignItems: "start",
+});
+const monoLabel = style({ typography: "mono.m1", color: "content.secondary" });
 
 export default function App() {
   return (
-    <Surface {...page()}>
-      <Stack gap="16">
-        <h1>Ready</h1>
-        <Button>Continue</Button>
-      </Stack>
-    </Surface>
+    <div {...shell()}>
+      <div {...inner()}>
+        <header {...topbar()}>
+          <strong {...style({ typography: "heading.h3" })()}>App Title</strong>
+          <Button>Primary action</Button>
+        </header>
+        <main {...mainGrid()}>
+          <Stack gap="20">
+            <span {...monoLabel()}>SECTION · LIVE</span>
+            <TextInput.Group>
+              <TextInput.Control placeholder="Search or add..." aria-label="Search or add" />
+            </TextInput.Group>
+          </Stack>
+          <Stack gap="16">
+            <Separator />
+          </Stack>
+        </main>
+      </div>
+    </div>
   );
 }
-
-createRoot(document.getElementById("root")!).render(<App />);
 \`\`\`
 
 Allowed imports only: ${ALLOWED_PRODUCT_IMPORTS}. No other packages, CSS files, or external scripts. Relative imports must resolve to a file in the app.
+
+Layout & visual craft rules (Tempo editorial standard):
+- Always build **full-screen, centered wide layouts** (\`maxWidth: "1200px !custom"\`, \`marginInline: "auto !custom"\`, generous \`paddingInline: "32"\` or \`<AppShell.Root>\` for multi-view tools). NEVER wrap the entire app in \`<Surface>\` (which renders a bordered card) and NEVER left-align a narrow \`maxWidth\` block.
+- Use whitespace, hairline \`<Separator />\` dividers, crisp typography (\`heading.h1..h3\`, \`body.b1..b2\`), and tabular monospace (\`typography: "mono.m1"\`) for counts, dates, and indices instead of nesting gray boxes inside gray boxes. Use \`<Surface>\` only for discrete secondary panels or hero cards.
+- Default canvas is crisp Tempo Light (\`#ffffff\`, pure black primary buttons, high-contrast ink). Use responsive multi-column grids on desktop (e.g. controls/list on the left, visual/chart/summary on the right) that collapse cleanly on mobile.
 
 TDS rules:
 - Compose \`@tempoxyz/ds\` components and layout primitives first. Do not rebuild buttons, inputs, dialogs, menus, tables, or charts from raw HTML.
