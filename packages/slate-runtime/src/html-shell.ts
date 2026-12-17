@@ -1,4 +1,5 @@
 import { SLATE_LAZY_PACKS } from "./lazy-packs";
+import { STUDIO_SDK_IDS } from "./studio-sdk-ids.generated";
 
 export type SlateTheme = "light" | "dark" | "system" | (string & {});
 
@@ -13,6 +14,7 @@ export interface SlateProductHtmlOptions {
   readonly hosts?: readonly string[];
   readonly theme?: SlateTheme;
   readonly basePath?: string;
+  readonly modules?: readonly string[];
 }
 
 export interface SlateDocumentHtmlOptions {
@@ -57,6 +59,10 @@ export function joinRuntimeUrl(baseUrl: string, asset: string): string {
 function runtimeAssets(runtimeBaseUrl: string) {
   return {
     tdsCss: joinRuntimeUrl(runtimeBaseUrl, "tds.css"),
+    layerCss: joinRuntimeUrl(runtimeBaseUrl, "studio-layer.css"),
+    bklitCss: joinRuntimeUrl(runtimeBaseUrl, "bklit.css"),
+    chartsThemeCss: joinRuntimeUrl(runtimeBaseUrl, "charts-theme.css"),
+    amicroCss: joinRuntimeUrl(runtimeBaseUrl, "amicro.css"),
     probe: joinRuntimeUrl(runtimeBaseUrl, "probe.js"),
     react: joinRuntimeUrl(runtimeBaseUrl, "react.js"),
     reactDomClient: joinRuntimeUrl(runtimeBaseUrl, "react-dom-client.js"),
@@ -65,7 +71,21 @@ function runtimeAssets(runtimeBaseUrl: string) {
     tdsAdmin: joinRuntimeUrl(runtimeBaseUrl, "tds-admin.js"),
     tdsIcons: joinRuntimeUrl(runtimeBaseUrl, "tds-icons.js"),
     recharts: joinRuntimeUrl(runtimeBaseUrl, "recharts.js"),
+    headless: joinRuntimeUrl(runtimeBaseUrl, "studio-headless.js"),
+    behaviors: joinRuntimeUrl(runtimeBaseUrl, "studio-behaviors.js"),
+    bklit: joinRuntimeUrl(runtimeBaseUrl, "studio-bklit.js"),
+    amicro: joinRuntimeUrl(runtimeBaseUrl, "studio-amicro.js"),
+    vaul: joinRuntimeUrl(runtimeBaseUrl, "studio-vaul.js"),
+    sonner: joinRuntimeUrl(runtimeBaseUrl, "studio-sonner.js"),
   };
+}
+
+export function productModuleLabels(sourceText: string): string[] {
+  const modules: string[] = [];
+  if (sourceText.includes("@ui-sdk/react/")) modules.push("@ui-sdk/react/");
+  if (sourceText.includes("@bklitui/ui/charts")) modules.push("@bklitui/ui/charts");
+  if (sourceText.includes("@kiko/amicro")) modules.push("@kiko/amicro");
+  return modules;
 }
 
 function productImportMap(runtimeBaseUrl: string): Record<string, string> {
@@ -80,7 +100,17 @@ function productImportMap(runtimeBaseUrl: string): Record<string, string> {
     "@tempoxyz/ds/admin": assets.tdsAdmin,
     "@tempoxyz/ds/icons": assets.tdsIcons,
     recharts: assets.recharts,
+    "@kiko/ui": assets.tds,
+    "@kiko/ui/headless": assets.headless,
+    "@kiko/behaviors": assets.behaviors,
+    "@kiko/amicro": assets.amicro,
+    "@bklitui/ui/charts": assets.bklit,
+    vaul: assets.vaul,
+    sonner: assets.sonner,
   };
+  for (const id of STUDIO_SDK_IDS) {
+    imports["@ui-sdk/react/" + id] = joinRuntimeUrl(runtimeBaseUrl, "studio-sdk-" + id + ".js");
+  }
   for (const pack of SLATE_LAZY_PACKS) {
     imports[pack.specifier] = joinRuntimeUrl(runtimeBaseUrl, pack.file);
   }
@@ -152,6 +182,14 @@ export function buildProductHtml(options: SlateProductHtmlOptions): string {
     .replace(/>/g, "\\u003e");
   const scheme = colorSchemeFor(theme);
   const themeColor = theme === "dark" ? "#141414" : "#ffffff";
+  const modules = options.modules ?? [];
+  const extraCss = [
+    ...(modules.includes("@ui-sdk/react/") ? [`<link rel="stylesheet" href="${escapeAttribute(assets.layerCss)}" />`] : []),
+    ...(modules.includes("@bklitui/ui/charts")
+      ? [`<link rel="stylesheet" href="${escapeAttribute(assets.chartsThemeCss)}" />`, `<link rel="stylesheet" href="${escapeAttribute(assets.bklitCss)}" />`]
+      : []),
+    ...(modules.includes("@kiko/amicro") ? [`<link rel="stylesheet" href="${escapeAttribute(assets.amicroCss)}" />`] : []),
+  ].join("\n");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -163,6 +201,7 @@ export function buildProductHtml(options: SlateProductHtmlOptions): string {
 <meta name="slate-base" content="${escapeAttribute(basePath)}">
 <title>${escapeHtml(options.title)}</title>
 <link rel="stylesheet" href="${escapeAttribute(assets.tdsCss)}" />
+${extraCss}
 <script type="importmap">${importMap}</script>
 <script>window.__SLATE__ = ${serializeForScript(context)}; window.__SLATE_VIEWER__ = window.__SLATE__.viewer;</script>
 <script type="module" src="${escapeAttribute(assets.probe)}"></script>

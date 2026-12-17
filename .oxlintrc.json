@@ -5,7 +5,8 @@
     "apps/web/vendor/bklit/**",
     "apps/web/public/slate-runtime/**",
     "apps/artifacts/dist/**",
-    "apps/artifacts/vendor/**"
+    "apps/artifacts/vendor/**",
+    "packages/slate-runtime/vendor/**"
   ],
   "jsPlugins": [
     "./packages/lint/index.ts",
@@ -20,29 +21,46 @@
   },
   "overrides": [
     {
-      "files": ["apps/server/**"],
+      "files": [
+        "apps/server/**"
+      ],
       "rules": {
         "no-unused-vars": "error",
         "no-explicit-any": "warn"
       }
     },
     {
-      "files": ["apps/server/test/**"],
-      "excludeFiles": ["apps/server/test/support/**"],
+      "files": [
+        "apps/server/test/**"
+      ],
+      "excludeFiles": [
+        "apps/server/test/support/**"
+      ],
       "rules": {
         "kiko/self-through-support": "error"
       }
     },
     {
-      "files": ["apps/web/src/**/*.tsx", "apps/web/src/**/*.ts"],
-      "excludeFiles": ["apps/web/src/**/*.test.ts", "apps/web/src/**/*.test.tsx"],
+      "files": [
+        "apps/web/src/**/*.tsx",
+        "apps/web/src/**/*.ts"
+      ],
+      "excludeFiles": [
+        "apps/web/src/**/*.test.ts",
+        "apps/web/src/**/*.test.tsx"
+      ],
       "rules": {
         "kiko-web/no-unreasoned-state-sync": "error"
       }
     },
     {
-      "files": ["apps/web/src/**", "packages/client/src/**"],
-      "plugins": ["react"],
+      "files": [
+        "apps/web/src/**",
+        "packages/client/src/**"
+      ],
+      "plugins": [
+        "react"
+      ],
       "rules": {
         "react-hooks/exhaustive-deps": "error",
         "react/refs": "off",

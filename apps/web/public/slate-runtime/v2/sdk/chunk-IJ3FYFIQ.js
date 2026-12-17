@@ -1,0 +1,1 @@
+import{h as t}from"./chunk-2NAWREA5.js";import{o as u}from"./chunk-FG53QJ6S.js";var n=e=>!!e.props.disabled?.(),c=e=>e.props.focusable?.()??!0;function f(e){let r=!1;return()=>{r||(r=!0,queueMicrotask(()=>{r=!1,e()}))}}var a={stop:!0};function b(e,r,o){let p=[u(e,a,o),t(e,"stop",r,o),t(e,"stop",null,o)];return()=>p.forEach(s=>s())}export{n as a,c as b,f as c,b as d};

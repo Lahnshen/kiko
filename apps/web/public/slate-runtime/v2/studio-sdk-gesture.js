@@ -1,0 +1,1 @@
+"use client";import{a,d as c,g as i}from"./sdk/chunk-HMTTG724.js";import{a as n}from"./sdk/chunk-FVL6HKPG.js";function p(t,e,r,o={}){if(r<1||Math.hypot(t,e)<(o.deadZone??18))return-1;let m=(Math.atan2(t,-e)/(2*Math.PI)-(o.start??0)+2)%1;return Math.round(m*r)%r}export{n as createVelocityTracker,a as projectDistance,c as rubberBand,p as sectorOf,i as solveSpring};

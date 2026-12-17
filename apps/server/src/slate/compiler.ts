@@ -104,8 +104,11 @@ export function skipJsTrivia(source: string, start: number): number {
   return i;
 }
 
-const outputPathFor = (path: string): string =>
-  path === "server.ts" ? "server.js" : path.replace(COMPILABLE_EXT_RE, ".js");
+const outputPathFor = (path: string): string => {
+  if (path === "server.ts") return "server.js";
+  if (path === "App.tsx" || path === "App.ts" || path === "App.jsx" || path === "App.js") return "app.js";
+  return path.replace(COMPILABLE_EXT_RE, ".js");
+};
 
 const SERVER_ALLOWED_IMPORT_SET: ReadonlySet<string> = new Set(SLATE_SERVER_ALLOWED_IMPORTS);
 
@@ -194,6 +197,7 @@ function rewriteRelativeSpecifier(
   if (/\.(?:tsx?|jsx)$/i.test(base)) {
     return `${base.replace(/\.(?:tsx?|jsx)$/i, ".js")}${suffix}`;
   }
+  if (/\.css$/i.test(base)) return `${base}.js${suffix}`;
   if (KNOWN_EXT_RE.test(base)) return specifier;
 
   const resolved = resolveSpecifierPath(fromPath, base.replace(/\/+$/, ""));
@@ -304,6 +308,12 @@ export function compileSlateFiles(files: Readonly<Record<string, string>>): Slat
         compiledFiles[outputPathFor(path)] = rewriteImports(code, path, files);
       } else if (JS_EXT_RE.test(path)) {
         compiledFiles[path] = rewriteImports(source, path, files);
+      } else if (/\.css$/i.test(path)) {
+        compiledFiles[path] = source;
+        compiledFiles[path + ".js"] =
+          "const style=document.createElement('style');style.textContent=" +
+          JSON.stringify(source) +
+          ";document.head.appendChild(style);\nexport default '';\n";
       } else {
         compiledFiles[path] = source;
       }

@@ -19,6 +19,10 @@ import { extractServerMeta } from "./server-meta.js";
 import { lintDocumentHtml } from "./validator-document.js";
 import { DEFAULT_TDS_ALLOWED_EXPORTS } from "./validator-tds-exports.js";
 import {
+  STUDIO_RUNTIME_EXPORTS_JSON,
+  UI_SDK_MODULE_EXPORTS_JSON,
+} from "./validator-runtime-exports.js";
+import {
   checkProductImports,
   compoundUsageHint,
   DEFAULT_EXCLUDED_EXPORTS,
@@ -38,6 +42,25 @@ import {
   type DsBinding,
   type JsxElement,
 } from "./validator-tds.js";
+
+let runtimeAllowedCache: Readonly<Record<string, ReadonlySet<string>>> | undefined;
+function runtimeAllowedExports(): Readonly<Record<string, ReadonlySet<string>>> {
+  if (runtimeAllowedCache) return runtimeAllowedCache;
+  const map: Record<string, ReadonlySet<string>> = {
+    ...DEFAULT_TDS_ALLOWED_EXPORTS,
+    "@kiko/ui": DEFAULT_TDS_ALLOWED_EXPORTS["@tempoxyz/ds"]!,
+  };
+  const studio = JSON.parse(STUDIO_RUNTIME_EXPORTS_JSON) as Record<string, readonly string[]>;
+  for (const [specifier, names] of Object.entries(studio)) {
+    map[specifier] = new Set(names);
+  }
+  const sdk = JSON.parse(UI_SDK_MODULE_EXPORTS_JSON) as Record<string, readonly string[]>;
+  for (const [id, names] of Object.entries(sdk)) {
+    map["@ui-sdk/react/" + id] = new Set(names);
+  }
+  runtimeAllowedCache = map;
+  return map;
+}
 
 export interface ValidateSlateBundleInput {
   readonly surface: SlateSurface;
@@ -452,7 +475,10 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
       }
     }
   } else {
-    const entryPath = ["app.tsx", "app.ts", "app.jsx", "app.js"].find((candidate) => files[candidate] !== undefined);
+    const entryCandidates = ["app.tsx", "App.tsx", "app.ts", "App.ts", "app.jsx", "App.jsx", "app.js", "App.js"].filter(
+      (candidate) => files[candidate] !== undefined,
+    );
+    const entryPath = entryCandidates[0];
     if (entryPath === undefined) {
       issues.push({
         severity: "error",
@@ -462,6 +488,35 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
       });
       return { ok: false, issues, compiledFiles: {}, serverMeta: null, durationMs: Math.max(0, performance.now() - started) };
     }
+    if (entryCandidates.length > 1) {
+      issues.push({
+        severity: "error",
+        rule: "product/multiple-entries",
+        path: entryCandidates[1]!,
+        message: "A product app must have only one root entry file.",
+      });
+      return { ok: false, issues, compiledFiles: {}, serverMeta: null, durationMs: Math.max(0, performance.now() - started) };
+    }
+    for (const sourcePath of paths) {
+      if (!/\.css$/i.test(sourcePath)) continue;
+      const css = files[sourcePath] ?? "";
+      if (/@import\b/i.test(css)) {
+        issues.push({
+          severity: "error",
+          rule: "css/external-import",
+          path: sourcePath,
+          message: "CSS @import is not allowed; import styles from app.tsx with a relative path instead.",
+        });
+      }
+      if (/url\(\s*["']?(?:https?:)?\/\//i.test(css)) {
+        issues.push({
+          severity: "error",
+          rule: "css/external-url",
+          path: sourcePath,
+          message: "External CSS url() assets are not allowed. Use inline SVG, CSS artwork, or data URLs.",
+        });
+      }
+    }
     const compileResult = compileSlateFiles(files);
     if (!compileResult.ok) {
       issues.push(...compileResult.issues);
@@ -469,7 +524,12 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
     }
     Object.assign(compiledFiles, compileResult.compiledFiles);
 
-    const entryCompiledPath = entryPath === "server.ts" ? "server.js" : entryPath.replace(/\.(?:tsx?|jsx|js)$/i, ".js");
+    const entryCompiledPath =
+      entryPath === "server.ts"
+        ? "server.js"
+        : /^App\.(?:tsx?|jsx?)$/.test(entryPath)
+          ? "app.js"
+          : entryPath.replace(/\.(?:tsx?|jsx|js)$/i, ".js");
     const entryCompiled = compiledFiles[entryCompiledPath];
     if (entryCompiled === undefined) {
       issues.push({ severity: "error", rule: "product/default-export", path: entryPath, message: `Entry "${entryPath}" must statically export a default component.` });
@@ -486,12 +546,20 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
 
     const excluded = new Set<string>(DEFAULT_EXCLUDED_EXPORTS);
     if (input.excludedExports) for (const name of input.excludedExports) excluded.add(name);
+    const runtimeAllowed = runtimeAllowedExports();
     const allowedExports: Readonly<Record<string, ReadonlySet<string>>> = input.allowedExports
-      ? { ...DEFAULT_TDS_ALLOWED_EXPORTS, ...input.allowedExports }
-      : DEFAULT_TDS_ALLOWED_EXPORTS;
+      ? { ...runtimeAllowed, ...input.allowedExports }
+      : runtimeAllowed;
     const compiledToSource = new Map<string, string>();
     for (const sourcePath of paths) {
-      const compiledPath = sourcePath === "server.ts" ? "server.js" : /\.(?:tsx?|jsx)$/i.test(sourcePath) ? sourcePath.replace(/\.(?:tsx?|jsx)$/i, ".js") : sourcePath;
+      const compiledPath =
+        sourcePath === "server.ts"
+          ? "server.js"
+          : /^App\.(?:tsx?|jsx?)$/.test(sourcePath)
+            ? "app.js"
+            : /\.(?:tsx?|jsx)$/i.test(sourcePath)
+              ? sourcePath.replace(/\.(?:tsx?|jsx)$/i, ".js")
+              : sourcePath;
       compiledToSource.set(compiledPath, sourcePath);
     }
     const bindingsBySource = new Map<string, Map<string, DsBinding>>();

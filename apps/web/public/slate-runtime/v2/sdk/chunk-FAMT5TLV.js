@@ -1,0 +1,1 @@
+import{Fa as e,Ga as o,Ha as r,Ia as l,Ja as a,Ka as t}from"./chunk-V5PTQJPM.js";var y={payload:t,behavior:"tooltip",role:"tooltip",side:"top",delay:600,closeDelay:0,focusDelay:0,placement:e,hover:o,focus:r,group:l,resetStyles:a},i={payload:t,behavior:"hoverCard",delay:600,closeDelay:300,placement:e,hover:o,focus:r,resetStyles:a};export{y as a,i as b};

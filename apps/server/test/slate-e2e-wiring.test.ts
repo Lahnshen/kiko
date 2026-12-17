@@ -401,7 +401,7 @@ describe("Slate v2 end-to-end wiring", () => {
 
     const discover = await callSlateTool(stub, "slate_discover", { topic: "index" }, true);
     expect(discover.ok).toBe(true);
-    expect(String(discover.guide)).toContain("Tock Slate guide");
+    expect(String(discover.guide)).toContain("Kiko Artifacts");
 
     expect(await callSlateTool(stub, "slate_publish", {}, true)).toMatchObject({
       ok: false,
@@ -508,7 +508,7 @@ describe("Slate v2 end-to-end wiring", () => {
         name: "slate_discover",
         ok: true,
       });
-      expect(String(edgeBatch.results[0]?.output)).toContain("Tock Slate guide");
+      expect(String(edgeBatch.results[0]?.output)).toContain("Kiko Artifacts");
     }
   });
 

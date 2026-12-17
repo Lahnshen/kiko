@@ -47,7 +47,21 @@
     "swr": "^2.5.1",
     "zod": "^4.6.7",
     "zustand": "^5.1.0",
-    "zyzz": "0.0.47"
+    "zyzz": "0.0.47",
+    "@base-ui/react": "1.9.0",
+    "@ui-sdk/core": "0.1.0-beta.25",
+    "@ui-sdk/react": "0.1.0-beta.25",
+    "@number-flow/react": "0.6.2",
+    "clsx": "2.1.1",
+    "d3-array": "3.2.5",
+    "d3-geo": "3.1.2",
+    "d3-sankey": "0.12.3",
+    "d3-scale": "4.0.3",
+    "d3-shape": "3.2.1",
+    "sonner": "2.0.8",
+    "tailwind-merge": "3.7.3",
+    "topojson-client": "3.1.0",
+    "vaul": "1.1.2"
   },
   "devDependencies": {
     "@types/react": "^19.1.2",

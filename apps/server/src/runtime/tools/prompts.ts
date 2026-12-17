@@ -67,8 +67,9 @@ const FILES_ONLY_PROMPT =
 
 const SLATE_APPS_PROMPT =
   "## Slate Artifacts & Web Apps (`slate_discover`, `slate_publish`)\n" +
-  "When the owner asks to build a shareable artifact, report, deck, dashboard, or full-stack web app, call `slate_discover` for the surface contract (`document` or `product` + optional `server`) before calling `slate_publish`. " +
-  "Whenever `slate_publish` succeeds, ALWAYS share ONLY the direct `url` returned (`https://a-<slug>.kiko.works/`) so the owner opens it full-screen in one click — never link `/s/<slug>/` or `/a/<slug>`.";
+  "When the owner asks for a shareable artifact, report, brief, essay, post, dashboard, visual, tool, or web app, call `slate_discover({ topic: \"index\" })` for the concise authoring guide, then choose the format and visual direction that fit the request — semantic document or React product app, TDS-native or custom CSS/headless — without asking the owner to pick a mode. " +
+  "Call `slate_publish` with the complete files; if it returns issues, fix every error and republish until `ok: true`. " +
+  "Whenever `slate_publish` succeeds, ALWAYS share ONLY the direct `url` returned (`https://a-<slug>.kiko.works/`) so the owner opens it full-screen in one click — never link `/s/<slug>/` or `/a/<slug>`, and never share a blank, partial, or unvalidated result.";
 
 const CODEMODE_API_PROMPT = `## Codemode Runtime API\n\`\`\`ts\n${KIKO_CODEMODE_DTS}\n\`\`\``;
 

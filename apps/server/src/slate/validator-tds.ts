@@ -1,4 +1,5 @@
 import type { SlateValidationIssue } from "@kiko/protocol/slate";
+import { UI_SDK_MODULE_IDS } from "./validator-runtime-exports.js";
 import { parse as parseModule } from "es-module-lexer/minimal/js";
 import {
   lineColumnAt,
@@ -76,6 +77,13 @@ const TDS_ALLOWED_IMPORTS: ReadonlySet<string> = new Set([
   "@tempoxyz/ds/icons",
   "recharts",
   "@tanstack/react-query",
+  "@kiko/ui",
+  "@kiko/ui/headless",
+  "@kiko/behaviors",
+  "@kiko/amicro",
+  "@bklitui/ui/charts",
+  "sonner",
+  "vaul",
   ...SLATE_LAZY_PACK_SPECIFIERS,
 ]);
 export const DEFAULT_EXCLUDED_EXPORTS: ReadonlySet<string> = new Set([
@@ -350,7 +358,7 @@ export function kebabCase(name: string): string {
 }
 
 export const PREFER_COMPONENT_ELEMENTS: Readonly<Record<string, string>> = {
-  button: "Button", details: "Accordion", dialog: "Dialog", dl: "ListGroup", fieldset: "Fieldset",
+  button: "Button", details: "Accordion", dialog: "Dialog", fieldset: "Fieldset",
   hr: "Separator", kbd: "Kbd", meter: "Gauge", progress: "Progress", select: "Select",
   table: "Table", textarea: "Textarea",
 };
@@ -607,10 +615,15 @@ export function checkProductImports(
         issues.push(makeIssue(compiledSource, sourcePath, "imports/unresolved", entry.ss, `Cannot resolve relative import "${specifier}" to a file in this app.`));
       }
     } else {
-      if (!TDS_ALLOWED_IMPORTS.has(specifier)) {
+      const uiSdkModule =
+        specifier.startsWith("@ui-sdk/react/")
+          ? specifier.slice("@ui-sdk/react/".length)
+          : null;
+      const allowedUiSdk = uiSdkModule !== null && UI_SDK_MODULE_IDS.includes(uiSdkModule);
+      if (!TDS_ALLOWED_IMPORTS.has(specifier) && !allowedUiSdk) {
         issues.push(makeIssue(
           compiledSource, sourcePath, "imports/disallowed", entry.ss,
-          `Import "${specifier}" is not allowed. Allowed packages: ${[...TDS_ALLOWED_IMPORTS].join(", ")}.`,
+          `Import "${specifier}" is not allowed. Allowed packages: ${[...TDS_ALLOWED_IMPORTS].join(", ")}, @ui-sdk/react/<module>.`,
         ));
         continue;
       }

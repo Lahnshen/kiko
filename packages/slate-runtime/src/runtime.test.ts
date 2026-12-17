@@ -98,6 +98,26 @@ describe("buildProductHtml", () => {
       '"@tempoxyz/ds/icons":"https://cdn.example.test/slate-runtime/v2/tds-icons.js"',
     );
     expect(html).toContain('"recharts":"https://cdn.example.test/slate-runtime/v2/recharts.js"');
+    expect(html).toContain(
+      '"@kiko/ui/headless":"https://cdn.example.test/slate-runtime/v2/studio-headless.js"',
+    );
+    expect(html).toContain(
+      '"@ui-sdk/react/accordion":"https://cdn.example.test/slate-runtime/v2/studio-sdk-accordion.js"',
+    );
+    expect(html).not.toContain("studio-layer.css");
+    const studioHtml = buildProductHtml({
+      appId: "app_123",
+      slug: "demo",
+      title: "Studio",
+      versionId: "ver_9",
+      runtimeBaseUrl: "https://cdn.example.test/slate-runtime/v2/",
+      entryUrl: "/entry.js",
+      modules: ["@ui-sdk/react/", "@bklitui/ui/charts", "@kiko/amicro"],
+    });
+    expect(studioHtml).toContain("studio-layer.css");
+    expect(studioHtml).toContain("bklit.css");
+    expect(studioHtml).toContain("charts-theme.css");
+    expect(studioHtml).toContain("amicro.css");
     expect(html).toContain('"appId":"app_123"');
     expect(html).toContain('"slug":"demo"');
     expect(html).toContain('"versionId":"ver_9"');
@@ -476,6 +496,13 @@ describe("catalog and generated runtime assets", () => {
         "@tempoxyz/ds/admin",
         "@tempoxyz/ds/icons",
         "recharts",
+        "@kiko/ui",
+        "@kiko/ui/headless",
+        "@kiko/behaviors",
+        "@kiko/amicro",
+        "@bklitui/ui/charts",
+        "sonner",
+        "vaul",
         "@tanstack/react-virtual",
         "@tanstack/react-table",
         "@tanstack/react-query",
@@ -577,6 +604,17 @@ describe("catalog and generated runtime assets", () => {
       "tds-admin.js",
       "tds-icons.js",
       "recharts.js",
+      "studio-headless.js",
+      "studio-behaviors.js",
+      "studio-bklit.js",
+      "studio-amicro.js",
+      "studio-vaul.js",
+      "studio-sonner.js",
+      "studio-layer.css",
+      "bklit.css",
+      "charts-theme.css",
+      "amicro.css",
+      "studio-sdk-accordion.js",
       "modern-screenshot.js",
       "probe.js",
       "fonts/Inter-latin.woff2",

@@ -46,6 +46,7 @@ export {
   type SlateVersionRef,
 } from "./tools-handlers.js";
 
+import { SLATE_AUTHORING_GUIDE } from "./slate-authoring.generated.js";
 import {
   SLATE_DISCOVER_TOPICS,
   SLATE_PLATFORM_MCP_TOOLS,
@@ -63,6 +64,14 @@ const SLATE_BASE_IMPORTS = [
   "@tempoxyz/ds/admin",
   "@tempoxyz/ds/icons",
   "recharts",
+  "@kiko/ui",
+  "@kiko/ui/headless",
+  "@kiko/behaviors",
+  "@kiko/amicro",
+  "@bklitui/ui/charts",
+  "sonner",
+  "vaul",
+  "@ui-sdk/react/<module>",
 ] as const;
 
 const SLATE_LAZY_PACKS = [
@@ -108,39 +117,10 @@ function lazyPacksTable(): string {
 function discoverGuide(topic: SlateDiscoverTopic): string {
   switch (topic) {
     case "index":
-      return `# Tock Slate guide
+      return `${SLATE_AUTHORING_GUIDE}
 
-Slate publishes small apps on two surfaces. Pick one surface per app.
-
-## Surfaces
-- **document**: semantic HTML article, brief, or post. No React, no imports, no build step. Validated by the Slate document linter.
-- **product**: React 19 app compiled from \`app.tsx\` using \`@tempoxyz/ds\` plus an optional full-stack \`server.ts\`.
-
-## Workflow
-1. Call \`slate_discover({ topic })\` for the exact contract: \`document\`, \`product\`, \`server\`, or \`packs\`.
-2. Build the source files. Document apps need \`index.html\`; Product apps need \`app.tsx\` with a default export mounting into \`#root\`.
-3. Call \`slate_publish({ title, surface, files, ... })\` to validate, compile, store, and publish. Invalid bundles return \`{ ok: false, issues }\` with exact line diagnostics.
-4. Call \`slate_verify({ idOrSlug, testRequests, testTools })\` for server-backed apps to prove migrations, routes, tools, and security checks.
-5. Use \`slate_read\`, \`slate_logs\`, and \`slate_manage\` to inspect source, read recorded errors, list versions, restore, archive, or change visibility.
-
-## Product TDS rules
-- Import only: ${ALLOWED_PRODUCT_IMPORTS}.
-- Compose TDS components first. Raw \`<button>\`, \`<input>\`, \`<table>\`, \`<select>\`, \`<details>\`, and similar controls are rejected; use \`Button\`, \`TextInput\`, \`Table\`, \`Select\`, \`Accordion\`, and friends.
-- Use \`style({...})\` with TDS tokens (\`padding: "24"\`, \`color: "content.primary"\`, \`typography: "body.b2"\`) instead of raw colors or pixel lengths. Mark literals with \`!custom\`.
-- Never render \`<style>\` tags or use \`asChild\`; use the \`render\` prop. Icon-only buttons need \`aria-label\`. Repeated elements in \`.map()\` need \`key\`.
-- ${SLATE_LAZY_PACKS.length} lazy utility packs are available through the Product import map; nothing downloads until imported.
-
-## Document rules
-- Use \`<article class="doc" data-template="essay|brief|post">\` or a \`brief\` wrapper with header, article, and \`aside.summary\`.
-- Headings stop at h3. No tabs, disclosures, cards, badges, chips, or pills. Every figure needs a figcaption with the takeaway.
-- Validate with \`slate_publish\`; the same document lint rules run before saving.
-
-## server.ts contract
-Export \`config\` (\`hosts\`, \`secrets\`), optional \`migrations\`, \`events\`, \`tools\`, \`prompts\`, \`cron\`, and a default \`{ fetch(req, env, user) }\`. Inside \`server.ts\`:
-- \`env.router()\` builds routes with \`get\`, \`post\`, \`patch\`, \`put\`, \`delete\`, and \`handle(req)\`.
-- \`env.sql\` is private SQLite; use the \`sql\` tagged template for safe parameters: \`\`env.sql(sql\`SELECT * FROM notes WHERE id = \${id}\`)\`\` or \`\`env.sql\`...\`\`.
-- \`env.db\` is private KV; \`env.fetch\` reaches declared \`hosts\`; \`env.secret(name)\` resolves declared secrets; \`env.emit\`, \`env.broadcast\`, \`env.email\`, and \`env.ai\` cover events and integrations.
-- Store durable state in \`env.sql\`, keep handlers idempotent, and return explicit error statuses.`;
+## Detailed contracts
+Call \`slate_discover({ topic })\` for: \`document\`, \`product\`, \`server\` (env.router(), env.sql, env.fetch, env.secret, tools, prompts, events, cron), or \`packs\`. ${SLATE_LAZY_PACKS.length} lazy utility packs are available through the Product import map.`;
     case "document":
       return `## Document surface (index.html)
 
@@ -172,7 +152,7 @@ Minimal brief:
     case "product":
       return `## Product surface (app.tsx)
 
-The Product page loads \`@tempoxyz/ds\` (\`tds.css\` + official Zyzz initializer + import map) and mounts your default export directly into \`#root\`. Compose TDS layout primitives (\`Container\`, \`AppShell\`, \`AdminShell\`, \`Stack\`, \`Inline\`, \`Grid\`, \`Inset\`, \`Separator\`) directly — do NOT write custom page wrapper styles or wrap the whole page in \`<Surface>\`:
+The Product page loads the Slate runtime (TDS CSS, React import map, optional studio CSS) and mounts your default export into \`#root\`. You may build TDS-native UI with \`@tempoxyz/ds\` layout primitives and components, or build an expressive custom-CSS interface with \`@kiko/ui/headless\` primitives, UI SDK, Bklit charts, Amicro motion, and relative CSS files. Compose TDS layout primitives (\`Container\`, \`AppShell\`, \`AdminShell\`, \`Stack\`, \`Inline\`, \`Grid\`, \`Inset\`, \`Separator\`) directly when using TDS; do NOT wrap the whole page in \`<Surface>\`:
 
 \`\`\`tsx
 import { Button, Container, Grid, Inline, Inset, Separator, Stack, TextInput } from "@tempoxyz/ds";
@@ -204,7 +184,15 @@ export default function App() {
 }
 \`\`\`
 
-Allowed imports only: ${ALLOWED_PRODUCT_IMPORTS}. No other packages, CSS files, or external scripts. Relative imports must resolve to a file in the app.
+Allowed imports only: ${ALLOWED_PRODUCT_IMPORTS}. Relative files (components, data, and \`.css\` stylesheets) must resolve to files in the app. No other packages, external scripts, external images/fonts, network requests, or storage.
+
+Studio runtime libraries (opt-in, lazy-loaded by import):
+- \`@kiko/ui/headless\`: Base UI primitives for custom-styled interfaces (Button, Input, Dialog, Menu, Popover, Select, Combobox, Tabs, Accordion, Switch, Checkbox, Slider, Progress, Toggle, RadioGroup, Tooltip, NumberField). Compound parts use dot notation.
+- \`@ui-sdk/react/<module>\`: specialized UI SDK controls (rating, timeline, carousel, date-picker, color-picker, etc.). Flat named imports.
+- \`@bklitui/ui/charts\`: Bklit statistical charts (BarChart, Bar, BarXAxis, Grid, ChartTooltip, AreaChart, Area, LineChart, PieChart, etc.). Use Bklit for new charts instead of Recharts; include a text summary.
+- \`@kiko/amicro\`: motion/transition components (FadeUp, ZoomIn, BlurText, ScrollReveal, etc.); respect reduced motion.
+- \`vaul\` (Drawer), \`sonner\` (Toaster, toast), \`cmdk\` (Command), \`@kiko/behaviors\` (useCountdown, useDebounce, useUndoRedo).
+- Custom CSS files: add relative \`.css\` files and import them from app.tsx (e.g. \`import "./styles.css"\`). CSS @import and external url() are rejected. Never render \`<style>\` tags.
 
 TDS layout primitives (use these instead of custom CSS wrappers):
 - \`<Container size="wide" | "medium" | "narrow" | "full" gutter render={<main />}>\` — centers content at TDS breakpoints (\`wide\` = \`1280px\` default) with responsive inline gutters (\`24px\` → \`32px\`).
@@ -227,7 +215,7 @@ TDS rules:
   - Typography: \`display.d1..d2 | heading.h1..h4 | body.b1..b3 | body.b1Strong..b3Strong | label.l2..l3 | mono.m1 | value.v1..v3\`
   - Spacing: \`0 | 4 | 8 | 12 | 16 | 20 | 24 | 32 | 40 | 48\`, Shadows: \`small | regular | large\`, Borders: \`thin | regular | thick\`.
 - Icons from \`@tempoxyz/ds/icons\` use bare PascalCase names without an \`Icon\` suffix (e.g. \`Plus\`, \`Check\`, \`Delete\`, \`Search\`, \`Settings\`, \`Refresh\`, \`Edit\`, \`ExternalLink\`).
-- Do not use inline \`style\` with raw colors or lengths. Use \`style()\` and tokens.
+- Put custom colors, lengths, and layout in relative CSS files; inline raw style values are rejected. Use \`style()\` and TDS tokens for TDS-native components.
 - Do not render \`<style>\` tags. Do not use \`asChild\`; use the \`render\` prop.
 - Label icon-only controls with \`aria-label\`. Give every element returned from \`.map()\` a stable \`key\`.
 - Crypto and Tempo-branded TDS exports are excluded. Build generic layouts instead.
@@ -346,7 +334,7 @@ const SlatePublishParams = obj({
   slug: opt(str({ minLength: 1 })),
   title: str({ minLength: 1 }),
   description: opt(str()),
-  surface: union([lit("document"), lit("product")]),
+  surface: opt(union([lit("document"), lit("product")])),
   visibility: opt(union([lit("private"), lit("public")])),
   files: map(str()),
   reason: opt(str()),

@@ -1,0 +1,1 @@
+import{b as o}from"./chunk-GPQR3AGX.js";import*as t from"react";var r=t.createContext(null),n=t.createContext(!1);function l(){let e=t.useContext(r),a=t.useContext(n);return e?o(e,()=>e.api.internal.scopeIn(a)):void 0}export{r as a,n as b,l as c};

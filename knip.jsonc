@@ -72,7 +72,20 @@
         "sucrase",
         "swr",
         "zod",
-        "zustand"
+        "zustand",
+        "@ui-sdk/core",
+        "@ui-sdk/react",
+        "@number-flow/react",
+        "clsx",
+        "d3-array",
+        "d3-geo",
+        "d3-sankey",
+        "d3-scale",
+        "d3-shape",
+        "sonner",
+        "tailwind-merge",
+        "topojson-client",
+        "vaul"
       ]
     },
     "apps/control-plane": {
@@ -100,8 +113,10 @@
         "src/style-shim.ts",
         "src/probe.ts",
         "src/lazy-packs.ts",
+        "src/behaviors.ts",
         "src/**/*.test.ts"
       ],
+      "ignore": ["vendor/**"],
       // Bundled via esbuild stdin entries in scripts/build-runtime.ts into /slate-runtime/v2/*.js.
       "ignoreDependencies": [
         "@dnd-kit/core",
@@ -133,7 +148,20 @@
         "react-resizable-panels",
         "swr",
         "zod",
-        "zustand"
+        "zustand",
+        "@ui-sdk/core",
+        "@ui-sdk/react",
+        "@number-flow/react",
+        "clsx",
+        "d3-array",
+        "d3-geo",
+        "d3-sankey",
+        "d3-scale",
+        "d3-shape",
+        "sonner",
+        "tailwind-merge",
+        "topojson-client",
+        "vaul"
       ]
     },
     "packages/*": { "includeEntryExports": true },

@@ -76,7 +76,7 @@ export interface SlatePublishArgs {
   readonly slug?: string;
   readonly title: string;
   readonly description?: string;
-  readonly surface: SlateSurface;
+  readonly surface?: SlateSurface;
   readonly visibility?: SlateVisibility;
   readonly files: Readonly<Record<string, string>>;
   readonly reason?: string;
@@ -341,12 +341,32 @@ function versionRef(version: {
   };
 }
 
+function inferSlateSurface(files: Readonly<Record<string, string>>): SlateSurface | null {
+  if (files["index.html"] !== undefined) return "document";
+  if (
+    ["app.tsx", "App.tsx", "app.ts", "App.ts", "app.jsx", "App.jsx", "app.js", "App.js"].some(
+      (entry) => files[entry] !== undefined,
+    )
+  )
+    return "product";
+  return null;
+}
+
 export function publishSlateApp(
   deps: SlateHelperDeps,
   input: SlatePublishArgs,
 ): Effect.Effect<SlatePublishResult> {
   return Effect.gen(function* () {
-    const validation = validateSlateBundle({ surface: input.surface, files: input.files });
+    const surface = input.surface ?? inferSlateSurface(input.files);
+    if (surface === null) {
+      return {
+        ok: false,
+        error: "invalid_input",
+        field: "files",
+        detail: "Provide index.html for a document or app.tsx for a product app.",
+      };
+    }
+    const validation = validateSlateBundle({ surface, files: input.files });
     if (!validation.ok) {
       return { ok: false, issues: validation.issues };
     }
@@ -356,7 +376,7 @@ export function publishSlateApp(
         ...(input.slug !== undefined ? { slug: input.slug } : {}),
         title: input.title,
         ...(input.description !== undefined ? { description: input.description } : {}),
-        surface: input.surface,
+        surface,
         ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
         ...(deps.sourceThreadId !== undefined ? { sourceThreadId: deps.sourceThreadId } : {}),
         sourceFiles: input.files,

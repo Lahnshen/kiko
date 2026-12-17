@@ -11,6 +11,7 @@ const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(APP_ROOT, "../..");
 const RUNTIME_SRC = resolve(REPO_ROOT, "apps/web/public/slate-runtime/v2");
 const DIST = resolve(APP_ROOT, "dist");
+const VENDOR = resolve(REPO_ROOT, "packages/slate-runtime/vendor");
 const ASSETS_DIR = join(DIST, "assets");
 
 /** Official `@tempoxyz/ds/dist/zyzz.js` pre-paint color-scheme initializer. */
@@ -68,14 +69,14 @@ async function main() {
           `export { ${name} } from "@base-ui/react/${name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()}"`,
       )
       .join(";"),
-    bklit: 'export * from "./vendor/bklit.js"',
-    amicro: 'export * from "./vendor/amicro.js"',
+    bklit: `export * from "${VENDOR}/bklit.js"`,
+    amicro: `export * from "${VENDOR}/amicro.js"`,
     vaul: 'export { Drawer } from "vaul"',
     sonner: 'export { Toaster, toast } from "sonner"',
     behaviors: 'export * from "./src/behaviors"',
   };
   for (const file of ["bklit.css", "charts-theme.css", "amicro.css", "NOTICE"])
-    cpSync(join(APP_ROOT, "vendor", file), join(runtime, file));
+    cpSync(join(VENDOR, file), join(runtime, file));
   // Shared chunks keep contexts and overlay state consistent across SDK parts.
   await build({
     entryPoints: Object.fromEntries(

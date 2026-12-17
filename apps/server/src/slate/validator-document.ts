@@ -11,6 +11,11 @@ const DOCUMENT_LANGUAGES = [
 ] as const;
 const BANNED_CLASS_RE = /^(?:badge|badges|callout|card|cards|chip|chips|pill|pills|tab|tabs|tag|tags)$/;
 const PREFER_COMPONENT_RE = /^(?:badge|card|chip|pill|tab)-/;
+const FORBIDDEN_DOCUMENT_TAGS = new Set([
+  "script", "style", "form", "iframe", "input", "button", "select", "textarea",
+  "video", "audio", "source", "object", "embed",
+]);
+
 
 export interface DocumentDiagnostic {
   readonly line: number;
@@ -65,6 +70,12 @@ export function lintDocumentHtml(html: string): DocumentDiagnostic[] {
     }
     const names = (documentAttribute(tag.attributes, "class") ?? "").split(/\s+/).filter(Boolean);
     const inSvg = svg > 0 || tag.name === "svg";
+    if (!tag.closing && FORBIDDEN_DOCUMENT_TAGS.has(tag.name)) {
+      report(tag.index, "forbidden-tag", `<${tag.name}> is not allowed in a document.`);
+    }
+    if (/(?:^|\s)on[a-z]+\s*=/i.test(tag.attributes)) {
+      report(tag.index, "inline-event", "Inline event handlers are not allowed in a document.");
+    }
     if (/^h[4-6]$/.test(tag.name)) report(tag.index, "heading-depth", `<${tag.name}> is not allowed. Use h2 for sections and h3 below them.`);
     if (tag.name === "details") report(tag.index, "no-disclosure", `<${tag.name}> is not allowed. A document shows everything it says.`);
     const role = documentAttribute(tag.attributes, "role");

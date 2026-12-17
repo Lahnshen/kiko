@@ -10,6 +10,13 @@ export const TDS_ALLOWED_IMPORTS: ReadonlySet<string> = new Set([
   "@tempoxyz/ds/admin",
   "@tempoxyz/ds/icons",
   "recharts",
+  "@kiko/ui",
+  "@kiko/ui/headless",
+  "@kiko/behaviors",
+  "@kiko/amicro",
+  "@bklitui/ui/charts",
+  "sonner",
+  "vaul",
   ...SLATE_LAZY_PACKS.map((pack) => pack.specifier),
 ]);
 
@@ -59,7 +66,7 @@ function App() {
 createRoot(document.getElementById("root")!).render(<App />);
 \`\`\`
 
-Allowed imports only: ${[...TDS_ALLOWED_IMPORTS].join(", ")}. No other packages, CSS files, or external scripts.
+Allowed imports only: ${[...TDS_ALLOWED_IMPORTS].join(", ")}, and @ui-sdk/react/<module>. Relative CSS files are supported via import "./styles.css"; external scripts/assets are not allowed.
 
 Components available from @tempoxyz/ds: ${manifest.web.join(", ")}.
 

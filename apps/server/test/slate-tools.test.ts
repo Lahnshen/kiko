@@ -406,6 +406,37 @@ describe("slate_publish success", () => {
     });
   });
 
+  it("infers surface from files and publishes a CSS studio product app", async () => {
+    await withSlate("slate-publish-infer-product", async ({ deps }) => {
+      const result = await callTool(deps, "slate_publish", {
+        title: "Studio Board",
+        files: {
+          "app.tsx": `import "./styles.css";
+import { Button } from "@kiko/ui/headless";
+export default function App() { return <main className="board"><Button>Continue</Button></main>; }`,
+          "styles.css": ".board { min-height: 100vh; background: #f6f1e7; }",
+        },
+      });
+      expect(result.isError).toBe(false);
+      expect(result.data.ok).toBe(true);
+      const app = asRecord(result.data.app);
+      expect(app.surface).toBe("product");
+      expect(asString(result.data.url)).toMatch(/^https:\/\/a-[a-z0-9-]+\.kiko\.works\/$/);
+    });
+  });
+
+  it("infers document surface from index.html", async () => {
+    await withSlate("slate-publish-infer-doc", async ({ deps }) => {
+      const result = await callTool(deps, "slate_publish", {
+        title: "Inferred Brief",
+        files: { "index.html": validBriefHtml },
+      });
+      expect(result.isError).toBe(false);
+      expect(result.data.ok).toBe(true);
+      expect(asRecord(result.data.app).surface).toBe("document");
+    });
+  });
+
   it("publishes a full-stack Product app and applies migrations idempotently", async () => {
     await withSlate("slate-publish-product", async ({ deps, events, state }) => {
       const files = {

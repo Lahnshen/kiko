@@ -1,4 +1,5 @@
 import type { BuildSlateHtmlInput, SlateViewer } from "./http-types.js";
+import { UI_SDK_MODULE_IDS } from "./validator-runtime-exports.js";
 
 export interface BuildSlateHtmlOptions extends BuildSlateHtmlInput {
   readonly basePath?: string;
@@ -34,7 +35,7 @@ function slateBaseMetaTag(input: BuildSlateHtmlOptions): string {
   return `<meta name="slate-base" content="${escapeAttribute(slateBasePath(input))}">`;
 }
 
-const SLATE_RUNTIME_REV = "20261217b";
+const SLATE_RUNTIME_REV = "20261217c";
 
 /** Official `@tempoxyz/ds/dist/zyzz.js` pre-paint color-scheme initializer. */
 const ZYZZ_INIT_SCRIPT =
@@ -198,7 +199,17 @@ function productImportMap(runtimeOrigin: string | undefined): Record<string, str
     "@tempoxyz/ds/admin": runtimeAssetUrl("tds-admin.js", runtimeOrigin),
     "@tempoxyz/ds/icons": runtimeAssetUrl("tds-icons.js", runtimeOrigin),
     recharts: runtimeAssetUrl("recharts.js", runtimeOrigin),
+    "@kiko/ui": runtimeAssetUrl("tds.js", runtimeOrigin),
+    "@kiko/ui/headless": runtimeAssetUrl("studio-headless.js", runtimeOrigin),
+    "@kiko/behaviors": runtimeAssetUrl("studio-behaviors.js", runtimeOrigin),
+    "@kiko/amicro": runtimeAssetUrl("studio-amicro.js", runtimeOrigin),
+    "@bklitui/ui/charts": runtimeAssetUrl("studio-bklit.js", runtimeOrigin),
+    vaul: runtimeAssetUrl("studio-vaul.js", runtimeOrigin),
+    sonner: runtimeAssetUrl("studio-sonner.js", runtimeOrigin),
   };
+  for (const id of UI_SDK_MODULE_IDS) {
+    imports["@ui-sdk/react/" + id] = runtimeAssetUrl("studio-sdk-" + id + ".js", runtimeOrigin);
+  }
   for (const pack of SLATE_PRODUCT_LAZY_PACKS) {
     imports[pack.specifier] = runtimeAssetUrl(pack.file, runtimeOrigin);
   }
@@ -238,6 +249,25 @@ import(${spec}).then((mod) => {
 </script>`;
 }
 
+function productCssLinks(input: BuildSlateHtmlOptions): string {
+  const source = Object.values(input.version.sourceFiles ?? {}).join("\n");
+  const links = [
+    ...(source.includes("@ui-sdk/react/")
+      ? [`    <link rel="stylesheet" href="${escapeAttribute(runtimeAssetUrl("studio-layer.css", input.runtimeOrigin))}">`]
+      : []),
+    ...(source.includes("@bklitui/ui/charts")
+      ? [
+          `    <link rel="stylesheet" href="${escapeAttribute(runtimeAssetUrl("charts-theme.css", input.runtimeOrigin))}">`,
+          `    <link rel="stylesheet" href="${escapeAttribute(runtimeAssetUrl("bklit.css", input.runtimeOrigin))}">`,
+        ]
+      : []),
+    ...(source.includes("@kiko/amicro")
+      ? [`    <link rel="stylesheet" href="${escapeAttribute(runtimeAssetUrl("amicro.css", input.runtimeOrigin))}">`]
+      : []),
+  ];
+  return links.join("\n");
+}
+
 function buildProductHtml(input: BuildSlateHtmlOptions, title: string): string {
   const meta = viewerMetaTag(input.viewer);
   const slateBase = slateBaseMetaTag(input);
@@ -270,6 +300,7 @@ function buildProductHtml(input: BuildSlateHtmlOptions, title: string): string {
     ${slateBase}
     ${base}
     <link rel="stylesheet" href="${escapeAttribute(runtimeAssetUrl("tds.css", input.runtimeOrigin))}">
+    ${productCssLinks(input)}
     <script type="importmap">${JSON.stringify({ imports: productImportMap(input.runtimeOrigin) }, null, 2)}</script>
     ${context}
     <script type="module" src="${escapeAttribute(runtimeAssetUrl("probe.js", input.runtimeOrigin))}"></script>

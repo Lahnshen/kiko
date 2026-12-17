@@ -37,14 +37,14 @@ for (const [name, contents] of Object.entries({
     .replaceAll(bk, "bklit")
     .replaceAll(am, "amicro")
     .replace(/^(\/\/ )(?:\.\.\/)+\.\./gm, "$1");
-  writeFileSync("vendor/" + name + ".js", code);
+  writeFileSync("../../packages/slate-runtime/vendor/" + name + ".js", code);
   const tw = await compile(
     readFileSync("node_modules/tailwindcss/theme.css", "utf8") + "\n@tailwind utilities;",
   );
   const css = tw.build([
     ...new Set(code.split(/[\s"'\x60,;{}()]+/).filter((s) => s.length > 1 && s.length < 90)),
   ]);
-  writeFileSync("vendor/" + name + ".css", css);
+  writeFileSync("../../packages/slate-runtime/vendor/" + name + ".css", css);
 }
 const vars = JSON.parse(readFileSync(resolve(bk, "../registry.json"), "utf8")).items.find(
   (v: { name: string }) => v.name === "chart-context",
@@ -57,7 +57,7 @@ const rule = (selector: string, group: Record<string, string>) =>
     .join("") +
   "}\n";
 writeFileSync(
-  "vendor/charts-theme.css",
+  "../../packages/slate-runtime/vendor/charts-theme.css",
   rule(":root", {
     popover: "Canvas",
     "popover-foreground": "CanvasText",
@@ -65,8 +65,8 @@ writeFileSync(
     ...vars.light,
   }) + rule(".dark,.z_scheme-dark", vars.dark),
 );
-const amicro = await import(resolve("vendor/amicro.js")),
-  charts = await import(resolve("vendor/bklit.js"));
+const amicro = await import(resolve("../../packages/slate-runtime/vendor/amicro.js")),
+  charts = await import(resolve("../../packages/slate-runtime/vendor/bklit.js"));
 writeFileSync(
   "src/kit.generated.ts",
   "export const kitExports=" +

@@ -516,7 +516,13 @@ export async function dispatchSlatePlatformMcp(
     }
     case "slate_publish": {
       const files = stringRecord(args.files);
-      const surface = args.surface === "document" || args.surface === "product" ? args.surface : null;
+      const rawSurface = args.surface;
+      const surface =
+        rawSurface === undefined
+          ? undefined
+          : rawSurface === "document" || rawSurface === "product"
+            ? rawSurface
+            : null;
       if (!files || surface === null || typeof args.title !== "string") {
         return { ok: false, error: "invalid_args" };
       }
@@ -532,7 +538,7 @@ export async function dispatchSlatePlatformMcp(
       const reason = typeof args.reason === "string" ? args.reason : undefined;
       return host.domain.runPromise(Slate.publishSlateApp(deps, {
         title: args.title,
-        surface,
+        ...(surface !== undefined ? { surface } : {}),
         files,
         ...(id !== undefined ? { id } : {}),
         ...(slug !== undefined ? { slug } : {}),

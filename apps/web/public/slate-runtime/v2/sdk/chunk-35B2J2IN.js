@@ -1,0 +1,1 @@
+import{e as o,f as i,g as l}from"./chunk-QKLYS3QC.js";import"react";import{jsx as e}from"react/jsx-runtime";var r=i(o,"AlertDialog");function s(t){return e(r.Root,{...t})}function f(t){return e(r.Trigger,{...t})}var v=r.Backdrop,u=r.Content,C=r.Title,d=r.Description,T=r.Close,P=l(o,"AlertDialog");export{s as a,f as b,v as c,u as d,C as e,d as f,T as g,P as h};

@@ -126,7 +126,7 @@ describe("document validation", () => {
       <div class="badge-new"></div>
     </article>`;
     const result = validateSlateBundle({ surface: "document", files: { "index.html": html } });
-    expect(issuesOf(result)).toEqual(["no-ui"]);
+    expect(issuesOf(result)).toEqual(["forbidden-tag", "no-ui"]);
   });
 });
 
@@ -253,6 +253,69 @@ describe("product validation", () => {
     });
     expect(result.ok).toBe(false);
     expect(result.issues.some((issue) => issue.rule === "syntax" && issue.path === "app.tsx" && issue.line === 2)).toBe(true);
+  });
+});
+
+describe("studio runtime validation", () => {
+  it("accepts studio modules and compiles CSS imports into style modules", () => {
+    const result = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles.css";
+import { Button } from "@kiko/ui/headless";
+import { FadeUp } from "@kiko/amicro";
+import { BarChart, Bar, BarXAxis } from "@bklitui/ui/charts";
+import { Toaster, toast } from "sonner";
+import { Drawer } from "vaul";
+import { useDebounce } from "@kiko/behaviors";
+import { Rating, RatingItem } from "@ui-sdk/react/rating";
+export default function App(){const q=useDebounce("x");return <main><FadeUp><Button onClick={()=>toast.success(q)}>Save</Button></FadeUp><BarChart data={[{name:"A",value:1}]} xDataKey="name"><Bar dataKey="value" /><BarXAxis /></BarChart><Drawer.Root><Drawer.Trigger>Open</Drawer.Trigger></Drawer.Root><Rating aria-label="Rating" defaultValue={3}><RatingItem>★</RatingItem></Rating><Toaster /></main>}`,
+        "styles.css": ".app { background: #101010; padding: 24px; }",
+      },
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.compiledFiles["app.js"]).toContain("./styles.css.js");
+    expect(result.compiledFiles["styles.css.js"]).toContain("document.createElement('style')");
+    expect(result.compiledFiles["styles.css.js"]).toContain("#101010");
+  });
+
+  it("rejects unknown studio exports and unsafe CSS", () => {
+    const badExport = validateSlateBundle({
+      surface: "product",
+      files: { "app.tsx": `import { Nope } from "@kiko/ui/headless";\nexport default function App(){return <main>{String(Nope)}</main>;}` },
+    });
+    expect(issuesOf(badExport)).toContain("imports/disallowed-export");
+    const badCss = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles.css";\nexport default function App(){return <main />;}`,
+        "styles.css": "@import url(https://evil.example/x.css); .a { background: url(https://evil.example/a.png); }",
+      },
+    });
+    expect(issuesOf(badCss)).toContain("css/external-import");
+    expect(issuesOf(badCss)).toContain("css/external-url");
+  });
+
+  it("accepts App.tsx as an entry alias and compiles it to app.js", () => {
+    const result = validateSlateBundle({
+      surface: "product",
+      files: { "App.tsx": `export default function App(){return <main>Hello</main>;}` },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.compiledFiles["app.js"]).toContain("Hello");
+  });
+
+  it("rejects scripts, forms, and inline events in documents", () => {
+    const result = validateSlateBundle({
+      surface: "document",
+      files: {
+        "index.html": `<article class="doc" data-template="post"><h1>Title</h1><form><button onclick="x()">Go</button></form></article>`,
+      },
+    });
+    const rules = issuesOf(result);
+    expect(rules).toContain("forbidden-tag");
+    expect(rules).toContain("inline-event");
   });
 });
 
