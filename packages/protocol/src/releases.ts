@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.22",
+    releasedAt: "2026-12-17",
+    headline: "Bulletproof Slate artifacts: TDS validation, auto-mount, crash fallback & inline chat cards",
+    summary: "Enforced exact @tempoxyz/ds export and compound-namespace validation at publish time, activated TDS theme tokens and auto-mount ErrorBoundary in Product apps, added forgiving semantic style token aliases, and wired inline clickable Slate artifact cards with automatic D1 subdomain sync and /s redirects.",
+    unwrappedTitle: "What’s new in 0.3.22",
+    highlights: [
+      { title: "Zero blank-screen Slate publishes", detail: "Publish-time checks now reject bare TDS compound namespaces (like <TextInput />) and hallucinated exports/icons, while apps auto-mount inside an ErrorBoundary with a visible crash card fallback", icon: "sparkles" },
+      { title: "Full TDS theme tokens & forgiving aliases", detail: "Activated TDS theme variables on live app pages, loaded probe.js before app boot, and mapped common style token guesses (surface.*, border.*, s/m/l/max radii)", icon: "tick" },
+      { title: "Inline Slate chat cards & instant links", detail: "Publishing an artifact now renders a clickable card right in chat, auto-syncs a-<slug>.kiko.works in D1, and redirects /s/<slug> browser visits straight to /a/<slug>", icon: "flash" },
+    ],
+  },
+  {
     version: "0.3.21",
     releasedAt: "2026-12-16",
     headline: "Tempo Slate artifacts on a-*.kiko.works, grouped approvals, cross-chat inbox & chat polish",
