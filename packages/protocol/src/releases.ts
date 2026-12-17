@@ -20,6 +20,18 @@ export interface ReleaseNote {
  */
 const RELEASE_CHANGELOG: readonly ReleaseNote[] = [
   {
+    version: "0.3.25",
+    releasedAt: "2026-12-17",
+    headline: "Studio runtime in Slate: CSS apps, Bklit charts, UI SDK, Vaul, Sonner and Amicro",
+    summary: "Brought the artifact studio runtime into Kiko Slate product apps: relative CSS files compile and inject cleanly, Base UI headless primitives, UI SDK modules, Bklit charts, Amicro motion, Vaul drawers, Sonner toasts and behavior hooks are available through the runtime import map, and validation knows their exports. Authoring now runs from one concise markdown guide with surface inference and no explicit modes.",
+    unwrappedTitle: "What’s new in 0.3.25",
+    highlights: [
+      { title: "CSS apps and richer product libraries", detail: "Product apps accept relative CSS imports (compiled into style modules) and can import @kiko/ui/headless, @ui-sdk/react/*, @bklitui/ui/charts, @kiko/amicro, vaul, sonner and @kiko/behaviors alongside TDS", icon: "sparkles" },
+      { title: "Intent-based authoring guide", detail: "Kiko chooses document or product output and visual direction from the request with a concise markdown guide; slate_publish infers surface from files and returns only the a-<slug>.kiko.works link", icon: "flash" },
+      { title: "Static guardrails before publish", detail: "Validation checks studio module exports, CSS safety, entry aliases, document safety and stricter forbidden tags/events before anything is published", icon: "tick" },
+    ],
+  },
+  {
     version: "0.3.24",
     releasedAt: "2026-12-17",
     headline: "Pure Tempo Slate & @tempoxyz/ds with zero custom wrapper styles",

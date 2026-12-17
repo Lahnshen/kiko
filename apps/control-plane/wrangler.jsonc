@@ -59,6 +59,6 @@
     "ARTIFACTS_ORIGIN": "https://artifacts.kiko.works",
     "SLATE_APPS_DOMAIN": "kiko.works",
     "SLATE_SUBDOMAIN_PREFIX": "a-",
-    "KIKO_SERVER_VERSION": "0.3.24"
+    "KIKO_SERVER_VERSION": "0.3.25"
   }
 }
