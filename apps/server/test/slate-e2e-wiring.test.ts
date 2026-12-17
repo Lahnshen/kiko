@@ -775,7 +775,7 @@ describe("Slate v2 end-to-end wiring", () => {
     );
     expect(runtimeResponse.status).toBe(200);
     expect(runtimeResponse.headers.get("cache-control")).toBe(
-      "public, max-age=31536000, immutable",
+      "public, max-age=300, stale-while-revalidate=86400",
     );
     expect(runtimeResponse.headers.get("access-control-allow-origin")).toBe("*");
     expect(await runtimeResponse.text()).toBe("console.log('slate runtime')");
@@ -1300,6 +1300,80 @@ describe("Slate v2 end-to-end wiring", () => {
     expect(metaKey).toBeDefined();
     const meta = JSON.parse(r2.objects.get(metaKey!) ?? "{}") as { readonly revoked?: boolean };
     expect(meta.revoked).toBe(true);
+  });
+
+  it("strips gateway credentials before app routes and gates owner-only host capabilities for public viewers", async () => {
+    const owner = makeOwner("slate-isolation");
+    const stub = tockStub(owner);
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const server = [
+      "export const config = { hosts: [] };",
+      "const router = env.router();",
+      'router.get("/api/echo-headers", async (req) => ({ headers: req.headers }));',
+      'router.get("/api/owner-cap", async () => {',
+      '  try { await env.email.send({ subject: "x", text: "y" }); return { available: true }; }',
+      '  catch (error) { return { available: false, error: String(error && error.message ? error.message : error) }; }',
+      "});",
+      "export default { fetch(req) { return router.handle(req); } };",
+    ].join("\n");
+    const app = await publishServerApp(stub, {
+      title: "Header Isolation",
+      slug: `headers-${suffix}`,
+      visibility: "public",
+      serverSource: server,
+    });
+    const hardenedEnv = {
+      ...baseEnv,
+      DEV_ALLOW_ANON: undefined,
+      EMAIL_OWNER: owner,
+      KIKO_ACCESS_KEY: "test-owner-key",
+    } as unknown as Env;
+
+    const publicEcho = await worker.fetch(
+      new Request(`https://kiko.local/s/${app.slug}/api/echo-headers`, {
+        headers: {
+          "x-kiko-slate-gateway": "test-owner-key",
+          "x-kiko-slate-viewer": "public",
+          "x-kiko-slate-origin": "https://a-example.kiko.works",
+        },
+      }),
+      hardenedEnv,
+    );
+    expect(publicEcho.status).toBe(200);
+    const parsed = (await publicEcho.json()) as { headers: Record<string, string> };
+    const names = Object.keys(parsed.headers).map((name) => name.toLowerCase());
+    expect(names.some((name) => name.startsWith("x-kiko-slate-"))).toBe(false);
+    expect(names).not.toContain("authorization");
+
+    const ownerEcho = await worker.fetch(
+      new Request(`https://kiko.local/s/${app.slug}/api/echo-headers`, {
+        headers: {
+          authorization: "Bearer test-owner-key",
+          "x-kiko-slate-gateway": "test-owner-key",
+          "x-kiko-slate-viewer": "owner",
+        },
+      }),
+      hardenedEnv,
+    );
+    expect(ownerEcho.status).toBe(200);
+    const ownerParsed = (await ownerEcho.json()) as { headers: Record<string, string> };
+    const ownerNames = Object.keys(ownerParsed.headers).map((name) => name.toLowerCase());
+    expect(ownerNames.some((name) => name.startsWith("x-kiko-slate-"))).toBe(false);
+    expect(ownerNames).not.toContain("authorization");
+
+    const gated = await worker.fetch(
+      new Request(`https://kiko.local/s/${app.slug}/api/owner-cap`, {
+        headers: {
+          "x-kiko-slate-gateway": "test-owner-key",
+          "x-kiko-slate-viewer": "public",
+        },
+      }),
+      hardenedEnv,
+    );
+    expect(gated.status).toBe(200);
+    const gatedBody = (await gated.json()) as { available: boolean; error?: string };
+    expect(gatedBody.available).toBe(false);
+    expect(gatedBody.error).toContain("email_unavailable");
   });
 
 });

@@ -356,7 +356,7 @@ const make = Effect.gen(function* () {
     const resolveFiles = (
       manifest: Readonly<Record<string, string>>,
     ): Record<string, string> | undefined => {
-      const files: Record<string, string> = {};
+      const files = Object.create(null) as Record<string, string>;
       for (const [path, digest] of Object.entries(manifest)) {
         const text = textByDigest.get(digest);
         if (text === undefined) return undefined;

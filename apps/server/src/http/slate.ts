@@ -33,7 +33,11 @@ export const serveAssets = Effect.fn("Worker.assets")(function* (request: Reques
     }
     if (asset.status === 200) {
       const headers = new Headers(asset.headers);
-      headers.set("cache-control", "public, max-age=31536000, immutable");
+      const immutable = url.pathname.startsWith("/slate-runtime/v2/fonts/");
+      headers.set(
+        "cache-control",
+        immutable ? "public, max-age=31536000, immutable" : "public, max-age=300, stale-while-revalidate=86400",
+      );
       headers.set("access-control-allow-origin", "*");
       return new Response(asset.body, {
         status: 200,
@@ -87,6 +91,19 @@ export const serveAssets = Effect.fn("Worker.assets")(function* (request: Reques
 function headersToRecord(headers: Headers): Record<string, string> {
   const record: Record<string, string> = {};
   headers.forEach((value, key) => {
+    record[key] = value;
+  });
+  return record;
+}
+
+/** Strips gateway authentication and internal routing headers before user app code can observe them. */
+function headersForApp(request: Request, env: Env): Record<string, string> {
+  const record: Record<string, string> = {};
+  const accessKey = env.KIKO_ACCESS_KEY?.trim();
+  request.headers.forEach((value, key) => {
+    const lower = key.toLowerCase();
+    if (lower.startsWith("x-kiko-slate-")) return;
+    if (lower === "authorization" && accessKey && value.trim() === `Bearer ${accessKey}`) return;
     record[key] = value;
   });
   return record;
@@ -405,7 +422,7 @@ export const handleSlatePublicOrAuthed = Effect.fn("Worker.slate")(function* (
       hookName,
       method,
       url: request.url,
-      headers: headersToRecord(request.headers),
+      headers: headersForApp(request, env),
       body: new TextDecoder().decode(rawBody),
       rawBodyBase64: bytesToBase64(rawBody),
     };
@@ -416,7 +433,7 @@ export const handleSlatePublicOrAuthed = Effect.fn("Worker.slate")(function* (
   const input: SlateHttpRequestInput = {
     method,
     url: request.url,
-    headers: headersToRecord(request.headers),
+    headers: headersForApp(request, env),
     body,
     isOwner,
     isDelegatedToken,

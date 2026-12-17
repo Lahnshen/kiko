@@ -108,6 +108,8 @@ export class SlateActorRealtimeHub {
       return;
     }
     if (frame.type === "broadcast") {
+      const attachment = this.readAttachment(ws);
+      if (attachment?.viewer !== "owner") return;
       const topic = frame.topic;
       if (typeof topic === "string" && topic.trim().length > 0 && topic.length <= MAX_TOPIC_LENGTH) {
         this.broadcast(topic, frame.payload);

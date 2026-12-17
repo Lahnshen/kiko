@@ -341,14 +341,14 @@ function versionRef(version: {
   };
 }
 
-function inferSlateSurface(files: Readonly<Record<string, string>>): SlateSurface | null {
-  if (files["index.html"] !== undefined) return "document";
-  if (
-    ["app.tsx", "App.tsx", "app.ts", "App.ts", "app.jsx", "App.jsx", "app.js", "App.js"].some(
-      (entry) => files[entry] !== undefined,
-    )
-  )
-    return "product";
+const SLATE_PRODUCT_ENTRIES = ["app.tsx", "App.tsx", "app.ts", "App.ts", "app.jsx", "App.jsx", "app.js", "App.js"] as const;
+
+export function inferSlateSurface(files: Readonly<Record<string, string>>): SlateSurface | null {
+  const hasDocument = files["index.html"] !== undefined;
+  const hasProduct = SLATE_PRODUCT_ENTRIES.some((entry) => files[entry] !== undefined);
+  if (hasDocument && hasProduct) return null;
+  if (hasDocument) return "document";
+  if (hasProduct) return "product";
   return null;
 }
 
@@ -359,11 +359,15 @@ export function publishSlateApp(
   return Effect.gen(function* () {
     const surface = input.surface ?? inferSlateSurface(input.files);
     if (surface === null) {
+      const hasDocument = input.files["index.html"] !== undefined;
+      const hasProduct = SLATE_PRODUCT_ENTRIES.some((entry) => input.files[entry] !== undefined);
       return {
         ok: false,
         error: "invalid_input",
         field: "files",
-        detail: "Provide index.html for a document or app.tsx for a product app.",
+        detail: hasDocument && hasProduct
+          ? "Provide either index.html (document) or a product entry (app.tsx/App.tsx), not both."
+          : "Provide index.html for a document or app.tsx (or App.tsx) for a product app.",
       };
     }
     const validation = validateSlateBundle({ surface, files: input.files });

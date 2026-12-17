@@ -1,5 +1,6 @@
 import type { SlateApp, SlateVersionDetail } from "@kiko/protocol/slate";
 import {
+  inlineScriptHashes,
   matchesSlateEtag,
   publicSlateEtag,
   slateContentTypeForPath,
@@ -210,11 +211,16 @@ async function resolvePublicApiAccess(
 
 function slateHtmlHeaders(
   version: SlateVersionDetail,
-  runtimeOrigin?: string,
-  frameAncestors?: SlateFrameAncestors,
+  runtimeOrigin: string | undefined,
+  frameAncestors: SlateFrameAncestors | undefined,
+  surface: SlateApp["surface"],
+  scriptHashes: readonly string[],
 ): Headers {
   return new Headers({
-    ...slateSecurityHeaders(version.serverMeta?.config.hosts ?? [], runtimeOrigin, frameAncestors),
+    ...slateSecurityHeaders(version.serverMeta?.config.hosts ?? [], runtimeOrigin, frameAncestors, {
+      surface,
+      scriptHashes,
+    }),
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-cache",
     etag: publicSlateEtag(version.id),
@@ -226,10 +232,12 @@ function slateHtmlResponse(
   request: Request,
   version: SlateVersionDetail,
   html: string,
-  runtimeOrigin?: string,
-  frameAncestors?: SlateFrameAncestors,
+  runtimeOrigin: string | undefined,
+  frameAncestors: SlateFrameAncestors | undefined,
+  surface: SlateApp["surface"],
+  scriptHashes: readonly string[],
 ): Response {
-  const headers = slateHtmlHeaders(version, runtimeOrigin, frameAncestors);
+  const headers = slateHtmlHeaders(version, runtimeOrigin, frameAncestors, surface, scriptHashes);
   if (matchesSlateEtag(request.headers.get("if-none-match"), publicSlateEtag(version.id))) {
     return new Response(null, { status: 304, headers });
   }
@@ -267,6 +275,8 @@ async function handlePageRequest(
     html,
     deps.runtimeOrigin,
     routeExtras(deps).frameAncestors,
+    access.access.app.surface,
+    await inlineScriptHashes(html),
   );
 }
 
@@ -288,10 +298,12 @@ async function handleAssetRequest(
   if (!version) return jsonError("version_not_found", 404);
   const assetPath = decodeAssetPath(rest.slice("/_app/".length));
   const hosts = version.serverMeta?.config.hosts ?? [];
+  const surface = access.access.app.surface;
   const securityHeaders = slateSecurityHeaders(
     hosts,
     deps.runtimeOrigin,
     routeExtras(deps).frameAncestors,
+    { surface },
   );
   if (!assetPath || assetPath === "server.js" || assetPath === "server.ts") {
     return jsonResponse({ ok: false, error: "not_found" }, { status: 404, headers: securityHeaders });
@@ -302,10 +314,19 @@ async function handleAssetRequest(
   }
   const versionQuery = new URL(request.url).searchParams.get("v");
   const immutable = versionQuery !== null && versionQuery === version.id;
+  const isPublic = access.access.app.visibility === "public";
+  const cacheControl = immutable
+    ? isPublic
+      ? "public, max-age=31536000, immutable"
+      : "private, max-age=31536000, immutable"
+    : isPublic
+      ? "no-cache"
+      : "private, no-store";
   const headers = new Headers({
     ...securityHeaders,
     "content-type": slateContentTypeForPath(assetPath),
-    "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+    "cache-control": cacheControl,
+    vary: "Cookie, Authorization",
   });
   return new Response(request.method === "HEAD" ? null : content, { status: 200, headers });
 }

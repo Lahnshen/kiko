@@ -43,6 +43,7 @@ function resolveCompiledRelative(
 const SLATE_LAZY_PACK_SPECIFIERS = [
   "@tanstack/react-virtual",
   "@tanstack/react-table",
+  "@tanstack/react-query",
   "dayjs",
   "@dnd-kit/core",
   "@dnd-kit/sortable",
@@ -76,7 +77,6 @@ const TDS_ALLOWED_IMPORTS: ReadonlySet<string> = new Set([
   "@tempoxyz/ds/admin",
   "@tempoxyz/ds/icons",
   "recharts",
-  "@tanstack/react-query",
   "@kiko/ui",
   "@kiko/ui/headless",
   "@kiko/behaviors",
@@ -137,7 +137,14 @@ function parseImportClause(statement: string): ParsedImportClause {
 
 export interface DsBinding {
   readonly imported: string | undefined;
+  readonly module?: string;
+  readonly namespaceOnly?: boolean;
 }
+
+const STUDIO_COMPOUND_ROOTS = new Set([
+  "Accordion", "Checkbox", "Combobox", "Dialog", "Drawer", "Menu", "NumberField", "Popover",
+  "Progress", "RadioGroup", "Select", "Slider", "Switch", "Tabs", "Tooltip",
+]);
 
 export interface JsxAttribute {
   readonly name: string;
@@ -636,9 +643,22 @@ export function checkProductImports(
     const statement = compiledSource.slice(entry.ss, entry.se);
     if (/^\s*import\s+type\b/.test(statement)) continue;
     const parsed = parseImportClause(statement);
-    if (specifier === "@tempoxyz/ds" || specifier === "@tempoxyz/ds/admin") {
-      if (parsed.namespace) bindings.set(parsed.namespace, { imported: undefined });
-      for (const item of parsed.named) bindings.set(item.local, { imported: item.imported });
+    if (parsed.named.length > 0 || parsed.star) {
+      if (relative && specifier.endsWith(".css.js")) {
+        issues.push(makeIssue(
+          compiledSource, sourcePath, "imports/disallowed-export", entry.ss,
+          "CSS modules only support a side-effect import; use `import \"./styles.css\"`.",
+        ));
+      }
+    }
+    if (specifier === "@tempoxyz/ds" || specifier === "@tempoxyz/ds/admin" || specifier === "@kiko/ui") {
+      if (parsed.namespace) bindings.set(parsed.namespace, { imported: undefined, module: specifier });
+      for (const item of parsed.named) bindings.set(item.local, { imported: item.imported, module: specifier });
+    } else if (specifier === "@kiko/ui/headless" || specifier === "vaul") {
+      for (const item of parsed.named) {
+        if (!STUDIO_COMPOUND_ROOTS.has(item.imported)) continue;
+        bindings.set(item.local, { imported: item.imported, module: specifier, namespaceOnly: true });
+      }
     }
     const allowed = allowedExports?.[specifier];
     if (parsed.star) {

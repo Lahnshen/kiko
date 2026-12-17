@@ -49,6 +49,29 @@ const stubUpstream = (onCall?: (request: Request) => void, respond?: () => Respo
   return fetchSpy;
 };
 
+const stubBackendLookup = (app?: { readonly slug: string; readonly visibility: "public" | "private" } | null) => {
+  const original = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/slate/apps/")) {
+        if (!app) {
+          return new Response(JSON.stringify({ ok: false, error: "app_not_found" }), {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, app }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return original(input, init);
+    }),
+  );
+};
+
 const storeBackend = (
   clerkUserId: string,
   accessKey: string,
@@ -343,7 +366,7 @@ describe("SlateRouter subdomain requests", () => {
     expect(response.headers.get("location")).toBe("/?view=1");
     const setCookie = response.headers.get("set-cookie") ?? "";
     expect(setCookie).toMatch(
-      /^__tock_slate_session=[^;]+; Path=\/; HttpOnly; Secure; SameSite=None; Max-Age=3600$/,
+      /^__tock_slate_session=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600$/,
     );
     expect(setCookie).not.toContain("Domain=");
     const session = setCookie.split(";")[0]!.slice("__tock_slate_session=".length);
@@ -490,7 +513,7 @@ describe("SlateRouter subdomain requests", () => {
       SlateRouter.routeSubdomainRequest(
         new Request(`https://${slugA}.tock.site/mcp`, {
           method: "POST",
-          headers: { cookie: `__tock_slate_session=${session}` },
+          headers: { cookie: `__tock_slate_session=${session}`, origin: `https://${slugA}.tock.site` },
           body: "{}",
         }),
         env,
@@ -664,6 +687,9 @@ describe("SlateRouter viewer identity and header hygiene", () => {
       headers.append("set-cookie", "app_cookie=keep; Path=/");
       headers.append("set-cookie", "__tock_slate_session=evil; Path=/; HttpOnly");
       headers.append("set-cookie", "app_second=keep2; Path=/; HttpOnly");
+      headers.append("set-cookie", "squat=1; Domain=kiko.works; Path=/");
+      headers.append("set-cookie", "kiko_gw_exp=evil; Path=/");
+      headers.append("set-cookie", "__Host-kiko_gw=evil; Path=/; Secure");
       return new Response("upstream-ok", { status: 200, headers });
     });
     const response = await run(
@@ -797,6 +823,7 @@ describe("Slate control-plane registry routes", () => {
     const user = "user_slate_api_register";
     const slug = "router-api-register";
     await storeBackend(user, "backend-key-register", "https://yuki.reg-sub.workers.dev");
+    stubBackendLookup({ slug, visibility: "public" });
     const res = await control(user, "/api/control/slate/apps", {
       method: "POST",
       body: JSON.stringify({ slug, ownerKey: "attacker-key", visibility: "public" }),
@@ -817,6 +844,7 @@ describe("Slate control-plane registry routes", () => {
     const user = "user_slate_api_ticket";
     const slug = "router-api-ticket";
     await storeBackend(user, "backend-key-ticket", "https://yuki.ticket-sub.workers.dev");
+    stubBackendLookup({ slug, visibility: "public" });
     const first = await control(user, "/api/control/slate/ticket", {
       method: "POST",
       body: JSON.stringify({ slug, visibility: "public" }),
@@ -857,6 +885,7 @@ describe("Slate control-plane registry routes", () => {
     const slug = "router-api-ticket-taken";
     await register(slug, { visibility: "public" });
     await storeBackend(user, "backend-key-other", "https://yuki.other-sub.workers.dev");
+    stubBackendLookup(null);
     const res = await control(user, "/api/control/slate/ticket", {
       method: "POST",
       body: JSON.stringify({ slug }),
@@ -965,5 +994,110 @@ describe("Slate control-plane registry routes", () => {
       env,
     );
     expect(unauth.status).toBe(401);
+  });
+});
+
+describe("SlateRouter security hardening", () => {
+  it("rejects cross-origin owner-cookie writes and keeps same-origin writes working", async () => {
+    const slug = "router-csrf-check";
+    await register(slug, { visibility: "private" });
+    const session = await sessionFor(slug);
+    stubUpstream();
+    const baseHeaders = {
+      cookie: `__tock_slate_session=${session}`,
+      "content-type": "application/json",
+    };
+    const cross = await run(
+      SlateRouter.routeSubdomainRequest(
+        new Request(`https://${slug}.tock.site/api/items`, {
+          method: "POST",
+          headers: { ...baseHeaders, origin: "https://evil.example" },
+          body: "{}",
+        }),
+        env,
+        slug,
+      ),
+    );
+    expect(cross.status).toBe(403);
+    const same = await run(
+      SlateRouter.routeSubdomainRequest(
+        new Request(`https://${slug}.tock.site/api/items`, {
+          method: "POST",
+          headers: { ...baseHeaders, origin: `https://${slug}.tock.site` },
+          body: "{}",
+        }),
+        env,
+        slug,
+      ),
+    );
+    expect(same.status).toBe(200);
+  });
+
+  it("rejects cross-origin owner-cookie MCP posts and cross-origin owner realtime sockets", async () => {
+    const slug = "router-owner-csrf-more";
+    await register(slug, { visibility: "private" });
+    const session = await sessionFor(slug);
+    stubUpstream();
+    const mcp = await run(
+      SlateRouter.routeSubdomainRequest(
+        new Request(`https://${slug}.tock.site/mcp`, {
+          method: "POST",
+          headers: {
+            cookie: `__tock_slate_session=${session}`,
+            origin: "https://a-evil.tock.site",
+            "content-type": "application/json",
+          },
+          body: "{}",
+        }),
+        env,
+        slug,
+      ),
+    );
+    expect(mcp.status).toBe(403);
+    const ws = await run(
+      SlateRouter.routeSubdomainRequest(
+        new Request(`https://${slug}.tock.site/ws`, {
+          headers: {
+            cookie: `__tock_slate_session=${session}`,
+            origin: "https://a-evil.tock.site",
+            upgrade: "websocket",
+          },
+        }),
+        env,
+        slug,
+      ),
+    );
+    expect(ws.status).toBe(403);
+  });
+
+  it("normalizes scheme-relative ticket redirects to the root", async () => {
+    const slug = "router-open-redirect";
+    await register(slug, { visibility: "public" });
+    const ticket = await run(
+      SlateRouter.mintSubdomainTicket(MASTER_KEY, { clerkUserId: "user_slate_router", slug }),
+    );
+    const response = await run(
+      SlateRouter.routeSubdomainRequest(
+        new Request(
+          `https://${slug}.tock.site//evil.example/?__tock_ticket=${encodeURIComponent(ticket)}`,
+        ),
+        env,
+        slug,
+      ),
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/");
+  });
+
+  it("refuses registry registration for a slug the backend does not own", async () => {
+    const user = "user_slate_api_unowned";
+    await storeBackend(user, "backend-key-unowned", "https://yuki.unowned-sub.workers.dev");
+    stubBackendLookup(null);
+    const res = await control(user, "/api/control/slate/apps", {
+      method: "POST",
+      body: JSON.stringify({ slug: "not-on-backend", visibility: "public" }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ ok: false, error: "invalid_slate_app" });
   });
 });

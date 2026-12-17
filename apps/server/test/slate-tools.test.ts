@@ -235,6 +235,7 @@ const simpleProductServer = [
 const LAZY_PACKS = [
   { specifier: "@tanstack/react-virtual", file: "packs/tanstack-react-virtual.js" },
   { specifier: "@tanstack/react-table", file: "packs/tanstack-react-table.js" },
+  { specifier: "@tanstack/react-query", file: "packs/tanstack-react-query.js" },
   { specifier: "dayjs", file: "packs/dayjs.js" },
   { specifier: "@dnd-kit/core", file: "packs/dnd-kit-core.js" },
   { specifier: "@dnd-kit/sortable", file: "packs/dnd-kit-sortable.js" },
@@ -264,7 +265,7 @@ describe("slate_discover", () => {
   it("returns clean docs for every discover topic", async () => {
     await withSlate("slate-discover", async ({ deps }) => {
       const expected: Record<(typeof SLATE_DISCOVER_TOPICS)[number], readonly string[]> = {
-        index: ["document", "product", "env.router()", "25 lazy utility packs"],
+        index: ["document", "product", "env.router()", "26 lazy utility packs"],
         document: ["data-template", "Headings stop at h3", "figcaption"],
         product: ["@tempoxyz/ds", "swr", "@tanstack/react-virtual", "style({...})"],
         server: ["env.router()", "sql", "env.fetch", "env.secret", "tools", "prompts", "events", "cron"],
@@ -857,7 +858,7 @@ describe("slate_manage share links and event subscriptions", () => {
 });
 
 describe("slate lazy pack sync", () => {
-  it("accepts all 25 lazy packs in the validator and maps them in Product HTML", () => {
+  it("accepts all 26 lazy packs in the validator and maps them in Product HTML", () => {
     const imports = LAZY_PACKS.map((pack, index) => `import * as pack${index} from "${pack.specifier}";`).join("\n");
     const appSource = `${imports}
 export default function App() {

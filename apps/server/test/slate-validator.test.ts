@@ -319,6 +319,199 @@ export default function App(){const q=useDebounce("x");return <main><FadeUp><But
   });
 });
 
+
+describe("studio surface hardening", () => {
+  it("accepts every product entry alias and maps App.* to app.js", () => {
+    for (const entry of ["app.tsx", "App.tsx", "app.ts", "App.ts", "app.jsx", "App.jsx", "app.js", "App.js"]) {
+      const source = entry.endsWith(".jsx") || entry.endsWith(".js")
+        ? "export default function App(){return null;}"
+        : "export default function App(){return <main>Hello</main>;}";
+      const result = validateSlateBundle({ surface: "product", files: { [entry]: source } });
+      expect(result.ok, entry).toBe(true);
+      expect(result.compiledFiles["app.js"], entry).toBeDefined();
+    }
+  });
+
+  it("rewrites extensionless CSS imports and rejects named CSS imports and collisions", () => {
+    const extensionless = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles"; export default function App(){return <main />;}`,
+        "styles.css": ".a { color: red; }",
+      },
+    });
+    expect(extensionless.ok).toBe(true);
+    expect(extensionless.compiledFiles["app.js"]).toContain('"./styles.css.js"');
+
+    const named = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import { foo } from "./styles.css"; export default function App(){return <main>{foo}</main>;}`,
+        "styles.css": ".a { color: red; }",
+      },
+    });
+    expect(named.ok).toBe(false);
+    expect(issuesOf(named)).toContain("imports/disallowed-export");
+
+    const collision = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles.css"; export default function App(){return <main />;}`,
+        "styles.css": ".a { color: red; }",
+        "styles.css.js": "export const hacked = true;",
+      },
+    });
+    expect(issuesOf(collision)).toContain("files/reserved-css-module");
+  });
+
+  it("normalizes escaped CSS and ignores comments while rejecting obfuscated external URLs", () => {
+    const escaped = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles.css"; export default function App(){return <main />;}`,
+        "styles.css": ".a { background: url(\\68 ttps://evil.example/x.png); }",
+      },
+    });
+    expect(issuesOf(escaped)).toContain("css/external-url");
+
+    const comment = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles.css"; export default function App(){return <main />;}`,
+        "styles.css": "/* url(https://example.com/x) @import */ .a { color: red; }",
+      },
+    });
+    expect(comment.ok).toBe(true);
+  });
+
+  it("rejects mixed surfaces and ambiguous inference", () => {
+    const mixed = validateSlateBundle({
+      surface: "product",
+      files: {
+        "index.html": validDocument,
+        "app.tsx": "export default function App(){return <main />;}",
+      },
+    });
+    expect(issuesOf(mixed)).toContain("product/mixed-surface");
+
+    const extraDocument = validateSlateBundle({
+      surface: "document",
+      files: {
+        "index.html": validDocument,
+        "app.tsx": "export default function App(){return <main />;}",
+      },
+    });
+    expect(issuesOf(extraDocument)).toContain("document/unexpected-file");
+  });
+
+  it("blocks document XSS bypasses, unsafe URLs and extra executable files", () => {
+    const xss = validateSlateBundle({
+      surface: "document",
+      files: {
+        "index.html": `<article class="doc" data-template="post"><h1>T</h1><svg/onload=alert(1)></svg><img src="x"onerror=alert(1)><a href="javascript:alert(1)">x</a><img src="https://evil.example/x.png"><link rel="stylesheet" href="https://evil.example/x.css"><p style="color:red">p</p></article>`,
+      },
+    });
+    const rules = issuesOf(xss);
+    expect(rules).toContain("inline-event");
+    expect(rules).toContain("unsafe-url");
+    expect(rules).toContain("external-asset");
+    expect(rules).toContain("forbidden-tag");
+    expect(rules).toContain("inline-style");
+
+    const extra = validateSlateBundle({
+      surface: "document",
+      files: { "index.html": validDocument, "evil.svg": "<svg onload=alert(1) />" },
+    });
+    expect(issuesOf(extra)).toContain("document/unexpected-file");
+
+    const benign = validateSlateBundle({
+      surface: "document",
+      files: {
+        "index.html": `<article class="doc" data-template="post"><h1>T</h1><p title="use onclick=foo">Readable</p></article>`,
+      },
+    });
+    expect(benign.ok).toBe(true);
+  });
+
+  it("handles CSS strings, image-set, compiled collisions, and full-page document head tags", () => {
+    const imageSet = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles.css"; export default function App(){return <main />;}`,
+        "styles.css": '.a { background: image-set(url(data:image/gif;base64,AAAA) 1x, "https://evil.example/x.png" 2x); }',
+      },
+    });
+    expect(issuesOf(imageSet)).toContain("css/external-url");
+
+    const stringComment = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles.css"; export default function App(){return <main />;}`,
+        "styles.css": '.a::after { content: "/*"; background: url(https://evil.example/x.png); content: "*/"; }',
+      },
+    });
+    expect(issuesOf(stringComment)).toContain("css/external-url");
+
+    const literalUrlString = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import "./styles.css"; export default function App(){return <main />;}`,
+        "styles.css": '.a::after { content: "url(https://example.com)"; }',
+      },
+    });
+    expect(literalUrlString.ok).toBe(true);
+
+    const collision = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `export default function App(){return <main />;}`,
+        "foo.ts": "export const a = 1;",
+        "foo.js": "export const a = 2;",
+      },
+    });
+    expect(issuesOf(collision)).toContain("files/output-collision");
+
+    const fullPage = validateSlateBundle({
+      surface: "document",
+      files: {
+        "index.html": `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/slate-runtime/v2/document/document.css"><title>Brief</title></head><body><article class="doc" data-template="brief"><h1>Brief</h1></article></body></html>`,
+      },
+    });
+    expect(fullPage.ok).toBe(true);
+
+    const unsafeMeta = validateSlateBundle({
+      surface: "document",
+      files: {
+        "index.html": `<html><head><meta http-equiv="refresh" content="0;url=https://evil.example"><link rel="stylesheet" href="https://evil.example/x.css"></head><body><article class="doc" data-template="post"><h1>Bad</h1></article></body></html>`,
+      },
+    });
+    expect(issuesOf(unsafeMeta).filter((rule) => rule === "forbidden-tag").length).toBe(2);
+  });
+
+  it("lints @kiko/ui aliases and studio compound namespace misuse", () => {
+    const bad = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import { Dialog as TdsDialog } from "@kiko/ui";
+import { Dialog, Button } from "@kiko/ui/headless";
+import { Drawer } from "vaul";
+export default function App(){return <main><TdsDialog>x</TdsDialog><Dialog>x</Dialog><Drawer>x</Drawer><Button>Ok</Button></main>;}`,
+      },
+    });
+    expect(issuesOf(bad).filter((rule) => rule === "tds/compound-namespace")).toHaveLength(3);
+
+    const good = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `import { Dialog, Button } from "@kiko/ui/headless";
+import { Drawer } from "vaul";
+export default function App(){return <main><Dialog.Root><Dialog.Trigger>Open</Dialog.Trigger></Dialog.Root><Drawer.Root><Drawer.Trigger>Open</Drawer.Trigger></Drawer.Root><Button>Ok</Button></main>;}`,
+      },
+    });
+    expect(good.ok).toBe(true);
+  });
+});
+
 describe("server.ts metadata and validation", () => {
   const validServer = `import type { SlateServerConfig } from "@kiko/protocol/slate";
 export const config: SlateServerConfig = {

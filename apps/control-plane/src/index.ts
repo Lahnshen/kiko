@@ -332,6 +332,22 @@ const safeRelativeNext = (raw: string | null): string => {
   return raw;
 };
 
+const fetchBackendSlateApp = async (
+  record: { readonly backendOrigin: string; readonly accessKey: string },
+  slug: string,
+): Promise<{ readonly visibility: SlateVisibility } | null> => {
+  try {
+    const response = await fetch(`${record.backendOrigin}/api/slate/apps/${encodeURIComponent(slug)}`, {
+      headers: { authorization: `Bearer ${record.accessKey}` },
+    });
+    if (!response.ok) return null;
+    const payload = (await response.json()) as { app?: { visibility?: unknown } };
+    return { visibility: payload.app?.visibility === "public" ? "public" : "private" };
+  } catch {
+    return null;
+  }
+};
+
 /** Direct browser entry for `a-<slug>.kiko.works`: uses the owner's gateway cookie to sync D1 + mint a ticket and redirect full-screen. */
 const openSlateSubdomain = Effect.fn("ControlPlane.openSlateSubdomain")(function* (
   request: Request,
@@ -353,29 +369,24 @@ const openSlateSubdomain = Effect.fn("ControlPlane.openSlateSubdomain")(function
   }
   const owner = session.value;
   const existing = yield* SlateRouter.getRegisteredApp(env.AUTH_DB, slug);
-  let visibility: SlateVisibility = existing?.visibility ?? "private";
-  if (!existing || existing.clerkUserId !== owner.sub) {
-    // Check if the signed-in owner actually owns this app on their backend and sync D1 on demand.
-    const lookup = yield* Effect.tryPromise({
-      try: () =>
-        // @effect-diagnostics-next-line globalFetchInEffect:off
-        fetch(`${owner.origin}/api/slate/apps/${encodeURIComponent(slug)}`, {
-          headers: { authorization: `Bearer ${owner.key}` },
-        }),
-      catch: () => null,
-    }).pipe(Effect.result);
-    if (lookup._tag !== "Success" || !lookup.success.ok) {
-      return new Response("App not found.", {
-        status: 404,
-        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
-      });
-    }
-    const payload = yield* Effect.tryPromise({
-      try: () => lookup.success.json() as Promise<{ app?: { visibility?: unknown } }>,
-      catch: () => null,
-    }).pipe(Effect.result);
-    const vis = payload._tag === "Success" ? payload.success?.app?.visibility : undefined;
-    visibility = vis === "public" ? "public" : "private";
+  // Always confirm on the backend that this owner really has the slug and sync the latest visibility.
+  const lookup = yield* Effect.promise(() =>
+    fetchBackendSlateApp({ backendOrigin: owner.origin, accessKey: owner.key }, slug),
+  );
+  if (!lookup) {
+    return new Response("App not found.", {
+      status: 404,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
+    });
+  }
+  const visibility = lookup.visibility;
+  const needsSync =
+    !existing ||
+    existing.clerkUserId !== owner.sub ||
+    existing.backendOrigin !== owner.origin ||
+    existing.ownerKey !== owner.key ||
+    existing.visibility !== visibility;
+  if (needsSync) {
     const synced = yield* SlateRouter.registerApp(env.AUTH_DB, {
       slug,
       clerkUserId: owner.sub,
@@ -518,6 +529,10 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
     const body = yield* readBody(request, decodeRegisterSlateAppBody);
     const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
     if (!record) return json({ ok: false, error: "no_backend" }, 404);
+    const lookup = yield* Effect.promise(() =>
+      fetchBackendSlateApp({ backendOrigin: record.backendOrigin, accessKey: record.accessKey }, body.slug),
+    );
+    if (!lookup) return json({ ok: false, error: "invalid_slate_app" }, 400);
     const registered = yield* SlateRouter.registerApp(env.AUTH_DB, {
       slug: body.slug,
       clerkUserId: user.userId,
@@ -545,20 +560,25 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
     if (!masterKey) return json({ ok: false, error: "not_configured" }, 503);
     const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
     if (!record) return json({ ok: false, error: "no_backend" }, 404);
+    const lookup = yield* Effect.promise(() =>
+      fetchBackendSlateApp({ backendOrigin: record.backendOrigin, accessKey: record.accessKey }, slug),
+    );
+    if (!lookup) return json({ ok: false, error: "invalid_slate_app" }, 400);
     const existing = yield* SlateRouter.getRegisteredApp(env.AUTH_DB, slug);
+    const requestedVisibility = body.visibility ?? lookup.visibility;
     const needsSync =
       existing === null ||
       existing.clerkUserId !== user.userId ||
       existing.backendOrigin !== record.backendOrigin ||
       existing.ownerKey !== record.accessKey ||
-      (body.visibility !== undefined && body.visibility !== existing.visibility);
+      requestedVisibility !== existing.visibility;
     if (needsSync) {
       const synced = yield* SlateRouter.registerApp(env.AUTH_DB, {
         slug,
         clerkUserId: user.userId,
         ownerKey: record.accessKey,
         backendOrigin: record.backendOrigin,
-        visibility: body.visibility ?? existing?.visibility ?? "private",
+        visibility: requestedVisibility,
       });
       if (!synced) return json({ ok: false, error: "invalid_slate_app" }, 400);
     }

@@ -17,6 +17,7 @@ import {
 } from "./compiler.js";
 import { extractServerMeta } from "./server-meta.js";
 import { lintDocumentHtml } from "./validator-document.js";
+import { cssHasExternalUrl, normalizeCssForPolicy } from "./validator-css.js";
 import { DEFAULT_TDS_ALLOWED_EXPORTS } from "./validator-tds-exports.js";
 import {
   STUDIO_RUNTIME_EXPORTS_JSON,
@@ -79,6 +80,8 @@ export interface SlateBundleValidationResult {
 
 function normalizeBundlePath(path: string): string | null {
   if (typeof path !== "string" || path.length === 0) return null;
+  if (/[\s?#%]/.test(path)) return null;
+  if (path === "__proto__" || path === "constructor" || path === "prototype") return null;
   const normalized = normalizeSlatePath(path);
   return normalized === path ? normalized : null;
 }
@@ -298,7 +301,7 @@ function lintTdsFile(
   for (const element of elements) {
     if (element.tag === "") continue;
     if (element.tag === "style") {
-      issues.push(makeIssue(source, path, "tds/no-style-tag", element.start, "Do not render <style> tags in a Slate product. Use @tempoxyz/ds tokens and style() instead."));
+      issues.push(makeIssue(source, path, "tds/no-style-tag", element.start, "Do not author <style> tags in a Slate product. Import a relative .css file or use @tempoxyz/ds tokens and style()."));
     }
     for (const attr of element.attrs) {
       if (attr.name === "asChild" || attr.name === "as-child") {
@@ -338,7 +341,7 @@ function lintTdsFile(
           if (raw) {
             issues.push(makeIssue(
               source, path, "tds/no-raw-values", entry.valueStart,
-              `'${entry.property}' sets the raw value ${entry.valueRaw}. Use a token through a Zyzz style instead.`,
+              `'${entry.property}' sets the raw value ${entry.valueRaw}. Use a TDS token through style({...}) or a relative CSS class instead.`,
             ));
           }
         }
@@ -350,13 +353,23 @@ function lintTdsFile(
     if (binding) {
       const segments = [binding.imported ?? "", ...rest].filter((segment) => segment.length > 0);
       const rootName = segments[0] ?? "";
+      if (binding.namespaceOnly) {
+        if (segments.length === 1) {
+          issues.push(makeIssue(
+            source, path, "tds/compound-namespace", element.start,
+            `'${rootName}' from '${binding.module ?? "the runtime"}' is a compound namespace object and cannot be rendered directly as <${element.tag}> (causes React error #130). Render a subcomponent instead.`,
+            `<${rootName}.Root>...</${rootName}.Root>`,
+          ));
+        }
+        continue;
+      }
       const compoundParts = TDS_COMPOUND_PARTS[rootName];
       if (compoundParts !== undefined) {
         if (segments.length === 1) {
           const hint = compoundUsageHint(rootName);
           issues.push(makeIssue(
             source, path, "tds/compound-namespace", element.start,
-            `'${rootName}' from '@tempoxyz/ds' is a compound namespace object and cannot be rendered directly as <${element.tag}> (causes React error #130). Render a subcomponent instead.`,
+            `'${rootName}' from '${binding.module ?? "@tempoxyz/ds"}' is a compound namespace object and cannot be rendered directly as <${element.tag}> (causes React error #130). Render a subcomponent instead.`,
             hint,
           ));
         } else if (!compoundParts.includes(segments[1]!)) {
@@ -401,6 +414,16 @@ function lintTdsFile(
   }
   return issues;
 }
+
+/**
+ * Decodes CSS escapes and strips comments before policy checks so obfuscated
+ * `@import` or external `url()` tokens cannot bypass the validator.
+ */
+const slateOutputPath = (sourcePath: string): string => {
+  if (sourcePath === "server.ts") return "server.js";
+  if (/^App\.(?:tsx?|jsx?)$/.test(sourcePath)) return "app.js";
+  return sourcePath.replace(/\.(?:tsx?|jsx)$/i, ".js");
+};
 
 /**
  * Validates a Slate bundle for the `document` or `product` surface: file limits,
@@ -460,7 +483,16 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
         });
       }
     }
-    Object.assign(compiledFiles, files);
+    for (const sourcePath of paths) {
+      if (sourcePath === "index.html" || sourcePath === "server.ts") continue;
+      issues.push({
+        severity: "error",
+        rule: "document/unexpected-file",
+        path: sourcePath,
+        message: "A document bundle may only contain index.html and an optional server.ts.",
+      });
+    }
+    if (files["index.html"] !== undefined) compiledFiles["index.html"] = files["index.html"];
     if (files["server.ts"] !== undefined) {
       try {
         const compiledServer = compileServerSource(files["server.ts"], "server.ts");
@@ -475,6 +507,14 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
       }
     }
   } else {
+    if (files["index.html"] !== undefined) {
+      issues.push({
+        severity: "error",
+        rule: "product/mixed-surface",
+        path: "index.html",
+        message: "A product app must not include index.html; the runtime generates the page shell.",
+      });
+    }
     const entryCandidates = ["app.tsx", "App.tsx", "app.ts", "App.ts", "app.jsx", "App.jsx", "app.js", "App.js"].filter(
       (candidate) => files[candidate] !== undefined,
     );
@@ -484,7 +524,7 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
         severity: "error",
         rule: "product/missing-entry",
         path: "app.tsx",
-        message: "A product app needs an app.tsx, app.ts, app.jsx, or app.js entry file.",
+        message: "A product app needs an app.tsx, App.tsx, app.ts, App.ts, app.jsx, App.jsx, app.js, or App.js entry file.",
       });
       return { ok: false, issues, compiledFiles: {}, serverMeta: null, durationMs: Math.max(0, performance.now() - started) };
     }
@@ -497,9 +537,35 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
       });
       return { ok: false, issues, compiledFiles: {}, serverMeta: null, durationMs: Math.max(0, performance.now() - started) };
     }
+    const outputOwners = new Map<string, string>();
+    const claimOutput = (target: string, owner: string): void => {
+      const existing = outputOwners.get(target);
+      if (existing !== undefined && existing !== owner) {
+        issues.push({
+          severity: "error",
+          rule: "files/output-collision",
+          path: owner,
+          message: `"${owner}" compiles to "${target}", which is already produced by "${existing}". Rename one of them.`,
+        });
+      } else {
+        outputOwners.set(target, owner);
+      }
+    };
+    for (const sourcePath of paths) {
+      claimOutput(slateOutputPath(sourcePath), sourcePath);
+      if (/\.css$/i.test(sourcePath)) claimOutput(`${sourcePath}.js`, sourcePath);
+    }
     for (const sourcePath of paths) {
       if (!/\.css$/i.test(sourcePath)) continue;
-      const css = files[sourcePath] ?? "";
+      if (files[`${sourcePath}.js`] !== undefined) {
+        issues.push({
+          severity: "error",
+          rule: "files/reserved-css-module",
+          path: `${sourcePath}.js`,
+          message: `Remove "${sourcePath}.js": it conflicts with the generated CSS module for "${sourcePath}".`,
+        });
+      }
+      const css = normalizeCssForPolicy(files[sourcePath] ?? "");
       if (/@import\b/i.test(css)) {
         issues.push({
           severity: "error",
@@ -508,7 +574,7 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
           message: "CSS @import is not allowed; import styles from app.tsx with a relative path instead.",
         });
       }
-      if (/url\(\s*["']?(?:https?:)?\/\//i.test(css)) {
+      if (cssHasExternalUrl(css)) {
         issues.push({
           severity: "error",
           rule: "css/external-url",
@@ -522,14 +588,39 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
       issues.push(...compileResult.issues);
       return { ok: false, issues, compiledFiles: {}, serverMeta: null, durationMs: Math.max(0, performance.now() - started) };
     }
+    const compiledEntries = Object.entries(compileResult.compiledFiles);
+    if (compiledEntries.length > SLATE_LIMITS.maxFiles) {
+      issues.push({
+        severity: "error",
+        rule: "files/compiled-limit",
+        path: "compiled",
+        message: `Compiled output has ${compiledEntries.length} files; the limit is ${SLATE_LIMITS.maxFiles}.`,
+      });
+    }
+    let compiledTotalBytes = 0;
+    for (const [compiledPath, compiledContent] of compiledEntries) {
+      const bytes = encoder.encode(compiledContent).length;
+      compiledTotalBytes += bytes;
+      if (bytes > SLATE_LIMITS.maxFileBytes) {
+        issues.push({
+          severity: "error",
+          rule: "files/compiled-size",
+          path: compiledPath,
+          message: `Compiled file "${compiledPath}" exceeds the ${SLATE_LIMITS.maxFileBytes}-byte limit.`,
+        });
+      }
+    }
+    if (compiledTotalBytes > SLATE_LIMITS.maxTotalBytes) {
+      issues.push({
+        severity: "error",
+        rule: "files/compiled-total-size",
+        path: "compiled",
+        message: `Compiled output exceeds the ${SLATE_LIMITS.maxTotalBytes}-byte total limit.`,
+      });
+    }
     Object.assign(compiledFiles, compileResult.compiledFiles);
 
-    const entryCompiledPath =
-      entryPath === "server.ts"
-        ? "server.js"
-        : /^App\.(?:tsx?|jsx?)$/.test(entryPath)
-          ? "app.js"
-          : entryPath.replace(/\.(?:tsx?|jsx|js)$/i, ".js");
+    const entryCompiledPath = slateOutputPath(entryPath);
     const entryCompiled = compiledFiles[entryCompiledPath];
     if (entryCompiled === undefined) {
       issues.push({ severity: "error", rule: "product/default-export", path: entryPath, message: `Entry "${entryPath}" must statically export a default component.` });
@@ -552,15 +643,7 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
       : runtimeAllowed;
     const compiledToSource = new Map<string, string>();
     for (const sourcePath of paths) {
-      const compiledPath =
-        sourcePath === "server.ts"
-          ? "server.js"
-          : /^App\.(?:tsx?|jsx?)$/.test(sourcePath)
-            ? "app.js"
-            : /\.(?:tsx?|jsx)$/i.test(sourcePath)
-              ? sourcePath.replace(/\.(?:tsx?|jsx)$/i, ".js")
-              : sourcePath;
-      compiledToSource.set(compiledPath, sourcePath);
+      compiledToSource.set(slateOutputPath(sourcePath), sourcePath);
     }
     const bindingsBySource = new Map<string, Map<string, DsBinding>>();
     for (const compiledPath of Object.keys(compiledFiles).sort()) {
@@ -574,7 +657,7 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
     for (const sourcePath of paths) {
       if (!/\.(?:tsx|jsx|js)$/i.test(sourcePath)) continue;
       const source = files[sourcePath] ?? "";
-      const compiledPath = sourcePath.replace(/\.(?:tsx|jsx|js)$/i, ".js");
+      const compiledPath = slateOutputPath(sourcePath);
       const compiledSource = compiledFiles[compiledPath] ?? "";
       issues.push(...lintTdsFile(sourcePath, source, compiledSource, bindingsBySource.get(sourcePath) ?? new Map()));
     }

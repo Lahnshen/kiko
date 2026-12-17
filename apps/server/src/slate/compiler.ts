@@ -184,6 +184,17 @@ function resolveSpecifierPath(fromPath: string, specifier: string): string | nul
   return parts.length > 0 ? parts.join("/") : null;
 }
 
+function relativeOutputPath(fromPath: string, toPath: string): string {
+  const fromParts = fromPath.split("/").slice(0, -1);
+  const toParts = toPath.split("/");
+  let common = 0;
+  while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) common += 1;
+  const up = "../".repeat(fromParts.length - common);
+  const rest = toParts.slice(common).join("/");
+  const joined = `${up}${rest}`;
+  return joined.startsWith(".") ? joined : `./${joined}`;
+}
+
 function rewriteRelativeSpecifier(
   files: Readonly<Record<string, string>>,
   fromPath: string,
@@ -193,21 +204,36 @@ function rewriteRelativeSpecifier(
   const suffixIndex = specifier.search(/[?#]/);
   const suffix = suffixIndex === -1 ? "" : specifier.slice(suffixIndex);
   const base = suffixIndex === -1 ? specifier : specifier.slice(0, suffixIndex);
-
-  if (/\.(?:tsx?|jsx)$/i.test(base)) {
-    return `${base.replace(/\.(?:tsx?|jsx)$/i, ".js")}${suffix}`;
-  }
-  if (/\.css$/i.test(base)) return `${base}.js${suffix}`;
-  if (KNOWN_EXT_RE.test(base)) return specifier;
-
   const resolved = resolveSpecifierPath(fromPath, base.replace(/\/+$/, ""));
   if (!resolved) return specifier;
-  const cleanBase = base.replace(/\/+$/, "");
+
+  if (/\.(?:tsx?|jsx)$/i.test(base)) {
+    if (own(files, resolved)) return `${relativeOutputPath(fromPath, outputPathFor(resolved))}${suffix}`;
+    return `${base.replace(/\.(?:tsx?|jsx)$/i, ".js")}${suffix}`;
+  }
+  if (/\.css$/i.test(base)) return `${relativeOutputPath(fromPath, `${resolved}.js`)}${suffix}`;
+  if (KNOWN_EXT_RE.test(base)) {
+    if (/\.(?:js|mjs)$/i.test(base) && own(files, resolved)) {
+      return `${relativeOutputPath(fromPath, outputPathFor(resolved))}${suffix}`;
+    }
+    return specifier;
+  }
+
   for (const ext of INDEX_FALLBACKS) {
-    if (own(files, `${resolved}/index${ext}`)) return `${cleanBase}/index.js${suffix}`;
+    if (own(files, `${resolved}/index${ext}`)) {
+      return `${relativeOutputPath(fromPath, outputPathFor(`${resolved}/index${ext}`))}${suffix}`;
+    }
+  }
+  if (own(files, `${resolved}/index.css`)) {
+    return `${relativeOutputPath(fromPath, `${resolved}/index.css.js`)}${suffix}`;
   }
   for (const ext of INDEX_FALLBACKS) {
-    if (own(files, `${resolved}${ext}`)) return `${cleanBase}.js${suffix}`;
+    if (own(files, `${resolved}${ext}`)) {
+      return `${relativeOutputPath(fromPath, outputPathFor(`${resolved}${ext}`))}${suffix}`;
+    }
+  }
+  if (own(files, `${resolved}.css`)) {
+    return `${relativeOutputPath(fromPath, `${resolved}.css.js`)}${suffix}`;
   }
   return specifier;
 }
@@ -307,7 +333,7 @@ export function compileSlateFiles(files: Readonly<Record<string, string>>): Slat
         }).code;
         compiledFiles[outputPathFor(path)] = rewriteImports(code, path, files);
       } else if (JS_EXT_RE.test(path)) {
-        compiledFiles[path] = rewriteImports(source, path, files);
+        compiledFiles[outputPathFor(path)] = rewriteImports(source, path, files);
       } else if (/\.css$/i.test(path)) {
         compiledFiles[path] = source;
         compiledFiles[path + ".js"] =

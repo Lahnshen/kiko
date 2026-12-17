@@ -180,7 +180,8 @@ export function parseServerMeta(raw: string | null | undefined): SlateServerMeta
 
 export function serverMetaHasSecrets(serverMeta: SlateServerMetadata | null): boolean {
   const secrets = serverMeta?.config?.secrets;
-  return secrets !== undefined && Object.keys(secrets).length > 0;
+  if (secrets !== undefined && Object.keys(secrets).length > 0) return true;
+  return (serverMeta?.webhooks ?? []).length > 0;
 }
 
 export function readExistingBlobDigests(
@@ -219,7 +220,7 @@ export function validateFiles(
   let totalBytes = 0;
   for (const [rawPath, text] of rawEntries) {
     const path = normalizeSlatePath(rawPath);
-    if (path === null) {
+    if (path === null || path !== rawPath || /[\s?#%]/.test(rawPath) || path === "__proto__" || path === "constructor" || path === "prototype") {
       return {
         ok: false,
         error: new SlateInvalidInput({
@@ -277,7 +278,7 @@ export function manifestFromFiles(
   entries: readonly ValidatedFile[],
   digestByText: ReadonlyMap<string, string>,
 ): Record<string, string> {
-  const manifest: Record<string, string> = {};
+  const manifest = Object.create(null) as Record<string, string>;
   for (const entry of entries) {
     const digest = digestByText.get(entry.text);
     if (digest === undefined) throw new Error("slate_blob_digest_missing");

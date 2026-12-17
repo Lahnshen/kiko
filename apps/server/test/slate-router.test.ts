@@ -403,6 +403,7 @@ describe("public Slate edge store", () => {
       hosts: ["api.example.com", "https://events.example.com"],
       surface: "product",
       revoked: false,
+      assets: ["app.js", "styles.css"],
     });
     const keys = [...r2.objects.keys()];
     expect(keys.some((key) => key.endsWith("/meta.json"))).toBe(true);
@@ -493,6 +494,13 @@ describe("public Slate edge store", () => {
     );
     expect(missed!.status).toBe(404);
 
+    const stale = await servePublicSlateApp(
+      new Request("https://calc.tock.site/_app/removed.js?v=v1"),
+      r2.asBucket(),
+      { owner: OWNER, slug: "calc", subpath: "/_app/removed.js", cache: null },
+    );
+    expect(stale?.status).toBe(404);
+
     const passthrough = await servePublicSlateApp(
       new Request("https://calc.tock.site/api/notes"),
       r2.asBucket(),
@@ -557,9 +565,11 @@ describe("Slate per-app router", () => {
     expect(response!.headers.get("etag")).toBe('W/"ver_v1"');
     expect(response!.headers.get("cache-control")).toBe("no-cache");
     expect(response!.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    expect(response!.headers.get("content-security-policy")).toContain(
-      "connect-src 'self' https://api.example.com https://events.example.com",
-    );
+    const csp = response!.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).not.toContain("unsafe-inline");
+    expect(csp).toContain("script-src 'self' 'sha256-");
+    expect(csp).toContain("frame-ancestors 'self' https://app.kiko.works");
     expect(response!.headers.get("cross-origin-opener-policy")).toBe("same-origin");
     expect(response!.headers.get("cross-origin-resource-policy")).toBe("same-origin");
     expect(response!.headers.get("referrer-policy")).toBe("no-referrer");

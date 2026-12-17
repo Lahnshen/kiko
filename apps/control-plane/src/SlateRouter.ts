@@ -228,6 +228,19 @@ const errorResponse = (error: string, status: 401 | 403 | 404 | 405 | 502): Resp
 
 const isReadMethod = (method: string): boolean => method === "GET" || method === "HEAD";
 
+const isSameOriginOwnerWrite = (request: Request, url: URL): boolean => {
+  const origin = request.headers.get("origin");
+  if (origin !== null) {
+    try {
+      return new URL(origin).host === url.host;
+    } catch {
+      return false;
+    }
+  }
+  const site = request.headers.get("sec-fetch-site")?.toLowerCase();
+  return site === "same-origin";
+};
+
 const readShareToken = (request: Request, url: URL): string | null => {
   const query = url.searchParams.get(SLATE_SHARE_PARAM)?.trim();
   if (query) return query;
@@ -235,22 +248,33 @@ const readShareToken = (request: Request, url: URL): string | null => {
   return header ? header : null;
 };
 
-/** Paths a version-pinned share link may read: pages (GET/HEAD), assets, app APIs, SSE, and WebSocket upgrades. */
+/** Paths a version-pinned share link may read: pages (GET/HEAD), assets, and app APIs. */
 const isSharePath = (pathname: string): boolean =>
-  pathname !== "/mcp" && !pathname.startsWith("/webhook/");
+  pathname !== "/mcp" &&
+  pathname !== "/ws" &&
+  pathname !== "/events" &&
+  pathname !== "/presence" &&
+  !pathname.startsWith("/webhook/");
+
+const isRealtimePath = (pathname: string): boolean =>
+  pathname === "/ws" || pathname === "/events" || pathname === "/presence";
+
+const isAllowedAppSetCookie = (cookie: string): boolean => {
+  const pair = cookie.split(";", 1)[0] ?? "";
+  const equals = pair.indexOf("=");
+  const name = (equals === -1 ? pair : pair.slice(0, equals)).trim().toLowerCase();
+  if (!name || name === SLATE_SESSION_COOKIE.toLowerCase()) return false;
+  if (name === "__host-kiko_gw" || name === "kiko_gw_exp") return false;
+  // Keep app cookies host-only: never allow a Slate app to scope cookies to the parent kiko.works domain.
+  if (/;\s*domain\s*=/i.test(cookie)) return false;
+  return true;
+};
 
 const sessionCookieHeader = (token: string): string =>
-  `${SLATE_SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${SESSION_TTL_SECONDS}`;
+  `${SLATE_SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
 
 const readSessionCookie = (headers: Headers): string | null =>
   sessionCookiePattern.exec(headers.get("cookie") ?? "")?.[1] ?? null;
-
-const isSlateSessionSetCookie = (cookie: string): boolean => {
-  const pair = cookie.split(";", 1)[0] ?? "";
-  const equals = pair.indexOf("=");
-  const name = (equals === -1 ? pair : pair.slice(0, equals)).trim();
-  return name === SLATE_SESSION_COOKIE;
-};
 
 /** Forwards the app's own cookies while never leaking the slate session cookie to its backend. */
 const stripSessionCookie = (cookieHeader: string | null): string | null => {
@@ -490,10 +514,13 @@ export const routeSubdomainRequest = Effect.fn("SlateRouter.routeSubdomainReques
     );
     const cleanUrl = new URL(url);
     cleanUrl.searchParams.delete(SLATE_TICKET_PARAM);
+    const safePath = cleanUrl.pathname.startsWith("/") && !cleanUrl.pathname.startsWith("//") && !cleanUrl.pathname.includes("\\")
+      ? cleanUrl.pathname
+      : "/";
     return new Response(null, {
       status: 302,
       headers: {
-        location: `${cleanUrl.pathname}${cleanUrl.search}`,
+        location: `${safePath}${cleanUrl.search}`,
         "set-cookie": sessionCookieHeader(session),
         "cache-control": "no-store",
       },
@@ -524,11 +551,18 @@ export const routeSubdomainRequest = Effect.fn("SlateRouter.routeSubdomainReques
     // Signed webhooks verify their HMAC/Bearer at the backend, even for private apps.
     viewer = "webhook";
   } else if (url.pathname === "/mcp") {
-    if (isOwner) viewer = "owner";
-    else if (authHeader?.startsWith("Bearer ")) viewer = "mcp";
+    if (isOwner) {
+      if (!isReadMethod(request.method) && !isSameOriginOwnerWrite(request, url)) {
+        return errorResponse("forbidden", 403);
+      }
+      viewer = "owner";
+    } else if (authHeader?.startsWith("Bearer ")) viewer = "mcp";
     else if (entry.visibility === "private") return errorResponse("unauthorized", 401);
     else viewer = "public";
   } else if (isOwner) {
+    if ((!isReadMethod(request.method) || isRealtimePath(url.pathname)) && !isSameOriginOwnerWrite(request, url)) {
+      return errorResponse("forbidden", 403);
+    }
     viewer = "owner";
   } else if (entry.visibility === "private") {
     if (shareToken !== null && isSharePath(url.pathname)) {
@@ -549,6 +583,8 @@ export const routeSubdomainRequest = Effect.fn("SlateRouter.routeSubdomainReques
   if (url.pathname.startsWith("/slate-runtime/")) {
     if (!isReadMethod(request.method)) return errorResponse("method_not_allowed", 405);
     const asset = yield* Effect.promise(() => env.ASSETS.fetch(request));
+    const contentType = (asset.headers.get("content-type") ?? "").toLowerCase();
+    if (!asset.ok || contentType.includes("text/html")) return errorResponse("not_found", 404);
     const response = new Response(request.method === "HEAD" ? null : asset.body, asset);
     const isFont = url.pathname.startsWith("/slate-runtime/v2/fonts/");
     response.headers.set(
@@ -594,7 +630,7 @@ export const routeSubdomainRequest = Effect.fn("SlateRouter.routeSubdomainReques
   const setCookies = upstream.headers.getSetCookie();
   response.headers.delete("set-cookie");
   for (const cookie of setCookies) {
-    if (!isSlateSessionSetCookie(cookie)) response.headers.append("set-cookie", cookie);
+    if (isAllowedAppSetCookie(cookie)) response.headers.append("set-cookie", cookie);
   }
   // Keep SSE unbuffered through the gateway: forward chunks immediately with proxy-safe headers.
   const contentType = upstream.headers.get("content-type");

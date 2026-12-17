@@ -1,5 +1,6 @@
 import type { SlateApp, SlateSurface, SlateVersionDetail } from "@kiko/protocol/slate";
-import { sha256Hex } from "../lib/crypto.js";
+import { parse } from "parse5";
+import { bytesToBase64, sha256Bytes, sha256Hex } from "../lib/crypto.js";
 import { buildSlateHtml } from "./http-html.js";
 
 export const SLATE_PUBLIC_PREFIX = "slate/public";
@@ -7,9 +8,44 @@ export const SLATE_PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(
 export const SLATE_DEFAULT_FRAME_ANCESTORS = [
   "'self'",
   "https://app.kiko.works",
-  "http://localhost:*",
-  "http://127.0.0.1:*",
 ] as const;
+
+export interface SlateSecurityHeaderOptions {
+  readonly surface?: SlateSurface;
+  readonly scriptHashes?: readonly string[];
+}
+
+interface HtmlNode {
+  readonly tagName?: string;
+  readonly attrs?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+  readonly childNodes?: ReadonlyArray<HtmlNode>;
+  readonly content?: HtmlNode;
+  readonly value?: string;
+}
+
+function scriptText(node: HtmlNode): string {
+  let text = "";
+  for (const child of node.childNodes ?? []) {
+    if (typeof child.value === "string") text += child.value;
+    else text += scriptText(child);
+  }
+  return text;
+}
+
+/** Returns CSP script hashes for every real inline script (and import map) in generated HTML. */
+export async function inlineScriptHashes(html: string): Promise<string[]> {
+  const hashes = new Set<string>();
+  const visit = async (node: HtmlNode): Promise<void> => {
+    if (node.tagName?.toLowerCase() === "script") {
+      const hasSrc = (node.attrs ?? []).some((attr) => attr.name.toLowerCase() === "src");
+      if (!hasSrc) hashes.add(bytesToBase64(await sha256Bytes(scriptText(node))));
+    }
+    for (const child of node.childNodes ?? []) await visit(child);
+    if (node.content) await visit(node.content);
+  };
+  await visit(parse(html) as unknown as HtmlNode);
+  return Array.from(hashes);
+}
 
 export type SlateFrameAncestors = readonly string[] | string;
 
@@ -23,6 +59,7 @@ export interface PublicSlateMeta {
   readonly hosts: readonly string[];
   readonly surface: SlateSurface;
   readonly revoked: boolean;
+  readonly assets?: readonly string[];
 }
 
 export interface UnpublishPublicSlateInput {
@@ -126,25 +163,33 @@ export function buildSlateContentSecurityPolicy(
   hosts: readonly string[],
   runtimeOrigin?: string,
   frameAncestors?: SlateFrameAncestors,
+  options: SlateSecurityHeaderOptions = {},
 ): string {
+  const surface = options.surface ?? "product";
   const connect = new Set<string>(["'self'"]);
-  for (const host of hosts) {
-    const source = normalizeHostSource(host);
-    if (source) connect.add(source);
+  if (surface !== "document") {
+    for (const host of hosts) {
+      const source = normalizeHostSource(host);
+      if (source) connect.add(source);
+    }
   }
   const runtime = runtimeOrigin ? normalizeHostSource(runtimeOrigin) : null;
-  const scriptSources = ["'self'", "'unsafe-inline'", ...(runtime ? [runtime] : [])];
-  const fontSources = ["'self'", "data:", ...(runtime ? [runtime] : [])];
+  const scriptHashes = Array.from(new Set(options.scriptHashes ?? [])).map((hash) => `'sha256-${hash}'`);
+  const scripts = ["'self'", ...scriptHashes, ...(runtime ? [runtime] : [])];
+  const styles = surface === "document"
+    ? ["'self'", ...(runtime ? [runtime] : [])]
+    : ["'self'", "'unsafe-inline'", ...(runtime ? [runtime] : [])];
+  const fonts = ["'self'", "data:", ...(runtime ? [runtime] : [])];
   return [
     "default-src 'none'",
-    `script-src ${scriptSources.join(" ")}`,
-    `style-src ${scriptSources.join(" ")}`,
-    "img-src 'self' data: blob: https:",
-    `font-src ${fontSources.join(" ")}`,
+    `script-src ${scripts.join(" ")}`,
+    `style-src ${styles.join(" ")}`,
+    surface === "document" ? "img-src 'self' data:" : "img-src 'self' data: blob: https:",
+    `font-src ${fonts.join(" ")}`,
     `connect-src ${Array.from(connect).join(" ")}`,
-    "media-src 'self' data: blob: https:",
-    "worker-src 'self' blob:",
-    "frame-src 'self' https: blob: data:",
+    surface === "document" ? "media-src 'self'" : "media-src 'self' data: blob: https:",
+    surface === "document" ? "worker-src 'none'" : "worker-src 'self' blob:",
+    surface === "document" ? "frame-src 'none'" : "frame-src 'self' blob: data:",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -156,9 +201,10 @@ export function slateSecurityHeaders(
   hosts: readonly string[],
   runtimeOrigin?: string,
   frameAncestors?: SlateFrameAncestors,
+  options: SlateSecurityHeaderOptions = {},
 ): Record<string, string> {
   return {
-    "content-security-policy": buildSlateContentSecurityPolicy(hosts, runtimeOrigin, frameAncestors),
+    "content-security-policy": buildSlateContentSecurityPolicy(hosts, runtimeOrigin, frameAncestors, options),
     "cross-origin-opener-policy": "same-origin",
     "cross-origin-resource-policy": "same-origin",
     "permissions-policy": SLATE_PERMISSIONS_POLICY,
@@ -227,7 +273,21 @@ export function parsePublicSlateMeta(raw: unknown): PublicSlateMeta | null {
   if (!Array.isArray(hosts) || !hosts.every((host): host is string => typeof host === "string")) return null;
   if (surface !== "document" && surface !== "product") return null;
   if (typeof revoked !== "boolean") return null;
-  return { slug, appId, versionId, etag, hosts: [...hosts], surface, revoked };
+  const rawAssets = (value as { readonly assets?: unknown }).assets;
+  const assets =
+    Array.isArray(rawAssets) && rawAssets.every((asset): asset is string => typeof asset === "string")
+      ? [...rawAssets]
+      : undefined;
+  return {
+    slug,
+    appId,
+    versionId,
+    etag,
+    hosts: [...hosts],
+    surface,
+    revoked,
+    ...(assets !== undefined ? { assets } : {}),
+  };
 }
 
 async function readR2Text(r2: R2Bucket, key: string): Promise<string | null> {
@@ -276,6 +336,14 @@ export async function materializePublicSlateApp(
   input: MaterializePublicSlateInput,
 ): Promise<PublicSlateMeta> {
   const ownerHash = await publicSlateOwnerHash(input.owner);
+  const assetPaths: string[] = [];
+  const compiledPaths = Object.keys(input.version.compiledFiles).sort();
+  for (const rawPath of compiledPaths) {
+    const assetPath = safeAssetPath(rawPath.replace(/^\/+/, ""));
+    if (!assetPath || assetPath === "server.js" || assetPath === "server.ts" || assetPath === "index.html") continue;
+    if (typeof input.version.compiledFiles[rawPath] !== "string") continue;
+    assetPaths.push(assetPath);
+  }
   const meta: PublicSlateMeta = {
     slug: input.app.slug,
     appId: input.app.id,
@@ -284,6 +352,7 @@ export async function materializePublicSlateApp(
     hosts: [...(input.version.serverMeta?.config.hosts ?? [])],
     surface: input.app.surface,
     revoked: false,
+    assets: assetPaths,
   };
 
   await r2.put(publicSlateHtmlKey(ownerHash, input.app.slug), input.html, {
@@ -293,11 +362,9 @@ export async function materializePublicSlateApp(
     },
   });
 
-  const assetPaths = Object.keys(input.version.compiledFiles).sort();
-  for (const rawPath of assetPaths) {
-    const assetPath = safeAssetPath(rawPath.replace(/^\/+/, ""));
-    if (!assetPath || assetPath === "server.js" || assetPath === "server.ts") continue;
-    const content = input.version.compiledFiles[rawPath];
+  for (const assetPath of assetPaths) {
+    const rawPath = compiledPaths.find((path) => safeAssetPath(path.replace(/^\/+/, "")) === assetPath);
+    const content = rawPath !== undefined ? input.version.compiledFiles[rawPath] : undefined;
     if (typeof content !== "string") continue;
     await r2.put(publicSlateAssetKey(ownerHash, input.app.slug, assetPath), content, {
       httpMetadata: {
@@ -424,22 +491,12 @@ export async function servePublicSlateApp(
     meta.hosts,
     options.runtimeOrigin,
     options.frameAncestors,
+    { surface: meta.surface },
   );
   const cache = resolveCache(options.cache);
   const versionKey = encodeURIComponent(meta.etag);
 
   if (target.kind === "html") {
-    const headers = new Headers({
-      ...securityHeaders,
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "public, no-cache",
-      etag: meta.etag,
-      vary: "Accept-Encoding",
-    });
-    if (matchesSlateEtag(request.headers.get("if-none-match"), meta.etag)) {
-      return new Response(null, { status: 304, headers });
-    }
-
     const cacheKey = `${INTERNAL_ORIGIN}/${SLATE_PUBLIC_PREFIX}/${ownerHash}/${options.slug}/${versionKey}/index.html`;
     let body: string | null = null;
     const cached = await cacheMatch(cache, cacheKey);
@@ -463,9 +520,25 @@ export async function servePublicSlateApp(
     }
     const basePath = options.basePath ?? (options.runtimeOrigin?.trim() ? "/" : undefined);
     const html = applySlateBasePath(applyRuntimeOrigin(body, options.runtimeOrigin), basePath);
+    const headers = new Headers({
+      ...slateSecurityHeaders(meta.hosts, options.runtimeOrigin, options.frameAncestors, {
+        surface: meta.surface,
+        scriptHashes: await inlineScriptHashes(html),
+      }),
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "public, no-cache",
+      etag: meta.etag,
+      vary: "Accept-Encoding",
+    });
+    if (matchesSlateEtag(request.headers.get("if-none-match"), meta.etag)) {
+      return new Response(null, { status: 304, headers });
+    }
     return new Response(request.method === "HEAD" ? null : html, { status: 200, headers });
   }
   if (target.path === "server.js" || target.path === "server.ts") {
+    return notFoundResponse(securityHeaders);
+  }
+  if (meta.assets !== undefined && !meta.assets.includes(target.path)) {
     return notFoundResponse(securityHeaders);
   }
 

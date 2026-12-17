@@ -5,7 +5,7 @@ When someone asks for a shareable report, dashboard, visual, document, tool, or 
 There are no modes to pick. Choose the output and visual language from the user's request:
 
 - **Semantic document** (`index.html`): briefs, essays, posts, reports, explanations, and other read-only pieces. Use `<article class="doc" data-template="brief|essay|post">` (optionally wrapped in `<div class="brief">` with `header`, `article.doc`, and `aside.summary`). Use a header with one `h1`, `p.dek`, and `p.byline`; sections with `h2`/`h3`; readable prose; `table`, `blockquote`, `dl.figures`, `ol`, `ul`, `figure` + `figcaption`, and `pre > code`. Do not use tabs, disclosures, cards, badges, scripts, forms, controls, or external assets.
-- **Interactive product app** (`app.tsx`): dashboards, tools, calculators, galleries, games, editors, or anything that needs state. Export a default React component and split files under the 32-file/2 MB limit using relative imports. You may also add a self-contained `server.ts` backend when the app needs SQLite, routes, tools, cron, or webhooks.
+- **Interactive product app** (`app.tsx`): dashboards, tools, calculators, galleries, games, editors, or anything that needs state. Export a default React component and split files within the 32-file, 512 KB per-file, and 2 MB total limits using relative imports. You may also add a self-contained `server.ts` backend when the app needs SQLite, routes, tools, cron, or webhooks.
 
 ## Visual direction
 
@@ -23,7 +23,7 @@ Import only these runtime packages (named imports unless noted):
 - `@kiko/amicro`: motion components such as `FadeUp`, `ZoomIn`, `BlurText`, `ScrollReveal`; respect `prefers-reduced-motion`.
 - `vaul` (`Drawer`), `sonner` (`Toaster`, `toast`), `cmdk` (`Command`), `@kiko/behaviors` (`useCountdown`, `useDebounce`, `useUndoRedo`), plus the documented lazy utility packs (TanStack, d3, dayjs, zod, zustand, etc.).
 
-Custom styling is welcome for expressive apps: add relative `.css` files and import them from `app.tsx` (e.g. `import "./styles.css"`). Use custom CSS for bespoke visual systems; use TDS tokens and components when building TDS-native UI. Never render `<style>` tags, use `asChild`, or reference external images/fonts/scripts/network/storage. Relative imports must resolve to real files. Keep component definitions at module scope, keys stable, icon-only buttons named with `aria-label`, and native controls rewritten/preferred as TDS or `@kiko/ui/headless` components.
+Custom styling is welcome for expressive apps: add relative `.css` files and import them from `app.tsx` (e.g. `import "./styles.css"`). Use custom CSS for bespoke visual systems; use TDS tokens and components when building TDS-native UI. Do not author `<style>` tags (import relative CSS files instead), use `asChild`, or reference external images/fonts/scripts/network/storage. Relative imports must resolve to real files. Keep component definitions at module scope, keys stable, icon-only buttons named with `aria-label`, and native controls rewritten/preferred as TDS or `@kiko/ui/headless` components.
 
 ## Publishing
 

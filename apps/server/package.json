@@ -29,6 +29,7 @@
     "es-module-lexer": "^3.0.6",
     "es-toolkit": "^1.54.0",
     "ical.js": "^2.2.1",
+    "parse5": "^8.1.1",
     "pdf-lib": "^1.17.1",
     "postal-mime": "^4.2.1",
     "rou3": "^1.0.0",

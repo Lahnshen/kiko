@@ -83,6 +83,91 @@ async function deleteWorker(name: string) {
   expect(res.ok || res.status === 404).toBe(true);
 }
 
+async function sha256Base64UrlText(value: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  return b64url(digest);
+}
+
+async function oauthWriteToken(origin: string, accessKey: string): Promise<string> {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = await sha256Base64UrlText(verifier);
+  const redirectUri = "https://client.canary.test/callback";
+  const auth = { authorization: `Bearer ${accessKey}` };
+  const registered = await fetch(`${origin}/oauth/register`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "Kiko Canary", redirect_uris: [redirectUri] }),
+  });
+  expect(registered.status).toBe(201);
+  const { client_id: clientId } = (await registered.json()) as { client_id: string };
+  const state = "canary-state";
+  const authorizeUrl = new URL(`${origin}/oauth/authorize`);
+  authorizeUrl.searchParams.set("response_type", "code");
+  authorizeUrl.searchParams.set("client_id", clientId);
+  authorizeUrl.searchParams.set("redirect_uri", redirectUri);
+  authorizeUrl.searchParams.set("state", state);
+  authorizeUrl.searchParams.set("code_challenge", challenge);
+  authorizeUrl.searchParams.set("code_challenge_method", "S256");
+  authorizeUrl.searchParams.set("scope", "write");
+  const consent = await fetch(authorizeUrl, { headers: auth });
+  expect(consent.status).toBe(200);
+  const csrf = /name="csrf_token" value="([^"]+)"/.exec(await consent.text())?.[1];
+  if (!csrf) throw new Error("canary OAuth consent page had no CSRF token");
+  const form = new URLSearchParams({
+    csrf_token: csrf,
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    state,
+    code_challenge: challenge,
+    scope: "write",
+    decision: "approve",
+  });
+  const approved = await fetch(`${origin}/oauth/authorize`, {
+    method: "POST",
+    headers: { ...auth, origin, "content-type": "application/x-www-form-urlencoded" },
+    body: form,
+    redirect: "manual",
+  });
+  expect(approved.status).toBe(302);
+  const code = new URL(approved.headers.get("location") ?? "", origin).searchParams.get("code");
+  if (!code) throw new Error("canary OAuth approval had no code");
+  const tokenResponse = await fetch(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+    }),
+  });
+  expect(tokenResponse.status).toBe(200);
+  const { access_token: token } = (await tokenResponse.json()) as { access_token: string };
+  return token;
+}
+
+async function slateMcp(origin: string, token: string, name: string, args: Record<string, unknown>) {
+  const response = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
+    }),
+  });
+  expect(response.status).toBe(200);
+  const envelope = (await response.json()) as {
+    result?: { isError?: boolean; content?: Array<{ type?: string; text?: string }> };
+    error?: unknown;
+  };
+  if (envelope.error) throw new Error(`canary MCP error: ${JSON.stringify(envelope.error)}`);
+  const text = envelope.result?.content?.[0]?.text ?? "";
+  return { isError: envelope.result?.isError === true, data: JSON.parse(text) as Record<string, unknown> };
+}
+
 type Read = (file: string) => Promise<ArrayBuffer>;
 const readBranch: Read = async (file) => {
   const bundle = await branchBundle();
@@ -236,6 +321,146 @@ describe("canary on real Cloudflare", () => {
     const socket = await socketRpc(backend!.backendOrigin, backend!.accessKey);
     report("subprotocol_rpc_after_upgrade", socket);
     expect(socket).toMatchObject({ status: 101, protocol: "kiko.v4", exit: "Success" });
+  });
+
+
+  it("slate: publishes document and product artifacts through OAuth platform MCP and serves them live", async () => {
+    expect(backend).not.toBeNull();
+    const origin = backend!.backendOrigin;
+    const accessKey = backend!.accessKey;
+    const token = await oauthWriteToken(origin, accessKey);
+
+    const docHtml = `<!doctype html><html lang="en"><head><title>Canary Brief</title></head><body><article class="doc" data-template="brief"><h1>Canary Brief</h1><p class="dek">Published on real Cloudflare.</p><h2>Signal</h2><p>Live generation and validation verified.</p></article></body></html>`;
+    const docPublished = await slateMcp(origin, token, "slate_publish", {
+      title: "Canary Brief",
+      files: { "index.html": docHtml },
+      visibility: "private",
+    });
+    expect(docPublished.isError).toBe(false);
+    expect(docPublished.data.ok).toBe(true);
+    const docSlug = (docPublished.data.app as { slug: string }).slug;
+    report("slate_document_published", { slug: docSlug });
+
+    const privateAnon = await fetch(`${origin}/s/${docSlug}/`);
+    expect(privateAnon.status).toBe(401);
+    const ownedDoc = await fetch(`${origin}/s/${docSlug}/`, { headers: { authorization: `Bearer ${accessKey}` } });
+    expect(ownedDoc.status).toBe(200);
+    const ownedHtml = await ownedDoc.text();
+    expect(ownedHtml).toContain('<article class="doc" data-template="brief">');
+    expect(ownedHtml).toContain("/slate-runtime/v2/document/document.css");
+    const docCsp = ownedDoc.headers.get("content-security-policy") ?? "";
+    expect(docCsp).toContain("script-src 'self' 'sha256-");
+    expect(docCsp).not.toContain("unsafe-inline");
+    expect(docCsp).toContain("connect-src 'self'");
+
+    const madePublic = await slateMcp(origin, token, "slate_manage", {
+      action: "visibility",
+      idOrSlug: docSlug,
+      visibility: "public",
+    });
+    expect(madePublic.data.ok).toBe(true);
+    const publicDoc = await fetch(`${origin}/s/${docSlug}/`);
+    expect(publicDoc.status).toBe(200);
+    expect(await publicDoc.text()).toContain("Canary Brief");
+
+    const badDoc = await slateMcp(origin, token, "slate_publish", {
+      title: "Bad Document",
+      files: {
+        "index.html": `<article class="doc" data-template="post"><h1>Bad</h1><img src="x" onerror="alert(1)"><img src="https://evil.example/a.png"></article>`,
+        "evil.svg": `<svg onload="alert(1)"></svg>`,
+      },
+    });
+    expect(badDoc.data.ok).toBe(false);
+    const badRules = (badDoc.data.issues as Array<{ rule: string }>).map((issue) => issue.rule);
+    expect(badRules).toContain("inline-event");
+    expect(badRules).toContain("external-asset");
+    expect(badRules).toContain("document/unexpected-file");
+
+    const productApp = `import "./styles.css";
+import { FadeUp } from "@kiko/amicro";
+export default function App() {
+  return (
+    <main className="canary-root">
+      <FadeUp>
+        <h1>Canary Product</h1>
+        <p>CSS module, studio import map, and server route verified.</p>
+      </FadeUp>
+    </main>
+  );
+}
+`;
+    const productCss = ".canary-root { padding: 24px; color: #123456; }";
+    const productServer = `export const config = { hosts: [] };
+const router = env.router();
+router.get("/api/ping", async () => ({ ok: true, canary: "ping" }));
+router.get("/api/echo-headers", async (req) => ({ headers: req.headers }));
+router.get("/api/owner-cap", async () => {
+  try {
+    await env.email.send({ subject: "canary", text: "must not send" });
+    return { available: true };
+  } catch (error) {
+    return { available: false, error: String(error && error.message ? error.message : error) };
+  }
+});
+export default { fetch(req) { return router.handle(req); } };`;
+    const productPublished = await slateMcp(origin, token, "slate_publish", {
+      title: "Canary Product",
+      files: { "app.tsx": productApp, "styles.css": productCss, "server.ts": productServer },
+      visibility: "public",
+    });
+    expect(productPublished.isError).toBe(false);
+    expect(productPublished.data.ok).toBe(true);
+    const productAppInfo = productPublished.data.app as { slug: string; activeVersionId: string };
+    report("slate_product_published", { slug: productAppInfo.slug, versionId: productAppInfo.activeVersionId });
+
+    const productPage = await fetch(`${origin}/s/${productAppInfo.slug}/`);
+    expect(productPage.status).toBe(200);
+    const productHtml = await productPage.text();
+    expect(productHtml).toContain("amicro.css");
+    expect(productHtml).toContain("/slate-runtime/v2/studio-amicro.js");
+    expect(productHtml).toContain('"@kiko/amicro"');
+    expect(productHtml).toContain("tds.css");
+    const productCsp = productPage.headers.get("content-security-policy") ?? "";
+    const productScriptSrc = productCsp.split(";").map((part) => part.trim()).find((part) => part.startsWith("script-src ")) ?? "";
+    expect(productScriptSrc).toContain("'self'");
+    expect(productScriptSrc).toContain("'sha256-");
+    expect(productScriptSrc).not.toContain("unsafe-inline");
+    expect(productCsp).toContain("https://app.kiko.works");
+
+    const appJs = await fetch(`${origin}/s/${productAppInfo.slug}/_app/app.js?v=${productAppInfo.activeVersionId}`);
+    expect(appJs.status).toBe(200);
+    const appJsText = await appJs.text();
+    expect(appJsText).toContain("./styles.css.js");
+    expect(appJsText).toContain("@kiko/amicro");
+    expect(appJs.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    const cssModule = await fetch(`${origin}/s/${productAppInfo.slug}/_app/styles.css.js?v=${productAppInfo.activeVersionId}`);
+    expect(cssModule.status).toBe(200);
+    const cssModuleText = await cssModule.text();
+    expect(cssModuleText).toContain("createElement('style')");
+    expect(cssModuleText).toContain(".canary-root");
+    const ping = await fetch(`${origin}/s/${productAppInfo.slug}/api/ping`);
+    expect(ping.status).toBe(200);
+    expect(await ping.json()).toEqual({ ok: true, canary: "ping" });
+
+    const echoed = await fetch(`${origin}/s/${productAppInfo.slug}/api/echo-headers`, {
+      headers: {
+        authorization: `Bearer ${accessKey}`,
+        "x-kiko-slate-gateway": accessKey,
+        "x-kiko-slate-viewer": "public",
+        "x-kiko-slate-origin": origin,
+      },
+    });
+    expect(echoed.status).toBe(200);
+    const seenHeaders = (await echoed.json()) as { headers: Record<string, string> };
+    const headerNames = Object.keys(seenHeaders.headers).map((name) => name.toLowerCase());
+    expect(headerNames.some((name) => name.startsWith("x-kiko-slate-"))).toBe(false);
+    expect(headerNames).not.toContain("authorization");
+
+    const gated = await fetch(`${origin}/s/${productAppInfo.slug}/api/owner-cap`);
+    expect(gated.status).toBe(200);
+    const gatedBody = (await gated.json()) as { available: boolean; error?: string };
+    expect(gatedBody.available).toBe(false);
+    expect(gatedBody.error).toContain("email_unavailable");
   });
 
   it.skipIf(!canary.RUN_PREVIOUS)("previous protocol: a v4 client is refused by a v3 backend, and the app's one-click update lands it on v4 in place", async () => {

@@ -77,6 +77,7 @@ const SLATE_BASE_IMPORTS = [
 const SLATE_LAZY_PACKS = [
   { specifier: "@tanstack/react-virtual", file: "packs/tanstack-react-virtual.js", use: "Virtualized lists, tables, and scroll blocks" },
   { specifier: "@tanstack/react-table", file: "packs/tanstack-react-table.js", use: "Sorting, filtering, and pagination with TDS Table" },
+  { specifier: "@tanstack/react-query", file: "packs/tanstack-react-query.js", use: "Async data fetching, caching, and mutations" },
   { specifier: "dayjs", file: "packs/dayjs.js", use: "Dates, durations, and calendar arithmetic" },
   { specifier: "@dnd-kit/core", file: "packs/dnd-kit-core.js", use: "Drag-and-drop context, sensors, and primitives" },
   { specifier: "@dnd-kit/sortable", file: "packs/dnd-kit-sortable.js", use: "Sortable lists and Kanban reordering" },
@@ -120,11 +121,11 @@ function discoverGuide(topic: SlateDiscoverTopic): string {
       return `${SLATE_AUTHORING_GUIDE}
 
 ## Detailed contracts
-Call \`slate_discover({ topic })\` for: \`document\`, \`product\`, \`server\` (env.router(), env.sql, env.fetch, env.secret, tools, prompts, events, cron), or \`packs\`. ${SLATE_LAZY_PACKS.length} lazy utility packs are available through the Product import map.`;
+Call \`slate_discover({ topic })\` for: \`document\`, \`product\`, \`server\` (env.router(), env.sql, env.fetch, env.secret, tools, prompts, events, cron, webhooks, views), or \`packs\`. ${SLATE_LAZY_PACKS.length} lazy utility packs are available through the Product import map.`;
     case "document":
       return `## Document surface (index.html)
 
-Documents are plain semantic HTML styled by the runtime. No React, no imports, and no script tags are allowed.
+Documents are plain semantic HTML styled by the runtime. No React, no imports, no scripts/styles/iframes/forms/controls, and no external assets are allowed. Omit head boilerplate: the runtime injects document CSS, script, and probe.
 
 - Start with one template: \`essay\`, \`brief\`, or \`post\`.
   - Essay/post: \`<article class="doc" data-template="post">...</article>\`.
@@ -135,7 +136,8 @@ Documents are plain semantic HTML styled by the runtime. No React, no imports, a
 - Every \`figure\` needs a \`figcaption\` stating the takeaway. \`figure.chart\` with more than one series needs \`ul.chart-key\`. Charts stay in the page: use \`l-body\`, \`l-outset\`, or \`l-page\`, never \`l-screen\`.
 - \`.chart-scroll\` needs \`role="region"\`, \`tabindex="0"\`, and an accessible name.
 - Code blocks are \`<pre><code class="language-ts">\`; inline code must not carry a \`language-*\` class.
-- Use semantic blocks: \`table\`, \`blockquote\`, \`ol.chronology\`, \`ol.axis\`, \`dl.figures\`, \`p.note\`, \`span.sn\`, \`span.status\`.
+- Use semantic blocks: \`table\`, \`blockquote\`, \`ol.chronology\`, \`ol.axis\`, \`dl.figures\`, \`p.note\`, \`span.sn\`, \`span.status\`. SVG-only classes are \`hair\`, \`ink\`, \`label\`, and \`meta\`.
+- Forbidden: inline event handlers, inline \`style\` attributes, unsafe URLs (\`javascript:\`/\`vbscript:\`/\`data:\`/\`file:\`), external resource URLs, and extra bundle files beyond \`index.html\` plus optional \`server.ts\`.
 
 Minimal brief:
 \`\`\`html
@@ -184,7 +186,7 @@ export default function App() {
 }
 \`\`\`
 
-Allowed imports only: ${ALLOWED_PRODUCT_IMPORTS}. Relative files (components, data, and \`.css\` stylesheets) must resolve to files in the app. No other packages, external scripts, external images/fonts, network requests, or storage.
+Allowed imports only: ${ALLOWED_PRODUCT_IMPORTS}. Relative files (components, data, and \`.css\` stylesheets) must resolve to files in the app. No external origins, scripts, images, or fonts; same-origin \`/api/*\` requests and browser storage (e.g. \`idb-keyval\`) are allowed.
 
 Studio runtime libraries (opt-in, lazy-loaded by import):
 - \`@kiko/ui/headless\`: Base UI primitives for custom-styled interfaces (Button, Input, Dialog, Menu, Popover, Select, Combobox, Tabs, Accordion, Switch, Checkbox, Slider, Progress, Toggle, RadioGroup, Tooltip, NumberField). Compound parts use dot notation.
@@ -192,7 +194,7 @@ Studio runtime libraries (opt-in, lazy-loaded by import):
 - \`@bklitui/ui/charts\`: Bklit statistical charts (BarChart, Bar, BarXAxis, Grid, ChartTooltip, AreaChart, Area, LineChart, PieChart, etc.). Use Bklit for new charts instead of Recharts; include a text summary.
 - \`@kiko/amicro\`: motion/transition components (FadeUp, ZoomIn, BlurText, ScrollReveal, etc.); respect reduced motion.
 - \`vaul\` (Drawer), \`sonner\` (Toaster, toast), \`cmdk\` (Command), \`@kiko/behaviors\` (useCountdown, useDebounce, useUndoRedo).
-- Custom CSS files: add relative \`.css\` files and import them from app.tsx (e.g. \`import "./styles.css"\`). CSS @import and external url() are rejected. Never render \`<style>\` tags.
+- Custom CSS files: add relative \`.css\` files and import them from app.tsx (e.g. \`import "./styles.css"\`). CSS @import and external url() are rejected. Use relative CSS files instead of authoring \`<style>\` tags.
 
 TDS layout primitives (use these instead of custom CSS wrappers):
 - \`<Container size="wide" | "medium" | "narrow" | "full" gutter render={<main />}>\` — centers content at TDS breakpoints (\`wide\` = \`1280px\` default) with responsive inline gutters (\`24px\` → \`32px\`).
@@ -215,11 +217,11 @@ TDS rules:
   - Typography: \`display.d1..d2 | heading.h1..h4 | body.b1..b3 | body.b1Strong..b3Strong | label.l2..l3 | mono.m1 | value.v1..v3\`
   - Spacing: \`0 | 4 | 8 | 12 | 16 | 20 | 24 | 32 | 40 | 48\`, Shadows: \`small | regular | large\`, Borders: \`thin | regular | thick\`.
 - Icons from \`@tempoxyz/ds/icons\` use bare PascalCase names without an \`Icon\` suffix (e.g. \`Plus\`, \`Check\`, \`Delete\`, \`Search\`, \`Settings\`, \`Refresh\`, \`Edit\`, \`ExternalLink\`).
-- Put custom colors, lengths, and layout in relative CSS files; inline raw style values are rejected. Use \`style()\` and TDS tokens for TDS-native components.
-- Do not render \`<style>\` tags. Do not use \`asChild\`; use the \`render\` prop.
+- Put custom colors, lengths, and layout in relative CSS files; JSX inline \`style\` attributes with raw colors or lengths are rejected. Use TDS tokens through \`style({...})\` or relative CSS classes. Use \`style()\` and TDS tokens for TDS-native components.
+- Do not author \`<style>\` tags; import relative CSS files instead. Do not use \`asChild\`; use the \`render\` prop.
 - Label icon-only controls with \`aria-label\`. Give every element returned from \`.map()\` a stable \`key\`.
 - Crypto and Tempo-branded TDS exports are excluded. Build generic layouts instead.
-- The app must statically export a default component from the entry module (\`app.tsx\`, \`app.ts\`, \`app.jsx\`, or \`app.js\`).
+- The app must statically export a default component from the entry module (\`app.tsx\`, \`App.tsx\`, \`app.ts\`, \`App.ts\`, \`app.jsx\`, \`App.jsx\`, \`app.js\`, or \`App.js\`).
 
 Lazy utility packs are available on demand:
 ${lazyPacksTable()}`;
@@ -228,13 +230,13 @@ ${lazyPacksTable()}`;
 
 A backend app is a single \`server.ts\` module compiled with the app. Exports are optional unless needed:
 
-- \`config\`: \`{ hosts?: string[], secrets?: { [name]: { host, header, prefix? } } }\`. \`hosts\` becomes the CSP connect-src allowlist and \`env.fetch\` allowlist; \`secrets\` binds Vault secret names to an exact host and header.
-- \`migrations\`: ordered SQLite migration strings applied once to private \`env.sql\`. Never reference \`_tock_*\`, \`sqlite_*\`, \`PRAGMA\`, \`ATTACH\`, \`TRIGGER\`, or multiple statements in one migration.
+- \`config\`: \`{ hosts?: string[], secrets?: { [name]: { host, header, prefix? } }, mcpServers?: string[] }\`. \`hosts\` becomes the \`env.fetch\` allowlist and the CSP connect-src allowlist for product pages; \`secrets\` binds Vault secret names to an exact host and header; \`mcpServers\` declares MCP servers callable through \`env.mcp\`.
+- \`migrations\`: ordered SQLite migration strings applied to private \`env.sql\`. Multiple statements per string are allowed and validated individually. Forbidden keywords: \`ATTACH\`, \`DETACH\`, \`PRAGMA\`, \`VACUUM\`, \`LOAD_EXTENSION\`, \`TRIGGER\`; reserved identifier prefixes: \`_tock_\`, \`tock_\`, \`slate_\`, \`sqlite_\`, \`cf_\`, \`_cf_\`, \`pragma_\`. Applied migrations are hash-locked; change SQL only in a new migration.
 - \`events\`: \`{ name, description }[]\` for events emitted with \`env.emit(name, payload)\`.
 - \`tools\`: \`{ name, description, readOnly?, inputSchema? }[]\` MCP tools. Handler implementations live on the default export's \`tools\` map (or named \`tool_<name>\` exports).
 - \`prompts\`: \`{ name, description }[]\` MCP prompts.
 - \`cron\`: \`{ name, schedule }[]\` coalesced scheduled jobs with five-field cron expressions.
-- \`export default { fetch(req, env, user), tools?, prompts?, cron? }\`.
+- \`export default { fetch(req, env, user), tools?, prompts?, cron?, webhooks?, views? }\`. \`fetch\` handles \`/api\` routes; \`webhooks\` and \`views\` are declared separately and invoked by the platform.
 
 Runtime environment inside \`server.ts\`:
 - \`env.router()\`: route builder with \`get\`, \`post\`, \`patch\`, \`put\`, \`delete\`, and \`handle(request)\`. Handlers receive \`(req, params)\` and may return a value (JSON), a string, a \`Response\`, or throw an error with \`status\` and \`code\`.
@@ -395,7 +397,7 @@ const SlateVerifyParams = obj({
 const SlateLogsParams = obj({
   idOrSlug: str({ minLength: 1 }),
   versionId: opt(str({ minLength: 1 })),
-  limit: opt(num({ minimum: 1, maximum: 200 })),
+  limit: opt(num({ minimum: 1, maximum: 100 })),
 });
 
 export function createSlateExtension(deps: SlateToolDeps): Extension {

@@ -125,13 +125,21 @@ function buildDocumentHtml(input: BuildSlateHtmlOptions, title: string): string 
         /https:\/\/cdn\.jsdelivr\.net\/npm\/@tempoxyz\/ds@[^"'\s)]+\/dist\/document\/script\.js/g,
         script,
       );
+    if (!/<meta\b[^>]*\bcharset\s*=/i.test(html)) html = injectIntoHead(html, '<meta charset="utf-8">');
+    if (!/<meta\b[^>]*\bname\s*=\s*["']viewport["']/i.test(html)) html = injectIntoHead(html, '<meta name="viewport" content="width=device-width, initial-scale=1">');
     if (base && !/<base\b/i.test(html)) html = injectIntoHead(html, base);
-    if (!html.includes('name="tock-slate"')) html = injectIntoHead(html, meta);
-    if (!html.includes('name="slate-base"')) html = injectIntoHead(html, slateBase);
-    if (!html.includes('window.__SLATE__')) html = injectIntoHead(html, context);
-    if (!html.includes(css)) html = injectIntoHead(html, `<link rel="stylesheet" href="${escapeAttribute(css)}">`);
-    if (!html.includes(script)) html = injectIntoHead(html, `<script defer src="${escapeAttribute(script)}"></script>`);
-    if (!html.includes(probe)) html = injectBeforeBodyEnd(html, `<script type="module" src="${escapeAttribute(probe)}"></script>`);
+    if (!/<meta\b[^>]*\bname\s*=\s*["']tock-slate["']/i.test(html)) html = injectIntoHead(html, meta);
+    if (!/<meta\b[^>]*\bname\s*=\s*["']slate-base["']/i.test(html)) html = injectIntoHead(html, slateBase);
+    if (!html.includes("window.__SLATE__")) html = injectIntoHead(html, context);
+    if (!html.includes(css) && !/<link\b[^>]*\bhref\s*=\s*["'][^"']*document\/document\.css[^"']*["']/i.test(html)) {
+      html = injectIntoHead(html, `<link rel="stylesheet" href="${escapeAttribute(css)}">`);
+    }
+    if (!html.includes(script) && !/<script\b[^>]*\bsrc\s*=\s*["'][^"']*document\/script\.js[^"']*["']/i.test(html)) {
+      html = injectIntoHead(html, `<script defer src="${escapeAttribute(script)}"></script>`);
+    }
+    if (!html.includes(probe) && !/<script\b[^>]*\bsrc\s*=\s*["'][^"']*\/probe\.js[^"']*["']/i.test(html)) {
+      html = injectBeforeBodyEnd(html, `<script type="module" src="${escapeAttribute(probe)}"></script>`);
+    }
     return html;
   }
 
@@ -239,8 +247,9 @@ import(${spec}).then((mod) => {
   const rootEl = document.getElementById("root");
   if (!rootEl) return;
   const mounted = rootEl.childElementCount > 0 || Object.keys(rootEl).some((k) => k.startsWith("__reactContainer$"));
-  if (!mounted && typeof mod?.default === "function") {
-    createRoot(rootEl).render(React.createElement(SlateErrorBoundary, null, React.createElement(mod.default)));
+  const Component = mod?.default;
+  if (!mounted && Component !== undefined && Component !== null) {
+    createRoot(rootEl).render(React.createElement(SlateErrorBoundary, null, React.createElement(Component)));
   }
 }).catch((err) => {
   console.error(err);

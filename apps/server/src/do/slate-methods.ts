@@ -219,6 +219,27 @@ function slateServerDeps(host: SlateDoHost, appRef?: SlateAppRef): Slate.SlateSe
     governor: { run: <A, E>(effect: Effect.Effect<A, E, SandboxGovernor>) => host.domain.runPromise(effect) },
   };
 }
+function slateServerDepsForUser(
+  host: SlateDoHost,
+  appRef: SlateAppRef | undefined,
+  user: Readonly<Record<string, unknown>> | null | undefined,
+): Slate.SlateServerDeps {
+  const deps = slateServerDeps(host, appRef);
+  const isOwner =
+    isRecord(user) &&
+    user["viewer"] === "owner" &&
+    typeof user["owner"] === "string" &&
+    user["owner"].length > 0;
+  if (isOwner) return deps;
+  const restricted = { ...deps } as unknown as Record<string, unknown>;
+  for (const key of [
+    "resolveSecret", "onEmit", "onBroadcast", "onEmail", "onAi", "onNotify", "onMcpCall", "onMcpList",
+  ]) {
+    delete restricted[key];
+  }
+  return restricted as unknown as Slate.SlateServerDeps;
+}
+
 async function syncSlatePublicEdge(host: SlateDoHost, app: SlateApp): Promise<void> {
   const r2 = host.env.FILES;
   if (!r2) return;
@@ -357,7 +378,7 @@ function slateRouterDeps(
         appStorage: resolved.backend,
         request: { method, url: request.url, headers, body },
         user: toUser(user),
-        deps: slateServerDeps(host, app),
+        deps: slateServerDepsForUser(host, app, toUser(user)),
       });
       const responseHeaders = new Headers(result.headers);
       return new Response(
@@ -392,7 +413,7 @@ function slateRouterDeps(
         toolName: toolInput.name,
         args: toolInput.arguments,
         user: toUser(toolInput.user),
-        deps: slateServerDeps(host, toolInput.app),
+        deps: slateServerDepsForUser(host, toolInput.app, toUser(toolInput.user)),
       });
       if (!result.ok) {
         return {
@@ -420,7 +441,7 @@ function slateRouterDeps(
         promptName: promptInput.name,
         args: { ...promptInput.arguments },
         user: toUser(promptInput.user),
-        deps: slateServerDeps(host, promptInput.app),
+        deps: slateServerDepsForUser(host, promptInput.app, toUser(promptInput.user)),
       });
       return {
         description: `prompt:${promptInput.name}`,
@@ -566,12 +587,25 @@ export async function dispatchSlatePlatformMcp(
     case "slate_manage": {
       const action = rawAction;
       if (action !== "list" && action !== "versions" && action !== "restore" && action !== "archive"
-        && action !== "unarchive" && action !== "visibility") {
+        && action !== "unarchive" && action !== "visibility" && action !== "create_share_link"
+        && action !== "revoke_share_link" && action !== "subscribe_event"
+        && action !== "unsubscribe_event" && action !== "list_event_subscriptions") {
         return { ok: false, error: "invalid_args", field: "action" };
       }
       const idOrSlug = typeof args.idOrSlug === "string" ? args.idOrSlug : undefined;
       const versionId = typeof args.versionId === "string" ? args.versionId : undefined;
       const query = typeof args.query === "string" ? args.query : undefined;
+      const eventName = typeof args.eventName === "string" ? args.eventName : undefined;
+      const targetId = typeof args.targetId === "string" ? args.targetId : undefined;
+      const subscriptionId = typeof args.subscriptionId === "string" ? args.subscriptionId : undefined;
+      const promptTemplate = args.promptTemplate === undefined
+        ? undefined
+        : args.promptTemplate === null || typeof args.promptTemplate === "string" ? args.promptTemplate : null;
+      if (promptTemplate === null) return { ok: false, error: "invalid_args", field: "promptTemplate" };
+      const targetKind = args.targetKind === undefined
+        ? undefined
+        : args.targetKind === "routine" || args.targetKind === "agent" ? args.targetKind : null;
+      if (targetKind === null) return { ok: false, error: "invalid_args", field: "targetKind" };
       const lifecycle = args.lifecycle === undefined
         ? undefined
         : args.lifecycle === "active" || args.lifecycle === "archived" ? args.lifecycle : null;
@@ -587,6 +621,11 @@ export async function dispatchSlatePlatformMcp(
         ...(query !== undefined ? { query } : {}),
         ...(lifecycle !== undefined ? { lifecycle } : {}),
         ...(visibility !== undefined ? { visibility } : {}),
+        ...(eventName !== undefined ? { eventName } : {}),
+        ...(targetKind !== undefined ? { targetKind } : {}),
+        ...(targetId !== undefined ? { targetId } : {}),
+        ...(promptTemplate !== undefined ? { promptTemplate } : {}),
+        ...(subscriptionId !== undefined ? { subscriptionId } : {}),
       }));
     }
     case "slate_verify": {

@@ -150,8 +150,9 @@ import(${spec}).then((mod) => {
   const rootEl = document.getElementById("root");
   if (!rootEl) return;
   const mounted = rootEl.childElementCount > 0 || Object.keys(rootEl).some((k) => k.startsWith("__reactContainer$"));
-  if (!mounted && typeof mod?.default === "function") {
-    createRoot(rootEl).render(React.createElement(SlateErrorBoundary, null, React.createElement(mod.default)));
+  const Component = mod?.default;
+  if (!mounted && Component !== undefined && Component !== null) {
+    createRoot(rootEl).render(React.createElement(SlateErrorBoundary, null, React.createElement(Component)));
   }
 }).catch((err) => {
   console.error(err);
@@ -255,32 +256,31 @@ export function buildDocumentHtml(options: SlateDocumentHtmlOptions): string {
   const markup = options.html;
 
   if (/<html[\s>]/i.test(markup)) {
+    const injectHead = (html: string, snippet: string): string => {
+      const close = html.search(/<\/head\s*>/i);
+      if (close >= 0) return `${html.slice(0, close)}${snippet}\n${html.slice(close)}`;
+      const open = /<html[^>]*>/i.exec(html);
+      if (open) {
+        const end = open.index + open[0].length;
+        return `${html.slice(0, end)}\n<head>\n${snippet}\n</head>${html.slice(end)}`;
+      }
+      return `${snippet}\n${html}`;
+    };
     const rewritten = rewriteDocumentLinks(markup, assets.css, assets.script);
     let output = rewritten.html;
     if (!rewritten.foundStylesheet) {
-      output = output.replace(
-        /<\/head>/i,
-        `<link rel="stylesheet" href="${escapeAttribute(assets.css)}" />\n</head>`,
-      );
+      output = injectHead(output, `<link rel="stylesheet" href="${escapeAttribute(assets.css)}" />`);
     }
     if (!rewritten.foundScript) {
-      output = output.replace(
-        /<\/head>/i,
-        `<script defer src="${escapeAttribute(assets.script)}"></script>\n</head>`,
-      );
+      output = injectHead(output, `<script defer src="${escapeAttribute(assets.script)}"></script>`);
     }
     if (/<title>[\s\S]*?<\/title>/i.test(output)) {
       output = output.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(title)}</title>`);
     } else {
-      output = output.replace(/<\/head>/i, `<title>${escapeHtml(title)}</title>\n</head>`);
+      output = injectHead(output, `<title>${escapeHtml(title)}</title>`);
     }
     const injectedHead = `${baseMeta}\n${contextScript}\n${probeScript}`;
-    if (/<\/head>/i.test(output)) {
-      output = output.replace(/<\/head>/i, `${injectedHead}\n</head>`);
-    } else {
-      output = `${injectedHead}\n${output}`;
-    }
-    return output;
+    return injectHead(output, injectedHead);
   }
 
   return `<!doctype html>
