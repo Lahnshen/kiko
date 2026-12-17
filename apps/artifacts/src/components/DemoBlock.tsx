@@ -1,30 +1,71 @@
 import type { ReactNode } from "react";
-import { Badge, Code, Inline, Separator, Snippet, Stack, Surface, style } from "@tempoxyz/ds";
+import {
+  Badge,
+  Code,
+  CopyButton,
+  Inline,
+  Separator,
+  Stack,
+  Surface,
+  style,
+} from "@tempoxyz/ds";
 
-const headingStyle = style({ typography: "heading.h2", color: "content.primary", margin: "0" });
 const subStyle = style({ typography: "body.b1", color: "content.secondary", margin: "0" });
 const descStyle = style({ typography: "body.b2", color: "content.secondary", margin: "0" });
+const codeBox = style({
+  display: "flex",
+  alignItems: "flex-start",
+  justifyContent: "space-between",
+  gap: "12",
+  padding: "12",
+  borderRadius: "xs",
+  backgroundColor: "container.subtle",
+});
+const preStyle = style({
+  margin: "0",
+  typography: "mono.m1",
+  color: "content.primary",
+});
+
+export function CodeBlock({ code }: { readonly code: string }) {
+  return (
+    <div {...codeBox()}>
+      <pre
+        {...preStyle()}
+        style={{
+          ...preStyle().style,
+          overflowX: "auto",
+          whiteSpace: "pre-wrap",
+          wordBreak: "break-word",
+          flex: 1,
+          minWidth: 0,
+        }}
+      >
+        <code>{code}</code>
+      </pre>
+      <CopyButton aria-label="Copy code" value={code} />
+    </div>
+  );
+}
 
 export function SectionIntro({
-  title,
   badge,
   description,
 }: {
-  readonly title: string;
+  readonly title?: string;
   readonly badge?: string;
   readonly description: string;
 }) {
   return (
     <Stack gap="12">
-      <Inline align="center" gap="12" wrap>
-        <h2 {...headingStyle()}>{title}</h2>
+      <Inline align="center" justify="between" gap="12" wrap>
+        <p {...subStyle()}>{description}</p>
         {badge ? (
           <Badge size="small" variant="outlined">
             {badge}
           </Badge>
         ) : null}
       </Inline>
-      <p {...subStyle()}>{description}</p>
       <Separator />
     </Stack>
   );
@@ -54,7 +95,7 @@ export function DemoCard({
           {description ? <p {...descStyle()}>{description}</p> : null}
         </Stack>
         <div>{children}</div>
-        {snippet ? <Snippet>{snippet}</Snippet> : null}
+        {snippet ? <CodeBlock code={snippet} /> : null}
       </Stack>
     </Surface>
   );

@@ -99,6 +99,7 @@ function VirtualListDemo() {
               top: 0,
               left: 0,
               width: "100%",
+              boxSizing: "border-box",
               height: item.size,
               transform: `translateY(${item.start}px)`,
               display: "flex",
@@ -411,7 +412,7 @@ export function LazyPacksSection() {
             <Table.Row>
               <Table.HeaderCell>Import specifier</Table.HeaderCell>
               <Table.HeaderCell>Category</Table.HeaderCell>
-              <Table.HeaderCell>Unlocks</Table.HeaderCell>
+              <Table.HeaderCell justify="start">Unlocks</Table.HeaderCell>
             </Table.Row>
           </Table.Head>
           <Table.Body>
@@ -425,7 +426,7 @@ export function LazyPacksSection() {
                     {pack.category}
                   </Badge>
                 </Table.Cell>
-                <Table.Cell>{pack.useFor}</Table.Cell>
+                <Table.Cell justify="start">{pack.useFor}</Table.Cell>
               </Table.Row>
             ))}
           </Table.Body>

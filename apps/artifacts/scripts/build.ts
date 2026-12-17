@@ -118,6 +118,7 @@ async function main() {
     <meta name="theme-color" content="#ffffff">
     <title>Kiko Artifacts — Slate Runtime &amp; TDS Workbench</title>
     <link rel="stylesheet" href="/slate-runtime/v2/tds.css">
+    <style>body{margin:0}</style>
     <script type="importmap">${importMap}</script>
   </head>
   <body class="z-theme-tds_2f_web-theme z-theme-tds_2f_web_2f_variables-variables">

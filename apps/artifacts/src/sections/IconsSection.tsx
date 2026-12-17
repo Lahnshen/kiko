@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactElement } from "react";
-import { Badge, Button, Grid, Inline, Snippet, Stack, Surface, TextInput, style } from "@tempoxyz/ds";
+import { Badge, Button, Grid, Inline, Stack, Surface, TextInput, style } from "@tempoxyz/ds";
 import * as Icons from "@tempoxyz/ds/icons";
 import { Search } from "@tempoxyz/ds/icons";
-import { SectionIntro } from "../components/DemoBlock";
+import { CodeBlock, SectionIntro } from "../components/DemoBlock";
 
 const iconTile = style({
   display: "flex",
@@ -74,7 +74,7 @@ export function IconsSection() {
           </Inline>
         </Inline>
 
-        <Snippet>{importSnippet}</Snippet>
+        <CodeBlock code={importSnippet} />
       </Stack>
 
       <Grid fit="small" gap="8">

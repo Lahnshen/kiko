@@ -139,7 +139,13 @@ export function FormsSection() {
           snippet={`<Select.Root><Select.Trigger><Select.Value /><Select.Icon /></Select.Trigger><Select.Popup>...</Select.Popup></Select.Root>`}
         >
           <Stack gap="12">
-            <Select.Root defaultValue="product">
+            <Select.Root
+              defaultValue="product"
+              items={{
+                product: "Product Mode (React + TDS)",
+                document: "Document Mode (Semantic HTML)",
+              }}
+            >
               <Select.Trigger aria-label="Surface">
                 <Select.Value placeholder="Choose surface" />
                 <Select.Icon />

@@ -30,8 +30,10 @@ const PRODUCT_PRESETS: Readonly<Record<string, { readonly label: string; readonl
     code: `import { useState } from "react";
 import {
   Badge, BarChart, Button, Container, Grid, Inline, Inset,
-  Progress, Separator, Stack, StatusChip, Surface, TextInput
+  Progress, Separator, Stack, StatusChip, Surface, TextInput, style
 } from "@tempoxyz/ds";
+
+const heading = style({ typography: "heading.h1", color: "content.primary", margin: "0" });
 
 const METRICS = [
   { day: "Mon", runs: 18, cached: 14 },
@@ -65,7 +67,7 @@ export default function App() {
           <Inline render={<header />} align="center" justify="between" gap="16" wrap>
             <Stack gap="4">
               <Inline align="center" gap="8">
-                <h1 style={{ margin: 0 }}>Daily Momentum</h1>
+                <h1 {...heading()}>Daily Momentum</h1>
                 <StatusChip intent="positive" size="small">Live</StatusChip>
               </Inline>
               <span>Pure @tempoxyz/ds primitives — zero custom page wrapper CSS.</span>
@@ -236,6 +238,7 @@ function buildProductPreviewDoc(compiledJs: string, scheme: SchemeMode): string 
   <meta name="color-scheme" content="${scheme}">
   <meta name="theme-color" content="${themeColor}">
   <link rel="stylesheet" href="${origin}/slate-runtime/v2/tds.css">
+  <style>body{margin:0}</style>
   <script type="importmap">${importMap}</script>
 </head>
 <body class="z-theme-tds_2f_web-theme z-theme-tds_2f_web_2f_variables-variables">

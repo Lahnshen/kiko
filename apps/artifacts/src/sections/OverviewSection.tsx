@@ -212,7 +212,7 @@ export function OverviewSection({
                 <Inline align="center" justify="between" gap="8">
                   <Surface.Title>{section.title}</Surface.Title>
                   <Badge size="small" variant="outlined">
-                    {section.count}
+                    {section.id === "icons" ? `${iconCount} icons` : section.count}
                   </Badge>
                 </Inline>
                 <p {...bodyMuted()}>{section.summary}</p>

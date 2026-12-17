@@ -4,13 +4,12 @@ import {
   Grid,
   Inline,
   ListGroup,
-  Snippet,
   Stack,
   StatusChip,
   Surface,
   Table,
 } from "@tempoxyz/ds";
-import { DemoCard, SectionIntro } from "../components/DemoBlock";
+import { CodeBlock, DemoCard, SectionIntro } from "../components/DemoBlock";
 
 const CAPABILITIES = [
   {
@@ -116,7 +115,7 @@ export function BackendSection() {
             <Table.Row>
               <Table.HeaderCell>Capability</Table.HeaderCell>
               <Table.HeaderCell>Engine</Table.HeaderCell>
-              <Table.HeaderCell>What it provides</Table.HeaderCell>
+              <Table.HeaderCell justify="start">What it provides</Table.HeaderCell>
             </Table.Row>
           </Table.Head>
           <Table.Body>
@@ -128,7 +127,7 @@ export function BackendSection() {
                 <Table.Cell>
                   <Code>{cap.engine}</Code>
                 </Table.Cell>
-                <Table.Cell>{cap.detail}</Table.Cell>
+                <Table.Cell justify="start">{cap.detail}</Table.Cell>
               </Table.Row>
             ))}
           </Table.Body>
@@ -140,7 +139,7 @@ export function BackendSection() {
           title="Minimal server.ts Example"
           tag="rou3 + valibot + env.sql + env.broadcast"
         >
-          <Snippet>{SERVER_SAMPLE}</Snippet>
+          <CodeBlock code={SERVER_SAMPLE} />
         </DemoCard>
 
         <Surface size="medium">
