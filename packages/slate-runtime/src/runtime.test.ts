@@ -81,7 +81,7 @@ describe("buildProductHtml", () => {
     expect(html).toContain('<title>Demo &lt;"App"&gt; &amp; Co</title>');
     expect(html).toContain('href="https://cdn.example.test/slate-runtime/v2/tds.css"');
     expect(html).toContain('src="https://cdn.example.test/slate-runtime/v2/probe.js"');
-    expect(html).toContain('src="/s/demo/_app/entry.js?v=ver_9"');
+    expect(html).toContain('import("/s/demo/_app/entry.js?v=ver_9")');
     expect(html).toContain('"react":"https://cdn.example.test/slate-runtime/v2/react.js"');
     expect(html).toContain(
       '"react-dom/client":"https://cdn.example.test/slate-runtime/v2/react-dom-client.js"',
@@ -106,8 +106,10 @@ describe("buildProductHtml", () => {
     );
     expect(html).not.toContain("</script><script>alert(1)</script>");
     expect(html.indexOf('src="https://cdn.example.test/slate-runtime/v2/probe.js"')).toBeLessThan(
-      html.indexOf('src="/s/demo/_app/entry.js?v=ver_9"'),
+      html.indexOf('import("/s/demo/_app/entry.js?v=ver_9")'),
     );
+    expect(html).toContain("SlateErrorBoundary");
+    expect(html).toContain("__SLATE_CRASH__");
     expect(html).toContain('<div id="root"></div>');
     expect(html).toContain(
       'class="z-theme-tds_2f_web-theme z-theme-tds_2f_web_2f_variables-variables"',
@@ -140,6 +142,20 @@ describe("buildProductHtml", () => {
       basePath: "/s/demo/",
     });
     expect(html).toContain('<meta name="slate-base" content="/s/demo/">');
+  });
+
+  it("maps common semantic token aliases cleanly in style()", () => {
+    const resolved = resolveStyles({
+      backgroundColor: "surface.secondary",
+      borderColor: "border.card",
+      borderRadius: "m",
+    });
+    expect(resolved.backgroundColor).toBe("var(--z-tds_2f_web-color-background-secondary)");
+    expect(resolved.borderColor).toBe("var(--z-tds_2f_web-color-line-card)");
+    expect(resolved.borderRadius).toBe("var(--z-tds_2f_web-radius-md)");
+    expect(resolveStyles({ borderRadius: "max" }).borderRadius).toBe(
+      "var(--z-tds_2f_web-radius-full)",
+    );
   });
 });
 

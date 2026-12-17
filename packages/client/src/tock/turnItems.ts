@@ -77,7 +77,17 @@ export type KikoTimelineCard =
   | { readonly type: "surface"; readonly surface: SurfaceDocument }
   | { readonly type: "routine"; readonly routineId?: string; readonly name: string; readonly scheduleType: string; readonly schedule: string; readonly prompt: string; readonly enabled?: boolean }
   | { readonly type: "skill"; readonly name: string; readonly description?: string; readonly channels?: readonly string[] }
-  | { readonly type: "draft"; readonly to?: string; readonly subject?: string; readonly body: string; readonly channel?: string };
+  | { readonly type: "draft"; readonly to?: string; readonly subject?: string; readonly body: string; readonly channel?: string }
+  | {
+      readonly type: "slate";
+      readonly appId: string;
+      readonly slug: string;
+      readonly title: string;
+      readonly description?: string;
+      readonly surface: "document" | "product";
+      readonly visibility: "private" | "public";
+      readonly versionNumber: number;
+    };
 
 /** @deprecated Alias kept so existing `@kiko/client/tock/turnItems` (formerly `@tock/client`) imports keep working. */
 export type TockTimelineCard = KikoTimelineCard;
@@ -1361,6 +1371,45 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
             return;
           }
           return;
+        }
+
+        if (block.name === "slate_publish" && parsed?.ok === true) {
+          const appObj =
+            typeof parsed.app === "object" && parsed.app !== null && !Array.isArray(parsed.app)
+              ? (parsed.app as Record<string, unknown>)
+              : undefined;
+          const slug = strArg(appObj?.slug);
+          const appId = strArg(appObj?.id);
+          if (slug && appId) {
+            const title = strArg(appObj?.title) || strArg(args.title) || slug;
+            const description = strArg(appObj?.description) || strArg(args.description) || undefined;
+            const surface = appObj?.surface === "document" ? "document" : "product";
+            const visibility = appObj?.visibility === "public" ? "public" : "private";
+            const versionNumber =
+              typeof parsed.versionNumber === "number"
+                ? parsed.versionNumber
+                : typeof appObj?.versionNumber === "number"
+                  ? appObj.versionNumber
+                  : 1;
+            setCard(block.id, {
+              type: "slate",
+              appId,
+              slug,
+              title,
+              ...(description ? { description } : {}),
+              surface,
+              visibility,
+              versionNumber,
+            });
+            push(block.id, startAt, endAt, "completed", {
+              type: "dynamic_tool",
+              title,
+              toolName: "t3-code.send_to_user",
+              input: {},
+              output: { sentMessage: `kiko-card:${block.id}` },
+            });
+            return;
+          }
         }
 
         if (block.name === "draft_message") {

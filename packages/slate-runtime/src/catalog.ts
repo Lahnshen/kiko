@@ -58,6 +58,7 @@ Components available from @tempoxyz/ds: ${manifest.web.join(", ")}.
 
 Rules:
 - Compose TDS components and layout primitives first. Do not rebuild buttons, inputs, dialogs, menus, tables, or charts from raw HTML.
+- Compound TDS namespaces (never render the bare namespace directly, which causes React #130): \`TextInput\` (\`<TextInput.Group><TextInput.Control /></TextInput.Group>\`), \`Tabs\` (\`Root/List/Tab/Panel\`), \`Dialog\` (\`Root/Trigger/Popup/Header/Title/Body/Close\`), \`Select\` (\`Root/Trigger/Value/Popup/Item\`), \`Progress\` (\`Root/Track/Indicator\`), \`Field\` (\`Root/Label/Error\`), \`Empty\` (\`Root/Title/Description/Actions\`), \`Accordion\`, \`Popover\`, \`Menu\`, \`Drawer\`, \`Tooltip\`, \`Slider\`, \`RadioGroup\`, \`NumberField\`, \`DatePicker\`, \`Fieldset\`, \`AppShell\`, \`AdminShell\`.
 - Use \`style({...})\` for app-specific layout and typography. The runtime shim resolves TDS tokens to CSS variables; no Zyzz compiler step is needed.
 - Token values are written without the category prefix: \`padding: "24"\`, \`color: "content.primary"\`, \`borderRadius: "xs"\`, \`boxShadow: "regular"\`, \`typography: "body.b2"\`. Use \`!custom\` for a literal value (for example \`"12px !custom"\`).
 - Keep one primary action per section, label icon-only controls with aria-label, and preserve native semantics.

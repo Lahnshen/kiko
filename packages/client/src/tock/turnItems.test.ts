@@ -703,6 +703,68 @@ describe("surface probes and html_render timeline projection", () => {
     expect(liveCard?.type === "surface" && liveCard.surface.layout).toHaveLength(1);
     expect(liveCard?.type === "surface" && liveCard.surface.pendingTail).toBe("Chart");
   });
+
+  it("projects successful slate_publish tool calls into inline slate cards", () => {
+    const entries: EntryRecord[] = [
+      { id: "u1", kind: "message", model: [{ role: "user", content: "build sprint board", timestamp: at(0) }] },
+      {
+        id: "a1",
+        kind: "message",
+        model: [
+          {
+            role: "assistant",
+            timestamp: at(1),
+            stopReason: "toolUse",
+            content: [
+              {
+                type: "toolCall",
+                id: "slate-1",
+                name: "slate_publish",
+                arguments: { title: "Daily Momentum", surface: "product", visibility: "public", files: {} },
+              },
+            ],
+          },
+          {
+            role: "toolResult",
+            toolCallId: "slate-1",
+            toolName: "slate_publish",
+            isError: false,
+            timestamp: at(2),
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  versionNumber: 1,
+                  app: {
+                    id: "app_123",
+                    slug: "daily-momentum-m1zmzi",
+                    title: "Daily Momentum",
+                    description: "Small sprint board",
+                    surface: "product",
+                    visibility: "public",
+                    versionNumber: 1,
+                  },
+                }),
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const out = kikoTimelineInput(source({ entries, steps: {} }));
+    const card = out.cardsById.get("slate-1");
+    expect(card).toEqual({
+      type: "slate",
+      appId: "app_123",
+      slug: "daily-momentum-m1zmzi",
+      title: "Daily Momentum",
+      description: "Small sprint board",
+      surface: "product",
+      visibility: "public",
+      versionNumber: 1,
+    });
+  });
 });
 
 describe("O(1) append-only projection and canonical keys", () => {

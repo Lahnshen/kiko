@@ -103,6 +103,8 @@ export type SlatePublishResult =
       readonly ok: true;
       readonly app: SlateApp;
       readonly url: string;
+      readonly appUrl: string;
+      readonly publicUrl: string;
       readonly versionNumber: number;
       readonly warnings: readonly string[];
     }
@@ -329,6 +331,14 @@ function slateLocalUrl(slug: string): string {
   return `/s/${encodeURIComponent(slug)}/`;
 }
 
+function slateAppPageUrl(slug: string): string {
+  return `/a/${encodeURIComponent(slug)}`;
+}
+
+function slatePublicSubdomainUrl(slug: string): string {
+  return `https://a-${encodeURIComponent(slug)}.kiko.works/`;
+}
+
 function versionRef(version: {
   readonly id: string;
   readonly versionNumber: number;
@@ -401,7 +411,15 @@ export function publishSlateApp(
     const warnings = validation.issues
       .filter((issue) => issue.severity === "warn")
       .map((issue) => `${issue.path}: ${issue.message}`);
-    return { ok: true, app, url, versionNumber, warnings };
+    return {
+      ok: true,
+      app,
+      url,
+      appUrl: slateAppPageUrl(app.slug),
+      publicUrl: slatePublicSubdomainUrl(app.slug),
+      versionNumber,
+      warnings,
+    };
   });
 }
 

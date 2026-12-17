@@ -17,8 +17,10 @@ import {
 } from "./compiler.js";
 import { extractServerMeta } from "./server-meta.js";
 import { lintDocumentHtml } from "./validator-document.js";
+import { DEFAULT_TDS_ALLOWED_EXPORTS } from "./validator-tds-exports.js";
 import {
   checkProductImports,
+  compoundUsageHint,
   DEFAULT_EXCLUDED_EXPORTS,
   attributeOf,
   isAccessiblyNamed,
@@ -32,6 +34,7 @@ import {
   RAW_LENGTH_RE,
   scanJsx,
   staticStringAttribute,
+  TDS_COMPOUND_PARTS,
   type DsBinding,
   type JsxElement,
 } from "./validator-tds.js";
@@ -289,9 +292,13 @@ function lintTdsFile(
         replacement = PREFER_COMPONENT_ELEMENTS[element.tag];
       }
       if (replacement !== undefined) {
+        const hint = TDS_COMPOUND_PARTS[replacement]
+          ? `Use ${compoundUsageHint(replacement)} from '@tempoxyz/ds' instead of <${element.tag}>.`
+          : `Use '${replacement}' from '@tempoxyz/ds' instead of <${element.tag}>.`;
         issues.push(makeIssue(
           source, path, "tds/prefer-component", element.start,
-          `Use '${replacement}' from '@tempoxyz/ds' instead of <${element.tag}>. See https://ds.tehq.dev/product/components/${kebabCase(replacement)}`,
+          `${hint} See https://ds.tehq.dev/product/components/${kebabCase(replacement)}`,
+          TDS_COMPOUND_PARTS[replacement] ? compoundUsageHint(replacement) : undefined,
         ));
       }
     }
@@ -318,7 +325,26 @@ function lintTdsFile(
     const rest = element.tag.split(".").slice(1);
     const binding = dsBindings.get(head);
     if (binding) {
-      const component = [binding.imported ?? "", ...rest].join(".").replace(/^\./, "");
+      const segments = [binding.imported ?? "", ...rest].filter((segment) => segment.length > 0);
+      const rootName = segments[0] ?? "";
+      const compoundParts = TDS_COMPOUND_PARTS[rootName];
+      if (compoundParts !== undefined) {
+        if (segments.length === 1) {
+          const hint = compoundUsageHint(rootName);
+          issues.push(makeIssue(
+            source, path, "tds/compound-namespace", element.start,
+            `'${rootName}' from '@tempoxyz/ds' is a compound namespace object and cannot be rendered directly as <${element.tag}> (causes React error #130). Render a subcomponent instead.`,
+            hint,
+          ));
+        } else if (!compoundParts.includes(segments[1]!)) {
+          issues.push(makeIssue(
+            source, path, "tds/unknown-compound-part", element.start,
+            `'${rootName}' has no '${segments[1]}' part. Valid parts: ${compoundParts.join(", ")}.`,
+            compoundUsageHint(rootName),
+          ));
+        }
+      }
+      const component = segments.join(".");
       const iconOnly = component === "Button" || component === "Button.Link";
       if ((iconOnly && staticStringAttribute(attributeOf(element, "shape")) === "icon") || component === "Gauge") {
         const ownerRange = renderRanges.find((range) => element.start > range.start && element.start < range.end);
@@ -460,6 +486,9 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
 
     const excluded = new Set<string>(DEFAULT_EXCLUDED_EXPORTS);
     if (input.excludedExports) for (const name of input.excludedExports) excluded.add(name);
+    const allowedExports: Readonly<Record<string, ReadonlySet<string>>> = input.allowedExports
+      ? { ...DEFAULT_TDS_ALLOWED_EXPORTS, ...input.allowedExports }
+      : DEFAULT_TDS_ALLOWED_EXPORTS;
     const compiledToSource = new Map<string, string>();
     for (const sourcePath of paths) {
       const compiledPath = sourcePath === "server.ts" ? "server.js" : /\.(?:tsx?|jsx)$/i.test(sourcePath) ? sourcePath.replace(/\.(?:tsx?|jsx)$/i, ".js") : sourcePath;
@@ -470,7 +499,7 @@ export function validateSlateBundle(input: ValidateSlateBundleInput): SlateBundl
       if (compiledPath === "server.js" || !/\.(?:js|mjs)$/i.test(compiledPath)) continue;
       const sourcePath = compiledToSource.get(compiledPath) ?? compiledPath;
       const compiledSource = compiledFiles[compiledPath] ?? "";
-      const result = checkProductImports(compiledPath, sourcePath, compiledSource, compiledFiles, input.allowedExports, excluded);
+      const result = checkProductImports(compiledPath, sourcePath, compiledSource, compiledFiles, allowedExports, excluded);
       issues.push(...result.issues);
       if (result.bindings.size > 0) bindingsBySource.set(sourcePath, result.bindings);
     }

@@ -19,6 +19,8 @@ import { MessageBubble } from "./MessageBubble"
 
 /** html_render visuals are rare in a thread: their sandboxed frame loads with the first one. */
 const LazyHtmlRenderFrame = lazyChunk(() => import("~/chat/cards/HtmlRenderFrame").then((m) => ({ default: m.HtmlRenderFrame })))
+/** Slate artifact cards load lazily so chat boot closure stays unchanged. */
+const LazySlateAppCard = lazyChunk(() => import("~/chat/cards/SlateAppCard").then((m) => ({ default: m.SlateAppCard })))
 import type {
   MarkdownRenderProps,
   MessageAttachment,
@@ -368,6 +370,21 @@ function CardView({
           description={card.description}
           channels={card.channels}
         />
+      )
+
+    case "slate":
+      return (
+        <Suspense fallback={null}>
+          <LazySlateAppCard
+            appId={card.appId}
+            slug={card.slug}
+            title={card.title}
+            description={card.description}
+            surface={card.surface}
+            visibility={card.visibility}
+            versionNumber={card.versionNumber}
+          />
+        </Suspense>
       )
   }
 }

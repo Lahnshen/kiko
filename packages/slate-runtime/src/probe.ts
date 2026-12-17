@@ -1,4 +1,5 @@
 import type { SlateAudit } from "./audit";
+import { scheduleCrashOverlay } from "./crash-overlay";
 
 interface ErrorReport {
   readonly kind: string;
@@ -240,19 +241,21 @@ function installErrorCapture(): void {
   window.addEventListener("error", (event) => {
     if (event.error) {
       const error = event.error instanceof Error ? event.error : undefined;
-      reportError(
-        "error",
-        event.message || (error ? `${error.name}: ${error.message}` : String(event.error)),
-        error?.stack,
-      );
+      const msg = event.message || (error ? `${error.name}: ${error.message}` : String(event.error));
+      reportError("error", msg, error?.stack);
+      scheduleCrashOverlay(msg);
     }
   });
   window.addEventListener("unhandledrejection", (event) => {
     const reason = event.reason;
     if (reason instanceof Error) {
-      reportError("unhandledrejection", reason.message || reason.name, reason.stack);
+      const msg = reason.message || reason.name;
+      reportError("unhandledrejection", msg, reason.stack);
+      scheduleCrashOverlay(msg);
     } else {
-      reportError("unhandledrejection", formatArgs([reason]));
+      const msg = formatArgs([reason]);
+      reportError("unhandledrejection", msg);
+      scheduleCrashOverlay(msg);
     }
   });
   const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -655,6 +658,12 @@ export function installSlateProbe(): void {
   nativeFetch = window.fetch.bind(window);
   installScopedTransports();
   installErrorCapture();
+  (window as unknown as { __SLATE_CRASH__?: (err: unknown) => void }).__SLATE_CRASH__ = (err: unknown) => {
+    const error = err instanceof Error ? err : undefined;
+    const msg = error ? `${error.name}: ${error.message}` : String(err);
+    reportError("load", msg, error?.stack);
+    scheduleCrashOverlay(msg);
+  };
   window.addEventListener("message", (event) => {
     const data = event.data as { type?: unknown } | null;
     if (!data || typeof data !== "object") return;

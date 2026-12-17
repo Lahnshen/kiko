@@ -177,12 +177,14 @@ function SlatePageContent({ slug }: { readonly slug: string }) {
     }
   };
 
-  const copyLink = () => {
+  const copyLink = async () => {
     const url =
       app.visibility === "private"
         ? `${window.location.origin}/a/${app.slug}`
         : new URL(buildSlateAppUrl(app, { ticket: null }), window.location.origin).href;
-    void navigator.clipboard.writeText(url).catch(reportAndNull);
+    const copied = await copyToClipboard(url);
+    if (copied) toast.success("Link copied");
+    else toast.error("Unable to copy link");
   };
 
   return (
@@ -229,7 +231,7 @@ function SlatePageContent({ slug }: { readonly slug: string }) {
               className="size-4"
             />
           </IconButton>
-          <IconButton label="Copy link" tooltip={false} variant="quiet" onClick={copyLink}>
+          <IconButton label="Copy link" tooltip={false} variant="quiet" onClick={() => void copyLink()}>
             <AppIcon icon={Copy01Icon} className="size-4" />
           </IconButton>
           <Button
@@ -268,6 +270,9 @@ function SlatePageContent({ slug }: { readonly slug: string }) {
           title={app.title}
           appId={app.id}
           versionId={app.activeVersionId}
+          onHealthAudit={(audit) => {
+            void slateApi.reportHealth(app.id, audit).catch(reportAndNull);
+          }}
         />
       </div>
     </main>

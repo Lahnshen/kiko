@@ -537,4 +537,95 @@ export default {
       }
     }
   });
+
+  it("rejects rendering TDS compound namespace objects directly and unknown compound parts", () => {
+    const bareTextInput = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { TextInput, Surface } from "@tempoxyz/ds";
+export default function App() {
+  return <Surface><TextInput placeholder="Task" /></Surface>;
+}
+`,
+      },
+    });
+    expect(bareTextInput.ok).toBe(false);
+    const bareIssue = bareTextInput.issues.find((i) => i.rule === "tds/compound-namespace");
+    expect(bareIssue?.message).toContain("TextInput");
+    expect(bareIssue?.fix).toContain("<TextInput.Group><TextInput.Control");
+
+    const badPart = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { TextInput, Surface } from "@tempoxyz/ds";
+export default function App() {
+  return <Surface><TextInput.Group><TextInput.Input placeholder="Task" /></TextInput.Group></Surface>;
+}
+`,
+      },
+    });
+    expect(badPart.ok).toBe(false);
+    const partIssue = badPart.issues.find((i) => i.rule === "tds/unknown-compound-part");
+    expect(partIssue?.message).toContain("Input");
+    expect(partIssue?.message).toContain("Control");
+
+    const validCompound = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { TextInput, Surface } from "@tempoxyz/ds";
+import { AdminShell } from "@tempoxyz/ds/admin";
+export default function App() {
+  return (
+    <AdminShell.Root>
+      <Surface>
+        <TextInput.Group>
+          <TextInput.Control placeholder="Task" />
+        </TextInput.Group>
+      </Surface>
+    </AdminShell.Root>
+  );
+}
+`,
+      },
+    });
+    expect(validCompound.ok).toBe(true);
+
+    const bareAdminShell = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { AdminShell } from "@tempoxyz/ds/admin";
+export default function App() {
+  return <AdminShell>Hi</AdminShell>;
+}
+`,
+      },
+    });
+    expect(bareAdminShell.ok).toBe(false);
+    expect(bareAdminShell.issues.some((i) => i.rule === "tds/compound-namespace")).toBe(true);
+  });
+
+  it("rejects hallucinated @tempoxyz/ds and @tempoxyz/ds/icons exports by default with suggestions", () => {
+    const hallucinated = validateSlateBundle({
+      surface: "product",
+      files: {
+        "app.tsx": `
+import { Card, Input } from "@tempoxyz/ds";
+import { PlusIcon } from "@tempoxyz/ds/icons";
+export default function App() {
+  return <Card><Input /><PlusIcon /></Card>;
+}
+`,
+      },
+    });
+    expect(hallucinated.ok).toBe(false);
+    const badExports = hallucinated.issues.filter((i) => i.rule === "imports/disallowed-export");
+    expect(badExports.map((i) => i.message).join("\n")).toContain('"Card"');
+    expect(badExports.map((i) => i.message).join("\n")).toContain("Surface");
+    expect(badExports.map((i) => i.message).join("\n")).toContain('"PlusIcon"');
+    expect(badExports.map((i) => i.message).join("\n")).toContain('Use "Plus"');
+  });
 });

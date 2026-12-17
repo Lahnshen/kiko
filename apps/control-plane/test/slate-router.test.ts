@@ -872,4 +872,23 @@ describe("Slate control-plane registry routes", () => {
     expect(res.status).toBe(200);
     expect(seen).toEqual(["https://clerk.kiko.works/.well-known/jwks.json"]);
   });
+
+  it("redirects top-level browser visits from app.kiko.works/s/<slug>/ to /a/<slug>", async () => {
+    const res = await worker.fetch(
+      new Request("https://app.kiko.works/s/daily-momentum-m1zmzi/", {
+        headers: { accept: "text/html", "sec-fetch-dest": "document" },
+      }),
+      env,
+    );
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("https://app.kiko.works/a/daily-momentum-m1zmzi");
+
+    const iframeRes = await worker.fetch(
+      new Request("https://app.kiko.works/s/daily-momentum-m1zmzi/", {
+        headers: { accept: "text/html", "sec-fetch-dest": "iframe" },
+      }),
+      env,
+    );
+    expect(iframeRes.status).toBe(401);
+  });
 });
