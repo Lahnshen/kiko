@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./catalog": "./src/catalog.ts",
     "./html-shell": "./src/html-shell.ts",
-    "./document-lint": "./src/document-lint.ts"
+    "./document-lint": "./src/document-lint.ts",
+    "./lazy-packs": "./src/lazy-packs.ts"
   },
   "scripts": {
     "build": "bun scripts/build-runtime.ts",

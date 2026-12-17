@@ -10,12 +10,8 @@
       "pattern": "app.kiko.works",
       "custom_domain": true
     },
-    {
-      "pattern": "artifacts.kiko.works",
-      "custom_domain": true
-    },
     // Single-level `a-<slug>.kiko.works` Slate app subdomains (free on Cloudflare Universal SSL).
-    // Non-`a-` hosts on *.kiko.works (e.g. clerk.kiko.works) pass straight through untouched.
+    // Non-`a-` hosts on *.kiko.works (e.g. clerk.kiko.works, artifacts.kiko.works) pass straight through untouched.
     {
       "pattern": "*.kiko.works/*",
       "zone_name": "kiko.works"

@@ -307,28 +307,6 @@ const deploy = Effect.fn("Deploy.upgrade")(function* (request: Request, env: Con
   return json({ ok: true, backend: { ...Backends.toConnected(record, env.KIKO_SERVER_VERSION), healthy } });
 });
 
-let artifactsHostCache: { readonly source: string; readonly host: string | null } | null = null;
-
-const artifactsHostFor = (configured: string | undefined): string | null => {
-  const source = configured?.trim() ?? "";
-  if (!source) return null;
-  if (artifactsHostCache?.source === source) return artifactsHostCache.host;
-  let host: string | null = null;
-  try {
-    const parsed = new URL(source).hostname;
-    if (parsed && parsed !== "app.kiko.works") host = parsed;
-  } catch {
-    host = null;
-  }
-  artifactsHostCache = { source, host };
-  return host;
-};
-
-const isArtifactsHost = (url: URL, env: ControlPlaneEnv): boolean => {
-  const host = artifactsHostFor(env.ARTIFACTS_ORIGIN);
-  return host !== null && url.hostname === host;
-};
-
 const SLATE_OPEN_ROUTE = /^\/api\/control\/slate\/open\/([^/]+)\/?$/;
 
 const safeRelativeNext = (raw: string | null): string => {
@@ -423,34 +401,16 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
     return yield* SlateRouter.routeSubdomainRequest(request, env, slateSlug);
   }
 
-  // Pass through unrelated subdomains on the shared zone (e.g. clerk.kiko.works, accounts.kiko.works, www.kiko.works)
+  // Pass through unrelated subdomains on the shared zone (e.g. clerk.kiko.works, artifacts.kiko.works, www.kiko.works)
   // untouched so the *.kiko.works/* wildcard route never intercepts non-app services.
   const normalizedHost = url.hostname.toLowerCase();
   if (
     appsDomain === "kiko.works" &&
     normalizedHost.endsWith(".kiko.works") &&
-    normalizedHost !== "app.kiko.works" &&
-    !isArtifactsHost(url, env)
+    normalizedHost !== "app.kiko.works"
   ) {
     // @effect-diagnostics-next-line globalFetchInEffect:off
     return yield* Effect.promise(() => fetch(request));
-  }
-
-  // The dedicated artifacts domain never serves app.kiko.works' UI, control-plane APIs, gateway forwarding, or WebSockets.
-  if (isArtifactsHost(url, env)) {
-    if (url.pathname.startsWith("/api/")) {
-      return json({ ok: false, error: "not_found" }, 404);
-    }
-    return new Response("Not found", {
-      status: 404,
-      headers: {
-        "content-type": "text/plain; charset=utf-8",
-        "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
-        "x-content-type-options": "nosniff",
-        "x-robots-tag": "noindex, nofollow",
-      },
-    });
   }
 
   if (request.method === "GET") {

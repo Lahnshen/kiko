@@ -18,6 +18,40 @@
       // build-server-packs.ts passes these specifiers as strings to esbuild stdin, so knip cannot see the imports.
       "ignoreDependencies": ["defu", "es-toolkit", "rou3", "ufo", "valibot"]
     },
+    "apps/artifacts": {
+      "entry": ["src/main.tsx", "src/worker.ts", "scripts/build.ts", "scripts/dev.ts"],
+      "ignore": ["dist/**"],
+      "ignoreDependencies": [
+        "@dnd-kit/core",
+        "@dnd-kit/sortable",
+        "@dnd-kit/utilities",
+        "@tanstack/react-query",
+        "@tanstack/react-table",
+        "@tanstack/react-virtual",
+        "cmdk",
+        "d3-dsv",
+        "dayjs",
+        "diff",
+        "dompurify",
+        "es-toolkit",
+        "fflate",
+        "fractional-indexing",
+        "hotkeys-js",
+        "idb-keyval",
+        "immer",
+        "marked",
+        "minisearch",
+        "motion",
+        "nanoid",
+        "react-hook-form",
+        "react-resizable-panels",
+        "recharts",
+        "sucrase",
+        "swr",
+        "zod",
+        "zustand"
+      ]
+    },
     "apps/control-plane": {
       // The miniflare suite and the real-Cloudflare canary, and the fixture bundle the suite serves as assets.
       "entry": ["test/**/*.test.ts", "canary/**/*.canary.ts"],

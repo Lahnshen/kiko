@@ -3,7 +3,8 @@
   "ignorePatterns": [
     "apps/web/public/vendor/**",
     "apps/web/vendor/bklit/**",
-    "apps/web/public/slate-runtime/**"
+    "apps/web/public/slate-runtime/**",
+    "apps/artifacts/dist/**"
   ],
   "jsPlugins": [
     "./packages/lint/index.ts",
