@@ -96,6 +96,23 @@
             var hasOnb = !!localStorage.getItem("kiko.onboarding.done.v1");
             if (!hasSession && !hasGw && !hasBackend && !hasOnb) return;
           }
+          var st = {};
+          try {
+            var ws = JSON.parse(localStorage.getItem("kiko.react.workspace.v1") || "null");
+            st = (ws && ws.state) || ws || {};
+          } catch (e) {}
+          var vw = w.innerWidth || 1250;
+          var leftPref, rightPref;
+          try {
+            leftPref = localStorage.getItem("kiko.sidebar.width");
+            rightPref = localStorage.getItem("kiko:right-panel-width");
+          } catch (e) {}
+          var sw = Math.max(220, Math.min(360, Number(leftPref) || 272, vw - 640));
+          var sidebarOpen = st.sidebarOpen !== false && vw >= 768;
+          var thread = p === "/" || p === "" || p.indexOf("/c/") === 0;
+          var rightOpen = thread && st.rightSidebarOpen === true && vw > 980;
+          var cap = Math.max(360, Math.min(Math.floor(vw * 0.7), vw - (sidebarOpen ? sw : 0) - 360));
+          var rw = Math.max(360, Math.min(cap, Number(rightPref) || 540));
           var snap = null;
           try {
             if (!/(?:^|;\s*)__client_uat=0(?:;|$)/.test(d.cookie) && (location.hostname !== "app.kiko.works" || hasSession || hasGw)) {
@@ -125,7 +142,7 @@
                 var build = buildMeta ? buildMeta.getAttribute("content") || "" : "";
                 var now = Date.now();
                 var pathKey = location.pathname + location.search;
-                if (cs && cs.v === 1 && (!build || cs.build === build) && cs.path === pathKey && cs.owner && cs.owner === owner && cssHref && cs.cssHref === cssHref && cs.bubbles === (localStorage.getItem("kiko.bubbles.v1") || "") && Math.abs(cs.w - w.innerWidth) <= 2 && Math.abs(cs.h - w.innerHeight) <= 2 && typeof cs.html === "string" && cs.html.length > 0 && cs.html.length <= 420000 && typeof cs.savedAt === "number" && isFinite(cs.savedAt) && cs.savedAt > now - 7 * 24 * 60 * 60 * 1000 && cs.savedAt <= now + 60000) snap = cs;
+                if (cs && cs.v === 2 && cs.layout === [leftPref,rightPref,sidebarOpen?sw:0,rightOpen?rw:0].join("|") && (!build || cs.build === build) && cs.path === pathKey && cs.owner && cs.owner === owner && cssHref && cs.cssHref === cssHref && cs.bubbles === (localStorage.getItem("kiko.bubbles.v1") || "") && Math.abs(cs.w - w.innerWidth) <= 1 && Math.abs(cs.h - w.innerHeight) <= 1 && typeof cs.html === "string" && cs.html.length > 0 && cs.html.length <= 420000 && typeof cs.savedAt === "number" && isFinite(cs.savedAt) && cs.savedAt > now - 7 * 24 * 60 * 60 * 1000 && cs.savedAt <= now + 60000) snap = cs;
               }
             }
           } catch (e) {}
@@ -170,6 +187,11 @@
               var fastRoot = d.createElement("div");
               fastRoot.id = "kiko-l0";
               fastRoot.className = "l0-instant";
+              if (rightOpen) fastRoot.dataset.files = "";
+              if (snap.anchor && typeof snap.anchor.id === "string" && Number.isFinite(snap.anchor.top)) {
+                fastRoot.dataset.row = snap.anchor.id;
+                fastRoot.dataset.top = snap.anchor.top;
+              }
               fastRoot.setAttribute("aria-busy", "true");
               fastRoot.setAttribute("aria-label", "Restoring screen");
               fastRoot.setAttribute("inert", "");
@@ -180,7 +202,7 @@
                 fastRoot.addEventListener(name, function (ev) { ev.preventDefault(); ev.stopPropagation(); }, { capture: true, passive: false });
               });
               w.addEventListener("storage", function (ev) {
-                if (ev.key !== "kiko.backend.config.v1" && ev.key !== "kiko:screen.v1") return;
+                if (ev.key !== null && ev.key !== "kiko.backend.config.v1" && ev.key !== "kiko:screen.v1") return;
                 var r2 = localStorage.getItem("kiko.backend.config.v1"), c2 = null;
                 try { c2 = r2 ? JSON.parse(r2) : null; } catch (e) {}
                 if (c2 && c2.backendOrigin && c2.clerkUserId && c2.backendOrigin + "|" + c2.clerkUserId === snap.owner) return;
@@ -204,25 +226,6 @@
               w.__kikoL0 = undefined;
             }
           }
-          var st = {};
-          try {
-            var ws = JSON.parse(localStorage.getItem("kiko.react.workspace.v1") || "null");
-            st = (ws && ws.state) || ws || {};
-          } catch (e) {}
-          var sw = Number(localStorage.getItem("kiko.sidebar.width.v1")) || 272;
-          if (sw < 220 || sw > 360) sw = 272;
-          var sidebarOpen = st.sidebarOpen !== false;
-          var thread = p === "/" || p === "" || p.indexOf("/c/") === 0;
-          var vw = w.innerWidth || 1250;
-          var rightOpen = thread && st.rightSidebarOpen === true && vw > 980;
-          var rw = 540;
-          if (rightOpen) {
-            var rr = Number(localStorage.getItem("kiko:right-panel-width"));
-            if (!(rr > 0)) rr = Number(st.rightSidebarWidth);
-            if (!(rr > 0)) rr = 540;
-            var cap = Math.max(360, Math.min(Math.floor(vw * 0.7), vw - (sidebarOpen ? sw : 0) - 360));
-            rw = Math.max(360, Math.min(cap, Math.round(rr)));
-          }
           var bars = function (s, b) {
             return s.split("|").map(function (v) {
               var p = v.split(",");
@@ -230,21 +233,18 @@
               return '<i class="l0-b ' + c + '" style="left:' + p[0] + 'px;' + (b ? "bottom:" : "top:") + p[1] + 'px;width:' + p[2] + 'px;height:' + p[3] + 'px"></i>';
             }).join("");
           };
-          var html = '<style>#kiko-l0{position:fixed;inset:0;z-index:2147483647;overflow:hidden;background:#141414;color:#f3f3f3;transition:opacity 120ms cubic-bezier(.165,.84,.44,1)}#kiko-l0 *{box-sizing:border-box}#kiko-l0 .l0-app{position:absolute;inset:0;display:flex;overflow:hidden}#kiko-l0 .l0-side,#kiko-l0 .l0-main,#kiko-l0 .l0-right{position:relative;overflow:hidden;background:#141414}#kiko-l0 .l0-side{flex:none}#kiko-l0 .l0-main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size}#kiko-l0 .l0-right{flex:none;border-left:1px solid rgba(255,255,255,.06)}#kiko-l0 .l0-b{position:absolute;display:block;border-radius:6px;background:#ffffff14}#kiko-l0 .l0-k{border-radius:10px}#kiko-l0 .l0-q{border-radius:4px}#kiko-l0 .l0-c{border-radius:50%}#kiko-l0 .l0-p{border-radius:999px}#kiko-l0 .l0-s{background:rgba(255,255,255,.07)!important;animation:none!important}#kiko-l0 .l0-bag,#kiko-l0 .l0-bme{position:relative;background:#ffffff0a!important;animation:none!important;border-radius:18px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;max-width:78%}#kiko-l0 .l0-bag{border-bottom-left-radius:4px;align-self:flex-start;width:min(320px,82%)}#kiko-l0 .l0-bme{border-bottom-right-radius:4px;align-self:flex-end;width:min(240px,70%)}#kiko-l0 .l0-bag .l0-b,#kiko-l0 .l0-bme .l0-b{position:static;height:10px}#kiko-l0 .l0-lane{position:relative;flex:1;min-height:0;width:100%;max-width:calc(744px + 2 * var(--l0-g,40px));margin:0 auto;padding:64px var(--l0-g,40px) 118px;display:flex;flex-direction:column;justify-content:flex-end;gap:14px}#kiko-l0 .l0-comp{left:var(--l0-g,40px);right:var(--l0-g,40px);top:auto;bottom:16px;height:82px;border-radius:16px;background:#ffffff0b!important;border:1px solid rgba(255,255,255,.08)}#kiko-l0 .l0-r1{left:auto!important;right:11px}#kiko-l0 .l0-r2{left:auto!important;right:23px}#kiko-l0 .l0-w1{width:calc(100% - 60px)!important}#kiko-l0 .l0-w2{width:calc(100% - 20px)!important}@container (max-width:540px){#kiko-l0 .l0-lane{--l0-g:16px}}@media (prefers-reduced-motion:no-preference){#kiko-l0 .l0-app .l0-b:not(.l0-s):not(.l0-bag):not(.l0-bme):not(.l0-comp){background:#ffffff14 linear-gradient(90deg,transparent 0,#ffffff1a 15%,transparent 30%) no-repeat fixed;background-size:200% 100%;animation:l0-shimmer 1.8s ease-in-out infinite}}@keyframes l0-shimmer{from{background-position:130% 0}to{background-position:-70% 0}}@media (max-width:767px){#kiko-l0 .l0-side{display:none}}</style><div class="l0-app">';
+          var html = '<style>#kiko-l0{position:fixed;inset:0;z-index:2147483647;overflow:hidden;background:#141414;color:#f3f3f3;transition:opacity 120ms cubic-bezier(.165,.84,.44,1)}#kiko-l0 *{box-sizing:border-box}#kiko-l0 .l0-app{position:absolute;inset:0;display:flex;overflow:hidden}#kiko-l0 .l0-side,#kiko-l0 .l0-main,#kiko-l0 .l0-right{position:relative;overflow:hidden;background:#141414}#kiko-l0 .l0-side{flex:none}#kiko-l0 .l0-main{flex:1;min-width:0}#kiko-l0 .l0-right{flex:none;border-left:1px solid rgba(255,255,255,.06)}#kiko-l0 .l0-b{position:absolute;display:block;border-radius:6px;background:#ffffff14}#kiko-l0 .l0-k{border-radius:10px}#kiko-l0 .l0-q{border-radius:4px}#kiko-l0 .l0-c{border-radius:50%}#kiko-l0 .l0-p{border-radius:999px}#kiko-l0 .l0-s{background:rgba(255,255,255,.07)!important;animation:none!important}#kiko-l0 .l0-bag,#kiko-l0 .l0-bme{background:#ffffff0a!important;animation:none!important;border-radius:18px}#kiko-l0 .l0-bag{border-bottom-left-radius:4px}#kiko-l0 .l0-bme{border-bottom-right-radius:4px}#kiko-l0 .l0-main{container-type:inline-size}#kiko-l0 .l0-stream{position:absolute;inset:52px 0 120px;overflow:hidden;margin:auto;max-width:840px}#kiko-l0 .l0-stream>div{position:absolute;inset:auto 0 0;height:690px}#kiko-l0 .l0-stream .l0-user{left:auto;width:343px;max-width:100%;right:clamp(0px,10cqi - 36px,16px)}#kiko-l0 .l0-comp{inset-inline:calc(clamp(12px,10cqi - 24px,40px) + 8px);margin:auto;bottom:46px;height:44px;max-width:744px}#kiko-l0 .l0-r1{left:auto!important;right:11px}#kiko-l0 .l0-r2{left:auto!important;right:23px}#kiko-l0 .l0-w1{width:calc(100% - 60px)!important}#kiko-l0 .l0-w2{width:calc(100% - 20px)!important}@media (prefers-reduced-motion:no-preference){#kiko-l0 .l0-app .l0-b:not(.l0-s):not(.l0-bag):not(.l0-bme){background:#ffffff14 linear-gradient(90deg,transparent 0,#ffffff1a 15%,transparent 30%) no-repeat fixed;background-size:200% 100%;animation:l0-shimmer 1.8s ease-in-out infinite}}@keyframes l0-shimmer{from{background-position:130% 0}to{background-position:-70% 0}}@media (max-width:767px){#kiko-l0 .l0-side{display:none}}</style><div class="l0-app">';
           if (sidebarOpen) html += '<aside class="l0-side" style="width:' + sw + 'px">' + bars("10,20,212,32,k w1|228,20,33,32,k r1|21,75,33,33,c|68,78,34,10,|68,100,96,9,|23,138,15,15,q|50,140,55,10,|23,172,15,15,q|50,174,48,10,|20,214,48,8,|237,213,10,10,q|22,242,15,15,q|48,244,35,10,|22,276,15,15,q|48,278,79,10,|20,316,45,8,|10,333,252,32,k s w2|22,342,15,15,q|48,344,79,10,|22,376,15,15,q|48,378,83,10,|22,410,15,15,q|48,412,148,10,") + bars("12,10,26,26,c|48,18,42,10,|119,16,15,15,q|149,16,15,15,q|179,16,15,15,q|209,16,15,15,q|241,19,10,10,q", 1) + '</aside>';
-          var row = function (ws) { return ws.map(function (n) { return '<i class="l0-b" style="width:' + n + '%"></i>'; }).join(""); };
-          html += '<main class="l0-main">' + bars("28,20,76,11,|115,21,9,9,q|323,18,15,15,q r2") +
-            '<div class="l0-lane">' +
-              '<div class="l0-b l0-bme">' + row([86, 56]) + '</div>' +
-              '<div class="l0-b l0-bag">' + row([92, 84, 88, 68, 48]) + '</div>' +
-              '<div class="l0-b l0-bme">' + row([78]) + '</div>' +
-              '<div class="l0-b l0-bag">' + row([94, 86, 82, 74, 88, 64, 52, 90, 76, 42]) + '</div>' +
-              '<div class="l0-b l0-comp"><i class="l0-b" style="left:16px;top:16px;width:132px;height:11px"></i><i class="l0-b l0-q" style="left:14px;bottom:12px;width:24px;height:24px"></i><i class="l0-b" style="right:52px;bottom:18px;width:88px;height:10px"></i><i class="l0-b l0-c" style="right:10px;bottom:10px;width:28px;height:28px"></i></div>' +
-            '</div></main>';
+          html += '<main class="l0-main">' + bars("28,28,76,11,|115,29,9,9,q|323,26,15,15,q r2") +
+            '<div class="l0-stream"><div class="l0-user">' + bars("128,238,183,40,bme|142,247,150,10,|142,261,92,10,|180,430,131,32,bme|194,441,104,10,") +
+            '</div><div>' + bars("54,300,186,116,bag|68,311,160,10,|68,331,148,10,|68,351,156,10,|68,371,120,10,|68,391,80,10,|54,476,186,214,bag|68,487,150,10,|68,507,140,10,|88,527,136,10,|88,547,122,10,|88,567,140,10,|88,587,110,10,|68,611,84,10,|68,630,150,12,|68,650,140,12,|68,671,66,10,") + '</div></div>' +
+            '<div class="l0-b l0-p l0-comp"><i class="l0-b" style="left:16px;top:17px;width:140px;height:11px"></i><i class="l0-b l0-c" style="right:5px;top:7px;width:30px;height:30px"></i></div>' +
+            bars("62,19,13,13,q|136,20,11,11,q|154,20,144,11,", 1) + '</main>';
           if (rightOpen) html += '<section class="l0-right" style="width:' + rw + 'px">' + bars("7,21,58,24,k|78,27,12,12,q|94,28,110,10,|226,27,12,12,q|242,28,90,10,|353,27,12,12,q|368,28,99,10,|488,28,10,10,q|508,28,10,10,q|534,28,10,10,q|560,27,13,13,q|587,27,13,13,q|13,69,15,15,q|42,70,13,13,q|62,71,66,10,|533,69,15,15,q|561,69,15,15,q|590,69,15,15,q|26,106,10,10,q|44,106,282,10,|26,130,10,10,q|44,130,37,10,") + '</section>';
           html += '</div>';
           var root = d.createElement("div");
           root.id = "kiko-l0";
+          if (rightOpen) root.dataset.files = "";
           root.setAttribute("aria-busy", "true");
           root.innerHTML = html;
           d.body.appendChild(root);

@@ -55,9 +55,8 @@ const askIdOf = (approval: ThreadPendingApproval): string => approval.askId ?? a
 
 function groupHeading(approvals: readonly ThreadPendingApproval[]): string {
   const count = approvals.length
-  const methods = new Set(approvals.map((a) => a.method ?? a.groupKey).filter((m): m is string => Boolean(m)))
-  if (methods.size === 1) {
-    const sole = methods.values().next().value
+  const sole = approvals[0]?.method ?? approvals[0]?.groupKey
+  if (sole && approvals.every((a) => (a.method ?? a.groupKey) === sole)) {
     if (sole === "thread.delete") return `Delete ${count} chats?`
     if (sole === "routine.delete") return `Delete ${count} routines?`
     if (sole === "file.delete") return `Delete ${count} files?`
@@ -190,6 +189,7 @@ export const ApprovalDock = memo(function ApprovalDock({
           density="comfortable"
           data-chat-composer-top-drawer="true"
           data-approval-dock="single"
+          className="max-h-[50dvh] overflow-y-auto overscroll-contain"
         >
           <ComposerBannerRow layout="approval">
             <ComposerBannerIcon>
@@ -243,10 +243,10 @@ export const ApprovalDock = memo(function ApprovalDock({
               <AppIcon icon={Shield01Icon} size={20} aria-hidden="true" />
             </ComposerBannerIcon>
             <ComposerBannerContent className="flex-col items-start gap-0.5 py-0.5">
-              <span className="min-w-0 font-medium text-primary wrap-break-word">
+              <span className="w-full min-w-0 font-medium text-primary wrap-break-word">
                 {groupHeading(approvals)}
               </span>
-              <span className="min-w-0 text-caption text-secondary wrap-break-word">
+              <span className="w-full min-w-0 text-caption text-secondary wrap-break-word">
                 {allSelected
                   ? `${approvals.length} pending actions grouped into one approval`
                   : `${selectedIds.length} of ${approvals.length} selected (unchecked items will be declined)`}
@@ -277,7 +277,7 @@ export const ApprovalDock = memo(function ApprovalDock({
           </ComposerBannerRow>
 
           <ul
-            className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-background/40 p-1.5 [scrollbar-width:thin]"
+            className="max-h-[min(11rem,25dvh)] space-y-1 overflow-y-auto rounded-md border border-border/60 bg-background/40 p-1.5 [scrollbar-width:thin]"
             aria-label="Pending actions"
           >
             {approvals.map((item) => {
@@ -291,6 +291,7 @@ export const ApprovalDock = memo(function ApprovalDock({
                     disabled={disabled || isResponding}
                     onClick={() => toggleItem(id)}
                     aria-pressed={checked}
+                    title={primaryLabel}
                     className="flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-caption transition-colors hover:bg-muted/60 disabled:opacity-60"
                   >
                     <AppIcon
@@ -302,7 +303,7 @@ export const ApprovalDock = memo(function ApprovalDock({
                       {primaryLabel}
                     </span>
                     {item.method ? (
-                      <span className="max-w-[42%] shrink-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-secondary">
+                      <span title={item.method} className="max-w-[42%] shrink-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-secondary">
                         {item.method}
                       </span>
                     ) : null}

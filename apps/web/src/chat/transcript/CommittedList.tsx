@@ -42,11 +42,12 @@ import { OAuthConnectCard } from "~/chat/cards/OAuthConnectCard"
 import { SecretRequestCard } from "~/chat/cards/SecretRequestCard"
 import { registerQuotedMessageScroller } from "~/chat/quote"
 import { L0_HOLD_ATTRIBUTE, retireL0Paint } from "~/lib/l0"
-import { installColumnSlide, installRowGlide } from "./stream-motion"
+import { installColumnSlide, installRowGlide, resetMotionForReflow } from "./stream-motion"
 import { cn } from "~/lib/utils"
 import {
   HISTORY_ON_OPEN,
   useConnection,
+  useAppStore,
   historyPageMs,
   prefetchHistory,
   isThreadWorking,
@@ -235,8 +236,11 @@ function TranscriptSkeleton({ label }: { readonly label: string }) {
     <div
       aria-busy="true"
       aria-label={label}
-      className="mx-auto h-6 w-full max-w-[var(--chat-content-max-width)]"
-    />
+      className="mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-col gap-3 px-4"
+    >
+      <div className="tk-skel h-9 w-2/5 self-end rounded-2xl" />
+      <div className="tk-skel h-20 w-3/5 rounded-2xl" />
+    </div>
   )
 }
 
@@ -274,6 +278,7 @@ export const CommittedList = memo(function CommittedList({
   className,
 }: CommittedListProps) {
   const committed = useThreadCommitted(sessionId)
+  const restoring = useAppStore((s) => s.restoringThread === sessionId)
   const liveStructure = useThreadLiveStructure(sessionId)
   const subagents = useThreadSubagents(sessionId)
   const pendingOAuth = useThreadPendingOAuth(sessionId)
@@ -460,6 +465,20 @@ export const CommittedList = memo(function CommittedList({
   )
 
   const rows = projected.rows
+  const [l0ReleasedSession, setL0ReleasedSession] = useState<string | null>(null)
+  const [reading] = useState(() => {
+    const cached = typeof window === "undefined" ? undefined : window.__kikoL0?.dataset
+    return cached?.row ? { id: cached.row, top: Number(cached.top), sessionId } : null
+  })
+  const initialPosition = useMemo(() => {
+    if (!reading || reading.sessionId !== sessionId || restoring || l0ReleasedSession) return
+    const index = rows.findIndex((row) => row.id === reading.id)
+    return index >= 0 ? { index, viewOffset: reading.top } : undefined
+  }, [reading, restoring, rows, sessionId, l0ReleasedSession])
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- keep the end follower off a restored reading position
+  useLayoutEffect(() => {
+    if (initialPosition && window.__kikoL0) onMinimapNavigate?.()
+  }, [initialPosition, onMinimapNavigate])
   const selectedRowIds = useSelectedTimelineRowIds(viewportElement)
   const alwaysRenderIndices = useMemo(
     () => timelineRowSpanIndices(rows, selectedRowIds),
@@ -642,19 +661,32 @@ export const CommittedList = memo(function CommittedList({
         stopTotalSize?.()
       }
     }
-    let gutterFrame = 0
+    let previousWidth = viewport.clientWidth
     const observer = new ResizeObserver(() => {
-      if (gutterFrame === 0) {
-        gutterFrame = requestAnimationFrame(() => {
-          gutterFrame = 0
-          measureTimelineGutter(viewport)
-        })
+      const width = viewport.clientWidth
+      const list = internalListRef.current
+      if (list && width > 0 && width !== previousWidth) {
+        previousWidth = width
+        resetMotionForReflow(viewport)
+        // LegendList defers web shrink measurements by a frame. At a split
+        // resize we have the final width already. Batch reads before publishing
+        // the new heights so the old gaps never reach the screen.
+        const sizes = list.getState().sizes
+        const changed = []
+        for (const row of viewport.querySelectorAll<HTMLElement>("[data-timeline-root] > [data-timeline-row-id]")) {
+          const key = row.dataset.timelineRowId
+          const rect = row.getBoundingClientRect()
+          if (key && rect.height > 0 && rect.height + 1 < (sizes.get(key) ?? 0)) {
+            changed.push({ key, height: rect.height, width: rect.width })
+          }
+        }
+        for (const { key, ...size } of changed) list.setItemSize(key, size)
       }
+      measureTimelineGutter(viewport)
       scheduleMinimapRefresh()
     })
     observer.observe(viewport)
     return () => {
-      if (gutterFrame !== 0) cancelAnimationFrame(gutterFrame)
       stopTotalSize?.()
       observer.disconnect()
     }
@@ -749,7 +781,7 @@ export const CommittedList = memo(function CommittedList({
     () => (
       <>
         <div aria-hidden="true" style={{ height: topPadding }} />
-        {hasOlder ? <TranscriptSkeleton label="Loading earlier messages" /> : null}
+        {hasOlder ? <div className="h-6" aria-hidden="true" /> : null}
         {listHeaderContent ? (
           <div className="mx-auto w-full max-w-[var(--chat-content-max-width)]">
             {listHeaderContent}
@@ -831,8 +863,8 @@ export const CommittedList = memo(function CommittedList({
   // index.html's skeleton of this screen stays up until the full first window (not just a hot suffix) is laid
   // out and the list has settled, then fades into it. No partial transcript flash, no scroll jump.
   const [laidOutSession, setLaidOutSession] = useState<string | null>(null)
-  const [l0ReleasedSession, setL0ReleasedSession] = useState<string | null>(null)
   const canReleaseL0 =
+    !restoring &&
     !showEmptyState &&
     !committed.error &&
     !committed.hotPartial &&
@@ -851,14 +883,17 @@ export const CommittedList = memo(function CommittedList({
       cancelAnimationFrame(first)
       cancelAnimationFrame(second)
     }
-  }, [canReleaseL0, l0ReleasedSession, sessionId])
-  const holdL0 = !showEmptyState && !committed.error && l0ReleasedSession !== sessionId
+  }, [canReleaseL0, l0ReleasedSession, sessionId, rows.length])
+  const holdL0 = !committed.error && (restoring || (!showEmptyState && l0ReleasedSession !== sessionId))
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fades the inline L0 boot paint once this transcript stops holding it
   useLayoutEffect(() => {
     if (!holdL0) retireL0Paint()
   }, [holdL0])
 
-  if (showEmptyState) {
+  if (restoring && window.__kikoL0) {
+    return <div data-l0-hold="" className="min-h-0 flex-1" />
+  }
+  if (showEmptyState && !restoring) {
     return <>{emptyState}</>
   }
 
@@ -874,7 +909,8 @@ export const CommittedList = memo(function CommittedList({
           getItemType={getItemType}
           renderItem={renderItem}
           estimatedItemSize={120}
-          initialScrollAtEnd
+          initialScrollAtEnd={!initialPosition}
+          initialScrollIndex={initialPosition}
           drawDistance={DRAW_DISTANCE_PX}
           onStartReached={loadAhead}
           onStartReachedThreshold={HISTORY_AHEAD_SCREENS}

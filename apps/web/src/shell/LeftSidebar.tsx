@@ -55,7 +55,9 @@ import { lockAxis, rubberBand } from "~/lib/gesture"
 import { glyphOf } from "~/lib/glyph"
 import { limits } from "~/lib/limits"
 import {
-  THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
+  DEFAULT_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
   clampThreadSidebarWidth,
   resolveThreadSidebarMaximumWidth,
 } from "~/lib/threadSidebarWidth"
@@ -92,7 +94,7 @@ import { ReleasePeekCard } from "./ReleasePeekCard"
 import { YukiMonoFace } from "~/components/chat/YukiMonoFace"
 import * as Schema from "effect/Schema"
 import * as Predicate from "effect/Predicate"
-import { storedJson, withStorage } from "../lib/web-storage"
+import { storedJson } from "../lib/web-storage"
 
 export interface LeftSidebarProps {
   readonly onNavigateThread: (id: string) => void
@@ -143,9 +145,6 @@ interface SectionFolderGroup extends SectionOption {
 }
 
 const SIDEBAR_SECTIONS_STORAGE_KEY = "kiko.sidebar.sections.v1"
-const DEFAULT_SIDEBAR_WIDTH = 272
-const MIN_SIDEBAR_WIDTH = 220
-const MAX_SIDEBAR_WIDTH = 360
 
 function formatRelativeTime(ts: number | null | undefined): string | null {
   if (ts === null || ts === undefined || !Number.isFinite(ts)) return null
@@ -298,17 +297,6 @@ const rowBadgeHide =
 
 const rowTitleMask =
   "[--row-actions:--spacing(7)] group-hover/row:[mask-image:linear-gradient(to_left,transparent_var(--row-actions),black_calc(var(--row-actions)+--spacing(4)))] group-focus-within/row:[mask-image:linear-gradient(to_left,transparent_var(--row-actions),black_calc(var(--row-actions)+--spacing(4)))] group-has-[[data-popup-open]]/row:[mask-image:linear-gradient(to_left,transparent_var(--row-actions),black_calc(var(--row-actions)+--spacing(4)))]"
-
-function readStoredNumber(key: string): number | null {
-  const raw = withStorage("local", (storage) => storage.getItem(key))
-  if (raw === null || raw === undefined) return null
-  const parsed = Number(raw)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
-}
-
-function writeStoredNumber(key: string, value: number): void {
-  withStorage("local", (storage) => storage.setItem(key, String(Math.round(value))))
-}
 
 function isSubagentThreadSession(session: Session): boolean {
   const extra = session as Session & {
@@ -1356,9 +1344,7 @@ function LeftSidebarContent({
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window === "undefined" ? 1280 : window.innerWidth,
   )
-  const [localWidth, setLocalWidth] = useState<number>(
-    () => readStoredNumber(THREAD_SIDEBAR_WIDTH_STORAGE_KEY) ?? DEFAULT_SIDEBAR_WIDTH,
-  )
+  const localWidth = useWorkspaceStore((s) => s.sidebarWidth)
 
   const asideRef = useRef<HTMLElement>(null)
   const undoTimerRef = useRef<number | undefined>(undefined)
@@ -1384,9 +1370,7 @@ function LeftSidebarContent({
           ),
         ),
       )
-      setLocalWidth(clamped)
-      writeStoredNumber(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, clamped)
-      setStoreSidebarWidth?.(clamped)
+      setStoreSidebarWidth(clamped)
       asideRef.current?.style.setProperty("--sidebar-width", `${clamped}px`)
     },
     [minSidebarWidth, setStoreSidebarWidth, viewportWidth],
@@ -2005,7 +1989,7 @@ function LeftSidebarContent({
         className={cn(
           peek
             ? "glass-menu fixed inset-y-2 start-2 z-40 w-(--sidebar-width) overflow-hidden rounded-lg shadow-[0_24px_60px_rgb(0_0_0/0.5)]"
-            : "relative min-h-0 w-(--sidebar-width) flex-none overflow-hidden bg-canvas transition-[width,opacity] duration-sheet ease-snap data-collapsed:w-0 data-collapsed:opacity-0",
+            : "relative min-h-0 w-(--sidebar-width) flex-none overflow-hidden bg-canvas transition-opacity duration-sheet ease-snap data-collapsed:w-0 data-collapsed:opacity-0",
           className,
         )}
       >

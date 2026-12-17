@@ -333,6 +333,7 @@ export interface AppStoreState {
   owner: OwnerProfile | null
   sessions: readonly Session[]
   sessionsLoaded: boolean
+  restoringThread: string | null
   /** Metadata for the unlisted MAIN_THREAD_ID (holds its per-thread model/thinking config). */
   mainMeta: ThreadMeta | null
   activeThreadId: string
@@ -368,6 +369,7 @@ export const useAppStore = create<AppStoreState>()(() => ({
   owner: null,
   sessions: [],
   sessionsLoaded: false,
+  restoringThread: null,
   mainMeta: null,
   activeThreadId: MAIN_THREAD_ID,
   committed: {},
@@ -1221,8 +1223,8 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
   if (cachedAt < 0) {
     // Disjoint histories. A stream-backed thread is live; otherwise the fuller cached tail wins over a
     // short streamless hot-snapshot paint.
-    if (curStream !== null || curEntries.length >= cachedEntries.length) return
-    adoptCachedThread(sessionId, cached)
+    if (curStream !== null || fresh.has(sessionId) || curEntries.length >= cachedEntries.length) return
+    replaceCachedThread(sessionId, cached, false)
     return
   }
 
@@ -1242,9 +1244,17 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
         ? cachedEntries.slice(0, cachedAt)
         : curEntries.slice(0, curAt)
       : []
-  const tailEntries = curEntries.slice(curAt)
+  // The hot suffix is intentionally lossy (images and large tool bodies omitted).
+  // Restore full records by ID, without overwriting a live turn that raced the read.
+  const useDiskOverlap =
+    cachedEntries !== curEntries &&
+    !fresh.has(sessionId) &&
+    (!curStream || (cached.stream?.streamId === curStream.streamId && cached.stream.seq >= curStream.seq))
+  const tailEntries = useDiskOverlap
+    ? [...cachedEntries.slice(cachedAt, cachedAt + run), ...curEntries.slice(curAt + run)]
+    : curEntries.slice(curAt)
   let entries: readonly EntryRecord[]
-  if (prefix.length === 0 && curAt === 0) {
+  if (!useDiskOverlap && prefix.length === 0 && curAt === 0) {
     entries = curEntries
   } else {
     entries = [...prefix, ...tailEntries]
@@ -1257,7 +1267,7 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
   const startWindow =
     entries === curEntries
       ? cur.window
-      : useCachedPrefix
+      : useCachedPrefix || (useDiskOverlap && curAt === 0)
         ? cached.window
         : cur.window
   const nextWindow =
@@ -1331,6 +1341,11 @@ function adoptCachedThread(
     }
     return
   }
+  replaceCachedThread(sessionId, cached, flushNow)
+}
+
+function replaceCachedThread(sessionId: string, cached: CachedThread, flushNow: boolean): void {
+  const cur = chatOf(sessionId)
   const curStream: SessionStream | null = cur.streamId ? { streamId: cur.streamId, seq: cur.seq } : null
   let stream = cached.stream
   if (curStream && (!stream || curStream.streamId !== stream.streamId || curStream.seq >= stream.seq)) {
@@ -2250,6 +2265,13 @@ export function bootApp(): void {
 
   const backend = getBackendConfig()
   const cacheOwner = backend ? `${backend.backendOrigin}|${backend.clerkUserId}` : "none"
+  useAppStore.setState({ restoringThread: activeId })
+  // Blocked IDB (e.g. another tab upgrading) must not strand an available hot
+  // or server transcript behind the overlay. Still merge a late local result.
+  const releaseCache = () => {
+    if (useAppStore.getState().restoringThread === activeId) useAppStore.setState({ restoringThread: null })
+  }
+  const deadline = window.setTimeout(releaseCache, 1_000)
   idbTailChecked.add(activeId)
   void idb.bootSnapshot<unknown, Outgoing, EntryRecord>(cacheOwner, activeId, HISTORY_ON_OPEN).then((snap) => {
     const cached = decodeEach(ThreadRow)(snap.sessions).items as Session[]
@@ -2314,6 +2336,9 @@ export function bootApp(): void {
       void drainOutbox()
     }
     warmThread(activeId)
+  }).finally(() => {
+    window.clearTimeout(deadline)
+    releaseCache()
   })
 
 }

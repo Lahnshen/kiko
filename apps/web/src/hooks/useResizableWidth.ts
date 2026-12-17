@@ -26,7 +26,7 @@ export interface ResizableWidthHandlers {
 }
 
 /** Safe JSON read: a missing, malformed, or non-numeric value reads as no stored width. */
-function readStoredWidth(storageKey: string): number | null {
+export function readStoredWidth(storageKey: string): number | null {
   if (typeof window === "undefined") return null
   try {
     const raw = window.localStorage.getItem(storageKey)

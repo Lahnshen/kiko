@@ -332,9 +332,11 @@ export function createHotSnapshotWriter(producer: () => HotSnapshotInput | null)
     }
   }
 
-  const onPageHide = () => flush()
+  const onPageHide = () => {
+    if (idleId !== undefined || timerId !== undefined) flush()
+  }
   const onVisibilityChange = () => {
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") flush()
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") onPageHide()
   }
 
   if (typeof window !== "undefined") window.addEventListener("pagehide", onPageHide)

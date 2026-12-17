@@ -745,7 +745,7 @@ const offlineReload: Scenario = {
         await returningUser.setup(context)
         await context.addInitScript((hot) => localStorage.setItem("kiko:l0:v2", hot), JSON.stringify({
           v: 1,
-          owner: returningUser.backend.backendOrigin,
+          owner: `${returningUser.backend.backendOrigin}|${returningUser.backend.clerkUserId}`,
           schemaVersion: 5,
           savedAt: Date.now(),
           sessions: [{ id: "main", title: "Yuki", updatedAt: Date.now() }, { id: "chan-1", title: "Offline channel", updatedAt: Date.now() - 1 }],

@@ -21,7 +21,7 @@ import { AnchoredToastProvider, ToastProvider } from "~/components/ui/toast"
 import { TooltipProvider } from "~/components/ui/tooltip"
 import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { chunkLoadState, isChunkLoadError, lazyChunk, preloadChunk } from "~/lib/chunkReloadGuard"
-import { loadComposer, loadExplore, loadRoutineDetail, loadRoutines } from "~/lib/route-chunks"
+import { loadChatRightPanel, loadComposer, loadExplore, loadRoutineDetail, loadRoutines } from "~/lib/route-chunks"
 import { reloadPage } from "~/lib/reload"
 
 const loadAppShell = () => import("~/shell/AppShell")
@@ -82,6 +82,10 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
   )
 }
 
+// Reuse resolved modules in React.lazy's first commit. Mounting each nested
+// Suspense fallback in turn otherwise adds React's reveal delay on warm reloads.
+export let initialChatChunks: Promise<unknown> | undefined
+
 if (typeof window !== "undefined") {
   const path = window.location.pathname
   if (path !== "/mcp/oauth/callback") {
@@ -94,10 +98,14 @@ if (typeof window !== "undefined") {
       preloadChunk(loadOnboardingOverlay)
     } else {
       // Preload shell and active route chunks in parallel so they never form a serial waterfall.
-      preloadChunk(loadAppShell)
+      const shell = preloadChunk(loadAppShell)
       if (path === "/" || path.startsWith("/c/")) {
-        preloadChunk(loadThreadScreen)
-        preloadChunk(loadComposer)
+        initialChatChunks = Promise.all([
+          shell,
+          preloadChunk(loadThreadScreen),
+          preloadChunk(loadComposer),
+          window.__kikoL0?.hasAttribute("data-files") ? preloadChunk(loadChatRightPanel) : undefined,
+        ])
       } else if (path.startsWith("/routines") || path.startsWith("/scheduled")) {
         preloadChunk(loadRoutines)
       } else if (path.startsWith("/explore")) {

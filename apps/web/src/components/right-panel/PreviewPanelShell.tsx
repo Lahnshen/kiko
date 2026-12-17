@@ -6,16 +6,13 @@ import {
   type ReactNode,
   useLayoutEffect,
   useRef,
-  useState,
 } from "react"
-import { cancelTranscriptMotion } from "~/chat/transcript/stream-motion"
 import {
   type PreviewPanelInlineSize,
   usePreviewPanelInlineSize,
 } from "~/hooks/usePreviewPanelInlineSize"
 import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth"
 import { cn } from "~/lib/utils"
-import { holdFrame } from "~/shell/resize"
 
 import { RightPanelResizeHandle } from "./RightPanelResizeHandle"
 
@@ -39,8 +36,7 @@ interface PreviewPanelShellProps {
 /**
  * Ported from t3code:apps/web/src/components/preview/PreviewPanelShell.tsx.
  * Adaptations: `gt-react` and the workspace-area focus attributes are stripped;
- * `canReturnFocusTo` is inlined for Kiko (no workspace areas); the collapse
- * animation is unconditional because Kiko has no `data-panel-animations` flag.
+ * `canReturnFocusTo` is inlined for Kiko (no workspace areas).
  */
 export function PreviewPanelShell(props: PreviewPanelShellProps) {
   if (props.inlineSize) {
@@ -106,19 +102,8 @@ function PreviewPanelShellFrame(
   const focusOrigin = useRef<HTMLElement | null>(null)
   const lastBlurred = useRef<EventTarget | null>(null)
   const pressedToggle = useRef<HTMLElement | null>(null)
-  const { width, handlers, observeRow } = props.inlineSize
-  // Keyboard resize override: the inline-size hook exposes no setter, so
-  // arrow-key adjustments live here and are cleared when a pointer drag
-  // (which commits through the hook) takes over.
-  const [keyboardWidth, setKeyboardWidth] = useState<number | null>(null)
+  const { width: effectiveWidth, maxWidth: resizeMaxWidth, setWidth, handlers, observeRow } = props.inlineSize
   const resizeMinWidth = 360
-  const resizeMaxWidth = Math.max(
-    resizeMinWidth,
-    typeof window !== "undefined" ? Math.floor(window.innerWidth * 0.7) : 840,
-  )
-  const clampResizeWidth = (value: number) =>
-    Math.max(resizeMinWidth, Math.min(resizeMaxWidth, Math.round(value)))
-  const effectiveWidth = clampResizeWidth(keyboardWidth ?? width)
   const handleResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 64 : 16
     let next: number | null = null
@@ -140,32 +125,10 @@ function PreviewPanelShellFrame(
         return
     }
     event.preventDefault()
-    holdFrame("panel-resize")
-    setKeyboardWidth(clampResizeWidth(next))
+    setWidth(next)
   }
-  // Width animates only for an open or close. Any other width change disables
-  // the transition in the same commit that changes the width, so the browser
-  // never starts one; the next open or close re-enables it in its own commit,
-  // so nothing waits for a paint.
-  const [widthTransition, setWidthTransition] = useState(() => ({
-    open,
-    width,
-    maximized,
-    enabled: true,
-  }))
-  if (
-    widthTransition.open !== open ||
-    widthTransition.width !== width ||
-    widthTransition.maximized !== maximized
-  ) {
-    setWidthTransition({
-      open,
-      width,
-      maximized,
-      enabled: widthTransition.open !== open,
-    })
-  }
-  const suppressWidthTransition = collapsible && !widthTransition.enabled
+  // Commit a split once. Animating its width asks the virtualizer to remeasure
+  // and reposition every wrapped row on every frame of the transition.
   const attachHost = (host: HTMLDivElement) => {
     hostRef.current = host
     const stopObservingRow = observeRow(host)
@@ -204,36 +167,6 @@ function PreviewPanelShellFrame(
       })
     }
   }, [restoreFocusOnUnmount, hostRef])
-  // Pause transcript ResizeObserver forced layout sync while the panel's width transition runs.
-  const prevOpenRef = useRef(open)
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- marks html[data-right-panel-transition] while the inline panel animates and notifies the transcript when settled
-  useLayoutEffect(() => {
-    if (!collapsible || prevOpenRef.current === open) return
-    prevOpenRef.current = open
-    const root = document.documentElement
-    const host = hostRef.current
-    root.dataset.rightPanelTransition = "1"
-    cancelTranscriptMotion()
-    let done = false
-    const finish = () => {
-      if (done) return
-      done = true
-      window.clearTimeout(timer)
-      host?.removeEventListener("transitionend", onTransitionEnd)
-      delete root.dataset.rightPanelTransition
-      window.dispatchEvent(new CustomEvent("kiko:right-panel-settled"))
-    }
-    const onTransitionEnd = (event: TransitionEvent) => {
-      if (event.target === host && event.propertyName === "width") finish()
-    }
-    host?.addEventListener("transitionend", onTransitionEnd)
-    const timer = window.setTimeout(finish, 240)
-    return () => {
-      window.clearTimeout(timer)
-      host?.removeEventListener("transitionend", onTransitionEnd)
-      delete root.dataset.rightPanelTransition
-    }
-  }, [collapsible, open])
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus out of the host and sets inert on it before a collapse paints
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- moves DOM focus out before the collapsed panel goes inert
   useLayoutEffect(() => {
@@ -276,8 +209,6 @@ function PreviewPanelShellFrame(
               ? "shrink-0 border-l-0"
               : "shrink-0 border-l border-hairline"
           : "w-full",
-        collapsible && "transition-[width] duration-[180ms] ease-snap will-change-[width]",
-        collapsible && open && "starting:w-0!",
         collapsible && !open && "pointer-events-none",
       )}
       style={
@@ -289,7 +220,6 @@ function PreviewPanelShellFrame(
                 : collapsible && !open
                   ? "0px"
                   : `var(${RESIZABLE_WIDTH_PROPERTY})`,
-              transitionDuration: suppressWidthTransition ? "0ms" : undefined,
             } as CSSProperties)
           : undefined
       }
@@ -298,13 +228,7 @@ function PreviewPanelShellFrame(
     >
       {isInline && !maximized ? (
         <RightPanelResizeHandle
-          handlers={{
-            ...handlers,
-            onPointerDown: (event) => {
-              setKeyboardWidth(null)
-              handlers.onPointerDown(event)
-            },
-          }}
+          handlers={handlers}
           tabIndex={0}
           aria-label="Resize right panel"
           aria-valuenow={effectiveWidth}

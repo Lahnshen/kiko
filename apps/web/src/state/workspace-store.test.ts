@@ -24,6 +24,13 @@ describe("workspace-store multi-tabbing", () => {
     resetStore()
   })
 
+  it("keeps the measured sidebar preference and the mobile closed default on hydration", () => {
+    const current = { ...useWorkspaceStore.getState(), sidebarOpen: false, sidebarWidth: 312 }
+    const merged = mergePersistedWorkspaceState({ sidebarOpen: true, sidebarWidth: 285 }, current)
+    expect(merged.sidebarOpen).toBe(false)
+    expect(merged.sidebarWidth).toBe(312)
+  })
+
   it("opens multiple files from standalone Files as separate kept tabs", () => {
     const store = useWorkspaceStore.getState()
     store.openFilesExplorer()

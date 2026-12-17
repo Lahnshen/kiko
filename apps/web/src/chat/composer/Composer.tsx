@@ -2230,7 +2230,7 @@ export function Composer({
       onDragOverCapture={handleComposerDragOverCapture}
       onDragLeaveCapture={handleComposerDragLeaveCapture}
       onDropCapture={handleComposerDropCapture}
-      className="group/composer glass-composer-dock chat-composer-lane shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] [--chat-composer-drawer-inset:1.25rem] [--chat-composer-glass-surface:var(--cds-surface-popover)]"
+      className="group/composer glass-composer-dock chat-composer-lane shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] [--chat-composer-glass-surface:var(--cds-surface-popover)]"
     >
       <div className="mx-auto w-full max-w-(--chat-content-max-width)">
       <ComposerCommandMenu

@@ -118,10 +118,10 @@ export function Transcript({
     lastScrollTopRef.current = scrollElement.scrollTop
     const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "])
     const touched = (event: Event) => {
-      if (event.type === "pointerdown") {
+      if (event.type !== "keydown") {
         const target = event.target
         if (!(target instanceof Node) || !scrollElement.contains(target)) return
-      } else if (event.type === "keydown") {
+      } else {
         const keyEvent = event as KeyboardEvent
         if (!SCROLL_KEYS.has(keyEvent.key)) return
         const target = keyEvent.target
@@ -154,6 +154,7 @@ export function Transcript({
       if (distanceFromBottom(scrollElement.scrollTop, scrollElement.scrollHeight, scrollElement.clientHeight) < 1) return
       scrollElement.scrollTop = scrollElement.scrollHeight
     })
+    observer.observe(scrollElement)
     const content = scrollElement.firstElementChild
     if (content) observer.observe(content)
     const lane = scrollElement.querySelector("[data-timeline-root]")
