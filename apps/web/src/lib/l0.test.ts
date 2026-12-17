@@ -29,32 +29,55 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe("index.html's responsive shimmering L0 skeleton shell", () => {
-  it("paints the responsive shimmering skeleton shell with chat bubbles and sidebar rows", () => {
+describe("index.html's reference 1:1 L0 skeleton shell", () => {
+  it("paints the shimmering sidebar, chat bubbles and composer bars from the design reference", () => {
     const l0 = paint("/c/chat-1")
     expect(l0).not.toBeNull()
     expect(window.__kikoL0).toBe(l0)
     expect(l0?.querySelector(".l0-side")).not.toBeNull()
-    expect(l0?.querySelector(".l0-chat")).not.toBeNull()
+    expect(l0?.querySelector(".l0-main")).not.toBeNull()
     expect(l0?.querySelector(".l0-comp")).not.toBeNull()
-    expect(l0?.querySelector(".l0-bub")).not.toBeNull()
-    expect(l0?.querySelector(".l0-b")).not.toBeNull()
-    expect(l0?.querySelector("img")?.getAttribute("src")).toBe("/brand/yuki-fuji.svg")
+    expect(l0?.querySelectorAll(".l0-bag")).toHaveLength(2)
+    expect(l0?.querySelectorAll(".l0-bme")).toHaveLength(2)
+    expect(l0?.querySelector("img")).toBeNull()
+    expect(l0?.querySelectorAll(".l0-side .l0-b").length).toBeGreaterThan(20)
+    expect(l0?.querySelectorAll(".l0-main .l0-b").length).toBeGreaterThan(25)
+    expect(l0?.innerHTML).toContain("#ffffff14")
+    expect(l0?.innerHTML).toContain("#ffffff1a")
+    expect(l0?.innerHTML).toContain("animation:l0-shimmer 1.8s ease-in-out infinite")
   })
 
-  it("paints route-specific skeletons and honors saved sidebar width and collapsed state", () => {
+  it("mirrors an open right Files panel at the reference 1250px layout", () => {
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1250)
+    localStorage.setItem(
+      "kiko.react.workspace.v1",
+      JSON.stringify({ state: { sidebarOpen: true, rightSidebarOpen: true, rightSidebarWidth: 617 }, version: 1 }),
+    )
+    localStorage.setItem("kiko:right-panel-width", "617")
+    const l0 = paint("/c/chat-1")
+    expect(l0?.querySelector(".l0-side")?.getAttribute("style")).toContain("width:272px")
+    expect(l0?.querySelector(".l0-right")?.getAttribute("style")).toContain("width:617px")
+    expect(l0?.querySelectorAll(".l0-right .l0-b").length).toBeGreaterThan(20)
+    expect(l0?.innerHTML).toContain("border-left:1px solid rgba(255,255,255,.06)")
+  })
+
+  it("honors saved sidebar width and collapsed state, and hides the right panel off chat routes", () => {
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1250)
     localStorage.setItem("kiko.sidebar.width.v1", "312")
+    localStorage.setItem(
+      "kiko.react.workspace.v1",
+      JSON.stringify({ state: { sidebarOpen: true, rightSidebarOpen: true } }),
+    )
     const routinesL0 = paint("/routines")
-    expect(routinesL0?.querySelector(".l0-side")).not.toBeNull()
-    expect(routinesL0?.querySelector(".l0-routines")).not.toBeNull()
-    expect(routinesL0?.innerHTML).toContain("width:312px")
+    expect(routinesL0?.querySelector(".l0-side")?.getAttribute("style")).toContain("width:312px")
+    expect(routinesL0?.querySelector(".l0-right")).toBeNull()
 
     routinesL0?.remove()
     window.__kikoL0 = undefined
     localStorage.setItem("kiko.react.workspace.v1", JSON.stringify({ state: { sidebarOpen: false } }))
-    const collapsedL0 = paint("/explore")
+    const collapsedL0 = paint("/c/chat-1")
     expect(collapsedL0?.querySelector(".l0-side")).toBeNull()
-    expect(collapsedL0?.querySelector(".l0-explore")).not.toBeNull()
+    expect(collapsedL0?.querySelector(".l0-main")).not.toBeNull()
   })
 
   it("skips standalone artifact and callback routes", () => {
