@@ -28,7 +28,8 @@
         "src/**/*.test.ts",
         "src/fixtures/connection.ts",
         "public/vendor/rough.js",
-        "public/vendor/echarts.min.js"
+        "public/vendor/echarts.min.js",
+        "public/vendor/clerk/6.50.1/clerk.browser.js"
       ],
       "ignore": ["public/slate-runtime/**"],
       // Keep the registry's public API intact. Unused files and dependencies are still checked.

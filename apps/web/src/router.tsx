@@ -26,9 +26,10 @@ import { reloadPage } from "~/lib/reload"
 
 const loadAppShell = () => import("~/shell/AppShell")
 const loadThreadScreen = () => import("~/chat/ThreadScreen")
+const loadOnboardingOverlay = () => import("~/shell/OnboardingOverlay")
 
 const LazyOnboardingOverlay = lazyChunk(
-  () => import("~/shell/OnboardingOverlay"),
+  loadOnboardingOverlay,
   (m) => m.OnboardingOverlay,
 )
 const LazyAppShell = lazyChunk(loadAppShell, (m) => m.AppShell)
@@ -84,18 +85,25 @@ function YukiBootSplash({ busy = false }: { readonly busy?: boolean }) {
 if (typeof window !== "undefined") {
   const path = window.location.pathname
   if (path !== "/mcp/oauth/callback") {
-    void loadAppShell()
-      .then(() => {
-        if (path === "/" || path.startsWith("/c/")) {
-          preloadChunk(loadThreadScreen)
-          preloadChunk(loadComposer)
-        } else if (path.startsWith("/routines") || path.startsWith("/scheduled")) {
-          preloadChunk(loadRoutines)
-        } else if (path.startsWith("/explore")) {
-          preloadChunk(loadExplore)
-        }
-      })
-      .catch(() => {})
+    const hostedSignedOut =
+      window.location.hostname === "app.kiko.works" &&
+      !/(?:^|;\s*)__session=[^;]+/.test(document.cookie) &&
+      !/(?:^|;\s*)kiko_gw_exp=\d+/.test(document.cookie) &&
+      !localStorage.getItem("kiko.backend.config.v1")
+    if (hostedSignedOut || path === "/connect/callback") {
+      preloadChunk(loadOnboardingOverlay)
+    } else {
+      // Preload shell and active route chunks in parallel so they never form a serial waterfall.
+      preloadChunk(loadAppShell)
+      if (path === "/" || path.startsWith("/c/")) {
+        preloadChunk(loadThreadScreen)
+        preloadChunk(loadComposer)
+      } else if (path.startsWith("/routines") || path.startsWith("/scheduled")) {
+        preloadChunk(loadRoutines)
+      } else if (path.startsWith("/explore")) {
+        preloadChunk(loadExplore)
+      }
+    }
   }
 }
 
@@ -155,14 +163,15 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
   }, [flagUser])
 
   const isCallbackRoute = pathname === "/connect/callback"
-  // Stale-while-revalidate: a returning user's app renders from cache at once; only a confirmed sign-out or another
-  // user's backend (BackendSync clears it) sends them to onboarding. Clerk loading never blocks or flips the app.
+  // Stale-while-revalidate: a returning user with a connected backend enters the workspace immediately instead of
+  // blocking in OnboardingOverlay while providers.list resolves (only falling back to onboarding if providers.list
+  // confirms no provider is configured).
   const needsOnboarding =
     auth.enabled &&
     (isCallbackRoute ||
       owner === null ||
       flag === "restart" ||
-      (flag === "unknown" && (onboardingFor === flagUser || (backendVerdict === null && showedOnboarding))))
+      (flag === "unknown" && onboardingFor === flagUser))
   if (needsOnboarding !== showedOnboarding) setShowedOnboarding(needsOnboarding)
 
   return (

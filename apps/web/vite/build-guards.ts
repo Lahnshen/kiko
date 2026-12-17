@@ -67,7 +67,10 @@ export interface BootClosureReport {
   readonly entry: string
   readonly files: ReadonlyArray<string>
   readonly modules: ReadonlyArray<string>
+  readonly precacheExtras?: ReadonlyArray<string>
 }
+
+const PRECACHE_EXTRA_FACADES = ["/src/shell/AppShell.tsx", "/src/chat/ThreadScreen.tsx", "/src/chat/composer/Composer.tsx"]
 
 /** Writes the entry chunk's static import closure (files and the modules inside them) for `scripts/boot-closure.ts`. */
 export function bootClosureReport(outFile: string): Plugin {
@@ -77,21 +80,40 @@ export function bootClosureReport(outFile: string): Plugin {
     generateBundle(_options, bundle) {
       const entry = chunks(bundle).find((chunk) => chunk.isEntry && chunk.facadeModuleId?.endsWith("/index.html") !== false)
       if (!entry) return
-      const files = new Set<string>()
-      const stack = [entry.fileName]
-      while (stack.length > 0) {
-        const fileName = stack.pop()!
-        const chunk = bundle[fileName]
-        if (files.has(fileName) || chunk?.type !== "chunk") continue
-        files.add(fileName)
-        stack.push(...chunk.imports)
-        for (const css of chunk.viteMetadata?.importedCss ?? []) files.add(css)
+      const collectClosure = (roots: readonly string[]): Set<string> => {
+        const seen = new Set<string>()
+        const stack = [...roots]
+        while (stack.length > 0) {
+          const fileName = stack.pop()!
+          const chunk = bundle[fileName]
+          if (seen.has(fileName) || chunk?.type !== "chunk") continue
+          seen.add(fileName)
+          stack.push(...chunk.imports)
+          for (const css of chunk.viteMetadata?.importedCss ?? []) seen.add(css)
+        }
+        return seen
       }
+      const files = collectClosure([entry.fileName])
+      const extraRoots = chunks(bundle)
+        .filter((chunk) =>
+          PRECACHE_EXTRA_FACADES.some(
+            (suffix) =>
+              chunk.facadeModuleId?.endsWith(suffix) ||
+              chunk.moduleIds.some((id) => id.endsWith(suffix)),
+          ),
+        )
+        .map((chunk) => chunk.fileName)
+      const precacheExtras = [...collectClosure(extraRoots)].filter((file) => !files.has(file)).sort()
       const modules = [...files].flatMap((fileName) => {
         const chunk = bundle[fileName]
         return chunk?.type === "chunk" ? chunk.moduleIds : []
       })
-      const report: BootClosureReport = { entry: entry.fileName, files: [...files].sort(), modules: modules.sort() }
+      const report: BootClosureReport = {
+        entry: entry.fileName,
+        files: [...files].sort(),
+        modules: modules.sort(),
+        ...(precacheExtras.length > 0 ? { precacheExtras } : {}),
+      }
       // Per-chunk module sizes, for finding what makes a lazy chunk heavy.
       const sizes = Object.fromEntries(
         chunks(bundle).map((chunk) => [
@@ -134,9 +156,11 @@ export function earlyHintsHeaders(outDir: string): Plugin {
     },
     closeBundle() {
       if (links.length === 0) return
+      const linkHeader = links.join(", ")
       const path = join(outDir, "_headers")
-      const rules = HTML_ROUTES.map((route) => `${route}\n  Link: ${links.join(", ")}`).join("\n")
+      const rules = HTML_ROUTES.map((route) => `${route}\n  Link: ${linkHeader}`).join("\n")
       writeFileSync(path, `${readFileSync(path, "utf8").trimEnd()}\n${rules}\n`)
+      writeFileSync(join(outDir, "early-hints.json"), JSON.stringify({ link: linkHeader }))
     },
   }
 }

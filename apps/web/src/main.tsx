@@ -149,14 +149,40 @@ function installHotSnapshotSync(): void {
   })
 }
 
-/** The build loads the app stylesheet without blocking first paint (vite/build-guards.ts); React renders once it applies. */
+const APP_STYLESHEET_TIMEOUT_MS = 2_500
+
+/** The build loads the app stylesheet without blocking first paint (vite/build-guards.ts); React renders once it applies or times out. */
 function appStylesheet(): Promise<void> {
   const link = document.getElementById("kiko-app-css")
   if (!(link instanceof HTMLLinkElement) || (link.rel === "stylesheet" && link.sheet)) return Promise.resolve()
   return new Promise((resolve) => {
-    const done = () => resolve()
-    link.addEventListener("load", () => (link.rel === "stylesheet" ? done() : link.addEventListener("load", done, { once: true })), { once: true })
-    link.addEventListener("error", done, { once: true })
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      resolve()
+    }
+    const timer = window.setTimeout(() => {
+      if (link.rel === "preload") link.rel = "stylesheet"
+      finish()
+    }, APP_STYLESHEET_TIMEOUT_MS)
+    const onLoad = () => {
+      if (link.rel === "stylesheet" && link.sheet) {
+        finish()
+        return
+      }
+      if (link.rel === "preload") {
+        link.rel = "stylesheet"
+      }
+      if (link.sheet) {
+        finish()
+        return
+      }
+      link.addEventListener("load", finish, { once: true })
+    }
+    link.addEventListener("load", onLoad, { once: true })
+    link.addEventListener("error", finish, { once: true })
   })
 }
 
@@ -194,16 +220,11 @@ async function start(): Promise<void> {
       hydrateFromHotSnapshot()
       installHotSnapshotSync()
     }
-    // Production builds ship a versioned shell worker (vite/service-worker.ts): offline reloads still paint from cache.
+    // Production builds ship a versioned shell worker (vite/service-worker.ts): register immediately without waiting
+    // on `window.load` so a stalled subresource or stale cached shell never blocks an updated SW from installing.
     if (import.meta.env.PROD && "serviceWorker" in navigator) {
-      addEventListener(
-        "load",
-        () => {
-          seedServiceWorkerCache()
-          void navigator.serviceWorker.register("/sw.js").catch(reportAndNull)
-        },
-        { once: true },
-      )
+      seedServiceWorkerCache()
+      void navigator.serviceWorker.register("/sw.js").catch(reportAndNull)
     }
   }
 

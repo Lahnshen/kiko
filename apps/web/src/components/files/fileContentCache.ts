@@ -10,7 +10,8 @@ const MAX_IDB_FILES = 256
 const MAX_RAM_BLOBS = 24
 const MAX_RAM_BLOB_BYTES = 32 * 1024 * 1024
 const MAX_PREFETCH_TEXT_BYTES = 32 * 1024
-const MAX_PREFETCH_BLOB_BYTES = 4 * 1024 * 1024
+const MAX_PREFETCH_BLOB_BYTES = 2 * 1024 * 1024
+const MAX_PREFETCH_BLOB_CONCURRENCY = 2
 
 export interface CachedWorkspaceFile extends WorkspaceReadData {
   readonly cachedAt: number
@@ -25,6 +26,7 @@ const ramFiles = new Map<string, CachedWorkspaceFile>()
 let ramFileBytes = 0
 
 const ramBlobs = new Map<string, Blob>()
+const ramBlobObjectUrls = new Map<string, string>()
 let ramBlobBytes = 0
 
 /** Latest known `(size, updatedAt)` from `workspace.list`, used to skip redundant `workspace.read` RPCs. */
@@ -33,9 +35,16 @@ const treeMetaByPath = new Map<string, StoredFileMeta>()
 /** Paths explicitly dirtied by `workspace.updated` push events before the next list refresh settles. */
 const dirtyPaths = new Set<string>()
 
-/** In-flight coalescing so hover-prefetch + click share a single RPC / fetch. */
+interface InflightBlobEntry {
+  readonly promise: Promise<Blob>
+  readonly controller: AbortController
+  consumers: number
+}
+
+/** In-flight coalescing so hover-prefetch + click share a single RPC / fetch without cross-caller abort poisoning. */
 const inflightReads = new Map<string, Promise<WorkspaceReadData>>()
-const inflightBlobs = new Map<string, Promise<Blob>>()
+const inflightBlobs = new Map<string, InflightBlobEntry>()
+let activeBlobPrefetches = 0
 
 const changeListeners = new Set<(path: string) => void>()
 
@@ -98,11 +107,23 @@ function deleteRamFile(path: string): void {
   ramFiles.delete(path)
 }
 
+function revokeBlobObjectUrl(fileId: string): void {
+  const existing = ramBlobObjectUrls.get(fileId)
+  if (!existing) return
+  ramBlobObjectUrls.delete(fileId)
+  try {
+    URL.revokeObjectURL(existing)
+  } catch {
+    // Ignore environments without URL.revokeObjectURL.
+  }
+}
+
 function setRamBlob(fileId: string, blob: Blob): void {
   const existing = ramBlobs.get(fileId)
   if (existing) {
     ramBlobBytes -= existing.size
     ramBlobs.delete(fileId)
+    if (existing !== blob) revokeBlobObjectUrl(fileId)
   }
   ramBlobs.set(fileId, blob)
   ramBlobBytes += blob.size
@@ -112,8 +133,19 @@ function setRamBlob(fileId: string, blob: Blob): void {
     if (oldestKey === undefined) break
     const oldest = ramBlobs.get(oldestKey)
     ramBlobs.delete(oldestKey)
+    revokeBlobObjectUrl(oldestKey)
     if (oldest) ramBlobBytes -= oldest.size
   }
+}
+
+export function getCachedStoredObjectUrl(fileId: string, blob: Blob): string | null {
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null
+  const existing = ramBlobObjectUrls.get(fileId)
+  if (existing && ramBlobs.get(fileId) === blob) return existing
+  revokeBlobObjectUrl(fileId)
+  const created = URL.createObjectURL(blob)
+  ramBlobObjectUrls.set(fileId, created)
+  return created
 }
 
 let idbWritesSincePrune = 0
@@ -331,6 +363,31 @@ export function getCachedStoredBlobSync(fileId: string | null): Blob | null {
   return hit
 }
 
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal, onAbort?: () => void): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    onAbort?.()
+    return Promise.reject(new DOMException("Aborted", "AbortError"))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const handleAbort = () => {
+      onAbort?.()
+      reject(new DOMException("Aborted", "AbortError"))
+    }
+    signal.addEventListener("abort", handleAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", handleAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener("abort", handleAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export function readStoredBlobWithCache(
   fileId: string,
   url: string,
@@ -341,25 +398,50 @@ export function readStoredBlobWithCache(
     const cached = getCachedStoredBlobSync(fileId)
     if (cached) return Promise.resolve(cached)
   }
-  const inflight = inflightBlobs.get(fileId)
-  if (inflight && !options?.forceNetwork) return inflight
-  const promise = backendBlob(url, signal)
-    .then((blob) => {
-      setRamBlob(fileId, blob)
-      return blob
-    })
-    .finally(() => {
-      if (inflightBlobs.get(fileId) === promise) inflightBlobs.delete(fileId)
-    })
-  inflightBlobs.set(fileId, promise)
-  return promise
+  let entry = !options?.forceNetwork ? inflightBlobs.get(fileId) : undefined
+  if (!entry) {
+    const controller = new AbortController()
+    const created: InflightBlobEntry = {
+      controller,
+      consumers: 0,
+      promise: backendBlob(url, controller.signal)
+        .then((blob) => {
+          setRamBlob(fileId, blob)
+          return blob
+        })
+        .finally(() => {
+          if (inflightBlobs.get(fileId) === created) inflightBlobs.delete(fileId)
+        }),
+    }
+    inflightBlobs.set(fileId, created)
+    entry = created
+  }
+  const activeEntry = entry
+  activeEntry.consumers += 1
+  let released = false
+  const release = (abortIfEmpty: boolean) => {
+    if (released) return
+    released = true
+    activeEntry.consumers = Math.max(0, activeEntry.consumers - 1)
+    if (abortIfEmpty && activeEntry.consumers === 0) {
+      activeEntry.controller.abort()
+    }
+  }
+  const settled = activeEntry.promise.finally(() => release(false))
+  return raceWithSignal(settled, signal, () => release(true))
 }
 
 export function prefetchStoredFile(fileId: string, url: string, sizeBytes?: number): void {
   if (!fileId || !url || isSaveDataEnabled()) return
   if (sizeBytes !== undefined && sizeBytes > MAX_PREFETCH_BLOB_BYTES) return
-  if (getCachedStoredBlobSync(fileId)) return
-  void readStoredBlobWithCache(fileId, url).catch(() => {})
+  if (getCachedStoredBlobSync(fileId) || inflightBlobs.has(fileId)) return
+  if (activeBlobPrefetches >= MAX_PREFETCH_BLOB_CONCURRENCY) return
+  activeBlobPrefetches += 1
+  void readStoredBlobWithCache(fileId, url)
+    .catch(() => {})
+    .finally(() => {
+      activeBlobPrefetches = Math.max(0, activeBlobPrefetches - 1)
+    })
 }
 
 let activeWarmToken = 0
@@ -409,10 +491,13 @@ export function clearFileContentMemoryCache(): void {
   activeWarmToken += 1
   ramFiles.clear()
   ramFileBytes = 0
+  for (const fileId of ramBlobObjectUrls.keys()) revokeBlobObjectUrl(fileId)
   ramBlobs.clear()
   ramBlobBytes = 0
   treeMetaByPath.clear()
   dirtyPaths.clear()
   inflightReads.clear()
+  for (const entry of inflightBlobs.values()) entry.controller.abort()
   inflightBlobs.clear()
+  activeBlobPrefetches = 0
 }

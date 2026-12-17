@@ -23,20 +23,24 @@ import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
 import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 import { useStoredFilesQuery } from "~/state/queries"
 import type { WorkspaceFile } from "~/state/workspace-source"
+import { previewKind } from "~/chat/composer/preview-kind"
 import {
   AttachmentFilePreview,
   FILE_SURFACE_SUBHEADER_CLASS,
   FileSurfaceAction,
+  preloadAttachmentViewer,
 } from "./AttachmentFilePreview"
 import { FileBreadcrumbs } from "./FileBreadcrumbs"
 import { FileBrowserPanel, type FileOpenTarget } from "./FileBrowserPanel"
 import {
   getCachedStoredBlobSync,
+  getCachedStoredObjectUrl,
   getCachedWorkspaceFileSync,
   hydrateWorkspaceFileFromIdb,
   markWorkspacePathDirty,
   readStoredBlobWithCache,
   subscribeWorkspaceFileCache,
+  syncWorkspaceTreeMetadata,
 } from "./fileContentCache"
 import { FileExplorerPane } from "./FileExplorerPane"
 import {
@@ -248,10 +252,17 @@ export function FilePreviewPanel({
   const [revealId, setRevealId] = useState<number>(0)
   const [revealedFolderPath, setRevealedFolderPath] = useState<string | null>(null)
   const [storedBlobState, setStoredBlobState] = useState<{ readonly fileId: string; readonly blob: Blob } | null>(null)
-  const [storedLoading, setStoredLoading] = useState<boolean>(false)
-  const [storedError, setStoredError] = useState<string | null>(null)
-  const [storedReloadTick, setStoredReloadTick] = useState<number>(0)
+  const [storedErrorState, setStoredErrorState] = useState<{ readonly fileId: string; readonly message: string } | null>(null)
+  const [storedReloadState, setStoredReloadState] = useState<{ readonly fileId: string; readonly tick: number } | null>(null)
   const [previewActionsSlot, setPreviewActionsSlot] = useState<HTMLDivElement | null>(null)
+
+  // Ensure persisted workspace.list hydration also populates fileContentCache metadata for 0ms workspace hits.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- syncs persisted query hydration into the workspace file metadata index
+  useEffect(() => {
+    if (workspaceTreeQuery.data?.files) {
+      syncWorkspaceTreeMetadata(workspaceTreeQuery.data.files)
+    }
+  }, [workspaceTreeQuery.data?.files])
 
   // Hydrate workspace file from IDB on RAM miss and re-render when cache updates for the active path.
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- subscribes to L1/L2 file cache hydration for the active path
@@ -352,49 +363,70 @@ export function FilePreviewPanel({
     }
   }, [filePath])
 
-  // Fetch stored binary file blob when viewing a stored file, serving L1 RAM cache synchronously when warm.
+  // Stream media files (video, audio, image) directly via HTTP Range / Cache API on frame 0 without blocking on
+  // a full-file JS ArrayBuffer download; only fetch blobs in JS for formats that parse buffers (PDF, Office, Zip, text).
   const storedFileId = storedFile?.fileId ?? null
-  const storedUrl = storedFile
+  const storedReloadTick =
+    storedFileId && storedReloadState?.fileId === storedFileId ? storedReloadState.tick : 0
+  const storedBaseUrl = storedFile
     ? storedFile.url ?? `/api/files/${encodeURIComponent(storedFile.fileId)}`
     : null
+  const storedKind = storedFile ? previewKind(storedFile.name, storedFile.mime) : null
+  const isStreamableStoredMedia =
+    storedKind === "video" || storedKind === "audio" || storedKind === "image"
   const cachedStoredBlob = !filePath && storedFileId ? getCachedStoredBlobSync(storedFileId) : null
   const storedBlob =
     (storedBlobState && storedBlobState.fileId === storedFileId ? storedBlobState.blob : null) ??
     cachedStoredBlob
+  const storedError =
+    storedFileId && storedErrorState?.fileId === storedFileId ? storedErrorState.message : null
+  const storedUrl = useMemo(() => {
+    if (!storedBaseUrl) return null
+    if (storedFileId && storedBlob && isStreamableStoredMedia && storedReloadTick === 0) {
+      return getCachedStoredObjectUrl(storedFileId, storedBlob) ?? storedBaseUrl
+    }
+    if (storedReloadTick > 0) {
+      const sep = storedBaseUrl.includes("?") ? "&" : "?"
+      return `${storedBaseUrl}${sep}r=${storedReloadTick}`
+    }
+    return storedBaseUrl
+  }, [isStreamableStoredMedia, storedBaseUrl, storedBlob, storedFileId, storedReloadTick])
 
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- downloads the stored file blob on cache miss or manual reload, aborting on change
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- downloads non-streaming stored file blobs on cache miss or manual reload, aborting on change
   useEffect(() => {
-    if (!storedFileId || !storedUrl || filePath) {
-      setStoredBlobState(null)
-      setStoredLoading(false)
-      setStoredError(null)
+    if (!storedFileId || !storedBaseUrl || filePath) {
+      return
+    }
+    if (storedKind) {
+      preloadAttachmentViewer(storedKind)
+    }
+    if (isStreamableStoredMedia) {
       return
     }
     const forceNetwork = storedReloadTick > 0
     const syncHit = !forceNetwork ? getCachedStoredBlobSync(storedFileId) : null
     if (syncHit) {
       setStoredBlobState({ fileId: storedFileId, blob: syncHit })
-      setStoredLoading(false)
-      setStoredError(null)
+      setStoredErrorState(null)
       return
     }
     const controller = new AbortController()
-    setStoredLoading(true)
-    setStoredError(null)
-    void readStoredBlobWithCache(storedFileId, storedUrl, controller.signal, { forceNetwork })
+    setStoredErrorState((prev) => (prev?.fileId === storedFileId ? null : prev))
+    void readStoredBlobWithCache(storedFileId, storedBaseUrl, controller.signal, { forceNetwork })
       .then((blob) => {
         if (controller.signal.aborted) return
         setStoredBlobState({ fileId: storedFileId, blob })
-        setStoredLoading(false)
+        setStoredErrorState(null)
       })
       .catch((error) => {
         if (controller.signal.aborted) return
-        setStoredBlobState(null)
-        setStoredError(errorMessage(error, "Could not load file."))
-        setStoredLoading(false)
+        setStoredErrorState({
+          fileId: storedFileId,
+          message: errorMessage(error, "Could not load file."),
+        })
       })
     return () => controller.abort()
-  }, [filePath, storedFileId, storedReloadTick, storedUrl])
+  }, [filePath, isStreamableStoredMedia, storedBaseUrl, storedFileId, storedKind, storedReloadTick])
 
 
   const { breadcrumbEntries, storedByTreePath, storedRelativePath } = useMemo(() => {
@@ -544,7 +576,10 @@ export function FilePreviewPanel({
       markWorkspacePathDirty(filePath)
       void workspaceReadQuery.refetch()
     } else if (storedFile) {
-      setStoredReloadTick((tick) => tick + 1)
+      setStoredReloadState((prev) => ({
+        fileId: storedFile.fileId,
+        tick: prev?.fileId === storedFile.fileId ? prev.tick + 1 : 1,
+      }))
     }
   }, [filePath, storedFile, workspaceReadQuery])
 
@@ -779,25 +814,25 @@ export function FilePreviewPanel({
               )
             ) : null
           ) : storedFile ? (
-            storedLoading && !storedBlob ? (
-              <div className="flex flex-1 items-center justify-center p-6 text-caption text-secondary">
-                Loading {storedFile.name}…
-              </div>
-            ) : (storedError && !storedBlob) || !storedBlob ? (
+            !isStreamableStoredMedia && storedError && !storedBlob ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                 <p className="text-body text-danger">
-                  {storedError ?? `Could not load ${storedFile.name}.`}
+                  {storedError}
                 </p>
                 <Button variant="secondary" size="sm" onClick={handleRefresh}>
                   <AppIcon icon={RefreshIcon} className="size-3.5" />
                   <span>Retry</span>
                 </Button>
               </div>
-            ) : fileViewerEntries.length === 0 ? (
+            ) : !isStreamableStoredMedia && !storedBlob ? (
+              <div className="flex flex-1 items-center justify-center p-6 text-caption text-secondary">
+                Loading {storedFile.name}…
+              </div>
+            ) : fileViewerEntries.length === 0 || !storedBlob ? (
               <AttachmentFilePreview
                 name={storedFile.name}
                 mimeType={storedFile.mime}
-                sizeBytes={storedFile.size ?? storedBlob.size}
+                sizeBytes={storedFile.size ?? storedBlob?.size}
                 blob={storedBlob}
                 url={storedUrl!}
                 actionsTarget={previewActionsSlot}
@@ -838,7 +873,7 @@ export function FilePreviewPanel({
           <FileExplorerPane resizable={hasTarget}>
             <FileBrowserPanel
               currentChannelId={currentChannelId}
-              selectedPath={revealedFolderPath ?? filePath}
+              selectedPath={revealedFolderPath ?? filePath ?? storedRelativePath}
               selectedPathRevealId={revealId}
               defaultOpenMode={hasTarget ? "preview" : "kept"}
               onOpenFile={onOpenFile}

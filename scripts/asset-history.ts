@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-const ASSET_GENERATIONS = 3
+const ASSET_GENERATIONS = 10
 const DOWNLOAD_CONCURRENCY = 4
 
 export interface AssetGeneration {

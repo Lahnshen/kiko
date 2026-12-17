@@ -576,8 +576,8 @@ describe("ConnectionSupervisor deadlines", () => {
         yield* advance(1_500)
         const exit = yield* Fiber.await(pending)
         const ownerGetProbed = backend.requests.includes("owner.get")
-        yield* advance(8_500)
-        yield* advance(1_000)
+        yield* advance(12_500)
+        yield* advance(2_000)
         return { early, exit, ownerGetProbed, phase: yield* SubscriptionRef.get(connection.phase), sockets: backend.sockets.length }
       }),
     )
@@ -661,7 +661,7 @@ describe("ConnectionSupervisor deadlines", () => {
     expect(result).toEqual({ stillWaiting: true, done: true })
   })
 
-  it("says the backend is not answering within eight visible seconds of lie-fi, without dropping the socket", async () => {
+  it("says the backend is not answering after a missed keep-alive ping, without dropping the socket", async () => {
     vi.useFakeTimers(FAKE)
     const result = await run(
       Effect.gen(function* () {
@@ -671,16 +671,16 @@ describe("ConnectionSupervisor deadlines", () => {
         yield* advance(2_000)
         backend.silent = true
         const notices: (string | null)[] = []
-        for (let second = 1; second <= 8; second++) {
+        for (let second = 1; second <= 34; second++) {
           yield* advance(1_000)
           notices.push(phaseCopy(yield* SubscriptionRef.get(connection.phase), yield* Clock.currentTimeMillis)?.title ?? null)
         }
-        return { quietAtFirst: notices.slice(0, 3), atEight: notices.at(-1), sockets: backend.sockets.length }
+        return { quietAtFirst: notices.slice(0, 3), late: notices.slice(-2), sockets: backend.sockets.length }
       }),
     )
     vi.useRealTimers()
     expect(result.quietAtFirst).toEqual([null, null, null])
-    expect(result.atEight).toBe("Your backend isn't answering")
+    expect(result.late).toEqual(["Your backend isn't answering", "Your backend isn't answering"])
     expect(result.sockets).toBe(1)
   })
 
@@ -712,10 +712,10 @@ describe("ConnectionSupervisor deadlines", () => {
         yield* advance(50)
         const connection = yield* ConnectionSupervisor
         backend.silent = true
-        yield* advance(9_000)
+        yield* advance(33_000)
         const during = phaseCopy(yield* SubscriptionRef.get(connection.phase), yield* Clock.currentTimeMillis)?.title ?? null
         backend.silent = false
-        yield* advance(4_000)
+        yield* advance(18_000)
         const after = yield* SubscriptionRef.get(connection.phase)
         return { during, after: phaseCopy(after, yield* Clock.currentTimeMillis), connected: isConnected(after) }
       }),
@@ -771,7 +771,7 @@ describe("ConnectionSupervisor deadlines", () => {
         yield* advance(61_000)
         backend.silent = true
         setHidden(false)
-        yield* advance(9_000)
+        yield* advance(13_000)
         yield* advance(2_000)
         return { ownerGet: backend.requests.includes("owner.get"), sockets: backend.sockets.length, phase: yield* SubscriptionRef.get(connection.phase) }
       }),

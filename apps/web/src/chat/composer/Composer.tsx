@@ -719,12 +719,17 @@ export function Composer({
   const navigate = useNavigate()
   const session = useSessionById(sessionId)
   const sessions = useSessions()
-  const { data: storedFiles = [] } = useStoredFilesQuery()
-  const { data: workspaceTree } = useWorkspaceTreeDataQuery()
+  const [trigger, setTrigger] = useState<ComposerTriggerMatch | null>(null)
+  const [slashDraft, setSlashDraft] = useState(false)
+  // Mentions and slash commands are opt-in: fetch files, workspace tree, skills and plugins only once the draft asks.
+  const mentionsOpen = trigger?.char === "@"
+  const slashOpen = trigger?.char === "/" || slashDraft
+  const { data: storedFiles = [] } = useStoredFilesQuery(mentionsOpen)
+  const { data: workspaceTree } = useWorkspaceTreeDataQuery(mentionsOpen)
   const workspaceFiles = workspaceTree?.files ?? NO_ITEMS
   const workspaceFolders = workspaceTree?.folders ?? NO_ITEMS
-  const { data: skillsData = [] } = useSkillsQuery()
-  const { data: pluginsData = [] } = usePluginsQuery()
+  const { data: skillsData = [] } = useSkillsQuery(slashOpen)
+  const { data: pluginsData = [] } = usePluginsQuery(slashOpen)
   const pierreLoaded = usePierreIcons()
 
   const attachments: AttachmentsStore = useMemo(() => getAttachmentsForSession(sessionId), [sessionId])
@@ -738,7 +743,6 @@ export function Composer({
   const [plusOpen, setPlusOpen] = useState(false)
   const [sheet, setSheet] = useState(false)
   const [adapter, setAdapter] = useState<EditorAdapter | undefined>(undefined)
-  const [trigger, setTrigger] = useState<ComposerTriggerMatch | null>(null)
   const [inlineFileIds, setInlineFileIds] = useState<ReadonlySet<string>>(() => new Set())
   const [stashed, setStashed] = useState<readonly PromptStashEntry[]>(() => loadStash())
   const [stashOpen, setStashOpen] = useState(false)
@@ -924,6 +928,7 @@ export function Composer({
     plainTextRef.current = nextValue
     setPlainText(nextValue)
     setEmpty(nextValue.length === 0)
+    setSlashDraft(nextValue.trimStart().startsWith("/"))
     setChars(nextValue.length)
     setTooLong(getComposerPromptLengthValidationMessage(nextValue, limits["prompt-chars"]))
   }, [])
@@ -940,6 +945,7 @@ export function Composer({
     if (!ed) return
     setEmpty(ed.isEmpty)
     const value = ed.getText()
+    setSlashDraft(value.trimStart().startsWith("/"))
     setChars(value.length)
     setTooLong(getComposerPromptLengthValidationMessage(value, limits["prompt-chars"]))
   }, [])

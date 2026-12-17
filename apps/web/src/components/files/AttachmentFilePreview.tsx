@@ -25,7 +25,7 @@ import {
   type RenderedMode,
 } from "~/chat/composer/preview-kind"
 import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
-import { ChatMarkdown } from "~/chat/markdown/ChatMarkdown"
+import { ChatMarkdown, preloadMarkdownMermaidBlock } from "~/chat/markdown/ChatMarkdown"
 import { decodeText, maskFrontmatter, parseDelimited } from "~/chat/preview-read"
 import { AttachmentImage } from "~/components/chat/AttachmentImage"
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon"
@@ -37,15 +37,32 @@ import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { behavior } from "~/lib/behavior"
 import { writeTextToClipboard } from "~/lib/clipboard"
 import { highlightCode, SUGAR_HIGH } from "~/lib/code-highlight"
-import { lazyChunk } from "~/lib/chunkReloadGuard"
+import { lazyChunk, preloadChunk } from "~/lib/chunkReloadGuard"
 import { limits } from "~/lib/limits"
 import { cn } from "~/lib/utils"
 
-const PdfViewer = lazyChunk(() => import("~/components/files/PdfViewer"))
-const MermaidViewer = lazyChunk(() => import("~/components/files/MermaidViewer"))
-const ExcalidrawViewer = lazyChunk(() => import("~/components/files/ExcalidrawViewer"))
-const OfficeViewer = lazyChunk(() => import("~/components/files/OfficeViewer"))
-const BinaryViewer = lazyChunk(() => import("~/components/files/BinaryViewer"))
+const loadPdfViewer = () => import("~/components/files/PdfViewer")
+const loadMermaidViewer = () => import("~/components/files/MermaidViewer")
+const loadExcalidrawViewer = () => import("~/components/files/ExcalidrawViewer")
+const loadOfficeViewer = () => import("~/components/files/OfficeViewer")
+const loadBinaryViewer = () => import("~/components/files/BinaryViewer")
+
+const PdfViewer = lazyChunk(loadPdfViewer)
+const MermaidViewer = lazyChunk(loadMermaidViewer)
+const ExcalidrawViewer = lazyChunk(loadExcalidrawViewer)
+const OfficeViewer = lazyChunk(loadOfficeViewer)
+const BinaryViewer = lazyChunk(loadBinaryViewer)
+
+export function preloadAttachmentViewer(kind: PreviewKind): void {
+  if (kind === "pdf") preloadChunk(loadPdfViewer)
+  else if (kind === "mermaid") {
+    preloadChunk(loadMermaidViewer)
+    preloadMarkdownMermaidBlock()
+  } else if (kind === "markdown") preloadMarkdownMermaidBlock()
+  else if (kind === "excalidraw") preloadChunk(loadExcalidrawViewer)
+  else if (isOfficeDocumentKind(kind)) preloadChunk(loadOfficeViewer)
+  else if (kind === "archive" || kind === "sqlite") preloadChunk(loadBinaryViewer)
+}
 
 function isOfficeDocumentKind(kind: PreviewKind): kind is OfficeDocumentKind {
   return (
@@ -390,13 +407,15 @@ function ImagePreviewBody({
   url,
   name,
   mimeType,
+  sizeBytes,
   blob,
   onFail,
 }: {
   readonly url: string
   readonly name: string
   readonly mimeType?: string
-  readonly blob: Blob
+  readonly sizeBytes?: number
+  readonly blob?: Blob | null
   readonly onFail: (message: string) => void
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -446,8 +465,8 @@ function ImagePreviewBody({
             name,
             src: natural.src || url,
             mime: mimeType,
-            size: blob.size,
-            blob,
+            size: sizeBytes ?? blob?.size,
+            ...(blob ? { blob } : {}),
           },
         ],
         0,
@@ -918,6 +937,7 @@ function VideoPreview({
         aria-label={name}
         controls
         playsInline
+        preload="auto"
         className="max-h-full max-w-full rounded-lg shadow-lg"
         onError={() => onFail("This video can’t be played here. Download it to watch it.")}
       />
@@ -1080,7 +1100,8 @@ export interface AttachmentFilePreviewProps {
   readonly name: string
   readonly mimeType?: string
   readonly sizeBytes?: number
-  readonly blob: Blob
+  /** Optional for streaming media (`video`, `audio`, `image`) so previews mount immediately via HTTP Range / Cache API. */
+  readonly blob?: Blob | null
   /** Optional already-decoded UTF-8 text so text/markdown/code switches render synchronously with zero LoadingBand flash. */
   readonly textContent?: string | undefined
   readonly url: string
@@ -1117,8 +1138,9 @@ export function AttachmentFilePreview({
   onPages,
 }: AttachmentFilePreviewProps) {
   const embedded = actionsTarget !== undefined
-  const kind = useMemo(() => previewKind(name, mimeType ?? blob.type), [name, mimeType, blob.type])
-  const delimiter = useMemo(() => previewDelimiter(name, mimeType ?? blob.type), [name, mimeType, blob.type])
+  const effectiveMime = mimeType ?? blob?.type
+  const kind = useMemo(() => previewKind(name, effectiveMime), [name, effectiveMime])
+  const delimiter = useMemo(() => previewDelimiter(name, effectiveMime), [name, effectiveMime])
   const mode = useMemo(() => renderedMode(kind, delimiter), [kind, delimiter])
 
   const [rendered, setRendered] = useState(true)
@@ -1190,8 +1212,8 @@ export function AttachmentFilePreview({
 
   const handleSave = () => {
     setSaving(true)
-    const href = URL.createObjectURL(blob)
-    window.setTimeout(() => URL.revokeObjectURL(href), 30_000)
+    const href = blob ? URL.createObjectURL(blob) : url
+    if (blob) window.setTimeout(() => URL.revokeObjectURL(href), 30_000)
     const anchor = document.createElement("a")
     anchor.href = href
     anchor.download = name
@@ -1208,7 +1230,7 @@ export function AttachmentFilePreview({
     kind === "text" || kind === "markdown" || kind === "mermaid" || kind === "excalidraw" || kind === "html" || kind === "ipynb"
   const hasToggle = Boolean(mode || kind === "ipynb")
   const showingCodeSurface = isTextBacked && (!hasToggle || !rendered)
-  const displaySize = sizeBytes ?? blob.size
+  const displaySize = sizeBytes ?? blob?.size ?? 0
 
   const actions = (
     <>
@@ -1302,29 +1324,30 @@ export function AttachmentFilePreview({
         />
       ) : kind === "image" ? (
         <ImagePreviewBody
-          key={attempt}
+          key={`${url}:${attempt}`}
           url={url}
           name={name}
-          mimeType={mimeType ?? blob.type}
+          mimeType={effectiveMime}
+          sizeBytes={displaySize}
           blob={blob}
           onFail={handleFail}
         />
-      ) : kind === "pdf" ? (
-        <ErrorBoundary variant="panel" resetKey={`${name}:${attempt}`} label="file preview">
+      ) : kind === "pdf" && blob ? (
+        <ErrorBoundary variant="panel" resetKey={`${url}:${attempt}`} label="file preview">
           <Suspense fallback={<LoadingBand />}>
             <PdfViewer
-              key={attempt}
+              key={`${url}:${attempt}`}
               blob={blob}
               title={name}
               onPages={handlePages}
             />
           </Suspense>
         </ErrorBoundary>
-      ) : isOfficeDocumentKind(kind) ? (
-        <ErrorBoundary variant="panel" resetKey={`${name}:${attempt}`} label="file preview">
+      ) : isOfficeDocumentKind(kind) && blob ? (
+        <ErrorBoundary variant="panel" resetKey={`${url}:${attempt}`} label="file preview">
           <Suspense fallback={<LoadingBand />}>
             <OfficeViewer
-              key={attempt}
+              key={`${url}:${attempt}`}
               kind={kind}
               blob={blob}
               name={name}
@@ -1332,11 +1355,11 @@ export function AttachmentFilePreview({
             />
           </Suspense>
         </ErrorBoundary>
-      ) : kind === "archive" || kind === "sqlite" ? (
-        <ErrorBoundary variant="panel" resetKey={`${name}:${attempt}`} label="file preview">
+      ) : (kind === "archive" || kind === "sqlite") && blob ? (
+        <ErrorBoundary variant="panel" resetKey={`${url}:${attempt}`} label="file preview">
           <Suspense fallback={<LoadingBand />}>
             <BinaryViewer
-              key={attempt}
+              key={`${url}:${attempt}`}
               kind={kind}
               blob={blob}
               name={name}
@@ -1345,20 +1368,20 @@ export function AttachmentFilePreview({
           </Suspense>
         </ErrorBoundary>
       ) : kind === "video" ? (
-        <VideoPreview key={attempt} url={url} name={name} onFail={handleFail} />
+        <VideoPreview key={`${url}:${attempt}`} url={url} name={name} onFail={handleFail} />
       ) : kind === "audio" ? (
-        <AudioPreview key={attempt} url={url} name={name} onFail={handleFail} />
-      ) : kind === "font" ? (
-        <FontPreview key={attempt} blob={blob} name={name} onFail={handleFail} />
-      ) : isTextBacked ? (
+        <AudioPreview key={`${url}:${attempt}`} url={url} name={name} onFail={handleFail} />
+      ) : kind === "font" && blob ? (
+        <FontPreview key={`${url}:${attempt}`} blob={blob} name={name} onFail={handleFail} />
+      ) : isTextBacked && (blob || textContent !== undefined) ? (
         <TextBackedBody
-          key={attempt}
+          key={`${url}:${attempt}`}
           name={name}
-          mimeType={mimeType ?? blob.type}
+          mimeType={effectiveMime}
           kind={kind}
           mode={mode}
           delimiter={delimiter}
-          blob={blob}
+          blob={blob ?? new Blob([textContent ?? ""], { type: effectiveMime ?? "text/plain" })}
           textContent={textContent}
           view={rendered ? "preview" : "source"}
           wrap={wrap}

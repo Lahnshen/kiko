@@ -286,6 +286,7 @@ const bootChunkFails: Scenario = {
 
 const blockClerk = async (context: import("playwright").BrowserContext) => {
   await context.route(/^https:\/\/([\w-]+\.)*clerk\.(kiko\.works|com|accounts\.dev)\//, (route) => route.abort("blockedbyclient"))
+  await context.route(/\/vendor\/clerk\/.*clerk\.browser\.js$/, (route) => route.abort("blockedbyclient"))
 }
 
 const clerkBlocked: Scenario = {

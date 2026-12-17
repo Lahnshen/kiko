@@ -23,9 +23,12 @@ vi.mock("~/lib/runtime", async () => {
     AuthSession,
     Effect.gen(function* () {
       const state = yield* SubscriptionRef.make({ _tag: "Loading", slow: false } as const)
+      const clerkRequested = yield* SubscriptionRef.make(true)
       return AuthSession.of({
         enabled: true,
         state: state as never,
+        clerkRequested: clerkRequested as never,
+        requestClerk: Effect.void,
         hintUserId: Option.none(),
         settledUser: Effect.succeedNone,
         token: Effect.succeed("jwt"),

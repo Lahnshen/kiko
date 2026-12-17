@@ -88,6 +88,13 @@ export class TockDO extends DurableObject<Env> implements Pick<Owner, PublicRpc>
   runSlateCronJob(...args: Parameters<Owner["runSlateCronJob"]>) { return this.#owner.runSlateCronJob(...args); }
   slateAuthorizeRealtime(...args: Parameters<Owner["slateAuthorizeRealtime"]>) { return this.#owner.slateAuthorizeRealtime(...args); }
   runSlateIdleArchive(...args: Parameters<Owner["runSlateIdleArchive"]>) { return this.#owner.runSlateIdleArchive(...args); }
+  mintEdgeIoTicket(...args: Parameters<NonNullable<Owner["mintEdgeIoTicket"]>>) { return this.#owner.mintEdgeIoTicket!(...args); }
+  prepareTurnLease(...args: Parameters<NonNullable<Owner["prepareTurnLease"]>>) { return this.#owner.prepareTurnLease!(...args); }
+  warmTurnContext(...args: Parameters<NonNullable<Owner["warmTurnContext"]>>) { return this.#owner.warmTurnContext!(...args); }
+  executeEdgeToolBatch(...args: Parameters<NonNullable<Owner["executeEdgeToolBatch"]>>) { return this.#owner.executeEdgeToolBatch!(...args); }
+  commitTurnSlice(...args: Parameters<NonNullable<Owner["commitTurnSlice"]>>) { return this.#owner.commitTurnSlice!(...args); }
+  commitLivingDelta(...args: Parameters<NonNullable<Owner["commitLivingDelta"]>>) { return this.#owner.commitLivingDelta!(...args); }
+  compactColdArchive(...args: Parameters<NonNullable<Owner["compactColdArchive"]>>) { return this.#owner.compactColdArchive!(...args); }
 }
 
 export class TockActorDO extends DurableObject<Env> implements Pick<ActorOwner, PublicActorRpc> {
@@ -120,7 +127,7 @@ export class TockActorDO extends DurableObject<Env> implements Pick<ActorOwner, 
 }
 
 // Adding an owner RPC without forwarding it must fail the build.
-type RpcNames = { [K in keyof Owner]-?: Owner[K] extends (...args: never[]) => unknown ? K : never }[keyof Owner];
+type RpcNames = { [K in keyof Owner]-?: NonNullable<Owner[K]> extends (...args: never[]) => unknown ? K : never }[keyof Owner];
 type PublicRpc = Exclude<RpcNames, "onStart" | "onRequest">;
 type ActorRpcNames = { [K in keyof ActorOwner]-?: ActorOwner[K] extends (...args: never[]) => unknown ? K : never }[keyof ActorOwner];
 type PublicActorRpc = Exclude<ActorRpcNames, "onStart" | "onRequest">;

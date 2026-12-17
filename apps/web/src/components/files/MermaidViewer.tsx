@@ -3,62 +3,22 @@ import { useFlash } from "~/hooks/useFlash"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { useEffect, useRef, useState } from "react"
 import DOMPurify from "dompurify"
-import type { DiagramType } from "pele/lazy"
 import { isLightboxOpen, openLightbox } from "~/chat/lightbox-state"
 import { themedDiagramSource } from "~/chat/markdown/diagram-source"
 import {
   annotateSequencePhases,
+  detectPeleDiagramType,
   ensureAlloFontThenRefresh,
+  loadPeleCore,
+  loadPeleDiagramType,
   MERMAID_PELE_CONFIG,
   prepareDiagramExpand,
 } from "~/chat/markdown/MermaidDiagram"
 import { Button, IconButton } from "~/components/ui/button"
 
-type Pele = typeof import("pele/lazy")
-type PeleLoad = { readonly status: "loaded"; readonly pele: Pele } | { readonly status: "failed" }
-
-let coreLoad: Promise<PeleLoad> | null = null
-const diagramLoads = new Map<DiagramType, Promise<PeleLoad>>()
-
-function loadCore(): Promise<PeleLoad> {
-  coreLoad ??= import("pele/lazy").then(
-    (pele): PeleLoad => ({ status: "loaded", pele }),
-    (): PeleLoad => {
-      coreLoad = null
-      return { status: "failed" }
-    },
-  )
-  return coreLoad
-}
-
-function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
-  let load = diagramLoads.get(type)
-  if (!load) {
-    load = pele.load(type).then(
-      (ok): PeleLoad => {
-        if (ok === false) {
-          diagramLoads.delete(type)
-          return { status: "failed" }
-        }
-        return { status: "loaded", pele }
-      },
-      (): PeleLoad => {
-        diagramLoads.delete(type)
-        return { status: "failed" }
-      },
-    )
-    diagramLoads.set(type, load)
-  }
-  return load
-}
-
-function detectDiagramType(pele: Pele, source: string): DiagramType | null {
-  try {
-    return pele.detectType(source)
-  } catch {
-    return null
-  }
-}
+const loadCore = loadPeleCore
+const loadDiagramType = loadPeleDiagramType
+const detectDiagramType = detectPeleDiagramType
 
 let purifier: ReturnType<typeof DOMPurify> | null = null
 

@@ -39,9 +39,27 @@ const json = (data: unknown, status = 200): Response =>
 
 const stringifyJson = (value: unknown): string => JSON.stringify(value);
 
-const withCookie = (response: Response, cookie: string): Response => {
-  response.headers.append("set-cookie", cookie);
+const withCookies = (response: Response, cookies: readonly string[]): Response => {
+  for (const cookie of cookies) response.headers.append("set-cookie", cookie);
   return response;
+};
+
+let earlyHintsLinkCache: { readonly assets: Fetcher; readonly link: string | null } | null = null;
+
+const loadEarlyHintsLink = async (assets: Fetcher, origin: string): Promise<string | null> => {
+  if (earlyHintsLinkCache?.assets === assets) return earlyHintsLinkCache.link;
+  let link: string | null = null;
+  try {
+    const res = await assets.fetch(new Request(new URL("/early-hints.json", origin)));
+    if (res.ok) {
+      const parsed = (await res.json()) as { readonly link?: unknown };
+      if (typeof parsed.link === "string" && parsed.link.length > 0) link = parsed.link;
+    }
+  } catch {
+    // Missing early-hints.json in dev/test builds is harmless.
+  }
+  earlyHintsLinkCache = { assets, link };
+  return link;
 };
 
 class BadRequest extends Schema.TaggedError<BadRequest, { readonly brand: unique symbol }>()("BadRequest", {
@@ -474,6 +492,11 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
     response.headers.set("x-content-type-options", "nosniff");
     response.headers.set("referrer-policy", "strict-origin-when-cross-origin");
     response.headers.set("permissions-policy", "camera=(), geolocation=()");
+    const contentType = response.headers.get("content-type") ?? "";
+    if (contentType.toLowerCase().includes("text/html") && !response.headers.has("link")) {
+      const link = yield* Effect.promise(() => loadEarlyHintsLink(env.ASSETS, url.origin));
+      if (link) response.headers.set("link", link);
+    }
     return response;
   }
 
@@ -522,7 +545,7 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   // Signing out ends the gateway session even when Clerk's own session is already gone.
   if (url.pathname === "/api/control/signout" && request.method === "POST") {
     Gateway.invalidateRequestSession(request.headers);
-    return withCookie(json({ ok: true }), GatewaySession.cleared);
+    return withCookies(json({ ok: true }), GatewaySession.clearedPair);
   }
 
   const verifier = yield* ClerkVerifier.ClerkVerifier;
@@ -590,19 +613,19 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   }
 
   if (url.pathname === "/api/control/backend" && request.method === "GET") {
-    const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId);
+    const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId, { includeRefreshToken: false });
     if (!record || !env.CONTROL_PLANE_MASTER_KEY) {
-      return withCookie(json({ ok: true, connected: false, latestVersion: env.KIKO_SERVER_VERSION }), GatewaySession.cleared);
+      return withCookies(json({ ok: true, connected: false, latestVersion: env.KIKO_SERVER_VERSION }), GatewaySession.clearedPair);
     }
-    return withCookie(
+    return withCookies(
       json({ ok: true, connected: true, backend: Backends.toConnected(record, env.KIKO_SERVER_VERSION) }),
-      yield* GatewaySession.issue(record, env.CONTROL_PLANE_MASTER_KEY),
+      yield* GatewaySession.issuePair(record, env.CONTROL_PLANE_MASTER_KEY),
     );
   }
   if (url.pathname === "/api/control/backend" && request.method === "DELETE") {
     yield* backends.remove(env.AUTH_DB, user.userId);
     Gateway.invalidateSessionCache(user.userId);
-    return withCookie(json({ ok: true }), GatewaySession.cleared);
+    return withCookies(json({ ok: true }), GatewaySession.clearedPair);
   }
 
   if (url.pathname === "/api/control/cloudflare/connect" && request.method === "POST") {

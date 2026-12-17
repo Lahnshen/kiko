@@ -6,7 +6,7 @@ import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
 import { runtime } from "~/lib/runtime"
 import { getAuthToken, openSignIn, preloadSignIn, refreshBackend, signOut } from "./actions"
-import { authStateAtom, backendConfigAtom, backendSyncingAtom, latestWebBuildIdAtom, sessionHintAtom } from "./atoms"
+import { authStateAtom, backendConfigAtom, backendSyncingAtom, clerkRequestedAtom, latestWebBuildIdAtom, sessionHintAtom } from "./atoms"
 import { AuthSession, type AuthState } from "./AuthSession"
 import type { StoredBackend } from "./BackendConfig"
 import { clerkPublishableKey } from "./clerk-key"
@@ -16,10 +16,11 @@ const LazyClerkBridge = lazyChunk(() => import("./ClerkBridge"))
 const publishUnavailable = () =>
   runtime.runFork(Effect.flatMap(AuthSession, (auth) => auth.publish({ _tag: "Unavailable" })))
 
-/** Mounts the Clerk bridge in its own chunk. A chunk that fails to load reads as sign-in being unavailable. */
+/** Mounts the Clerk bridge in its own chunk only when needed (deferred on warm boots with a valid 7-day gateway cookie). */
 export function AuthBridgeHost() {
   const publishableKey = clerkPublishableKey()
-  if (!publishableKey) return null
+  const requested = useAtomValue(clerkRequestedAtom)
+  if (!publishableKey || !requested) return null
   return (
     <ErrorBoundary variant="silent" label="clerk" onError={publishUnavailable}>
       <Suspense fallback={null}>

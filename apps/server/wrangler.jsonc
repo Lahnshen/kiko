@@ -4,7 +4,7 @@
   "main": "src/dev.ts",
   "minify": true,
   "compatibility_date": "2026-09-01",
-  "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
+  "compatibility_flags": ["nodejs_compat"],
   "durable_objects": {
     "bindings": [
       { "name": "TOCK_DO", "class_name": "TockDO" },

@@ -7,6 +7,7 @@ import { BackendConfig } from "./BackendConfig"
 import { BackendSync } from "./BackendSync"
 
 export const authStateAtom = serviceRefAtom(Effect.map(AuthSession, (auth) => auth.state))
+export const clerkRequestedAtom = serviceRefAtom(Effect.map(AuthSession, (auth) => auth.clerkRequested))
 export const backendConfigAtom = serviceRefAtom(Effect.map(BackendConfig, (config) => config.current))
 export const backendSyncingAtom = serviceRefAtom(Effect.map(BackendSync, (sync) => sync.syncing))
 export const latestWebBuildIdAtom = serviceRefAtom(Effect.map(BackendSync, (sync) => sync.latestWebBuildId))

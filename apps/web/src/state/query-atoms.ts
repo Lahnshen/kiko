@@ -64,9 +64,33 @@ function reactivityService(): Reactivity.Reactivity | undefined {
   return AsyncResult.isSuccess(result) ? result.value : undefined
 }
 
+/** Answers older than this are dropped at boot instead of being painted as current. */
+const PERSISTED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const PersistedEnvelope = Schema.Struct({
+  v: Schema.Literal(1),
+  at: Schema.Number,
+  value: Schema.Unknown,
+})
+const decodeEnvelope = Schema.decodeUnknownOption(PersistedEnvelope)
 const persistedAnswer = (id: string) => storedJson(PERSISTED_QUERY_PREFIX + id, Schema.Unknown, undefined)
-const readPersisted = (id: string): unknown => persistedAnswer(id).read()
-const writePersisted = (id: string, value: unknown) => persistedAnswer(id).write(value)
+
+const readPersisted = (id: string): unknown => {
+  const raw = persistedAnswer(id).read()
+  if (raw === undefined) return undefined
+  const envelope = decodeEnvelope(raw)
+  if (Option.isNone(envelope)) {
+    // Bare value written before answers carried their timestamp.
+    return raw
+  }
+  if (Date.now() - envelope.value.at > PERSISTED_MAX_AGE_MS) {
+    persistedAnswer(id).remove()
+    return undefined
+  }
+  return envelope.value.value
+}
+
+const writePersisted = (id: string, value: unknown) =>
+  persistedAnswer(id).write({ v: 1, at: Date.now(), value })
 
 /** A backend read that failed; `message` is what the UI shows. */
 class QueryError extends Schema.TaggedError<QueryError, { readonly brand: unique symbol }>()("QueryError", {
