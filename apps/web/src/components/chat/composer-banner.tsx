@@ -152,7 +152,7 @@ export const composerBannerRowClass = (
     "[&:is(button)]:cursor-pointer [&:is(button)]:rounded-xl [&:is(button)]:hover:bg-fill-ghost-hover [&:is(button)]:focus-visible:outline-none [&:is(button)]:focus-visible:shadow-focus",
     layout === "wrap-actions" &&
       "flex flex-wrap *:data-[slot=composer-banner-content]:max-w-[calc(100%-var(--composer-banner-icon-column)-var(--spacing))] *:data-[slot=composer-banner-content]:grow",
-    layout === "approval" && "items-start gap-x-2 gap-y-3",
+    layout === "approval" && "items-start gap-x-2 gap-y-2",
     extra,
   )
 

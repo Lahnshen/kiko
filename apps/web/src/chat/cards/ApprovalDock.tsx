@@ -196,11 +196,11 @@ export const ApprovalDock = memo(function ApprovalDock({
               <AppIcon icon={Shield01Icon} size={24} aria-hidden="true" />
             </ComposerBannerIcon>
             <ComposerBannerContent className="flex-col items-start gap-0.5 py-0.5">
-              <span className="min-w-0 font-medium text-primary select-text wrap-anywhere">
+              <span className="min-w-0 font-medium text-primary select-text wrap-break-word">
                 {approval.detail || "Permission request"}
               </span>
               {approval.reason ? (
-                <span className="min-w-0 text-secondary select-text wrap-anywhere">
+                <span className="min-w-0 text-secondary select-text wrap-break-word">
                   {approval.reason}
                 </span>
               ) : null}
@@ -237,24 +237,22 @@ export const ApprovalDock = memo(function ApprovalDock({
         data-chat-composer-top-drawer="true"
         data-approval-dock="grouped"
       >
-        <div className="flex w-full flex-col gap-2 py-0.5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex min-w-0 items-start gap-2.5">
-              <ComposerBannerIcon>
-                <AppIcon icon={Shield01Icon} size={20} aria-hidden="true" />
-              </ComposerBannerIcon>
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="font-medium text-primary wrap-anywhere">
-                  {groupHeading(approvals)}
-                </span>
-                <span className="text-caption text-secondary">
-                  {allSelected
-                    ? `${approvals.length} pending actions grouped into one approval`
-                    : `${selectedIds.length} of ${approvals.length} selected (unchecked items will be declined)`}
-                </span>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex w-full min-w-0 flex-col gap-2 py-0.5">
+          <ComposerBannerRow layout="approval">
+            <ComposerBannerIcon>
+              <AppIcon icon={Shield01Icon} size={20} aria-hidden="true" />
+            </ComposerBannerIcon>
+            <ComposerBannerContent className="flex-col items-start gap-0.5 py-0.5">
+              <span className="min-w-0 font-medium text-primary wrap-break-word">
+                {groupHeading(approvals)}
+              </span>
+              <span className="min-w-0 text-caption text-secondary wrap-break-word">
+                {allSelected
+                  ? `${approvals.length} pending actions grouped into one approval`
+                  : `${selectedIds.length} of ${approvals.length} selected (unchecked items will be declined)`}
+              </span>
+            </ComposerBannerContent>
+            <ComposerBannerActions>
               <Button
                 type="button"
                 size="xs"
@@ -275,8 +273,8 @@ export const ApprovalDock = memo(function ApprovalDock({
                   ? `Approve all (${approvals.length})`
                   : `Approve selected (${selectedIds.length})`}
               </Button>
-            </div>
-          </div>
+            </ComposerBannerActions>
+          </ComposerBannerRow>
 
           <ul
             className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-background/40 p-1.5 [scrollbar-width:thin]"
@@ -293,7 +291,7 @@ export const ApprovalDock = memo(function ApprovalDock({
                     disabled={disabled || isResponding}
                     onClick={() => toggleItem(id)}
                     aria-pressed={checked}
-                    className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-caption transition-colors hover:bg-muted/60 disabled:opacity-60"
+                    className="flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-caption transition-colors hover:bg-muted/60 disabled:opacity-60"
                   >
                     <AppIcon
                       icon={checked ? CheckmarkSquare02Icon : SquareIcon}
@@ -304,7 +302,7 @@ export const ApprovalDock = memo(function ApprovalDock({
                       {primaryLabel}
                     </span>
                     {item.method ? (
-                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-secondary">
+                      <span className="max-w-[42%] shrink-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-secondary">
                         {item.method}
                       </span>
                     ) : null}

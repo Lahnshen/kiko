@@ -199,7 +199,7 @@ export function asyncAppStylesheet(): Plugin {
           `var s=document.createElement("script");s.type="module";s.crossOrigin="";s.src="${src}";document.body.appendChild(s)}` +
           `if(document.visibilityState==="hidden"){g()}else{t=setTimeout(g,1500);` +
           `document.addEventListener("visibilitychange",function(){if(document.visibilityState==="hidden")g()});` +
-          `try{requestAnimationFrame(function(){requestAnimationFrame(function(){setTimeout(g,0)})})}catch(e){g()}}})()</script>`
+          `try{requestAnimationFrame(function(){setTimeout(g,0)})}catch(e){g()}}})()</script>`
         if (!out.includes("</body>")) throw new Error("kiko:async-app-stylesheet: body closing tag not found")
         // After the body's inline snapshot/error scripts so a fast failure still reaches the error screen.
         return out.replace("</body>", `${loader}</body>`)

@@ -103,10 +103,32 @@ describe("instant real-screen capture", () => {
     ["a loading hold is present", () => { document.querySelector("#app > div")?.setAttribute("data-l0-hold", "") }],
     ["an aria-busy region is still loading", () => { document.querySelector("#app > div")?.setAttribute("aria-busy", "true") }],
     ["a boot error is showing", () => { document.body.innerHTML = '<div id="app"><div role="alert">Failed</div></div>' }],
+    ["a prose bubble is actively streaming", () => { document.body.innerHTML = '<div id="app"><div class="root"><div data-air="on">Streaming...</div></div></div>' }],
+    ["a live tool shine is running", () => { document.body.innerHTML = '<div id="app"><div class="root"><span class="live-tool-shine">Thinking</span></div></div>' }],
+    ["the shell is held still during resize", () => { document.documentElement.setAttribute("data-still", "") }],
+    ["the right panel is transitioning", () => { document.documentElement.dataset.rightPanelTransition = "1" }],
   ])("refuses to capture while %s", (_name, mutate) => {
-    mutate()
-    expect(captureInstantScreenNow()).toBe(false)
-    expect(localStorage.getItem(INSTANT_SCREEN_KEY)).toBeNull()
+    try {
+      mutate()
+      expect(captureInstantScreenNow()).toBe(false)
+      expect(localStorage.getItem(INSTANT_SCREEN_KEY)).toBeNull()
+    } finally {
+      document.documentElement.removeAttribute("data-still")
+      delete document.documentElement.dataset.rightPanelTransition
+    }
+  })
+
+  it("preserves single-sided borders without dropping them when border-top is none", () => {
+    document.body.innerHTML =
+      '<div id="app"><div class="root">' +
+      '<div class="fold" style="border-bottom: 1px solid rgb(40, 40, 40)">Worked for 14s</div>' +
+      '<div class="panel" style="border-left: 1px solid rgb(50, 50, 50)">Files</div>' +
+      "</div></div>"
+    expect(captureInstantScreenNow()).toBe(true)
+    const snap = saved()
+    expect(snap.html).toContain("border-bottom:1px solid rgb(40, 40, 40)")
+    expect(snap.html).toContain("border-left:1px solid rgb(50, 50, 50)")
+    expect(snap.html).not.toContain("border-style:none")
   })
 
   it("skips callback/artifact routes and requires a stored backend owner", () => {

@@ -61,8 +61,6 @@ describe("build paint fence", () => {
     expect(run.link.rel).toBe("")
     run.frames.shift()!()
     expect(run.appended).toHaveLength(0)
-    run.frames.shift()!()
-    expect(run.appended).toHaveLength(0)
     expect(run.link.rel).toBe("")
     const postPaint = run.timers.find((timer) => timer.delay === 0)
     expect(postPaint).toBeDefined()

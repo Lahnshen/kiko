@@ -277,9 +277,23 @@ export function Transcript({
   // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- keeps the reading position on the scroll element while not following
   useEffect(() => {
     if (!scrollElement) return
-    const stop = preserveReadingPosition(scrollElement, () => !followingRef.current)
+    const stop = preserveReadingPosition(
+      scrollElement,
+      () => !followingRef.current && document.documentElement.dataset.rightPanelTransition !== "1",
+    )
     stopPreservingRef.current = stop
+    const onPanelSettled = () => {
+      if (followingRef.current && !jumpingToBottomRef.current) {
+        if (performance.now() - lastInputRef.current >= 600) {
+          scrollElement.scrollTop = scrollElement.scrollHeight
+        }
+      } else {
+        stop.settle?.()
+      }
+    }
+    window.addEventListener("kiko:right-panel-settled", onPanelSettled)
     return () => {
+      window.removeEventListener("kiko:right-panel-settled", onPanelSettled)
       stop()
       if (stopPreservingRef.current === stop) stopPreservingRef.current = null
     }
@@ -473,7 +487,7 @@ export function Transcript({
     <section
       data-tone={tone}
       className={cn(
-        "relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-page",
+        "@container/chat relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-page",
         className,
       )}
     >

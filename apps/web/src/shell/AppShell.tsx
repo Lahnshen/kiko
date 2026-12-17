@@ -27,6 +27,7 @@ import { cn } from "~/lib/utils"
 import { createChannel, openThread, useActiveThreadId } from "~/state/app-store"
 import { useWorkspaceStore } from "~/state/workspace-store"
 import { PackageKernelMount } from "~/packages/PackageKernelMount"
+import { cancelTranscriptMotion } from "~/chat/transcript/stream-motion"
 import { AdditiveSlot, ExclusiveSlot } from "~/packages/SlotOutlet"
 import { LeftSidebar } from "./LeftSidebar"
 import { holdFrame } from "./resize"
@@ -135,6 +136,25 @@ export function AppShell({
   // CSS transitions run cleanly and @pierre/trees never remounts from scratch.
   const [rightPanelMounted, setRightPanelMounted] = useState(() => effectiveRightPanelOpen)
   if (effectiveRightPanelOpen && !rightPanelMounted) setRightPanelMounted(true)
+
+  // Suppress transcript motion & transitions immediately on right-panel toggle (including the very first
+  // lazy mount before PreviewPanelShell's own transition effect runs).
+  const prevRightOpenRef = useRef(effectiveRightPanelOpen)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- holds transcript still while the right panel toggles
+  useLayoutEffect(() => {
+    if (prevRightOpenRef.current === effectiveRightPanelOpen) return
+    prevRightOpenRef.current = effectiveRightPanelOpen
+    const root = document.documentElement
+    root.dataset.rightPanelTransition = "1"
+    cancelTranscriptMotion()
+    const timer = window.setTimeout(() => {
+      delete root.dataset.rightPanelTransition
+      window.dispatchEvent(new CustomEvent("kiko:right-panel-settled"))
+    }, 240)
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [effectiveRightPanelOpen])
 
   const navigateThread = useCallback(
     (id: string) => {

@@ -642,12 +642,19 @@ export const CommittedList = memo(function CommittedList({
         stopTotalSize?.()
       }
     }
+    let gutterFrame = 0
     const observer = new ResizeObserver(() => {
-      measureTimelineGutter(viewport)
+      if (gutterFrame === 0) {
+        gutterFrame = requestAnimationFrame(() => {
+          gutterFrame = 0
+          measureTimelineGutter(viewport)
+        })
+      }
       scheduleMinimapRefresh()
     })
     observer.observe(viewport)
     return () => {
+      if (gutterFrame !== 0) cancelAnimationFrame(gutterFrame)
       stopTotalSize?.()
       observer.disconnect()
     }
@@ -828,6 +835,7 @@ export const CommittedList = memo(function CommittedList({
   const canReleaseL0 =
     !showEmptyState &&
     !committed.error &&
+    !committed.hotPartial &&
     committed.loaded &&
     rows.length > 0 &&
     laidOutSession === sessionId

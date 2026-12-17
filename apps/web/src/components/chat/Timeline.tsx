@@ -310,22 +310,22 @@ function TurnFoldTimelineRow({ row }: { readonly row: Row<"turn-fold"> }) {
 
   return (
     <div className="group/timeline-row border-b border-hairline pb-2 pe-0.5 pt-1">
-      <div className="relative flex items-center gap-1">
+      <div className="relative flex min-w-0 items-center gap-1">
         <button
           type="button"
           aria-expanded={row.expanded}
           data-scroll-anchor-ignore=""
           onClick={() => ctx.onToggleTurnFold(row.runId)}
-          className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-body leading-relaxed text-secondary tabular-nums transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fill-accent"
+          className="flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 rounded-md px-1 text-body leading-relaxed text-secondary tabular-nums transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fill-accent"
         >
-          <span>{row.label}</span>
+          <span className="min-w-0 truncate">{row.label}</span>
           {row.expanded ? (
-            <ChevronDownIcon className="size-3.5" />
+            <ChevronDownIcon className="size-3.5 shrink-0" />
           ) : (
-            <ChevronRightIcon className="size-3.5" />
+            <ChevronRightIcon className="size-3.5 shrink-0" />
           )}
         </button>
-        <TimelineRowTimestamp createdAt={row.createdAt} className="ms-auto" />
+        <TimelineRowTimestamp createdAt={row.createdAt} className="ms-auto shrink-0" />
       </div>
     </div>
   )

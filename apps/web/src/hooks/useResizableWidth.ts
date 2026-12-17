@@ -1,4 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useState } from "react"
+import { cancelTranscriptMotion } from "~/chat/transcript/stream-motion"
+import { hold } from "~/shell/resize"
 import { useStableCallback } from "./useStableCallback"
 
 import { useResizeDrag } from "./useResizeDrag"
@@ -83,6 +85,10 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     const host = event.currentTarget.parentElement
     // Disable drag transitions through transition-property; the host renders transition-duration.
     host?.style.setProperty("transition-property", "none")
+    const stopStill = hold("panel-resize")
+    const root = document.documentElement
+    root.dataset.rightPanelTransition = "1"
+    cancelTranscriptMotion()
     // The drag commits to the key and width it started from, even if the panel
     // switches keys before the pointer is released.
     const startStorageKey = storageKey
@@ -103,6 +109,11 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
       cleanup(committed) {
         host?.style.removeProperty("transition-property")
         if (!committed) host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${startWidth}px`)
+        requestAnimationFrame(() => {
+          stopStill()
+          delete root.dataset.rightPanelTransition
+          window.dispatchEvent(new CustomEvent("kiko:right-panel-settled"))
+        })
       },
     }
   })

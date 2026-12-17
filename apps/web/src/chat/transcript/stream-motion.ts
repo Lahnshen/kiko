@@ -47,7 +47,30 @@ const openGenByBubble = new WeakMap<HTMLElement, number>()
 const still = () =>
   prefersReducedMotion() ||
   (typeof document !== "undefined" &&
-    (document.hidden || document.documentElement.hasAttribute("data-still")))
+    (document.hidden ||
+      document.documentElement.hasAttribute("data-still") ||
+      document.documentElement.dataset.rightPanelTransition === "1"))
+
+const TRANSCRIPT_MOTION_IDS = new Set(["tk-open", "tk-part-in", "tk-row-glide", "tk-col-slide"])
+
+/** Cancels any in-flight transcript WAAPI springs so a pane resize or toggle starts from settled geometry. */
+export function cancelTranscriptMotion(root?: Element | null): void {
+  if (typeof document === "undefined") return
+  const scope = root ?? document.getElementById("main") ?? document.documentElement
+  if (!scope || typeof scope.getAnimations !== "function") return
+  for (const anim of scope.getAnimations({ subtree: true })) {
+    if (TRANSCRIPT_MOTION_IDS.has(anim.id)) anim.cancel()
+  }
+  for (const node of scope.querySelectorAll<HTMLElement>("[data-tk-opening]")) {
+    delete node.dataset.tkOpening
+  }
+  for (const viewport of scope.querySelectorAll<HTMLElement>("[data-timeline-viewport]")) {
+    const content = viewport.firstElementChild
+    if (content instanceof HTMLElement && content.style.overflowY === "clip") {
+      content.style.overflowY = ""
+    }
+  }
+}
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 

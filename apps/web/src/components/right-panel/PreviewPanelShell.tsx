@@ -8,12 +8,14 @@ import {
   useRef,
   useState,
 } from "react"
+import { cancelTranscriptMotion } from "~/chat/transcript/stream-motion"
 import {
   type PreviewPanelInlineSize,
   usePreviewPanelInlineSize,
 } from "~/hooks/usePreviewPanelInlineSize"
 import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth"
 import { cn } from "~/lib/utils"
+import { holdFrame } from "~/shell/resize"
 
 import { RightPanelResizeHandle } from "./RightPanelResizeHandle"
 
@@ -138,6 +140,7 @@ function PreviewPanelShellFrame(
         return
     }
     event.preventDefault()
+    holdFrame("panel-resize")
     setKeyboardWidth(clampResizeWidth(next))
   }
   // Width animates only for an open or close. Any other width change disables
@@ -203,17 +206,31 @@ function PreviewPanelShellFrame(
   }, [restoreFocusOnUnmount, hostRef])
   // Pause transcript ResizeObserver forced layout sync while the panel's width transition runs.
   const prevOpenRef = useRef(open)
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- marks html[data-right-panel-transition] for 200ms while the inline panel animates
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- marks html[data-right-panel-transition] while the inline panel animates and notifies the transcript when settled
   useLayoutEffect(() => {
     if (!collapsible || prevOpenRef.current === open) return
     prevOpenRef.current = open
     const root = document.documentElement
+    const host = hostRef.current
     root.dataset.rightPanelTransition = "1"
-    const timer = window.setTimeout(() => {
+    cancelTranscriptMotion()
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      window.clearTimeout(timer)
+      host?.removeEventListener("transitionend", onTransitionEnd)
       delete root.dataset.rightPanelTransition
-    }, 200)
+      window.dispatchEvent(new CustomEvent("kiko:right-panel-settled"))
+    }
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === host && event.propertyName === "width") finish()
+    }
+    host?.addEventListener("transitionend", onTransitionEnd)
+    const timer = window.setTimeout(finish, 240)
     return () => {
       window.clearTimeout(timer)
+      host?.removeEventListener("transitionend", onTransitionEnd)
       delete root.dataset.rightPanelTransition
     }
   }, [collapsible, open])

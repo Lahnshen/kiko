@@ -32,7 +32,7 @@ import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
 import { router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
-import { bootApp, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
+import { bootApp, getThreadStreamCursor, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
 import { reloadPage } from "~/lib/reload"
 
@@ -100,6 +100,7 @@ function hydrateFromHotSnapshot(): void {
     hydrateHotThread(hot.activeThread.id, hot.activeThread.entries, {
       ...(hot.activeThread.hasOlder !== undefined ? { hasOlder: hot.activeThread.hasOlder } : {}),
       ...(hot.activeThread.stream !== undefined ? { stream: hot.activeThread.stream } : {}),
+      ...(hot.activeThread.steps !== undefined ? { steps: hot.activeThread.steps } : {}),
     })
   }
 }
@@ -121,7 +122,9 @@ function installHotSnapshotSync(): void {
         ? {
             id: activeId,
             entries: activeCommitted.entries,
+            ...(Object.keys(activeCommitted.steps).length > 0 ? { steps: activeCommitted.steps } : {}),
             hasOlder: activeCommitted.hasOlder,
+            stream: getThreadStreamCursor(activeId),
           }
         : undefined
     return {

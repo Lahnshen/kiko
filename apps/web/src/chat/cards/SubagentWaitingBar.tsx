@@ -226,10 +226,10 @@ export function SubagentWaitingBar({
           className="size-[13px] shrink-0 animate-spin text-muted [animation-duration:2.2s] motion-reduce:animate-none"
           aria-hidden="true"
         />
-        <span className="shrink-0 font-medium text-secondary">
+        <span className="min-w-0 shrink truncate font-medium text-secondary">
           {active.length === 1 ? "Waiting on 1 subagent" : `Waiting on ${active.length} subagents`}
         </span>
-        <span className="min-w-0 flex-1 truncate text-muted">{names}</span>
+        <span className="hidden min-w-0 flex-1 truncate text-muted @min-[420px]/chat:inline">{names}</span>
         <span className="ms-1.5 flex shrink-0 items-center gap-2.5">
           {only ? (
             <SubagentElapsed

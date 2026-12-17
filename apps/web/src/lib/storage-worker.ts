@@ -38,6 +38,7 @@ export interface ThreadMetaRecord {
   readonly count: number
   readonly updatedAt: number
   readonly heights?: Readonly<Record<string, number>>
+  readonly steps?: Readonly<Record<string, unknown>>
 }
 
 export interface BootSnapshotResult<TSession = unknown, TOutbox = unknown, TEntry = unknown> {
@@ -57,6 +58,7 @@ export interface AppendEntriesOptions {
   readonly window?: ChatWindow
   readonly stream?: ThreadStreamCursor | null
   readonly heights?: Readonly<Record<string, number>>
+  readonly steps?: Readonly<Record<string, unknown>>
   readonly startSeq?: number
   readonly replace?: boolean
   readonly updatedAt?: number
@@ -373,6 +375,7 @@ async function execAppendEntries(
     count: nextCount,
     updatedAt: now,
     ...(options?.heights ? { heights: options.heights } : existing?.heights ? { heights: existing.heights } : {}),
+    ...(options?.steps !== undefined ? { steps: options.steps } : existing?.steps ? { steps: existing.steps } : {}),
   }
   metaStore.put(nextMeta)
   rootMeta.put(CACHE_SCHEMA_VERSION, "schemaVersion")

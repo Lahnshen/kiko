@@ -161,13 +161,27 @@ function buildStyle(
   }
   if (!isTransparent(cs.backgroundColor)) add("background-color", cs.backgroundColor)
   if (cs.backgroundImage !== "none") add("background-image", cs.backgroundImage)
-  if (parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0 || parseFloat(cs.borderRightWidth) > 0) {
-    add(
-      "border-width",
-      `${cs.borderTopWidth} ${cs.borderRightWidth} ${cs.borderBottomWidth} ${cs.borderLeftWidth}`,
-    )
-    add("border-style", cs.borderTopStyle)
-    add("border-color", cs.borderTopColor)
+  const bt = parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== "none"
+  const br = parseFloat(cs.borderRightWidth) > 0 && cs.borderRightStyle !== "none"
+  const bb = parseFloat(cs.borderBottomWidth) > 0 && cs.borderBottomStyle !== "none"
+  const bl = parseFloat(cs.borderLeftWidth) > 0 && cs.borderLeftStyle !== "none"
+  if (bt && br && bb && bl &&
+    cs.borderTopWidth === cs.borderRightWidth &&
+    cs.borderTopWidth === cs.borderBottomWidth &&
+    cs.borderTopWidth === cs.borderLeftWidth &&
+    cs.borderTopStyle === cs.borderRightStyle &&
+    cs.borderTopStyle === cs.borderBottomStyle &&
+    cs.borderTopStyle === cs.borderLeftStyle &&
+    cs.borderTopColor === cs.borderRightColor &&
+    cs.borderTopColor === cs.borderBottomColor &&
+    cs.borderTopColor === cs.borderLeftColor
+  ) {
+    add("border", `${cs.borderTopWidth} ${cs.borderTopStyle} ${cs.borderTopColor}`)
+  } else {
+    if (bt) add("border-top", `${cs.borderTopWidth} ${cs.borderTopStyle} ${cs.borderTopColor}`)
+    if (br) add("border-right", `${cs.borderRightWidth} ${cs.borderRightStyle} ${cs.borderRightColor}`)
+    if (bb) add("border-bottom", `${cs.borderBottomWidth} ${cs.borderBottomStyle} ${cs.borderBottomColor}`)
+    if (bl) add("border-left", `${cs.borderLeftWidth} ${cs.borderLeftStyle} ${cs.borderLeftColor}`)
   }
   if (
     cs.borderTopLeftRadius !== "0px" ||
@@ -212,6 +226,76 @@ function buildStyle(
   }
   if (cs.transform !== "none" || cs.rotate !== "none" || cs.scale !== "none" || cs.translate !== "none") {
     add("transform-origin", cs.transformOrigin)
+  }
+  return parts.join(";")
+}
+
+function serializePseudo(el: Element, pseudo: "::before" | "::after"): string {
+  const ps = getComputedStyle(el, pseudo)
+  const content = ps.content
+  if (!content || content === "none" || content === "normal") return ""
+  if (ps.display === "none" || ps.visibility === "hidden" || ps.opacity === "0") return ""
+  const hasBg = !isTransparent(ps.backgroundColor) || (ps.backgroundImage !== "none" && !/url\(/i.test(ps.backgroundImage))
+  const hasBorder =
+    (parseFloat(ps.borderTopWidth) > 0 && ps.borderTopStyle !== "none") ||
+    (parseFloat(ps.borderRightWidth) > 0 && ps.borderRightStyle !== "none") ||
+    (parseFloat(ps.borderBottomWidth) > 0 && ps.borderBottomStyle !== "none") ||
+    (parseFloat(ps.borderLeftWidth) > 0 && ps.borderLeftStyle !== "none")
+  const hasShadow = ps.boxShadow !== "none"
+  const textMatch = /^["']([\s\S]*)["']$/.exec(content)
+  const text = textMatch ? textMatch[1]! : ""
+  if (!hasBg && !hasBorder && !hasShadow && !text.trim()) return ""
+  const parts: string[] = ["pointer-events:none", "box-sizing:border-box"]
+  const add = (key: string, value: string | undefined | null) => {
+    if (value) parts.push(`${key}:${value}`)
+  }
+  add("display", ps.display === "inline" && !text ? "block" : ps.display)
+  if (ps.position !== "static") {
+    add("position", ps.position)
+    for (const key of ["top", "right", "bottom", "left"] as const) {
+      if (ps[key] !== "auto") add(key, ps[key])
+    }
+  }
+  if (ps.width && ps.width !== "auto") add("width", ps.width)
+  if (ps.height && ps.height !== "auto") add("height", ps.height)
+  if (!isTransparent(ps.backgroundColor)) add("background-color", ps.backgroundColor)
+  if (ps.backgroundImage !== "none" && !/url\(/i.test(ps.backgroundImage)) add("background-image", ps.backgroundImage)
+  if (parseFloat(ps.borderTopWidth) > 0 && ps.borderTopStyle !== "none") add("border-top", `${ps.borderTopWidth} ${ps.borderTopStyle} ${ps.borderTopColor}`)
+  if (parseFloat(ps.borderRightWidth) > 0 && ps.borderRightStyle !== "none") add("border-right", `${ps.borderRightWidth} ${ps.borderRightStyle} ${ps.borderRightColor}`)
+  if (parseFloat(ps.borderBottomWidth) > 0 && ps.borderBottomStyle !== "none") add("border-bottom", `${ps.borderBottomWidth} ${ps.borderBottomStyle} ${ps.borderBottomColor}`)
+  if (parseFloat(ps.borderLeftWidth) > 0 && ps.borderLeftStyle !== "none") add("border-left", `${ps.borderLeftWidth} ${ps.borderLeftStyle} ${ps.borderLeftColor}`)
+  if (
+    ps.borderTopLeftRadius !== "0px" ||
+    ps.borderTopRightRadius !== "0px" ||
+    ps.borderBottomRightRadius !== "0px" ||
+    ps.borderBottomLeftRadius !== "0px"
+  ) {
+    add(
+      "border-radius",
+      `${ps.borderTopLeftRadius} ${ps.borderTopRightRadius} ${ps.borderBottomRightRadius} ${ps.borderBottomLeftRadius}`,
+    )
+  }
+  if (ps.boxShadow !== "none") add("box-shadow", ps.boxShadow)
+  if (ps.opacity !== "1") add("opacity", ps.opacity)
+  if (ps.zIndex !== "auto") add("z-index", ps.zIndex)
+  if (ps.transform !== "none") add("transform", ps.transform)
+  if (text.trim()) {
+    add("color", ps.color)
+    add("font-size", ps.fontSize)
+    add("font-weight", ps.fontWeight)
+  }
+  return `<span style="${escapeHtml(parts.join(";"))}">${escapeHtml(text)}</span>`
+}
+
+function buildScrollWrapperStyle(el: Element, cs: CSSStyleDeclaration): string {
+  const parts = [`position:relative`, `width:100%`, `top:${px(-el.scrollTop)}`, `left:${px(-el.scrollLeft)}`]
+  if (cs.display === "flex" || cs.display === "inline-flex") {
+    parts.push(`display:${cs.display}`)
+    if (cs.flexDirection !== "row") parts.push(`flex-direction:${cs.flexDirection}`)
+    if (cs.flexWrap !== "nowrap") parts.push(`flex-wrap:${cs.flexWrap}`)
+    if (cs.alignItems !== "normal") parts.push(`align-items:${normalizeFlow(cs.alignItems)}`)
+    if (cs.justifyContent !== "normal") parts.push(`justify-content:${normalizeFlow(cs.justifyContent)}`)
+    if (cs.gap !== "normal" && cs.gap !== "0px") parts.push(`gap:${cs.gap}`)
   }
   return parts.join(";")
 }
@@ -402,6 +486,12 @@ function snapshotHtml(root: HTMLElement): string {
         }
       }
     }
+    const beforeHtml = serializePseudo(el, "::before")
+    const afterHtml = serializePseudo(el, "::after")
+    if (beforeHtml || afterHtml) {
+      children = `${beforeHtml}${children}${afterHtml}`
+      childVisible = true
+    }
     const ownBg =
       !isTransparent(cs.backgroundColor) ||
       cs.backgroundImage !== "none" ||
@@ -414,7 +504,7 @@ function snapshotHtml(root: HTMLElement): string {
     if (!childVisible && !ownBg && !rootSpacer) return { html: "", visible: false }
     const style = buildStyle(r, cs, inherited, false, tag)
     if (el.scrollTop > 0 || el.scrollLeft > 0) {
-      children = `<div style="position:relative;top:${px(-el.scrollTop)};left:${px(-el.scrollLeft)}">${children}</div>`
+      children = `<div style="${escapeHtml(buildScrollWrapperStyle(el, cs))}">${children}</div>`
     }
     return {
       html: `<${tag} style="${escapeHtml(style)}">${children}</${tag}>`,
@@ -451,8 +541,14 @@ function captureSnapshot(): boolean {
     if (document.fonts && document.fonts.status !== "loaded") return false
     if (/^\/(?:a(?:\/|$)|mcp\/oauth\/callback|connect\/callback)/.test(location.pathname)) return false
     if (
+      document.documentElement.hasAttribute("data-still") ||
+      document.documentElement.dataset.rightPanelTransition === "1"
+    ) {
+      return false
+    }
+    if (
       document.querySelector(
-        "#app [data-l0-hold], #app [role='alert'], #app [aria-busy='true'], #app .tk-skel, #app [data-tk-skeleton], [aria-modal='true'], [role='dialog']",
+        "#app [data-l0-hold], #app [role='alert'], #app [aria-busy='true'], #app .tk-skel, #app [data-tk-skeleton], #app [data-air='on'], #app [data-tk-opening], #app .live-tool-shine, [aria-modal='true'], [role='dialog']",
       )
     ) {
       return false
@@ -570,6 +666,7 @@ export function installInstantScreen(): void {
     if (!nextOwner || (snapshotOwner && snapshotOwner !== nextOwner)) clearInstantScreen()
   })
   window.addEventListener("scroll", () => schedule(800), { capture: true, passive: true })
+  window.addEventListener("kiko:right-panel-settled", () => schedule(250))
   const app = document.getElementById("app")
   if (app && typeof MutationObserver !== "undefined") {
     let last = 0

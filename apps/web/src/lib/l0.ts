@@ -67,10 +67,10 @@ function finishRemoval(l0: HTMLElement): void {
   app?.removeAttribute("aria-hidden")
 }
 
-/** Compositor-only opacity fade (replaces the old 420ms non-composited mask-position sweep). */
+/** Compositor-only opacity fade for the skeleton fallback; instant pixel-matched restore swaps cleanly with 0ms ghosting. */
 function fadeAway(l0: HTMLElement): void {
   const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
-  if (reduced) {
+  if (reduced || l0.classList.contains("l0-instant")) {
     finishRemoval(l0)
     return
   }

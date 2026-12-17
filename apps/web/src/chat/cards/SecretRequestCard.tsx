@@ -189,8 +189,8 @@ function PendingSecretForm({
         </div>
       ) : null}
 
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="flex h-7 min-w-0 flex-1 items-center rounded-md bg-line-strong ps-2.5 pe-1 focus-within:ring-1 focus-within:ring-strong">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex h-7 min-w-[11rem] flex-1 items-center rounded-md bg-line-strong ps-2.5 pe-1 focus-within:ring-1 focus-within:ring-strong">
           <input
             ref={fieldRef}
             id={inputId}

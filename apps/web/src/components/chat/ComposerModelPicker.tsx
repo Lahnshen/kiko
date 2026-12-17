@@ -572,13 +572,13 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         type="button"
         data-composer-model-picker=""
         aria-label={effortLabel ? `${modelLabel}, ${effortLabel}` : modelLabel}
-        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-footnote transition-colors duration-fast hover:bg-fill-ghost-hover focus-visible:shadow-focus focus-visible:outline-none aria-expanded:bg-fill-ghost-hover"
+        className="inline-flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border-0 bg-transparent px-2 text-footnote transition-colors duration-fast hover:bg-fill-ghost-hover focus-visible:shadow-focus focus-visible:outline-none aria-expanded:bg-fill-ghost-hover"
       >
         {selectedModel ? (
-          <ProviderGlyph provider={selectedModel.provider} className="size-3.5 text-secondary" />
+          <ProviderGlyph provider={selectedModel.provider} className="size-3.5 shrink-0 text-secondary" />
         ) : null}
-        <span className="max-w-48 truncate text-primary">{modelLabel}</span>
-        {effortLabel ? <span className="text-secondary">{effortLabel}</span> : null}
+        <span className="min-w-0 max-w-48 truncate text-primary">{modelLabel}</span>
+        {effortLabel ? <span className="shrink-0 whitespace-nowrap text-secondary">{effortLabel}</span> : null}
       </PopoverTrigger>
 
       <PopoverContent

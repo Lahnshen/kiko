@@ -260,6 +260,36 @@ describe("retiring the L0 paint", () => {
     expect(l0.style.opacity).toBe("0")
   })
 
+  it("removes instant real-screen snapshots immediately with zero fade ghosting once the real screen is ready", () => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({ matches: false, media: query }) as MediaQueryList)
+    document.head.innerHTML = '<link id="kiko-app-css" href="/assets/index-test.css">'
+    localStorage.setItem(
+      "kiko.backend.config.v1",
+      JSON.stringify({ backendOrigin: "https://backend.test", clerkUserId: "user_1" }),
+    )
+    localStorage.setItem(
+      "kiko:screen.v1",
+      JSON.stringify({
+        v: 1,
+        savedAt: Date.now(),
+        owner: "https://backend.test|user_1",
+        path: "/",
+        w: window.innerWidth,
+        h: window.innerHeight,
+        cssHref: "/assets/index-test.css",
+        bubbles: "",
+        html: "<div>Instant screen</div>",
+      }),
+    )
+    history.replaceState(null, "", "/")
+    painter()
+    const l0 = document.getElementById("kiko-l0")!
+    expect(l0.classList.contains("l0-instant")).toBe(true)
+    retireL0Paint(true)
+    expect(l0.isConnected).toBe(false)
+    expect(document.getElementById("kiko-instant-style")).toBeNull()
+  })
+
   it("removes immediately with zero fade delay under prefers-reduced-motion: reduce", () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({ matches: query.includes("reduce"), media: query }) as MediaQueryList)
     const l0 = paint("/c/chat-1")!

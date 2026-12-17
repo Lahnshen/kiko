@@ -2403,9 +2403,9 @@ export function Composer({
               ) : null}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex min-w-0 shrink items-center justify-end gap-2">
             {liveItems.length > 1 ? (
-              <span className="text-caption whitespace-nowrap text-muted tabular-nums">
+              <span className="hidden text-caption whitespace-nowrap text-muted tabular-nums @min-[420px]/chat:inline">
                 {`${liveItems.length} files, ${formatCompactAttachmentSize(liveTotalBytes)}`}
               </span>
             ) : null}

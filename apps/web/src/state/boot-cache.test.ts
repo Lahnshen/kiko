@@ -21,6 +21,9 @@ const entry = (id: string) => ({
 })
 
 const cachedEntries = [entry("e1"), entry("e2"), entry("e3"), entry("e4")]
+const cachedSteps = {
+  "step-1": { id: "step-1", kind: "thinking", startedAt: 1_000, endedAt: 15_000, status: "done" },
+}
 
 vi.mock("~/lib/idb", async (original) => {
   const real = await original<typeof import("~/lib/idb")>()
@@ -42,6 +45,7 @@ vi.mock("~/lib/idb", async (original) => {
                   count: cachedEntries.length,
                   window: { hasOlder: false, oldestCursor: "e1" },
                   stream: { streamId: "stream-1", seq: 7 },
+                  steps: cachedSteps,
                 },
               },
             })
@@ -54,12 +58,13 @@ vi.mock("~/lib/idb", async (original) => {
 
 const { bootApp, hydrateHotThread, useAppStore } = await import("./app-store")
 
-it("merges the fuller IndexedDB tail over the short hot snapshot and resumes from its stream cursor", async () => {
+it("holds L0 via hotPartial on sliced hot suffix, then merges IDB tail, steps, and stream cursor", async () => {
   window.history.replaceState(null, "", `/c/${THREAD}`)
   // Frame 0 paints only the newest hot-snapshot suffix, with no stream cursor because it was sliced.
   hydrateHotThread(THREAD, [entry("e4")], { hasOlder: true })
   expect(useAppStore.getState().committed[THREAD]?.entries.map((item) => item.id)).toEqual(["e4"])
   expect(useAppStore.getState().committed[THREAD]?.hasOlder).toBe(true)
+  expect(useAppStore.getState().committed[THREAD]?.hotPartial).toBe(true)
 
   bootApp()
 
@@ -72,6 +77,8 @@ it("merges the fuller IndexedDB tail over the short hot snapshot and resumes fro
     ]),
   )
   expect(useAppStore.getState().committed[THREAD]?.hasOlder).toBe(false)
+  expect(useAppStore.getState().committed[THREAD]?.hotPartial).toBe(false)
+  expect(useAppStore.getState().committed[THREAD]?.steps).toEqual(cachedSteps)
   await vi.waitFor(() => expect(backend.subscribed.length).toBeGreaterThan(0))
   expect(backend.subscribed[0]).toEqual({
     tag: "chat.subscribe",

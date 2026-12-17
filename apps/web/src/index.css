@@ -89,6 +89,13 @@
   }
 }
 
+@container chat (max-width: 540px) {
+  .messages-timeline-scroll,
+  .chat-composer-lane {
+    --chat-gutter: 1rem;
+  }
+}
+
 /* First-party GPU-composited skeletons (X.com-inspired: 8% fg base + 30vw directional light sweep on compositor). */
 .tk-skel,
 .animate-skeleton {
@@ -301,13 +308,18 @@ html[data-still],
 html[data-still] *,
 html[data-still] *::before,
 html[data-still] *::after,
+html[data-right-panel-transition="1"] #main,
+html[data-right-panel-transition="1"] #main *,
+html[data-right-panel-transition="1"] #main *::before,
+html[data-right-panel-transition="1"] #main *::after,
 html[data-theme-token-probe],
 html[data-theme-token-probe] *,
 html[data-theme-token-probe] *::before,
 html[data-theme-token-probe] *::after {
   transition: none !important;
 }
-html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]) {
+html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]),
+html[data-right-panel-transition="1"] #main :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]) {
   animation: none !important;
 }
 
