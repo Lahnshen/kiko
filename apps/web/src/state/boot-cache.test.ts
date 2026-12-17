@@ -1,0 +1,80 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from "vitest"
+
+vi.mock("~/backend/connection-layer", () => import("~/fixtures/connection"))
+
+const THREAD = "chat_01ABCDEFGHJKMNPQRSTVWXYZ00"
+const backend = vi.hoisted(() => ({ subscribed: [] as unknown[] }))
+vi.mock("~/backend/calls", () => ({
+  callBackend: () => new Promise(() => {}),
+  isBackendConnected: () => false,
+  subscribeBackend: (tag: string, payload: () => unknown) => {
+    backend.subscribed.push({ tag, payload: payload() })
+    return () => {}
+  },
+}))
+
+const entry = (id: string) => ({
+  id,
+  kind: "message",
+  model: [{ role: "user", content: `message ${id}`, timestamp: 1 }],
+})
+
+const cachedEntries = [entry("e1"), entry("e2"), entry("e3"), entry("e4")]
+
+vi.mock("~/lib/idb", async (original) => {
+  const real = await original<typeof import("~/lib/idb")>()
+  return {
+    ...real,
+    idb: new Proxy(real.idb, {
+      get: (target, key) =>
+        key === "bootSnapshot"
+          ? async () => ({
+              schemaVersion: real.CACHE_SCHEMA_VERSION,
+              cacheTrusted: true,
+              sessions: [],
+              olderSettled: null,
+              outbox: [],
+              activeThread: {
+                sessionId: THREAD,
+                entries: cachedEntries,
+                meta: {
+                  count: cachedEntries.length,
+                  window: { hasOlder: false, oldestCursor: "e1" },
+                  stream: { streamId: "stream-1", seq: 7 },
+                },
+              },
+            })
+          : typeof target[key as keyof typeof target] === "function"
+            ? async () => undefined
+            : target[key as keyof typeof target],
+    }),
+  }
+})
+
+const { bootApp, hydrateHotThread, useAppStore } = await import("./app-store")
+
+it("merges the fuller IndexedDB tail over the short hot snapshot and resumes from its stream cursor", async () => {
+  window.history.replaceState(null, "", `/c/${THREAD}`)
+  // Frame 0 paints only the newest hot-snapshot suffix, with no stream cursor because it was sliced.
+  hydrateHotThread(THREAD, [entry("e4")], { hasOlder: true })
+  expect(useAppStore.getState().committed[THREAD]?.entries.map((item) => item.id)).toEqual(["e4"])
+  expect(useAppStore.getState().committed[THREAD]?.hasOlder).toBe(true)
+
+  bootApp()
+
+  await vi.waitFor(() =>
+    expect(useAppStore.getState().committed[THREAD]?.entries.map((item) => item.id)).toEqual([
+      "e1",
+      "e2",
+      "e3",
+      "e4",
+    ]),
+  )
+  expect(useAppStore.getState().committed[THREAD]?.hasOlder).toBe(false)
+  await vi.waitFor(() => expect(backend.subscribed.length).toBeGreaterThan(0))
+  expect(backend.subscribed[0]).toEqual({
+    tag: "chat.subscribe",
+    payload: { sessionId: THREAD, streamId: "stream-1", seq: 7 },
+  })
+})

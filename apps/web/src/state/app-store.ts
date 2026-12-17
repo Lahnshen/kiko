@@ -571,7 +571,10 @@ interface CachedThread {
 }
 
 const WARM_CACHE_MAX = 64
+/** Initial thread window painted from cache and prefetched on open (5 pages of 60). */
+export const HISTORY_ON_OPEN = 300
 const warmCache = new Map<string, CachedThread>()
+const idbTailChecked = new Set<string>()
 const lastCachedKey = new Map<string, string>()
 const chats = new Map<string, ChatState>()
 const streams = new Map<string, () => void>()
@@ -798,6 +801,7 @@ function purgeThread(id: string): void {
   streams.delete(id)
   chats.delete(id)
   warmCache.delete(id)
+  idbTailChecked.delete(id)
   lastCachedKey.delete(id)
   fresh.delete(id)
   readFromMap.delete(id)
@@ -1129,36 +1133,157 @@ async function hydrateThreadSubagents(sessionId: string): Promise<void> {
   }
 }
 
+/**
+ * Combines a cached thread with what is already in memory. The hot snapshot is only a short suffix of the
+ * IndexedDB tail (and has no stream cursor when sliced), so a list intersection alone would drop the cached
+ * prefix. Preserve the older prefix from whichever side reaches further back, keep newer trailing entries, and
+ * prefer the newest stream cursor so chat.subscribe can resume with deltas instead of a full snapshot.
+ */
+function mergeCachedThread(sessionId: string, cached: CachedThread): void {
+  const cur = chatOf(sessionId)
+  const curEntries = cur.entries
+  const cachedEntries = cached.entries
+  if (cachedEntries.length === 0) return
+  if (curEntries.length === 0) {
+    adoptCachedThread(sessionId, cached)
+    return
+  }
+
+  const curById = new Map<string, number>()
+  for (let i = 0; i < curEntries.length; i += 1) curById.set(curEntries[i]!.id, i)
+  let cachedAt = -1
+  let curAt = -1
+  for (let i = 0; i < cachedEntries.length; i += 1) {
+    const at = curById.get(cachedEntries[i]!.id)
+    if (at !== undefined) {
+      cachedAt = i
+      curAt = at
+      break
+    }
+  }
+
+  const curStream: SessionStream | null = cur.streamId ? { streamId: cur.streamId, seq: cur.seq } : null
+  if (cachedAt < 0) {
+    // Disjoint histories. A stream-backed thread is live; otherwise the fuller cached tail wins over a
+    // short streamless hot-snapshot paint.
+    if (curStream !== null || curEntries.length >= cachedEntries.length) return
+    adoptCachedThread(sessionId, cached)
+    return
+  }
+
+  let run = 0
+  while (
+    cachedAt + run < cachedEntries.length &&
+    curAt + run < curEntries.length &&
+    cachedEntries[cachedAt + run]!.id === curEntries[curAt + run]!.id
+  ) {
+    run += 1
+  }
+
+  const useCachedPrefix = cachedAt > 0 && (curAt === 0 || cachedAt >= curAt)
+  const prefix =
+    cachedAt > 0 || curAt > 0
+      ? useCachedPrefix
+        ? cachedEntries.slice(0, cachedAt)
+        : curEntries.slice(0, curAt)
+      : []
+  const tailEntries = curEntries.slice(curAt)
+  let entries: readonly EntryRecord[]
+  if (prefix.length === 0 && curAt === 0) {
+    entries = curEntries
+  } else {
+    entries = [...prefix, ...tailEntries]
+  }
+  // If the in-memory view stopped at the overlap while the cached copy has newer entries after it, keep them.
+  if (curAt + run >= curEntries.length && cachedAt + run < cachedEntries.length) {
+    entries = [...entries, ...cachedEntries.slice(cachedAt + run)]
+  }
+
+  const startWindow =
+    entries === curEntries
+      ? cur.window
+      : useCachedPrefix
+        ? cached.window
+        : cur.window
+  const nextWindow =
+    startWindow.oldestCursor === (entries[0]?.id ?? null)
+      ? startWindow
+      : { hasOlder: startWindow.hasOlder, oldestCursor: entries[0]?.id ?? null }
+
+  let stream = cached.stream
+  if (curStream && (!stream || stream.streamId !== curStream.streamId || curStream.seq >= stream.seq)) {
+    stream = curStream
+  }
+  const streamId = stream?.streamId ?? cur.streamId
+  const seq = stream?.seq ?? cur.seq
+  const changed =
+    entries !== curEntries ||
+    nextWindow !== cur.window ||
+    streamId !== cur.streamId ||
+    seq !== cur.seq
+  rememberWarm(sessionId, { entries, window: nextWindow, stream })
+  if (!changed) return
+  chats.set(sessionId, {
+    ...cur,
+    entries,
+    window: nextWindow,
+    streamId,
+    seq,
+  })
+  markChatDirty(sessionId)
+}
+
 /** Paints a thread from memory, or from its IndexedDB cache, while the stream catches up. */
 function paintCachedThread(sessionId: string): void {
   const warm = warmCache.get(sessionId)
   if (warm) {
     adoptCachedThread(sessionId, warm)
-    return
+    if (!warm.window.hasOlder || idbTailChecked.has(sessionId)) return
   }
+  if (idbTailChecked.has(sessionId)) return
+  idbTailChecked.add(sessionId)
   void idb.getThreadTail<unknown>(sessionId).then(({ meta, entries: raw }) => {
     const entries = decodeEach(EntrySchema)(raw).items
-    if (entries.length === 0 || warmCache.has(sessionId)) return
+    if (entries.length === 0) return
     const complete = entries.length >= (meta?.count ?? entries.length)
     const cached: CachedThread = {
-      entries, stream: complete ? (meta?.stream ?? null) : null,
+      entries,
+      stream: complete ? (meta?.stream ?? null) : null,
       window: { hasOlder: !complete || meta?.window?.hasOlder === true, oldestCursor: entries[0]?.id ?? null },
     }
-    rememberWarm(sessionId, cached)
     adoptCachedThread(sessionId, cached)
   })
 }
 
-function adoptCachedThread(sessionId: string, cached: CachedThread, flushNow = false): void {
+function adoptCachedThread(
+  sessionId: string,
+  cached: CachedThread,
+  flushNow = false,
+): void {
+  if (cached.entries.length === 0) return
   const cur = chatOf(sessionId)
-  if (cur.entries.length > 0 || cached.entries.length === 0) return
+  if (cur.entries.length > 0) {
+    mergeCachedThread(sessionId, cached)
+    if (flushNow && dirty.has(sessionId)) {
+      flushChats()
+    }
+    return
+  }
+  const curStream: SessionStream | null = cur.streamId ? { streamId: cur.streamId, seq: cur.seq } : null
+  let stream = cached.stream
+  if (curStream && (!stream || curStream.streamId !== stream.streamId || curStream.seq >= stream.seq)) {
+    stream = curStream
+  }
+  const entries = cached.entries
+  const window = cached.window
   chats.set(sessionId, {
     ...cur,
-    entries: cached.entries,
-    window: cached.window,
-    streamId: cached.stream?.streamId ?? cur.streamId,
-    seq: cached.stream?.seq ?? cur.seq,
+    entries,
+    window,
+    streamId: stream?.streamId ?? cur.streamId,
+    seq: stream?.seq ?? cur.seq,
   })
+  rememberWarm(sessionId, { entries, window, stream })
   if (flushNow) {
     dirty.add(sessionId)
     flushChats()
@@ -1168,8 +1293,8 @@ function adoptCachedThread(sessionId: string, cached: CachedThread, flushNow = f
 }
 
 /**
- * Synchronously adopts compact cached entries for the active thread from the synchronous hot snapshot, so
- * Frame 0 can paint its messages. Never overwrites a thread that already has entries in memory.
+ * Synchronously adopts compact cached entries for the active thread from the synchronous hot snapshot so
+ * Frame 0 has something to paint; IndexedDB's fuller tail is merged on top as soon as it loads.
  */
 export function getThreadStreamCursor(sessionId: string): SessionStream | null {
   const chat = chats.get(sessionId)
@@ -2032,7 +2157,8 @@ export function bootApp(): void {
 
   const backend = getBackendConfig()
   const cacheOwner = backend ? `${backend.backendOrigin}|${backend.clerkUserId}` : "none"
-  void idb.bootSnapshot<unknown, Outgoing, EntryRecord>(cacheOwner, activeId).then((snap) => {
+  idbTailChecked.add(activeId)
+  void idb.bootSnapshot<unknown, Outgoing, EntryRecord>(cacheOwner, activeId, HISTORY_ON_OPEN).then((snap) => {
     const cached = decodeEach(ThreadRow)(snap.sessions).items as Session[]
     // ThreadRow decoding drops the locally-kept `status`/`plainTitle`; recover them from
     // the raw persisted rows so a cold boot paints the same sidebar the last session left.
@@ -2060,7 +2186,7 @@ export function bootApp(): void {
       )
       useAppStore.setState((s) => (sessionsFromServer ? s : { sessions: hydrated, sessionsLoaded: true }))
     }
-    if (snap.activeThread && snap.activeThread.entries.length > 0 && !warmCache.has(snap.activeThread.sessionId)) {
+    if (snap.activeThread && snap.activeThread.entries.length > 0) {
       const entries = decodeEach(EntrySchema)(snap.activeThread.entries).items
       if (entries.length > 0) {
         const total = snap.activeThread.meta?.count ?? entries.length
@@ -2070,10 +2196,9 @@ export function bootApp(): void {
           stream: isComplete ? (snap.activeThread.meta?.stream ?? null) : null,
           window: { hasOlder: !isComplete || snap.activeThread.meta?.window?.hasOlder === true, oldestCursor: entries[0]?.id ?? null },
         }
-        rememberWarm(snap.activeThread.sessionId, cached)
-        if (useAppStore.getState().activeThreadId === snap.activeThread.sessionId) {
-          adoptCachedThread(snap.activeThread.sessionId, cached)
-        }
+        // Merge even when the synchronous hot snapshot already warmed this session: the IDB
+        // tail carries the older history and stream cursor the last session painted from.
+        adoptCachedThread(snap.activeThread.sessionId, cached, true)
       }
     }
     if (snap.outbox.length > 0) {

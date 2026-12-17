@@ -188,23 +188,40 @@ async function fetchWithTimeout(input, init, timeoutMs) {
   }
 }
 
-async function handleNavigation(event, request) {
-  const cachedPromise = caches.match(SHELL_PATH, { cacheName: SHELL_CACHE })
+async function revalidateShell(event, request) {
   try {
-    const preloaded = event.preloadResponse ? await event.preloadResponse : undefined
+    const preloaded = event.preloadResponse
+      ? await event.preloadResponse.catch(() => undefined)
+      : undefined
+    const response =
+      preloaded ||
+      (await fetchWithTimeout(request, { cache: "no-cache" }, NAV_NETWORK_TIMEOUT_MS))
+    if (isCacheableShellResponse(response)) {
+      await writeValidatedShellResponse(response.clone())
+    }
+  } catch {}
+}
+
+async function handleNavigation(event, request) {
+  const cached = await caches.match(SHELL_PATH, { cacheName: SHELL_CACHE })
+  if (cached) {
+    // Paint from the cached shell immediately; the background revalidation updates the
+    // cache for the next reload (or asks a newer service worker to take over).
+    event.waitUntil(revalidateShell(event, request))
+    return cached
+  }
+  try {
+    const preloaded = event.preloadResponse
+      ? await event.preloadResponse.catch(() => undefined)
+      : undefined
     const response =
       preloaded ||
       (await fetchWithTimeout(request, { cache: "no-cache" }, NAV_NETWORK_TIMEOUT_MS))
     if (isCacheableShellResponse(response)) {
       event.waitUntil(writeValidatedShellResponse(response.clone()))
-      return response
     }
-    const cached = await cachedPromise
-    if (cached) return cached
     return response
   } catch {
-    const cached = await cachedPromise
-    if (cached) return cached
     return Response.error()
   }
 }
