@@ -374,7 +374,10 @@ export class TockDO extends DurableObject<Env> {
    */
   async onStart(): Promise<void> {
     await seedCredentials(this.env, this.credentials);
-    await ensureSlateIdleArchiveScheduled(this.slateHost()).catch((cause) => this.warn("slate:housekeeping", "Slate idle archive schedule failed", cause));
+    // Housekeeping is fire-and-forget: it never blocks startup or the first request.
+    this.ctx.waitUntil(
+      ensureSlateIdleArchiveScheduled(this.slateHost()).catch((cause) => this.warn("slate:housekeeping", "Slate idle archive schedule failed", cause)),
+    );
     const unasked = new Promise<void>((resolve) => setTimeout(resolve, RECOVERY_WITHOUT_REQUEST_MS));
     this.ctx.waitUntil(
       Promise.race([this.firstAnswer.promise, unasked]).then(() =>

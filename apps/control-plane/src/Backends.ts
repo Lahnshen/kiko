@@ -64,6 +64,69 @@ const decodeRow = Schema.decodeUnknownEffect(Row);
 
 const DEPLOY_EVENTS_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const AES_KEY_CACHE_MAX_ENTRIES = 16;
+const BACKEND_CACHE_TTL_MS = 60_000;
+const BACKEND_CACHE_MAX_ENTRIES = 256;
+
+interface CachedBackendEntry {
+  readonly record: BackendRecord | null;
+  readonly hasRefreshToken: boolean;
+  readonly expiresAt: number;
+}
+
+const backendCacheByDb = new WeakMap<D1Database, Map<string, CachedBackendEntry>>();
+
+const getDbCache = (db: D1Database): Map<string, CachedBackendEntry> => {
+  let cache = backendCacheByDb.get(db);
+  if (!cache) {
+    cache = new Map();
+    backendCacheByDb.set(db, cache);
+  }
+  return cache;
+};
+
+const readCachedBackend = (
+  db: D1Database,
+  cacheKey: string,
+  includeRefreshToken: boolean,
+  now: number,
+): BackendRecord | null | undefined => {
+  const cache = backendCacheByDb.get(db);
+  const entry = cache?.get(cacheKey);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    cache?.delete(cacheKey);
+    return undefined;
+  }
+  if (includeRefreshToken && !entry.hasRefreshToken) return undefined;
+  cache!.delete(cacheKey);
+  cache!.set(cacheKey, entry);
+  return entry.record;
+};
+
+const writeCachedBackend = (
+  db: D1Database,
+  cacheKey: string,
+  record: BackendRecord | null,
+  hasRefreshToken: boolean,
+  now: number,
+): void => {
+  const cache = getDbCache(db);
+  cache.delete(cacheKey);
+  cache.set(cacheKey, { record, hasRefreshToken, expiresAt: now + BACKEND_CACHE_TTL_MS });
+  while (cache.size > BACKEND_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+};
+
+const invalidateCachedBackend = (db: D1Database, clerkUserId: string): void => {
+  const cache = backendCacheByDb.get(db);
+  if (!cache) return;
+  for (const key of cache.keys()) {
+    if (key.startsWith(`${clerkUserId}\0`)) cache.delete(key);
+  }
+};
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -127,10 +190,19 @@ const decrypt = Effect.fnUntraced(function* (stored: string, masterKey: string |
  * D1 `kiko-auth`: which backend each Clerk user owns, and deploy telemetry. The schema is created by
  * `apps/control-plane/migrations`, never at request time.
  */
+export interface BackendGetOptions {
+  readonly includeRefreshToken?: boolean;
+}
+
 export class Backends extends Context.Service<
   Backends,
   {
-    readonly get: (db: D1Database, masterKey: string | undefined, clerkUserId: string) => Effect.Effect<BackendRecord | null, SecretUnreadable>;
+    readonly get: (
+      db: D1Database,
+      masterKey: string | undefined,
+      clerkUserId: string,
+      options?: BackendGetOptions,
+    ) => Effect.Effect<BackendRecord | null, SecretUnreadable>;
     readonly put: (db: D1Database, masterKey: string | undefined, record: BackendRecord) => Effect.Effect<void, SecretUnreadable>;
     readonly remove: (db: D1Database, clerkUserId: string) => Effect.Effect<void>;
     readonly recordEvent: (
@@ -150,7 +222,12 @@ export class Backends extends Context.Service<
 export const layer = Layer.succeed(
   Backends,
   Backends.of({
-    get: Effect.fn("Backends.get")(function* (db, masterKey, clerkUserId) {
+    get: Effect.fn("Backends.get")(function* (db, masterKey, clerkUserId, options) {
+      const includeRefreshToken = options?.includeRefreshToken ?? true;
+      const now = yield* Clock.currentTimeMillis;
+      const cacheKey = `${clerkUserId}\0${masterKey?.trim() ?? ""}`;
+      const cached = readCachedBackend(db, cacheKey, includeRefreshToken, now);
+      if (cached !== undefined) return cached;
       const raw = yield* Effect.promise(() =>
         db
           .prepare(
@@ -161,21 +238,27 @@ export const layer = Layer.succeed(
           .bind(clerkUserId)
           .first(),
       );
-      if (raw === null) return null;
+      if (raw === null) {
+        writeCachedBackend(db, cacheKey, null, true, now);
+        return null;
+      }
       const row = yield* Effect.orDie(decodeRow(raw));
-      return {
+      const record: BackendRecord = {
         clerkUserId: row.clerk_user_id,
         backendOrigin: row.backend_origin,
         accessKey: yield* decrypt(row.access_key_enc, masterKey),
         cfAccountId: row.cf_account_id,
         cfSubdomain: row.cf_subdomain,
         workerName: row.worker_name,
-        cfRefreshToken: row.cf_refresh_token_enc ? yield* decrypt(row.cf_refresh_token_enc, masterKey) : null,
+        cfRefreshToken:
+          includeRefreshToken && row.cf_refresh_token_enc ? yield* decrypt(row.cf_refresh_token_enc, masterKey) : null,
         r2Enabled: row.r2_enabled === 1,
         maxFileBytes: row.max_file_bytes,
         deployedVersion: row.deployed_version,
         updatedAt: row.updated_at,
-      } satisfies BackendRecord;
+      };
+      writeCachedBackend(db, cacheKey, record, includeRefreshToken || row.cf_refresh_token_enc === null, now);
+      return record;
     }),
     put: Effect.fn("Backends.put")(function* (db, masterKey, record) {
       const accessKeyEnc = yield* encrypt(record.accessKey, masterKey);
@@ -214,9 +297,11 @@ export const layer = Layer.succeed(
           )
           .run(),
       );
+      invalidateCachedBackend(db, record.clerkUserId);
     }),
     remove: Effect.fn("Backends.remove")(function* (db, clerkUserId) {
       yield* Effect.promise(() => db.prepare("DELETE FROM user_backends WHERE clerk_user_id = ?1").bind(clerkUserId).run());
+      invalidateCachedBackend(db, clerkUserId);
     }),
     recordEvent: Effect.fn("Backends.recordEvent")(function* (db, event) {
       const now = yield* Clock.currentTimeMillis;

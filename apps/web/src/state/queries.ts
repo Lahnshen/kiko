@@ -11,6 +11,7 @@ import type {
 export type { PluginAgentSpec, PluginCommandSpec, PluginHookSpec, RoutineTriggerKind }
 import { callBackend } from "~/backend/calls"
 import { setSkillListCache, type SkillInfo } from "./skills"
+import { syncWorkspaceTreeMetadata } from "~/components/files/fileContentCache"
 import { pushAppToast, setThreadModelOverride } from "./app-store"
 import type {
   WorkspaceFile,
@@ -468,9 +469,10 @@ export function useSessionConfigureMutation() {
   })
 }
 
-export function useStoredFilesQuery() {
+export function useStoredFilesQuery(enabled = true) {
   return useBackendQuery({
     queryKey: queryKeys.files,
+    enabled,
     persist: true,
     queryFn: async (): Promise<readonly WorkspaceFile[]> => {
       const res = await callBackend("file.list", {})
@@ -488,9 +490,10 @@ export interface WorkspaceTreeData {
   readonly folders: readonly WorkspaceFolderEntry[]
 }
 
-export function useWorkspaceTreeDataQuery() {
+export function useWorkspaceTreeDataQuery(enabled = true) {
   return useBackendQuery({
     queryKey: queryKeys.workspaceFiles,
+    enabled,
     persist: true,
     queryFn: async (): Promise<WorkspaceTreeData> => {
       const res = await callBackend("workspace.list", {})
@@ -513,14 +516,16 @@ export function useWorkspaceTreeDataQuery() {
                 createdAt: typeof entry.createdAt === "number" ? entry.createdAt : 0,
               }))
           : []
+      syncWorkspaceTreeMetadata(files)
       return { files, folders }
     },
   })
 }
 
-export function useSkillsQuery() {
+export function useSkillsQuery(enabled = true) {
   return useBackendQuery({
     queryKey: queryKeys.skills,
+    enabled,
     queryFn: async (): Promise<readonly SkillInfo[]> => {
       const res = await callBackend("skill.list", {})
       const skills = Array.isArray(res)
@@ -586,9 +591,10 @@ export function useCatalogSourcesQuery() {
   })
 }
 
-export function usePluginsQuery() {
+export function usePluginsQuery(enabled = true) {
   return useBackendQuery({
     queryKey: queryKeys.plugins,
+    enabled,
     queryFn: async (): Promise<readonly PluginRecord[]> => {
       const res = await callDynamicRpc<readonly PluginRecord[]>("plugin.list", {})
       return Array.isArray(res) ? res : []

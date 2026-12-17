@@ -8,7 +8,6 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Yuki</title>
-    <link rel="preconnect" href="https://clerk.kiko.works" crossorigin />
     <link rel="icon" href="/brand/yuki-fuji.svg" type="image/svg+xml" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <script>
@@ -55,26 +54,41 @@
             try { navigator.clipboard.writeText(location.href).then(function () { b.textContent = "Link copied"; }); } catch (e) {}
           });
         }
+        function hardReload() {
+          try {
+            if (w.caches) {
+              w.caches.keys().then(function (keys) {
+                return Promise.all(keys.filter(function (k) { return k.indexOf("yuki-shell-") === 0; }).map(function (k) { return w.caches.delete(k); }));
+              }).catch(function () {}).finally(function () { location.reload(); });
+              return;
+            }
+          } catch (e) {}
+          location.reload();
+        }
         w.addEventListener("error", function (e) {
           var t = e.target, src = t && (t.src || t.href);
           if (w.__kikoBooted || w.__kikoUnsupported || !src || (t.tagName !== "SCRIPT" && t.tagName !== "LINK")) return;
-          screen("Yuki couldn't finish loading", "A file didn't download. Check your connection, then reload.", "Reload", function () { location.reload(); });
+          screen("Yuki couldn't finish loading", "A file didn't download. Check your connection, then reload.", "Reload", hardReload);
         }, true);
         w.setTimeout(function () {
-          if (!w.__kikoBooted) screen("Yuki is taking a while to start", "Check your connection, then reload.", "Reload", function () { location.reload(); });
+          if (!w.__kikoBooted) screen("Yuki is taking a while to start", "Check your connection, then reload.", "Reload", hardReload);
         }, 10000);
       })(window, document);
     </script>
     <script>
-      // Instant 1:1 Default Kiko Main Shell: paints the exact static Kiko main layout at 0ms for every route
-      // (no fake chat bubbles, no borders, exact borderless composer pill + toolbar). Retired via opacity fade by lib/l0.ts.
+      // L0 shell: shimmering skeleton at 0ms; retired by lib/l0.ts.
       (function (w, d) {
         try {
           var p = location.pathname;
           if (w.__kikoUnsupported || p === "/a" || p.indexOf("/a/") === 0 || p === "/mcp/oauth/callback" || p === "/connect/callback") return;
           if (location.hostname === "app.kiko.works") {
             if (/(?:^|;\s*)__client_uat=0(?:;|$)/.test(d.cookie)) return;
-            if (!/(?:^|;\s*)__session=[^;]+/.test(d.cookie) && !localStorage.getItem("kiko.onboarding.done.v1")) return;
+            var gwMatch = /(?:^|;\s*)kiko_gw_exp=(\d+)(?:;|$)/.exec(d.cookie);
+            var hasGw = !!(gwMatch && Number(gwMatch[1]) > Date.now());
+            var hasSession = /(?:^|;\s*)__session=[^;]+/.test(d.cookie);
+            var hasBackend = !!localStorage.getItem("kiko.backend.config.v1");
+            var hasOnb = !!localStorage.getItem("kiko.onboarding.done.v1");
+            if (!hasSession && !hasGw && !hasBackend && !hasOnb) return;
           }
           var sw = Number(localStorage.getItem("kiko.sidebar.width.v1")) || 272;
           if (sw < 220 || sw > 360) sw = 272;
@@ -86,88 +100,84 @@
               if (ws && ws.state && ws.state.sidebarOpen === false) sidebarOpen = false;
             }
           } catch (e) {}
-          var isMain = p === "/" || p === "";
+          var isRoutines = p.indexOf("/routines") === 0 || p.indexOf("/scheduled") === 0;
+          var isExplore = p === "/explore" || p.indexOf("/explore/") === 0;
           var side = sidebarOpen
             ? '<aside class="l0-side">' +
-                '<div class="l0-top">' +
-                  '<div class="l0-new"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span>New chat</span></div>' +
-                  '<div class="l0-flt" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg></div>' +
+                '<div class="l0-top"><i class="l0-b" style="flex:1;height:34px;border-radius:6px"></i><i class="l0-b" style="width:34px;height:34px;border-radius:6px"></i></div>' +
+                '<div class="l0-yuki"><img src="/brand/yuki-fuji.svg" alt="" width="36" height="38" style="flex:none;opacity:.85"><div style="flex:1;display:flex;flex-direction:column;gap:6px"><i class="l0-b" style="width:46%;height:12px"></i><i class="l0-b" style="width:78%;height:10px"></i></div></div>' +
+                '<div class="l0-nav">' +
+                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:44%;height:12px"></i></div>' +
+                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:38%;height:12px"></i></div>' +
                 '</div>' +
-                '<div class="l0-body">' +
-                  '<div class="l0-yuki' + (isMain ? " l0-yuki-on" : "") + '">' +
-                    '<img src="/brand/yuki-fuji.svg" alt="" width="36" height="38" style="flex:none">' +
-                    '<div class="l0-yuki-txt"><span class="l0-yuki-name">Yuki</span><span class="l0-yuki-sub">Main workspace</span></div>' +
-                  '</div>' +
-                  '<div class="l0-nav">' +
-                    '<div class="l0-row"><span class="l0-ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span>Routines</span></div>' +
-                    '<div class="l0-row"><span class="l0-ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span><span>Explore</span></div>' +
-                  '</div>' +
-                  '<div class="l0-sec">Sections</div>' +
+                '<div class="l0-sec"><i class="l0-b" style="width:48px;height:10px"></i></div>' +
+                '<div class="l0-list">' +
+                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:62%;height:12px"></i></div>' +
+                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:74%;height:12px"></i></div>' +
+                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:48%;height:12px"></i></div>' +
+                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:68%;height:12px"></i></div>' +
+                  '<div class="l0-row"><i class="l0-b l0-ico"></i><i class="l0-b" style="width:54%;height:12px"></i></div>' +
                 '</div>' +
-                '<div class="l0-foot"><span class="l0-av"></span><div class="l0-foot-acts"><span></span><span></span><span></span><span></span></div></div>' +
+                '<div class="l0-foot"><i class="l0-b" style="width:26px;height:26px;border-radius:9999px;flex:none"></i><i class="l0-b" style="width:92px;height:12px"></i></div>' +
               '</aside>'
             : "";
-          var main =
-            '<main class="l0-main">' +
-              '<header class="l0-hdr">' +
-                '<div class="l0-hdr-start">' +
-                  '<span class="l0-hdr-yuki"><img src="/brand/yuki-fuji.svg" alt="" width="20" height="20"><span>Yuki</span></span>' +
-                '</div>' +
-                '<div class="l0-hdr-end"><span class="l0-hdr-btn" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15 3v18"/></svg></span></div>' +
-              '</header>' +
-              '<div class="l0-chat"></div>' +
-              '<div class="l0-comp-wrap">' +
-                '<div class="l0-comp-lane">' +
-                  '<div class="l0-comp">' +
-                    '<span class="l0-comp-ph">Message Yuki</span>' +
-                    '<span class="l0-comp-send" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span>' +
+          var main = isRoutines
+            ? '<main class="l0-main l0-page"><div class="l0-col l0-routines">' +
+                '<div class="l0-rh"><i class="l0-b" style="width:140px;height:30px;border-radius:6px"></i><div style="display:flex;gap:8px"><i class="l0-b" style="width:32px;height:32px;border-radius:9999px"></i><i class="l0-b" style="width:118px;height:32px;border-radius:9999px"></i></div></div>' +
+                '<div class="l0-band"><i class="l0-b" style="width:88px;height:12px"></i></div>' +
+                '<div class="l0-rrow"><i class="l0-b" style="width:34%;height:13px"></i><i class="l0-b" style="width:18%;height:11px;margin-left:auto"></i></div>' +
+                '<div class="l0-rrow"><i class="l0-b" style="width:46%;height:13px"></i><i class="l0-b" style="width:15%;height:11px;margin-left:auto"></i></div>' +
+                '<div class="l0-rrow"><i class="l0-b" style="width:28%;height:13px"></i><i class="l0-b" style="width:20%;height:11px;margin-left:auto"></i></div>' +
+                '<div class="l0-rrow"><i class="l0-b" style="width:40%;height:13px"></i><i class="l0-b" style="width:16%;height:11px;margin-left:auto"></i></div>' +
+              '</div></main>'
+            : isExplore
+              ? '<main class="l0-main l0-page"><div class="l0-col l0-explore">' +
+                  '<div class="l0-rh"><i class="l0-b" style="width:128px;height:30px;border-radius:6px"></i><i class="l0-b" style="width:240px;height:36px;border-radius:9999px"></i></div>' +
+                  '<div class="l0-grid"><i class="l0-b l0-card"></i><i class="l0-b l0-card"></i><i class="l0-b l0-card"></i><i class="l0-b l0-card"></i></div>' +
+                '</div></main>'
+              : '<main class="l0-main">' +
+                  '<header class="l0-hdr"><i class="l0-b l0-menu"></i><i class="l0-b" style="width:132px;height:14px;border-radius:6px"></i><i class="l0-b" style="width:28px;height:28px;border-radius:6px"></i></header>' +
+                  '<div class="l0-chat">' +
+                    '<div class="l0-msg l0-me"><div class="l0-bub" style="width:min(68%,380px)"><i class="l0-b" style="width:100%;height:13px"></i><i class="l0-b" style="width:64%;height:13px"></i></div></div>' +
+                    '<div class="l0-msg"><div class="l0-bub" style="width:min(86%,560px)"><i class="l0-b" style="width:94%;height:13px"></i><i class="l0-b" style="width:100%;height:13px"></i><i class="l0-b" style="width:76%;height:13px"></i></div></div>' +
+                    '<div class="l0-msg l0-me"><div class="l0-bub" style="width:min(54%,290px)"><i class="l0-b" style="width:100%;height:13px"></i></div></div>' +
+                    '<div class="l0-msg"><div class="l0-bub" style="width:min(78%,480px)"><i class="l0-b" style="width:92%;height:13px"></i><i class="l0-b" style="width:82%;height:13px"></i></div></div>' +
                   '</div>' +
-                  '<div class="l0-comp-bar">' +
-                    '<span class="l0-comp-plus" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>' +
-                  '</div>' +
-                '</div>' +
-              '</div>' +
-            '</main>';
+                  '<div class="l0-comp-wrap"><div class="l0-comp"><i class="l0-b" style="width:28px;height:28px;border-radius:9999px"></i><i class="l0-b" style="width:140px;height:13px"></i><i class="l0-b" style="width:30px;height:30px;border-radius:9999px;margin-left:auto"></i></div></div>' +
+                '</main>';
           var root = d.createElement("div");
           root.id = "kiko-l0";
           root.setAttribute("aria-busy", "true");
           root.innerHTML =
             "<style>" +
-            "#kiko-l0{position:fixed;inset:0;z-index:50;display:flex;overflow:hidden;background:#141414;color:#F3F3F3;font-family:\"Allo\",\"Allo Fallback\",-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;transition:opacity 120ms cubic-bezier(.165,.84,.44,1)}" +
+            "#kiko-l0{position:fixed;inset:0;z-index:50;display:flex;overflow:hidden;background:#141414;transition:opacity 120ms cubic-bezier(.165,.84,.44,1)}" +
             "#kiko-l0 *{box-sizing:border-box}" +
-            "#kiko-l0 .l0-side{width:" + sw + "px;flex:none;display:flex;flex-direction:column;background:#141414}" +
-            "#kiko-l0 .l0-top{display:flex;gap:6px;padding:12px 10px 8px}" +
-            "#kiko-l0 .l0-new{flex:1;height:34px;border-radius:4px;background:rgba(255,255,255,.05);display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:450;color:#F3F3F3}" +
-            "#kiko-l0 .l0-flt{width:34px;height:34px;flex:none;border-radius:4px;background:rgba(255,255,255,.05);display:grid;place-items:center;color:#9A9A9A}" +
-            "#kiko-l0 .l0-body{flex:1;padding:2px 10px 10px;display:flex;flex-direction:column;gap:2px;overflow:hidden}" +
-            "#kiko-l0 .l0-yuki{height:60px;display:flex;align-items:center;gap:12px;padding:0 10px;margin-bottom:4px;border-radius:4px}" +
-            "#kiko-l0 .l0-yuki-on{background:rgba(255,255,255,.07);box-shadow:inset 0 .4px 0 0 #ffffff14}" +
-            "#kiko-l0 .l0-yuki-txt{min-width:0;display:flex;flex-direction:column;gap:2px}" +
-            "#kiko-l0 .l0-yuki-name{font-size:14px;line-height:20px;font-weight:500;color:#F3F3F3}" +
-            "#kiko-l0 .l0-yuki-sub{font-size:13px;line-height:18px;color:#9A9A9A}" +
-            "#kiko-l0 .l0-nav{display:flex;flex-direction:column;gap:2px}" +
-            "#kiko-l0 .l0-row{height:32px;display:flex;align-items:center;gap:10px;padding:0 10px;border-radius:4px;font-size:14px;line-height:20px;color:#F3F3F3}" +
-            "#kiko-l0 .l0-ico{width:20px;height:20px;display:grid;place-items:center;color:#9A9A9A;flex:none}" +
-            "#kiko-l0 .l0-sec{padding:14px 10px 4px;font-size:12px;line-height:16px;color:#8C8C8C}" +
-            "#kiko-l0 .l0-foot{margin-top:auto;height:48px;display:flex;align-items:center;justify-content:space-between;padding:10px 12px}" +
-            "#kiko-l0 .l0-av{width:26px;height:26px;border-radius:9999px;background:rgba(255,255,255,.08);flex:none}" +
-            "#kiko-l0 .l0-foot-acts{display:flex;gap:2px}#kiko-l0 .l0-foot-acts span{width:28px;height:28px;border-radius:4px}" +
-            "#kiko-l0 .l0-main{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;background:#141414}" +
-            "#kiko-l0 .l0-hdr{position:absolute;inset-inline:0;top:0;height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 16px}" +
-            "#kiko-l0 .l0-hdr-start{display:flex;align-items:center;min-width:0}" +
-            "#kiko-l0 .l0-hdr-yuki{display:inline-flex;align-items:center;gap:8px;padding:0 11px;height:32px;font-size:14px;line-height:20px;color:#F3F3F3}" +
-            "#kiko-l0 .l0-hdr-end{display:flex;align-items:center;gap:6px}" +
-            "#kiko-l0 .l0-hdr-btn{width:28px;height:28px;display:grid;place-items:center;color:#8C8C8C}" +
-            "#kiko-l0 .l0-chat{flex:1;min-height:0}" +
-            "#kiko-l0 .l0-comp-wrap{flex:none;width:100%;padding:0 48px calc(12px + env(safe-area-inset-bottom,0px))}" +
-            "#kiko-l0 .l0-comp-lane{width:100%;max-width:744px;margin:0 auto}" +
-            "#kiko-l0 .l0-comp{width:100%;height:44px;border-radius:22px;background:#212121;border:0;padding:0 7px 0 16px;display:flex;align-items:center;justify-content:space-between;gap:8px}" +
-            "#kiko-l0 .l0-comp-ph{font-size:14px;line-height:20px;color:#8C8C8C}" +
-            "#kiko-l0 .l0-comp-send{width:30px;height:30px;border-radius:9999px;background:rgba(255,255,255,.05);display:grid;place-items:center;color:#8C8C8C;flex:none}" +
-            "#kiko-l0 .l0-comp-bar{margin-top:6px;height:28px;padding:0 6px;display:flex;align-items:center}" +
-            "#kiko-l0 .l0-comp-plus{width:28px;height:28px;display:grid;place-items:center;color:#9A9A9A}" +
-            "@media (max-width:767px){#kiko-l0 .l0-side{display:none}}" +
-            "@media (max-width:639px){#kiko-l0 .l0-comp-wrap{padding-inline:20px}}" +
+            "#kiko-l0 .l0-b{position:relative;display:block;overflow:hidden;border-radius:4px;background:#ffffff14}" +
+            "@media (prefers-reduced-motion:no-preference){#kiko-l0 .l0-b::after{content:'';position:absolute;inset-block:0;left:0;width:30vw;background:linear-gradient(90deg,transparent,#ffffff1a,transparent);animation:kiko-l0-s 1.8s ease-in-out infinite;will-change:transform}}" +
+            "@keyframes kiko-l0-s{0%{transform:translate3d(-35vw,0,0)}100%{transform:translate3d(115vw,0,0)}}" +
+            "#kiko-l0 .l0-side{width:" + sw + "px;flex:none;display:flex;flex-direction:column;background:#171717;padding:12px 10px 10px}" +
+            "#kiko-l0 .l0-top{display:flex;gap:6px;margin-bottom:10px}" +
+            "#kiko-l0 .l0-yuki{height:60px;display:flex;align-items:center;gap:12px;padding:0 10px;margin-bottom:4px;border-radius:6px;background:rgba(255,255,255,.04)}" +
+            "#kiko-l0 .l0-nav,#kiko-l0 .l0-list{display:flex;flex-direction:column;gap:2px}" +
+            "#kiko-l0 .l0-sec{padding:14px 10px 6px}" +
+            "#kiko-l0 .l0-row{height:32px;display:flex;align-items:center;gap:10px;padding:0 10px}" +
+            "#kiko-l0 .l0-ico{width:16px;height:16px;border-radius:9999px;flex:none}" +
+            "#kiko-l0 .l0-foot{margin-top:auto;height:48px;display:flex;align-items:center;gap:10px;padding:0 8px}" +
+            "#kiko-l0 .l0-main{flex:1;min-width:0;display:flex;flex-direction:column;background:#141414}" +
+            "#kiko-l0 .l0-hdr{height:52px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px}" +
+            "#kiko-l0 .l0-menu{width:28px;height:28px;border-radius:6px;visibility:hidden}" +
+            "#kiko-l0 .l0-chat{flex:1;width:100%;max-width:784px;margin:0 auto;padding:16px 24px;display:flex;flex-direction:column;justify-content:flex-end;gap:18px;overflow:hidden}" +
+            "#kiko-l0 .l0-msg{display:flex}#kiko-l0 .l0-me{justify-content:flex-end}" +
+            "#kiko-l0 .l0-bub{display:flex;flex-direction:column;gap:9px;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.03)}" +
+            "#kiko-l0 .l0-comp-wrap{flex:none;width:100%;max-width:784px;height:90px;margin:0 auto;padding:0 24px 12px;display:flex;align-items:flex-end}" +
+            "#kiko-l0 .l0-comp{width:100%;height:78px;border-radius:24px;background:#1c1c1c;border:1px solid rgba(255,255,255,.08);padding:0 16px;display:flex;align-items:center;gap:12px}" +
+            "#kiko-l0 .l0-page{overflow:hidden}#kiko-l0 .l0-col{width:100%;max-width:840px;margin:0 auto;padding:120px 24px 24px}" +
+            "#kiko-l0 .l0-rh{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px}" +
+            "#kiko-l0 .l0-band{height:36px;display:flex;align-items:center;padding:0 16px;border-radius:6px;background:rgba(255,255,255,.03);margin-bottom:4px}" +
+            "#kiko-l0 .l0-rrow{height:42px;display:flex;align-items:center;padding:0 16px}" +
+            "#kiko-l0 .l0-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}" +
+            "#kiko-l0 .l0-card{height:88px;border-radius:10px}" +
+            "@media (max-width:767px){#kiko-l0 .l0-side{display:none}#kiko-l0 .l0-menu{visibility:visible}#kiko-l0 .l0-chat,#kiko-l0 .l0-comp-wrap{padding-inline:12px}#kiko-l0 .l0-col{padding-top:64px}#kiko-l0 .l0-grid{grid-template-columns:1fr}}" +
             "</style>" +
             side + main;
           d.body.appendChild(root);

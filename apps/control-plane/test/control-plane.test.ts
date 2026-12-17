@@ -585,9 +585,10 @@ describe("the /api gateway", () => {
     );
   /** The gateway cookie a backend sync hands the browser, as `name=value`. */
   const sessionOf = async (user: string) => {
-    const setCookie = (await control(user, "/api/control/backend")).headers.get("set-cookie") ?? "";
-    expect(setCookie).toMatch(/^__Host-kiko_gw=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=604800$/);
-    return setCookie.split(";")[0]!;
+    const cookies = (await control(user, "/api/control/backend")).headers.getSetCookie();
+    expect(cookies[0]).toMatch(/^__Host-kiko_gw=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=604800$/);
+    expect(cookies[1]).toMatch(/^kiko_gw_exp=\d+; Path=\/; Secure; SameSite=Strict; Max-Age=604800$/);
+    return cookies[0]!.split(";")[0]!;
   };
   const viaGateway = (path: string, init: RequestInit = {}, deployment: ControlPlaneEnv = testEnv) =>
     worker.fetch(new Request(`https://app.kiko.works${path}`, init), deployment);
@@ -678,7 +679,10 @@ describe("the /api gateway", () => {
     const signout = await worker.fetch(new Request("https://app.kiko.works/api/control/signout", { method: "POST" }), testEnv);
     const disconnect = await control("user_gw_bye", "/api/control/backend", { method: "DELETE" });
     for (const res of [signout, disconnect]) {
-      expect(res.headers.get("set-cookie")).toBe("__Host-kiko_gw=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
+      expect(res.headers.getSetCookie()).toEqual([
+        "__Host-kiko_gw=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0",
+        "kiko_gw_exp=; Path=/; Secure; SameSite=Strict; Max-Age=0",
+      ]);
     }
   });
 });

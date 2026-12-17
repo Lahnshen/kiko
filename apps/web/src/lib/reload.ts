@@ -10,6 +10,17 @@ export type ReloadReason =
   | "sign-in-unavailable"
   | "backend-switched"
 
-export function reloadPage(_reason: ReloadReason): void {
+export function reloadPage(reason: ReloadReason): void {
+  if (
+    (reason === "boot-failed" || reason === "chunk-load-failed" || reason === "app-updated") &&
+    typeof navigator !== "undefined" &&
+    "serviceWorker" in navigator
+  ) {
+    try {
+      navigator.serviceWorker.controller?.postMessage({ type: "clear-shell-cache" })
+    } catch {
+      // Ignore messaging failures during recovery reloads.
+    }
+  }
   window.location.reload()
 }

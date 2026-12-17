@@ -74,7 +74,11 @@ describe("ClerkBridge", () => {
   it("loads Clerk headless: the UI script waits until something asks for it", async () => {
     clerk.auth = { isLoaded: false, isSignedIn: undefined, userId: null }
     await render()
-    expect(clerk.providerProps).toMatchObject({ publishableKey: KEY, prefetchUI: false })
+    expect(clerk.providerProps).toMatchObject({
+      publishableKey: KEY,
+      prefetchUI: false,
+      __internal_clerkJSUrl: `${location.origin}/vendor/clerk/6.50.1/clerk.browser.js`,
+    })
     expect(clerk.uiLoads).toEqual([])
     expect(await authState()).toEqual({ _tag: "Loading", slow: false })
   })

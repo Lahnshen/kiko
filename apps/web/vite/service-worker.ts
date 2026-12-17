@@ -16,16 +16,23 @@ export function serviceWorker(options: { readonly buildId: string; readonly repo
     closeBundle() {
       const report = JSON.parse(readFileSync(options.reportFile, "utf8")) as BootClosureReport
       const font = readFileSync(join(options.outDir, "index.html"), "utf8").match(/\/assets\/allo-latin-[\w-]+\.woff2/)?.[0]
-      const shell = ["/", ...report.files.map((file) => `/${file}`), ...(font ? [font] : [])]
-      writeFileSync(join(options.outDir, "sw.js"), buildServiceWorkerSource(options.buildId, shell))
+      const shell = [
+        "/",
+        ...report.files.map((file) => `/${file}`),
+        ...(report.precacheExtras ?? []).map((file) => `/${file}`),
+        ...(font ? [font] : []),
+      ]
+      writeFileSync(join(options.outDir, "sw.js"), buildServiceWorkerSource(options.buildId, shell, `/${report.entry}`))
     },
   }
 }
 
-export function buildServiceWorkerSource(buildId: string, shell: readonly string[]): string {
-  return WORKER_TEMPLATE.replace("__BUILD_ID__", () => JSON.stringify(buildId)).replace("__SHELL__", () =>
-    JSON.stringify(shell),
-  )
+export function buildServiceWorkerSource(buildId: string, shell: readonly string[], entryAsset?: string): string {
+  const inferredEntry =
+    entryAsset ?? shell.find((item) => /^\/assets\/index-[\w-]+\.js$/.test(item)) ?? shell.find((item) => item.endsWith(".js")) ?? ""
+  return WORKER_TEMPLATE.replace("__BUILD_ID__", () => JSON.stringify(buildId))
+    .replace("__SHELL__", () => JSON.stringify(shell))
+    .replace("__ENTRY_ASSET__", () => JSON.stringify(inferredEntry))
 }
 
 const WORKER_TEMPLATE = `// Yuki's service worker, generated per build by vite/service-worker.ts. Precaches the app shell, serves navigations
@@ -34,6 +41,7 @@ const WORKER_TEMPLATE = `// Yuki's service worker, generated per build by vite/s
 // pass through untouched.
 const BUILD = __BUILD_ID__
 const SHELL = __SHELL__
+const ENTRY_ASSET = __ENTRY_ASSET__
 const SHELL_CACHE_PREFIX = "yuki-shell-"
 const STATIC_CACHE_PREFIX = "yuki-static-"
 const SHELL_CACHE = \`\${SHELL_CACHE_PREFIX}\${BUILD}\`
@@ -47,7 +55,7 @@ const IMMUTABLE_USER_FILE_PATH_RE = /^\\/api\\/(?:v1\\/)?files\\/[^/]+$/
 const STATIC_PREFIXES = ["/brand/", "/fonts/", "/vendor/"]
 const SHELL_PATH = "/"
 const SERVICE_WORKER_PATH = "/sw.js"
-const REVALIDATE_TIMEOUT_MS = 5000
+const NAV_NETWORK_TIMEOUT_MS = 1500
 const SIGN_OUT_PATH = "/api/control/signout"
 const BACKEND_CONTROL_PATH = "/api/control/backend"
 const CLEAR_ALL_MESSAGE_TYPES = new Set([
@@ -56,6 +64,9 @@ const CLEAR_ALL_MESSAGE_TYPES = new Set([
   "clear-caches",
   "clear-browser-cache",
   "clear-all-caches",
+])
+const CLEAR_SHELL_MESSAGE_TYPES = new Set([
+  "clear-shell-cache",
 ])
 const CLEAR_PACKAGE_MESSAGE_TYPES = new Set([
   "clear-package-cache",
@@ -83,28 +94,32 @@ async function clearPackageCache() {
   await Promise.all([caches.delete(PACKAGE_CACHE), caches.delete(USER_FILES_CACHE)])
 }
 
-async function networkFirstUserFile(request, key) {
+async function cacheFirstUserFile(event, request, key) {
   const cache = await caches.open(USER_FILES_CACHE)
-  try {
-    const response = await fetch(request)
-    if (response.status === 401 || response.status === 403) {
-      await caches.delete(USER_FILES_CACHE)
-      return response
-    }
-    if (response.ok && response.status === 200) {
-      const len = Number(response.headers.get("content-length") || 0)
-      if (!Number.isFinite(len) || len <= MAX_CACHED_USER_FILE_BYTES) {
-        try {
-          await cache.put(key, response.clone())
-        } catch {}
-      }
-    }
+  const cached = await cache.match(key)
+  if (cached) return cached
+  const response = await fetch(request)
+  if (response.status === 401 || response.status === 403) {
+    event.waitUntil(caches.delete(USER_FILES_CACHE))
     return response
-  } catch (error) {
-    const cached = await cache.match(key)
-    if (cached) return cached
-    throw error
   }
+  if (response.ok && response.status === 200) {
+    const len = Number(response.headers.get("content-length") || 0)
+    if (!Number.isFinite(len) || len <= MAX_CACHED_USER_FILE_BYTES) {
+      const copy = response.clone()
+      event.waitUntil(cache.put(key, copy).catch(() => {}))
+    }
+  }
+  return response
+}
+
+async function clearShellCaches() {
+  const names = await caches.keys()
+  await Promise.all(
+    names
+      .filter((name) => name.startsWith(SHELL_CACHE_PREFIX))
+      .map((name) => caches.delete(name)),
+  )
 }
 
 async function clearAllCaches() {
@@ -135,18 +150,37 @@ function isCacheableShellResponse(response) {
   return contentType.toLowerCase().includes("text/html")
 }
 
+function isCacheableAssetResponse(response) {
+  if (!response || !response.ok) return false
+  const contentType = (response.headers.get("content-type") || "").toLowerCase()
+  return !contentType.includes("text/html")
+}
+
 async function cacheShellResponse(response) {
   if (!isCacheableShellResponse(response)) return
+  const copy = response.clone()
+  await writeValidatedShellResponse(copy)
+}
+
+async function writeValidatedShellResponse(copy) {
   try {
+    if (ENTRY_ASSET) {
+      const html = await copy.clone().text()
+      // Never poison an old build's SHELL_CACHE with a newer deploy's index.html whose hashed chunks aren't in this build.
+      if (!html.includes(ENTRY_ASSET)) {
+        if (self.registration?.update) void self.registration.update().catch(() => {})
+        return
+      }
+    }
     const cache = await caches.open(SHELL_CACHE)
-    await cache.put(SHELL_PATH, response.clone())
+    await cache.put(SHELL_PATH, copy)
   } catch {}
 }
 
-async function fetchWithTimeout(input, init) {
+async function fetchWithTimeout(input, init, timeoutMs) {
   if (typeof AbortController !== "function" || typeof setTimeout !== "function") return fetch(input, init)
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REVALIDATE_TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     return await fetch(input, { ...init, signal: controller.signal })
   } finally {
@@ -154,26 +188,23 @@ async function fetchWithTimeout(input, init) {
   }
 }
 
-async function revalidateShell(event) {
-  try {
-    const preloaded = await event.preloadResponse
-    const response = preloaded || (await fetchWithTimeout(SHELL_PATH, { cache: "no-cache" }))
-    await cacheShellResponse(response)
-  } catch {}
-}
-
 async function handleNavigation(event, request) {
-  const cached = await caches.match(SHELL_PATH, { cacheName: SHELL_CACHE })
-  if (cached) {
-    event.waitUntil(revalidateShell(event))
-    return cached
-  }
+  const cachedPromise = caches.match(SHELL_PATH, { cacheName: SHELL_CACHE })
   try {
-    const preloaded = await event.preloadResponse
-    const response = preloaded || (await fetch(request))
-    await cacheShellResponse(response)
+    const preloaded = event.preloadResponse ? await event.preloadResponse : undefined
+    const response =
+      preloaded ||
+      (await fetchWithTimeout(request, { cache: "no-cache" }, NAV_NETWORK_TIMEOUT_MS))
+    if (isCacheableShellResponse(response)) {
+      event.waitUntil(writeValidatedShellResponse(response.clone()))
+      return response
+    }
+    const cached = await cachedPromise
+    if (cached) return cached
     return response
   } catch {
+    const cached = await cachedPromise
+    if (cached) return cached
     return Response.error()
   }
 }
@@ -214,6 +245,10 @@ self.addEventListener("message", (event) => {
     event.waitUntil(clearAllCaches())
     return
   }
+  if (typeof type === "string" && CLEAR_SHELL_MESSAGE_TYPES.has(type)) {
+    event.waitUntil(clearShellCaches())
+    return
+  }
   if (typeof type === "string" && CLEAR_PACKAGE_MESSAGE_TYPES.has(type)) {
     event.waitUntil(clearPackageCache())
     return
@@ -232,7 +267,7 @@ self.addEventListener("message", (event) => {
         [...paths].map(async (path) => {
           if (await cache.match(path)) return
           const response = await fetch(path).catch(() => null)
-          if (response?.ok) await cache.put(path, response)
+          if (isCacheableAssetResponse(response)) await cache.put(path, response)
         }),
       )
     })(),
@@ -260,7 +295,7 @@ self.addEventListener("fetch", (event) => {
     return
   }
   if (isImmutableUserFileRequest(request, url.pathname)) {
-    event.respondWith(networkFirstUserFile(request, url.href))
+    event.respondWith(cacheFirstUserFile(event, request, url.href))
     return
   }
   if (
@@ -290,7 +325,7 @@ self.addEventListener("fetch", (event) => {
         const cached = await cache.match(request)
         if (cached) return cached
         const response = await fetch(request)
-        if (response.ok) event.waitUntil(cache.put(request, response.clone()))
+        if (isCacheableAssetResponse(response)) event.waitUntil(cache.put(request, response.clone()))
         return response
       })(),
     )

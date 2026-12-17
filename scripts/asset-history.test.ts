@@ -67,13 +67,46 @@ describe("carryPreviousAssets", () => {
     }
   })
 
-  it("keeps the two previous builds' assets, drops older ones and HTML fallbacks, and publishes three generations", async () => {
+  it("keeps the previous builds' assets and HTML fallbacks out, and publishes ten generations", async () => {
     const next = await carryPreviousAssets(dist, `http://localhost:${server.port}`, "b4")
-    expect(next.map((g) => g.buildId)).toEqual(["b4", "b3", "b2"])
-    for (const file of ["index-b4.js", "index-b3.js", "index-b2.js", "lazy-b2.js", "shared.css"]) {
+    expect(next.map((g) => g.buildId)).toEqual(["b4", "b3", "b2", "b1"])
+    for (const file of ["index-b4.js", "index-b3.js", "index-b2.js", "lazy-b2.js", "index-b1.js", "shared.css"]) {
       expect(existsSync(join(dist, "assets", file))).toBe(true)
     }
-    expect(existsSync(join(dist, "assets/index-b1.js"))).toBe(false)
     expect(existsSync(join(dist, "assets/gone-b2.js"))).toBe(false)
+  })
+
+  it("truncates history to ten generations and never downloads the same file twice", async () => {
+    const live = Array.from({ length: 12 }, (_, i) => ({
+      buildId: `g${12 - i}`,
+      files: [`assets/index-g${12 - i}.js`, "assets/shared.js"],
+    }))
+    let downloads = 0
+    const prior = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname
+        if (path === "/asset-history.json") return Response.json(live)
+        downloads += 1
+        return new Response(`// ${path}`, { headers: { "content-type": "text/javascript" } })
+      },
+    })
+    const target = mkdtempSync(join(tmpdir(), "prior-assets-cap-"))
+    writeFileSync(join(target, "index-g13.js"), "// new")
+    mkdirSync(join(target, "assets"))
+    writeFileSync(join(target, "assets/index-g13.js"), "// new")
+    writeFileSync(join(target, "assets/shared.js"), "// already here")
+    try {
+      const next = await carryPreviousAssets(target, `http://localhost:${prior.port}`, "g13")
+      expect(next).toHaveLength(10)
+      expect(next.map((g) => g.buildId)).toEqual(["g13", ...Array.from({ length: 9 }, (_, i) => `g${12 - i}`)])
+      expect(existsSync(join(target, "assets/index-g4.js"))).toBe(true)
+      expect(existsSync(join(target, "assets/index-g3.js"))).toBe(false)
+      // 9 previous builds × one unique new file each; shared.js is already in this build.
+      expect(downloads).toBe(9)
+    } finally {
+      prior.stop()
+      rmSync(target, { recursive: true, force: true })
+    }
   })
 })

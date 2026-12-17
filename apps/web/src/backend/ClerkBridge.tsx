@@ -5,9 +5,10 @@ import { runtime } from "~/lib/runtime"
 import { AuthSession, type AuthState } from "./AuthSession"
 
 /**
- * Clerk's sign-in UI ships from this origin as a lazy chunk (`@clerk/ui`), never from Clerk's CDN, so a blocked or slow
- * clerk.kiko.works/npm path cannot stop sign-in. clerk-js takes the UI constructor as a promise (`clerkUICtor`) once per
- * page, at `clerk.load()`, and awaits it only when a component opens; the promise is page-scoped for that reason.
+ * Clerk's sign-in UI ships from this origin as a lazy chunk (`@clerk/ui`), and clerk-js itself is self-hosted under
+ * `/vendor/clerk/<version>/`, never from Clerk's CDN, so a blocked or slow clerk.kiko.works/npm path cannot stop
+ * sign-in. clerk-js takes the UI constructor as a promise (`clerkUICtor`) once per page, at `clerk.load()`, and awaits
+ * it only when a component opens; the promise is page-scoped for that reason.
  */
 const signInUi = (() => {
   let provide: (ctor: unknown) => void = () => undefined
@@ -72,10 +73,8 @@ function Publish() {
     else if (next?._tag === "SignedOut") signedInRef.current = false
     if (next) runtime.runFork(Effect.flatMap(AuthSession, (auth) => auth.publish(next)))
     if (next?._tag !== "SignedOut") return
-    // A signed-out visitor is about to need the sign-in modal: fetch its UI once the page is idle, not on the click.
-    if (typeof requestIdleCallback !== "function") return signInUi.preload()
-    const idle = requestIdleCallback(signInUi.preload, { timeout: 4_000 })
-    return () => cancelIdleCallback(idle)
+    // A signed-out visitor is about to click Sign In: fetch the self-hosted UI chunk immediately so the click is instant.
+    signInUi.preload()
   }, [clerk, failed, isLoaded, isSignedIn, userId, name, email])
 
   return null
@@ -86,9 +85,14 @@ export default function ClerkBridge({ publishableKey }: { readonly publishableKe
   // Every way out of sign-in comes back to this app, absolute so a flow Clerk finishes on its own pages (a new user's
   // Google sign-up) never falls back to the instance's home, the bare kiko.works.
   const home = `${location.origin}/`
-  const props: ComponentProps<typeof ClerkProvider> & { readonly clerkUICtor: Promise<unknown> } = {
+  const props: ComponentProps<typeof ClerkProvider> & {
+    readonly clerkUICtor: Promise<unknown>
+    readonly __internal_clerkJSUrl: string
+  } = {
     publishableKey,
     prefetchUI: false,
+    // Self-hosted clerk-js: same-origin, immutable-cacheable, immune to a blocked/slow Clerk CDN.
+    __internal_clerkJSUrl: `${location.origin}/vendor/clerk/6.50.1/clerk.browser.js`,
     signInFallbackRedirectUrl: home,
     signUpFallbackRedirectUrl: home,
     afterSignOutUrl: home,

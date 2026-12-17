@@ -209,7 +209,32 @@ describe("persisted queries", () => {
     await act(async () => resolve({ models: ["fresh"] }))
     await settle()
     expect(view.current().data).toEqual({ models: ["fresh"] })
-    expect(JSON.parse(localStorage.getItem(PERSISTED_QUERY_PREFIX + id)!)).toEqual({ models: ["fresh"] })
+    expect(JSON.parse(localStorage.getItem(PERSISTED_QUERY_PREFIX + id)!)).toMatchObject({ v: 1, value: { models: ["fresh"] } })
+  })
+
+  it("drops an expired stored answer and starts loading instead", async () => {
+    const domain = freshDomain()
+    const id = JSON.stringify([domain])
+    localStorage.setItem(
+      PERSISTED_QUERY_PREFIX + id,
+      JSON.stringify({ v: 1, at: Date.now() - 8 * 24 * 60 * 60 * 1000, value: { models: ["ancient"] } }),
+    )
+    let resolve!: (value: { models: string[] }) => void
+    const view = await mount(() => useBackendQuery({ queryKey: [domain], queryFn: () => new Promise((r) => (resolve = r)), persist: true }))
+    expect(view.current().data).toBeUndefined()
+    expect(localStorage.getItem(PERSISTED_QUERY_PREFIX + id)).toBeNull()
+    await act(async () => resolve({ models: ["fresh"] }))
+    await settle()
+    expect(view.current().data).toEqual({ models: ["fresh"] })
+  })
+
+  it("keeps a fresh stored answer with its timestamp", async () => {
+    const domain = freshDomain()
+    const id = JSON.stringify([domain])
+    const at = Date.now() - 60_000
+    localStorage.setItem(PERSISTED_QUERY_PREFIX + id, JSON.stringify({ v: 1, at, value: { models: ["recent"] } }))
+    const view = await mount(() => useBackendQuery({ queryKey: [domain], queryFn: () => new Promise(() => undefined), persist: true }))
+    expect(view.current().data).toEqual({ models: ["recent"] })
   })
 
   it("are not stored unless asked", async () => {
@@ -232,7 +257,7 @@ describe("persisted queries", () => {
     expect(localStorage.getItem(unmounted)).toBeNull()
     expect(localStorage.getItem("unrelated")).toBe("kept")
     expect(view.current().data).toBe(2)
-    expect(localStorage.getItem(PERSISTED_QUERY_PREFIX + JSON.stringify([domain]))).toBe("2")
+    expect(JSON.parse(localStorage.getItem(PERSISTED_QUERY_PREFIX + JSON.stringify([domain]))!).value).toBe(2)
   })
 })
 
@@ -258,7 +283,7 @@ describe("bounded query tracking", () => {
     const oldestId = PERSISTED_QUERY_PREFIX + JSON.stringify([oldest])
     expect(localStorage.getItem(oldestId)).toBeNull()
     const newestId = PERSISTED_QUERY_PREFIX + JSON.stringify([others[others.length - 1]])
-    expect(localStorage.getItem(newestId)).toBe(JSON.stringify("ok"))
+    expect(JSON.parse(localStorage.getItem(newestId)!).value).toBe("ok")
     const persistedCount = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
       .filter((key) => key?.startsWith(PERSISTED_QUERY_PREFIX)).length
     expect(persistedCount).toBe(256)

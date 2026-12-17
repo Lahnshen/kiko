@@ -58,6 +58,8 @@ import {
   pierreTreeStyle,
   titleClippedPierreTreeRow,
 } from "./pierreTreeConfig"
+import { previewKind } from "~/chat/composer/preview-kind"
+import { preloadAttachmentViewer } from "./AttachmentFilePreview"
 import {
   prefetchStoredFile,
   prefetchWorkspaceFile,
@@ -351,6 +353,8 @@ export function FileBrowserPanel({
   const previousTreePathsRef = useRef<readonly string[] | null>(null)
   const syncingSelectionRef = useRef(false)
   const treeSelectionPathRef = useRef<string | null>(null)
+  const prevSelectionPathsRef = useRef<readonly string[]>([])
+  const lastClickOpenRef = useRef<{ readonly path: string; readonly at: number } | null>(null)
   const handledRevealRef = useRef<{ path: string; revealId: number } | null>(null)
   const followedRevealRef = useRef<string | null>(null)
   const pendingCreateRef = useRef<{ readonly tempPath: string; readonly isFolder: boolean } | null>(
@@ -637,11 +641,21 @@ export function FileBrowserPanel({
     icons: T3_PIERRE_TREE_ICONS,
     onSelectionChange: (selectedPaths) => {
       dragMentionRef.current.handleSelectionChange(selectedPaths)
+      const prevPaths = prevSelectionPathsRef.current
+      prevSelectionPathsRef.current = selectedPaths
       if (syncingSelectionRef.current) return
       if (dragMentionRef.current.isDragInProgress()) return
-      const last = selectedPaths.at(-1)
-      if (!last) return
-      const rel = stripTrailingSlash(last)
+      const prevSet = new Set(prevPaths)
+      const picked = selectedPaths.find((p) => !prevSet.has(p)) ?? selectedPaths.at(-1)
+      if (!picked) return
+      const rel = stripTrailingSlash(picked)
+      if (
+        lastClickOpenRef.current &&
+        lastClickOpenRef.current.path === rel &&
+        performance.now() - lastClickOpenRef.current.at < 150
+      ) {
+        return
+      }
       const entry = metaByTreePathRef.current.get(rel)
       if (!entry) return
       const target = openTargetForMeta(entry)
@@ -1342,21 +1356,20 @@ export function FileBrowserPanel({
               ) {
                 return
               }
-              const selected = model.getSelectedPaths()
-              const path = selected.length === 1 ? selected[0] : undefined
-              if (!path) return
-              const rel = stripTrailingSlash(path)
+              const row = event.nativeEvent
+                .composedPath()
+                .find(
+                  (node): node is HTMLElement =>
+                    node instanceof HTMLElement && node.matches("button[data-type='item']"),
+                )
+              const rawPath = row?.getAttribute("data-item-path")
+              if (!rawPath) return
+              const rel = stripTrailingSlash(rawPath)
               const entry = metaByTreePathRef.current.get(rel)
               if (!entry || entry.kind !== "file") return
-              const clickedSelectedRow = event.nativeEvent
-                .composedPath()
-                .some(
-                  (node) =>
-                    node instanceof HTMLElement && node.getAttribute("data-item-path") === path,
-                )
-              if (!clickedSelectedRow) return
               const target = openTargetForMeta(entry)
               if (!target) return
+              lastClickOpenRef.current = { path: rel, at: performance.now() }
               treeSelectionPathRef.current = rel
               onOpenFileRef.current(target, event.detail >= 2 ? "kept" : defaultOpenModeRef.current)
             }}
@@ -1379,11 +1392,16 @@ export function FileBrowserPanel({
                 if (entry.source === "workspace") {
                   prefetchWorkspaceFile(entry.wsPath)
                 } else {
-                  prefetchStoredFile(
-                    entry.fileId,
-                    `/api/files/${encodeURIComponent(entry.fileId)}`,
-                    entry.size,
-                  )
+                  const kind = previewKind(entry.name, entry.mime)
+                  preloadAttachmentViewer(kind)
+                  // Video & audio stream natively via HTTP Range requests; avoid downloading full binaries on hover sweeps.
+                  if (kind !== "video" && kind !== "audio") {
+                    prefetchStoredFile(
+                      entry.fileId,
+                      `/api/files/${encodeURIComponent(entry.fileId)}`,
+                      entry.size,
+                    )
+                  }
                 }
               }, 60)
             }}

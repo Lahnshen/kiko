@@ -41,9 +41,9 @@ export default function MarkdownMermaidCodeBlock({
   const canShowDiagram = !isStreaming && code.trim().length > 0
   const showDiagram = canShowDiagram && !showCode
   const toggleLabel = showCode ? "Show diagram" : "Show code"
-  // The first line names the kind of diagram: load its renderer while the rest streams.
-  const kindKnown = isStreaming && code.includes("\n")
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- starts loading the diagram renderer while the fence still streams
+  // Preload the diagram parser as soon as the first line is known (both streaming and static markdown files).
+  const kindKnown = code.includes("\n") || (!isStreaming && code.trim().length > 0)
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- starts loading the diagram renderer as soon as the diagram kind is known
   useEffect(() => {
     if (kindKnown) preloadDiagram(code)
     // Only the first line matters, and only once it is known.

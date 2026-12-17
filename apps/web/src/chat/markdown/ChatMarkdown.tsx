@@ -29,9 +29,17 @@ import type { TockSlotEntryDescriptor } from "@tock/package-sdk/client"
 import { PackageErrorBoundary } from "~/packages/PackageErrorBoundary"
 import { useAdditiveSlotEntries, usePackageSlotSnapshot } from "~/packages/slot-store"
 
-const LazyMarkdownMermaidCodeBlock = lazyChunk(() => import("./MarkdownMermaidCodeBlock"))
+const loadMarkdownMermaidCodeBlock = () => import("./MarkdownMermaidCodeBlock")
+const LazyMarkdownMermaidCodeBlock = lazyChunk(loadMarkdownMermaidCodeBlock)
 const LazyStreamingFlowchart = lazyChunk(() => import("~/flowchart/StreamingFlowchart"))
 const LazyInlineExcalidrawBlock = lazyChunk(() => import("~/flowchart/excalidraw/InlineExcalidrawBlock"))
+
+export function preloadMarkdownMermaidBlock(): void {
+  void loadMarkdownMermaidCodeBlock()
+    .then(() => import("./MermaidDiagram"))
+    .then((m) => m.preloadCommonDiagrams())
+    .catch(() => {})
+}
 
 export interface ChatMarkdownProps {
   readonly text: string

@@ -44,6 +44,11 @@ export default Alchemy.Stack(
     const workerName = yield* Config.String("KIKO_WORKER_NAME").pipe(Config.withDefault("kiko"));
     const defaultTimezone = yield* Config.String("DEFAULT_TIMEZONE").pipe(Config.withDefault("UTC"));
     const vaultMasterKey = yield* Config.Redacted("VAULT_MASTER_KEY");
+    const archiveDb = yield* Cloudflare.D1.Database("ArchiveDb", {
+      name: `${workerName}-archive`,
+      migrations: "./apps/server/migrations/d1",
+    });
+    const edgeKv = yield* Cloudflare.KV.Namespace("EdgeKv", { title: `${workerName}-edge` });
 
     const optionalEnv: Record<string, string | Redacted.Redacted<string>> = {};
     for (const key of OPTIONAL_VARS) {
@@ -60,7 +65,7 @@ export default Alchemy.Stack(
       main: "./apps/server/src/index.ts",
       compatibility: {
         date: "2026-09-01",
-        flags: ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
+        flags: ["nodejs_compat"],
       },
       codeUpdateStrategy: {
         mode: "deferred",
@@ -98,6 +103,13 @@ export default Alchemy.Stack(
         VAULT_MASTER_KEY: vaultMasterKey,
         DEFAULT_TIMEZONE: defaultTimezone,
         ...optionalEnv,
+        TOCK_ARCHIVE_DB: archiveDb,
+        EDGE_KV: edgeKv,
+        FILES_S3: Cloudflare.R2.S3Credentials(files, { access: "read-write" }),
+        AGENT_WORKFLOW: Cloudflare.Workflow("TockAgentWorkflow", {
+          workflowName: `${workerName}-agent-loop`,
+          className: "TockAgentWorkflow",
+        }),
       },
     });
 

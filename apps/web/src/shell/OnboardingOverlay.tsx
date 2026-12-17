@@ -204,17 +204,17 @@ function signInNotice(state: AuthState, hintUserId: string | null): SignInNotice
   if (state._tag === "Unavailable")
     return {
       title: "Sign-in service unreachable",
-      detail: "Yuki couldn't reach clerk.kiko.works. An ad blocker, a firewall or your network may be blocking it.",
+      detail: "Yuki couldn't reach the sign-in service. An ad blocker, a firewall or your network may be blocking it.",
       retry: true,
       blocking: true,
     }
   if (state._tag !== "Loading") return null
   if (hintUserId)
     return state.slow
-      ? { title: "Signing in is taking longer than usual", detail: "clerk.kiko.works is slow to answer.", retry: true, blocking: true }
+      ? { title: "Signing in is taking longer than usual", detail: "The sign-in service is slow to answer.", retry: true, blocking: true }
       : { title: "Signing you in…", detail: "Checking your account.", retry: false, blocking: true }
   return state.slow
-    ? { title: "Sign-in is slow to load", detail: "clerk.kiko.works is slow to answer. Your click opens sign-in once it arrives.", retry: true, blocking: false }
+    ? { title: "Sign-in is slow to load", detail: "The sign-in service is slow to answer. Your click opens sign-in once it arrives.", retry: true, blocking: false }
     : null
 }
 
@@ -298,8 +298,9 @@ export function OnboardingOverlay({
   const [selectedModel, setSelectedModel] = useState<string | null>(null)
   const [waking, setWaking] = useState(false)
 
-  const canQueryBackend = Boolean(backend) || !enabled
-  const providersQuery = useProvidersQuery(canQueryBackend && step >= 1)
+  // Provider metadata starts as soon as the signed-in user's backend is known, before step 1 paints.
+  const canQueryBackend = !enabled || (isSignedIn && Boolean(backend))
+  const providersQuery = useProvidersQuery(canQueryBackend)
   const mcpQuery = useMcpServersQuery(canQueryBackend && step >= 2)
   const setApiKeyMutation = useProviderSetApiKeyMutation()
   const oauthStartMutation = useProviderOAuthStartMutation()
@@ -686,7 +687,7 @@ export function OnboardingOverlay({
                 <SignInNotice
                   notice={{
                     title: "Sign-in didn't open",
-                    detail: "Yuki couldn't reach the sign-in service (clerk.kiko.works). Check your connection, then try again.",
+                    detail: "Yuki couldn't reach the sign-in service. Check your connection, then try again.",
                     retry: false,
                     blocking: false,
                   }}

@@ -11,6 +11,8 @@ import * as Schema from "effect/Schema";
  * (a D1 read from the edge measured +200 ms on every call). HttpOnly: the page never sees the key.
  */
 const COOKIE = "__Host-kiko_gw";
+/** Non-HttpOnly expiry timestamp companion (zero secrets) so client boot knows whether `__Host-kiko_gw` is warm without calling Clerk. */
+const EXP_COOKIE = "kiko_gw_exp";
 const TIME_TO_LIVE_S = 7 * 24 * 60 * 60;
 const COOKIE_PATTERN = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`);
 const AES_KEY_CACHE_MAX_ENTRIES = 16;
@@ -70,8 +72,21 @@ export const issue = Effect.fn("GatewaySession.issue")(function* (
   return `${COOKIE}=${Base64Url.encode(iv)}.${Base64Url.encode(new Uint8Array(sealed))}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${TIME_TO_LIVE_S}`;
 });
 
+/** Both `Set-Cookie` headers: the HttpOnly encrypted session + non-HttpOnly `kiko_gw_exp` expiry hint. */
+export const issuePair = Effect.fn("GatewaySession.issuePair")(function* (
+  backend: { readonly clerkUserId: string; readonly backendOrigin: string; readonly accessKey: string },
+  masterKey: string,
+) {
+  const expMs = (Math.floor((yield* Clock.currentTimeMillis) / 1000) + TIME_TO_LIVE_S) * 1000;
+  const sessionCookie = yield* issue(backend, masterKey);
+  const expCookie = `${EXP_COOKIE}=${expMs}; Path=/; Secure; SameSite=Strict; Max-Age=${TIME_TO_LIVE_S}`;
+  return [sessionCookie, expCookie] as const;
+});
+
 /** `Set-Cookie` that ends the session, on sign-out and disconnect. */
 export const cleared = `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`;
+export const clearedExp = `${EXP_COOKIE}=; Path=/; Secure; SameSite=Strict; Max-Age=0`;
+export const clearedPair = [cleared, clearedExp] as const;
 
 /** The session a request's gateway cookie carries, if this deployment sealed it and it has not expired. */
 export const read = Effect.fn("GatewaySession.read")(function* (headers: Headers, masterKey: string) {

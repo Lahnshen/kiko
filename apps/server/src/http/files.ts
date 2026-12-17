@@ -241,7 +241,7 @@ export const handleFileDownload = Effect.fn("Files.download")(function* (
     }
   }
 
-  if (!found && presignCredentials && ownerHash) {
+  if (!found && ownerHash) {
     if (env.EDGE_KV) {
       const kv = env.EDGE_KV;
       const key = `file:${ownerHash}:${fileId}`;
@@ -275,6 +275,13 @@ export const handleFileDownload = Effect.fn("Files.download")(function* (
         };
       }
     }
+    if (found?.kind === "r2" && edgeCache && metaCacheKey) {
+      const locator = Response.json(
+        { meta: found.meta, r2Key: found.r2Key },
+        { headers: { "cache-control": FILE_META_CACHE_CONTROL } },
+      );
+      yield* Effect.promise(() => edgeCache.put(metaCacheKey, locator).catch(() => undefined));
+    }
   }
 
   if (!found) {
@@ -289,14 +296,18 @@ export const handleFileDownload = Effect.fn("Files.download")(function* (
   }
   if (!found) return Response.json({ ok: false, error: "not_found" }, { status: 404 });
 
+  const active = isActiveMimeType(found.meta.mime);
+
   if (found.kind === "r2" && presignCredentials) {
+    const wantsInline = requestUrl?.searchParams.get("disposition") === "inline";
     const presigned = yield* Effect.promise(() =>
       presignR2Url({
         credentials: presignCredentials,
         method: "GET",
         key: found.r2Key,
         expiresSeconds: FILE_PRESIGN_GET_TTL_SECONDS,
-        responseContentDisposition: attachmentDisposition(found.meta.name),
+        responseContentDisposition:
+          wantsInline && !active ? inlineDisposition(found.meta.name) : attachmentDisposition(found.meta.name),
         responseContentType: safeDownloadContentType(found.meta.mime),
       }),
     );
@@ -311,16 +322,22 @@ export const handleFileDownload = Effect.fn("Files.download")(function* (
   }
 
   const total = found.kind === "inline" ? found.bytes.byteLength : found.meta.size;
-  const active = isActiveMimeType(found.meta.mime);
+  const etag = `"${fileId}"`;
   const baseHeaders: Record<string, string> = {
     "content-type": found.meta.mime,
     "accept-ranges": "bytes",
     "cache-control": "private, max-age=31536000, immutable",
+    etag,
     "x-file-size": String(total),
     "content-disposition": active ? attachmentDisposition(found.meta.name) : inlineDisposition(found.meta.name),
     "x-content-type-options": "nosniff",
     ...(active ? { "content-security-policy": ACTIVE_CONTENT_CSP } : {}),
   };
+
+  const ifNoneMatch = request.headers.get("if-none-match");
+  if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}` || ifNoneMatch === "*")) {
+    return new Response(null, { status: 304, headers: baseHeaders });
+  }
 
   if (request.method === "HEAD") {
     return new Response(null, { headers: { ...baseHeaders, "content-length": String(total) } });

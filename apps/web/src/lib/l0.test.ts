@@ -29,23 +29,24 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe("index.html's 1:1 default Kiko main L0 shell", () => {
-  it("paints the default borderless Kiko main shell with zero fake bubbles and no prior localStorage snapshot", () => {
+describe("index.html's responsive shimmering L0 skeleton shell", () => {
+  it("paints the responsive shimmering skeleton shell with chat bubbles and sidebar rows", () => {
     const l0 = paint("/c/chat-1")
     expect(l0).not.toBeNull()
     expect(window.__kikoL0).toBe(l0)
     expect(l0?.querySelector(".l0-side")).not.toBeNull()
     expect(l0?.querySelector(".l0-chat")).not.toBeNull()
     expect(l0?.querySelector(".l0-comp")).not.toBeNull()
-    expect(l0?.querySelector(".l0-bub")).toBeNull()
-    expect(l0?.innerHTML).toContain("border:0")
+    expect(l0?.querySelector(".l0-bub")).not.toBeNull()
+    expect(l0?.querySelector(".l0-b")).not.toBeNull()
     expect(l0?.querySelector("img")?.getAttribute("src")).toBe("/brand/yuki-fuji.svg")
   })
 
-  it("honors saved sidebar width and collapsed state across routes", () => {
+  it("paints route-specific skeletons and honors saved sidebar width and collapsed state", () => {
     localStorage.setItem("kiko.sidebar.width.v1", "312")
     const routinesL0 = paint("/routines")
     expect(routinesL0?.querySelector(".l0-side")).not.toBeNull()
+    expect(routinesL0?.querySelector(".l0-routines")).not.toBeNull()
     expect(routinesL0?.innerHTML).toContain("width:312px")
 
     routinesL0?.remove()
@@ -53,7 +54,7 @@ describe("index.html's 1:1 default Kiko main L0 shell", () => {
     localStorage.setItem("kiko.react.workspace.v1", JSON.stringify({ state: { sidebarOpen: false } }))
     const collapsedL0 = paint("/explore")
     expect(collapsedL0?.querySelector(".l0-side")).toBeNull()
-    expect(collapsedL0?.querySelector(".l0-comp")).not.toBeNull()
+    expect(collapsedL0?.querySelector(".l0-explore")).not.toBeNull()
   })
 
   it("skips standalone artifact and callback routes", () => {

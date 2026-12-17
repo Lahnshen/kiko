@@ -18,35 +18,68 @@ function serializeCodeBlockToMarkdown(source: string, language: string | null): 
   return `${fence}${language ?? ""}\n${code}\n${fence}\n\n`
 }
 
-type Pele = typeof import("pele/lazy")
-type PeleLoad = { readonly status: "loaded"; readonly pele: Pele } | { readonly status: "failed" }
+export type Pele = typeof import("pele/lazy")
+export type PeleLoad = { readonly status: "loaded"; readonly pele: Pele } | { readonly status: "failed" }
 
 let coreLoad: Promise<PeleLoad> | null = null
 // Each diagram type is its own chunk, so a chat with one flowchart loads only
 // the flowchart parser and layout.
 const diagramLoads = new Map<DiagramType, Promise<PeleLoad>>()
 
-function loadCore(): Promise<PeleLoad> {
+const MAX_RENDERED_SVG_CACHE = 64
+const renderedSvgCache = new Map<string, string>()
+
+function getCachedDiagramSvg(key: string): string | null {
+  const hit = renderedSvgCache.get(key)
+  if (hit === undefined) return null
+  renderedSvgCache.delete(key)
+  renderedSvgCache.set(key, hit)
+  return hit
+}
+
+function setCachedDiagramSvg(key: string, html: string): void {
+  if (renderedSvgCache.has(key)) renderedSvgCache.delete(key)
+  renderedSvgCache.set(key, html)
+  while (renderedSvgCache.size > MAX_RENDERED_SVG_CACHE) {
+    const oldest = renderedSvgCache.keys().next().value
+    if (oldest === undefined) break
+    renderedSvgCache.delete(oldest)
+  }
+}
+
+export function loadPeleCore(): Promise<PeleLoad> {
   coreLoad ??= import("pele/lazy").then(
     (pele): PeleLoad => ({ status: "loaded", pele }),
-    (): PeleLoad => ({ status: "failed" }),
+    (): PeleLoad => {
+      coreLoad = null
+      return { status: "failed" }
+    },
   )
   return coreLoad
 }
 
-function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
+export function loadPeleDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
   let load = diagramLoads.get(type)
   if (!load) {
     load = pele.load(type).then(
-      (): PeleLoad => ({ status: "loaded", pele }),
-      (): PeleLoad => ({ status: "failed" }),
+      (ok): PeleLoad => {
+        if (ok === false) {
+          diagramLoads.delete(type)
+          return { status: "failed" }
+        }
+        return { status: "loaded", pele }
+      },
+      (): PeleLoad => {
+        diagramLoads.delete(type)
+        return { status: "failed" }
+      },
     )
     diagramLoads.set(type, load)
   }
   return load
 }
 
-function detectDiagramType(pele: Pele, source: string): DiagramType | null {
+export function detectPeleDiagramType(pele: Pele, source: string): DiagramType | null {
   try {
     return pele.detectType(source)
   } catch {
@@ -56,13 +89,24 @@ function detectDiagramType(pele: Pele, source: string): DiagramType | null {
 
 /**
  * Loads the renderer and the parser for `source`'s kind of diagram ahead of time: a block calls it while its code still
- * streams, so the diagram can draw the moment the fence closes instead of leaving the block blank while it loads.
+ * streams or when a markdown document opens, so the diagram draws immediately instead of flashing blank.
  */
 export function preloadDiagram(source: string): void {
-  void loadCore().then((core) => {
+  void loadPeleCore().then((core) => {
     if (core.status !== "loaded") return
-    const type = detectDiagramType(core.pele, themedDiagramSource(source).trim())
-    if (type) void loadDiagramType(core.pele, type)
+    const type = detectPeleDiagramType(core.pele, themedDiagramSource(source).trim())
+    if (type) void loadPeleDiagramType(core.pele, type)
+  })
+}
+
+let commonDiagramsPreloaded = false
+export function preloadCommonDiagrams(): void {
+  if (commonDiagramsPreloaded) return
+  commonDiagramsPreloaded = true
+  void loadPeleCore().then((core) => {
+    if (core.status !== "loaded") return
+    void loadPeleDiagramType(core.pele, "flowchart")
+    void loadPeleDiagramType(core.pele, "sequence")
   })
 }
 
@@ -442,9 +486,9 @@ export function MermaidDiagram({
   const [, setAttempt] = useState(0)
   const [renderError, setRenderError] = useState<string | null>(null)
   const trimmedSource = themedDiagramSource(source).trim()
-  const core = use(loadCore())
-  const type = core.status === "loaded" ? detectDiagramType(core.pele, trimmedSource) : null
-  const load = core.status === "loaded" && type ? use(loadDiagramType(core.pele, type)) : core
+  const core = use(loadPeleCore())
+  const type = core.status === "loaded" ? detectPeleDiagramType(core.pele, trimmedSource) : null
+  const load = core.status === "loaded" && type ? use(loadPeleDiagramType(core.pele, type)) : core
   const math = trimmedSource.includes("$$") ? use(loadMath()) : null
 
   // Re-created, and so remounted, whenever the renderer, math support or source changes.
@@ -456,6 +500,16 @@ export function MermaidDiagram({
     const fontFamilyMono = cs.getPropertyValue("--pele-font-mono").trim() || undefined
     const fontSize = type === "sequence" ? SEQUENCE_FONT_SIZE : DEFAULT_FONT_SIZE
     const padding = type === "sequence" ? SEQUENCE_PADDING : DIAGRAM_PADDING
+    const cacheKey = `${type ?? ""}\0${fontFamily}\0${fontFamilyMono ?? ""}\0${trimmedSource}`
+    const cachedHtml = getCachedDiagramSvg(cacheKey)
+    if (cachedHtml) {
+      container.innerHTML = cachedHtml
+      setRenderError(null)
+      return () => {
+        disposed = true
+        container.innerHTML = ""
+      }
+    }
     const mounted = load.pele.mount(container, trimmedSource, {
       links: false,
       images: false,
@@ -472,6 +526,7 @@ export function MermaidDiagram({
       ...(math ? { math, sanitize: sanitizeMathDiagramSvg } : { sanitize: sanitizeDiagramSvg }),
       onRender: () => {
         annotateSequencePhases(container)
+        if (container.querySelector("svg")) setCachedDiagramSvg(cacheKey, container.innerHTML)
         setRenderError(null)
       },
       onError: (error) =>
@@ -480,6 +535,7 @@ export function MermaidDiagram({
         ),
     })
     annotateSequencePhases(container)
+    if (container.querySelector("svg")) setCachedDiagramSvg(cacheKey, container.innerHTML)
     ensureAlloFontThenRefresh(() => mounted.refresh(), () => disposed)
     return () => {
       disposed = true

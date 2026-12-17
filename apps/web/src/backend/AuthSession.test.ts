@@ -167,6 +167,25 @@ describe("AuthSession with Clerk", () => {
     expect(states.clerkFailure).toEqual({ _tag: "Unavailable" })
   })
 
+  it("becomes unavailable when the self-hosted Clerk script fails to load", async () => {
+    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", KEY)
+    const state = await run(
+      Effect.gen(function* () {
+        const auth = yield* AuthSession
+        yield* Effect.yieldNow
+        const script = document.createElement("script")
+        script.type = "application/json"
+        script.src = `${location.origin}/vendor/clerk/6.50.1/clerk.browser.js`
+        document.body.append(script)
+        script.dispatchEvent(new Event("error"))
+        script.remove()
+        yield* Effect.yieldNow
+        return yield* SubscriptionRef.get(auth.state)
+      }),
+    )
+    expect(state).toEqual({ _tag: "Unavailable" })
+  })
+
   it("does not overwrite a settled state when the script fails later", async () => {
     vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", KEY)
     const state = await run(

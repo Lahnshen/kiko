@@ -29,7 +29,7 @@ const decodeStored = Schema.decodeUnknownOption(Schema.fromJsonString(StoredBack
 const encodeStored = Schema.encodeSync(Schema.fromJsonString(StoredBackend))
 
 /** Reads the stored config; a corrupt or foreign value is dropped, never thrown at boot. */
-function readStoredBackend(): Option.Option<StoredBackend> {
+export function readStoredBackend(): Option.Option<StoredBackend> {
   const raw = withStorage("local", (store) => store.getItem(BACKEND_CONFIG_KEY)) ?? null
   if (raw === null) return Option.none()
   const decoded = decodeStored(raw)

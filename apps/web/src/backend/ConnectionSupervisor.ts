@@ -78,9 +78,10 @@ const STREAM_RETRY = Schedule.min([Schedule.exponential("1 second"), Schedule.sp
 const HEALTH_TIMEOUT = "8 seconds"
 const CALL_TIMEOUT_MS = 15_000
 const WAIT_OPEN = "5 seconds"
-const LIVENESS_TIMEOUT = "8 seconds"
-/** An open socket that has carried no frame for this long, pings included, is reported as not answering. */
-const SILENT_AFTER_MS = 6_000
+/** A reply to the 25 s keep-alive ping arrives well inside this. */
+const LIVENESS_TIMEOUT = "12 seconds"
+/** Pings run every 25 s, so an open socket with no frame (pong included) for longer than this is not answering. */
+const SILENT_AFTER_MS = 32_000
 /** A socket that lived this long resets the backoff; a shorter one keeps backing off instead of tight-looping. */
 const STABLE_AFTER_MS = 5_000
 
@@ -218,7 +219,15 @@ export const layer = Layer.effect(
      */
     const refusedByGateway = (refusal: string, httpStatus: number) =>
       refusal === "no_session"
-        ? Effect.as(Effect.forkDetach(Effect.ignore(sync.refresh)), new ConnectionTransientError({ reason: "session_pending", httpStatus }))
+        ? Effect.as(
+            Effect.forkDetach(
+              sync.refresh.pipe(
+                Effect.tap((refreshed) => (Option.isSome(refreshed) ? wake : Effect.void)),
+                Effect.ignore,
+              ),
+            ),
+            new ConnectionTransientError({ reason: "session_pending", httpStatus }),
+          )
         : Effect.succeed(
           refusal === "no_backend"
             ? new ConnectionBlockedError({ reason: "no_backend", httpStatus })
@@ -323,7 +332,7 @@ export const layer = Layer.effect(
       })
       const protocol = Layer.effect(
         RpcClient.Protocol,
-        RpcClient.makeProtocolSocket({ pingInterval: "2.5 seconds", pingTimeout: "27.5 seconds", retryTransientErrors: false, retryPolicy: Schedule.recurs(0) }),
+        RpcClient.makeProtocolSocket({ pingInterval: "25 seconds", pingTimeout: "27.5 seconds", retryTransientErrors: false, retryPolicy: Schedule.recurs(0) }),
       ).pipe(
         Layer.provide(Socket.layerWebSocket(endpoint.wsUrl, { openTimeout: "10 seconds" })),
         Layer.provide(frameStampingWebSocket((socket) => {
