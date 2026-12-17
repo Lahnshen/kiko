@@ -263,7 +263,13 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(networkFirstUserFile(request, url.href))
     return
   }
-  if (url.pathname.startsWith("/api/")) return
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/s/") ||
+    url.pathname.startsWith("/slate-runtime/")
+  ) {
+    return
+  }
 
   if (isStaticAssetPath(url.pathname)) {
     event.respondWith(cacheFirst(STATIC_CACHE, request, url.href))

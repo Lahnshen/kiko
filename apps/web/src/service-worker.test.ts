@@ -266,12 +266,12 @@ describe("generated service worker caches", () => {
     expect((await offline.response!).type).toBe("error")
   })
 
-  it("does not intercept navigations to /sw.js or /api/ routes", async () => {
+  it("does not intercept navigations to /sw.js, /api/, /s/, or /slate-runtime/ routes", async () => {
     const fetchMock = vi.fn(async () => shellResponse("<html>network</html>"))
     const harness = createHarness(fetchMock)
     await harness.cacheFor("yuki-shell-build-1").put("/", shellResponse("<html>cached-shell</html>"))
 
-    for (const pathname of ["/sw.js", "/api/sessions"]) {
+    for (const pathname of ["/sw.js", "/api/sessions", "/s/daily-momentum-m1zmzi/", "/slate-runtime/v2/probe.js"]) {
       const result = await harness.dispatch("fetch", { request: request(pathname, "GET", "navigate") })
       expect(result.response).toBeUndefined()
       expect(result.waits).toHaveLength(0)
