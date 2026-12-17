@@ -802,6 +802,8 @@ function purgeThread(id: string): void {
   chats.delete(id)
   warmCache.delete(id)
   idbTailChecked.delete(id)
+  pendingWarmHistory.delete(id)
+  pendingRead.delete(id)
   lastCachedKey.delete(id)
   fresh.delete(id)
   readFromMap.delete(id)
@@ -1331,13 +1333,18 @@ export function openThread(sessionId: string): void {
 /** History a hovered or focused chat loads before it is opened: a page past its window, so its first scroll up is local. */
 const HISTORY_ON_WARM = 120
 const warmingHistory = new Set<string>()
+const pendingWarmHistory = new Set<string>()
+const pendingRead = new Set<string>()
 
 export function warmThread(sessionId: string): void {
   if (!sessionId || typeof sessionId !== "string" || !sessionId.trim()) return
   paintCachedThread(sessionId)
   const chat = chats.get(sessionId)
   const streamed = streams.has(sessionId)
-  if (chat?.streamId) void prefetchHistory(sessionId, HISTORY_ON_WARM)
+  if (chat?.streamId) {
+    if (isBackendConnected()) void prefetchHistory(sessionId, HISTORY_ON_WARM)
+    else pendingWarmHistory.add(sessionId)
+  }
   if (streamed) {
     if (!chat?.streamId) warmingHistory.add(sessionId)
     return
@@ -1355,6 +1362,10 @@ function markRead(sessionId: string): void {
   if (!session?.meta?.unread) return
   if (useAppStore.getState().activeThreadId !== sessionId) return
   if (typeof document !== "undefined" && document.hidden) return
+  if (!isBackendConnected()) {
+    pendingRead.add(sessionId)
+    return
+  }
   void callBackend("thread.read", { threadId: sessionId, at: Date.now() }).catch(unless(isRequestError))
 }
 
@@ -1664,6 +1675,16 @@ export function onConnectionPhase(connection: ConnectionPhase): void {
     return
   }
   Latch.openUnsafe(connectionLatch)
+  if (pendingWarmHistory.size > 0) {
+    const ids = [...pendingWarmHistory]
+    pendingWarmHistory.clear()
+    for (const id of ids) void prefetchHistory(id, HISTORY_ON_WARM)
+  }
+  if (pendingRead.size > 0) {
+    const ids = [...pendingRead]
+    pendingRead.clear()
+    for (const id of ids) markRead(id)
+  }
   if (!useAppStore.getState().owner) {
     void callBackend("owner.get", {})
       .then((owner) => useAppStore.setState({ owner }))
@@ -1708,7 +1729,7 @@ function loadOlder(sessionId: string): Promise<void> {
  * never meets the edge of what is loaded. Stops quietly when the backend can't answer; scrolling asks again.
  */
 export async function prefetchHistory(sessionId: string, loaded: number): Promise<void> {
-  while (olderCursor(chatOf(sessionId)) !== null && chatOf(sessionId).entries.length < loaded) {
+  while (isBackendConnected() && olderCursor(chatOf(sessionId)) !== null && chatOf(sessionId).entries.length < loaded) {
     const before = chatOf(sessionId).entries.length
     const ok = await loadOlder(sessionId).then(
       () => true,

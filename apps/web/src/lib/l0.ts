@@ -58,15 +58,24 @@ export function retireL0Paint(force = false): void {
   fadeAway(l0)
 }
 
+/** Removes the snapshot-only stylesheet/font declarations and restores the app beneath the paint layer. */
+function finishRemoval(l0: HTMLElement): void {
+  l0.remove()
+  document.getElementById("kiko-instant-style")?.remove()
+  const app = document.getElementById("app")
+  app?.removeAttribute("inert")
+  app?.removeAttribute("aria-hidden")
+}
+
 /** Compositor-only opacity fade (replaces the old 420ms non-composited mask-position sweep). */
 function fadeAway(l0: HTMLElement): void {
   const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
   if (reduced) {
-    l0.remove()
+    finishRemoval(l0)
     return
   }
   l0.style.opacity = "0"
-  window.setTimeout(() => l0.remove(), L0_FADE_MS)
+  window.setTimeout(() => finishRemoval(l0), L0_FADE_MS)
 }
 
 export function forgetRememberedScreen(): void {

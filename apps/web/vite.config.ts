@@ -1,5 +1,4 @@
 import { execSync } from "node:child_process"
-import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { join } from "node:path"
 import react from "@vitejs/plugin-react"
@@ -37,6 +36,15 @@ function resolveWebBuildId(): string {
 function emitBuildMeta(buildId: string): Plugin {
   return {
     name: "kiko-build-meta",
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        return html.replace(
+          "</head>",
+          `<meta name="kiko-build" content="${buildId.replace(/"/g, "&quot;")}">\n  </head>`,
+        )
+      },
+    },
     generateBundle() {
       this.emitFile({
         type: "asset",
@@ -86,16 +94,6 @@ function stubExcalidrawMermaid(): Plugin {
   }
 }
 
-function inlineBootLogo(): Plugin {
-  const logoSvg = readFileSync(join(import.meta.dirname, "public/brand/yuki-fuji.svg"), "utf8").trim()
-  return {
-    name: "kiko-inline-boot-logo",
-    transformIndexHtml(html) {
-      return html.replace('<img src="/brand/yuki-fuji.svg" alt="" />', logoSvg)
-    },
-  }
-}
-
 function preloadFonts(): Plugin {
   return {
     name: "kiko-preload-fonts",
@@ -130,7 +128,6 @@ export default defineConfig(({ command }) => {
     plugins: [
       wordsWasmUrl(),
       stubExcalidrawMermaid(),
-      inlineBootLogo(),
       preloadFonts(),
       ...(command === "build" && !fixturesEnabled
         ? [
