@@ -255,6 +255,7 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
   const contentOf = () => (viewport.firstElementChild instanceof HTMLElement ? viewport.firstElementChild : null)
   let top = viewport.scrollTop
   let height = contentOf()?.offsetHeight ?? 0
+  let pendingShrinkUntil = 0
   let input = Number.NEGATIVE_INFINITY
   let lastActive = Number.NEGATIVE_INFINITY
   let wasActive = false
@@ -308,17 +309,20 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
   }
 
   const settle = () => {
+    const now = performance.now()
     const nextTop = viewport.scrollTop
     const nextHeight = contentOf()?.offsetHeight ?? 0
     const moved = nextTop - top
     const grew = nextHeight - height
     top = nextTop
     if (moved === 0) {
-      if (grew < 0) height = nextHeight
+      if (grew < 0) {
+        height = nextHeight
+        pendingShrinkUntil = now + 80
+      }
       return
     }
     height = nextHeight
-    const now = performance.now()
     const isActive = active()
     if (isActive && !wasActive) input = Number.NEGATIVE_INFINITY
     wasActive = isActive
@@ -327,7 +331,9 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
     const distance = viewport.scrollHeight - nextTop - viewport.clientHeight
     // Tolerates LegendList's 2-step estimate-then-measure scroll when growing at the end so step 1 never snaps.
     const atEnd = distance <= 2 || (moved > 0 && grew > 0 && distance <= Math.max(64, grew + 16))
-    const follows = moved > 0 || (moved < 0 && grew < 0)
+    const shrank = grew < 0 || now < pendingShrinkUntil
+    if (moved < 0 && shrank) pendingShrinkUntil = 0
+    const follows = moved > 0 || (moved < 0 && shrank)
     if (follows && atEnd && Math.abs(moved) <= 600) slide(moved)
   }
 
