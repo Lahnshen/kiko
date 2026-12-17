@@ -8,6 +8,10 @@
     {
       "pattern": "artifacts.kiko.works",
       "custom_domain": true
+    },
+    {
+      "pattern": "artifacts.kiko.works/*",
+      "zone_name": "kiko.works"
     }
   ],
   "assets": {
