@@ -4,7 +4,8 @@
     "apps/web/public/vendor/**",
     "apps/web/vendor/bklit/**",
     "apps/web/public/slate-runtime/**",
-    "apps/artifacts/dist/**"
+    "apps/artifacts/dist/**",
+    "apps/artifacts/vendor/**"
   ],
   "jsPlugins": [
     "./packages/lint/index.ts",

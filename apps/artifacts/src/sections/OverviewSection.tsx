@@ -59,9 +59,9 @@ const SECTIONS: readonly {
   {
     id: "data",
     title: "Data, Status & Charts",
-    count: "17 + Recharts",
+    count: "Charts · Bklit UI",
     summary:
-      "Table, BarChart, Gauge, SplitBar, Badge, StatusChip, StatusIndicator, StatusRow, Avatar, IconTile, Code, Snippet, Kbd, SecretValue, Qr, Visual, Recharts.",
+      "Table, Bklit BarChart and AreaChart, Badge, StatusChip, StatusIndicator, StatusRow, Avatar, IconTile, Code, Snippet, Kbd, SecretValue, Qr, Visual.",
   },
   {
     id: "icons",
@@ -155,7 +155,7 @@ export function OverviewSection({
               </StatusChip>
             </Inline>
             <p {...bodyMuted()}>
-              React 19 + @tempoxyz/ds + Recharts + 26 lazy utility packs, paired with an optional
+              React 19 + @tempoxyz/ds + Bklit UI + 26 lazy utility packs, paired with an optional
               QuickJS server.ts backed by per-app Durable Object SQLite, KV, WebSockets, SSE,
               webhooks, cron, and MCP.
             </p>
@@ -217,11 +217,7 @@ export function OverviewSection({
                 </Inline>
                 <p {...bodyMuted()}>{section.summary}</p>
                 <Inline justify="start">
-                  <Button
-                    size="small"
-                    variant="secondary"
-                    onClick={() => onNavigate(section.id)}
-                  >
+                  <Button size="small" variant="secondary" onClick={() => onNavigate(section.id)}>
                     Open
                     <ArrowRight />
                   </Button>

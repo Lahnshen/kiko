@@ -2,9 +2,7 @@ import { useState } from "react";
 import {
   Avatar,
   Badge,
-  BarChart,
   Code,
-  Gauge,
   Grid,
   IconTile,
   Inline,
@@ -12,7 +10,6 @@ import {
   SecretValue,
   Snippet,
   Spinner,
-  SplitBar,
   Stack,
   StatusChip,
   StatusIndicator,
@@ -22,14 +19,14 @@ import {
 } from "@tempoxyz/ds";
 import { Check, Server } from "@tempoxyz/ds/icons";
 import {
-  Area,
+  BarChart,
+  Bar,
+  BarXAxis,
+  Grid as ChartGrid,
   AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip as RechartsTooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+  Area,
+  ChartTooltip,
+} from "@bklitui/ui/charts";
 import { DemoCard, SectionIntro } from "../components/DemoBlock";
 
 const BAR_DATA = [
@@ -69,8 +66,8 @@ export function DataSection() {
     <Stack gap="24">
       <SectionIntro
         title="Data, Status & Charts"
-        badge="17 TDS Components + Recharts"
-        description="Tables with sortable columns, native TDS BarChart / Gauge / SplitBar, full Recharts integration, status indicators, avatars, QR codes, secret reveal fields, and code snippets."
+        badge="Tempo DS + Bklit UI"
+        description="Tables with sortable columns, Bklit bar and area charts, status indicators, avatars, QR codes, secret reveal fields, and code snippets."
       />
 
       <DemoCard
@@ -97,10 +94,7 @@ export function DataSection() {
                   <Table.Subtitle>{row.surface}</Table.Subtitle>
                 </Table.Cell>
                 <Table.Cell>
-                  <StatusChip
-                    intent={row.status === "live" ? "positive" : "warning"}
-                    size="small"
-                  >
+                  <StatusChip intent={row.status === "live" ? "positive" : "warning"} size="small">
                     {row.status === "live" ? "Live" : "Syncing"}
                   </StatusChip>
                 </Table.Cell>
@@ -113,74 +107,31 @@ export function DataSection() {
 
       <Grid fit="large" gap="16">
         <DemoCard
-          title="TDS BarChart"
-          tag="<BarChart data index series />"
-          snippet={`<BarChart aria-label="Publishes" data={data} index="day" series={[...]} />`}
+          title="Bklit · Weekly publishes"
+          tag="BarChart"
+          snippet={`<BarChart data={rows} xDataKey="day"><Bar dataKey="product"/><BarXAxis/></BarChart>`}
         >
-          <BarChart
-            aria-label="Published artifacts by day"
-            data={BAR_DATA}
-            index="day"
-            series={[
-              { color: "#e55330", key: "product", label: "Product" },
-              { color: "#111111", key: "document", label: "Document" },
-            ]}
-          />
+          <BarChart data={BAR_DATA} xDataKey="day">
+            <ChartGrid />
+            <Bar dataKey="product" fill="#694bea" />
+            <Bar dataKey="document" fill="#37ac96" />
+            <BarXAxis />
+            <ChartTooltip />
+          </BarChart>
         </DemoCard>
-
         <DemoCard
-          title="Recharts (AreaChart / LineChart / PieChart)"
-          tag="import { ... } from 'recharts'"
-          description="Full Recharts 3.10 is prebuilt into /slate-runtime/v2/recharts.js and shared across every Product app."
-          snippet={`import { ResponsiveContainer, AreaChart, Area } from "recharts";`}
+          title="Bklit · Response time"
+          tag="AreaChart"
+          snippet={`<AreaChart data={rows}><Area dataKey="p95"/></AreaChart>`}
         >
-          <div style={{ width: "100%", height: 220 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={AREA_DATA}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                <XAxis dataKey="label" fontSize={12} />
-                <YAxis fontSize={12} unit="ms" />
-                <RechartsTooltip />
-                <Area
-                  type="monotone"
-                  dataKey="p95"
-                  stroke="#e55330"
-                  fill="#e55330"
-                  fillOpacity={0.14}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="p50"
-                  stroke="#111111"
-                  fill="#111111"
-                  fillOpacity={0.08}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+          <AreaChart data={AREA_DATA.map((r, i) => ({ ...r, date: new Date(2026, 0, i * 7 + 1) }))}>
+            <ChartGrid />
+            <Area dataKey="p95" stroke="#6f55de" />
+            <ChartTooltip />
+          </AreaChart>
         </DemoCard>
       </Grid>
-
       <Grid fit="large" gap="16">
-        <DemoCard
-          title="Gauge & SplitBar"
-          tag="<Gauge value showValue /> / <SplitBar items />"
-          snippet={`<Gauge aria-label="Quota" showValue value={72} />`}
-        >
-          <Stack gap="16">
-            <Inline gap="24" align="center" wrap>
-              <Gauge aria-label="DO storage used" showValue value={28} />
-              <Gauge aria-label="Cache hit rate" showValue value={94} />
-            </Inline>
-            <SplitBar
-              items={[
-                { label: "Product apps", text: "72%", value: 72 },
-                { label: "Document briefs", text: "28%", value: 28 },
-              ]}
-            />
-          </Stack>
-        </DemoCard>
-
         <DemoCard
           title="Badges, StatusChip, StatusIndicator & StatusRow"
           tag="<Badge> / <StatusChip> / <StatusIndicator> / <StatusRow>"

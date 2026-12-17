@@ -22,7 +22,10 @@ import {
   Sliders,
 } from "@tempoxyz/ds/icons";
 import { BackendSection } from "./sections/BackendSection";
-import { DataSection } from "./sections/DataSection";
+import { lazy, Suspense } from "react";
+const DataSection = lazy(async () => ({
+  default: (await import("./sections/DataSection")).DataSection,
+}));
 import { DocumentSection } from "./sections/DocumentSection";
 import { FormsSection } from "./sections/FormsSection";
 import { ICON_COUNT, IconsSection } from "./sections/IconsSection";
@@ -52,7 +55,9 @@ function readSectionFromHash(): SectionId {
 
 function readInitialScheme(): "light" | "dark" {
   try {
-    const raw = JSON.parse(localStorage.getItem("zyzz") || "null") as { colorScheme?: string } | null;
+    const raw = JSON.parse(localStorage.getItem("zyzz") || "null") as {
+      colorScheme?: string;
+    } | null;
     if (raw?.colorScheme === "dark") return "dark";
   } catch {
     // ignore storage errors
@@ -112,7 +117,7 @@ function WorkbenchContent() {
       <AppShell.Sidebar aria-label="Artifacts Workbench">
         <AppShell.SidebarHeader>
           <Inline align="center" justify="between" gap="8">
-            <strong>Kiko Artifacts</strong>
+            <a href="#lab">← Design lab</a>
             <Badge size="small" variant="outlined">
               v2
             </Badge>
@@ -269,7 +274,11 @@ function WorkbenchContent() {
             {section === "layout" ? <LayoutSection /> : null}
             {section === "forms" ? <FormsSection /> : null}
             {section === "overlays" ? <OverlaysSection /> : null}
-            {section === "data" ? <DataSection /> : null}
+            {section === "data" ? (
+              <Suspense fallback={<p>Loading charts…</p>}>
+                <DataSection />
+              </Suspense>
+            ) : null}
             {section === "icons" ? <IconsSection /> : null}
             {section === "packs" ? <LazyPacksSection /> : null}
             {section === "document" ? <DocumentSection /> : null}

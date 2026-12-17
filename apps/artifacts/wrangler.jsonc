@@ -3,6 +3,7 @@
   "name": "kiko-artifacts",
   "main": "src/worker.ts",
   "minify": true,
+  "ai": { "binding": "AI" },
   "compatibility_date": "2026-09-01",
   "routes": [
     {

@@ -1,3 +1,5 @@
+import { libraries } from "../libraries";
+import { sdk } from "../registry";
 import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
@@ -24,15 +26,17 @@ const editorStyle = style({
   typography: "mono.m1",
 });
 
-const PRODUCT_PRESETS: Readonly<Record<string, { readonly label: string; readonly code: string }>> = {
-  dashboard: {
-    label: "Editorial Dashboard",
-    code: `import { useState } from "react";
+const PRODUCT_PRESETS: Readonly<Record<string, { readonly label: string; readonly code: string }>> =
+  {
+    dashboard: {
+      label: "Editorial Dashboard",
+      code: `import { useState } from "react";
 import {
-  Badge, BarChart, Button, Container, Grid, Inline, Inset,
+  Badge, Button, Container, Grid, Inline, Inset,
   Progress, Separator, Stack, StatusChip, Surface, TextInput, style
 } from "@tempoxyz/ds";
 
+import { BarChart, Bar, BarXAxis, Grid as ChartGrid } from "@bklitui/ui/charts";
 const heading = style({ typography: "heading.h1", color: "content.primary", margin: "0" });
 
 const METRICS = [
@@ -122,15 +126,9 @@ export default function App() {
             <Surface size="medium">
               <Stack gap="12">
                 <Surface.Title>Weekly throughput</Surface.Title>
-                <BarChart
-                  aria-label="Throughput"
-                  data={METRICS}
-                  index="day"
-                  series={[
-                    { color: "#e55330", key: "runs", label: "Total runs" },
-                    { color: "#111111", key: "cached", label: "Edge cached" },
-                  ]}
-                />
+                <BarChart data={METRICS} xDataKey="day">
+                  <ChartGrid/><Bar dataKey="runs" fill="#e55330"/><Bar dataKey="cached" fill="#7765d3"/><BarXAxis/>
+                </BarChart>
               </Stack>
             </Surface>
           </Grid>
@@ -140,10 +138,10 @@ export default function App() {
   );
 }
 `,
-  },
-  minimal: {
-    label: "Minimal Starter",
-    code: `import { useState } from "react";
+    },
+    minimal: {
+      label: "Minimal Starter",
+      code: `import { useState } from "react";
 import { Button, Container, Inline, Inset, Separator, Stack } from "@tempoxyz/ds";
 
 export default function App() {
@@ -164,8 +162,8 @@ export default function App() {
   );
 }
 `,
-  },
-};
+    },
+  };
 
 const DOCUMENT_PRESET = `<!doctype html>
 <html lang="en">
@@ -203,8 +201,17 @@ const DOCUMENT_PRESET = `<!doctype html>
 </body>
 </html>`;
 
-function buildPlaygroundImportMap(origin: string): Record<string, string> {
+export function buildPlaygroundImportMap(origin: string): Record<string, string> {
   const imports: Record<string, string> = {
+    "@kiko/ui": `${origin}/slate-runtime/v2/tds.js`,
+    "@kiko/ui/headless": `${origin}/slate-runtime/v2/studio-headless.js`,
+    "@kiko/behaviors": `${origin}/slate-runtime/v2/studio-behaviors.js`,
+    ...Object.fromEntries(
+      Object.keys(sdk).map((id) => [
+        "@ui-sdk/react/" + id,
+        `${origin}/slate-runtime/v2/studio-sdk-${id}.js?v=beta25-split1`,
+      ]),
+    ),
     react: `${origin}/slate-runtime/v2/react.js`,
     "react-dom/client": `${origin}/slate-runtime/v2/react-dom-client.js`,
     "react-dom": `${origin}/slate-runtime/v2/react-dom-client.js`,
@@ -213,6 +220,12 @@ function buildPlaygroundImportMap(origin: string): Record<string, string> {
     "@tempoxyz/ds": `${origin}/slate-runtime/v2/tds.js`,
     "@tempoxyz/ds/admin": `${origin}/slate-runtime/v2/tds-admin.js`,
     "@tempoxyz/ds/icons": `${origin}/slate-runtime/v2/tds-icons.js`,
+    ...Object.fromEntries(
+      Object.entries(libraries).map(([id, file]) => [
+        id,
+        `${origin}/slate-runtime/v2/studio-${file}.js`,
+      ]),
+    ),
     recharts: `${origin}/slate-runtime/v2/recharts.js`,
   };
   for (const pack of SLATE_LAZY_PACKS) {
@@ -238,6 +251,8 @@ function buildProductPreviewDoc(compiledJs: string, scheme: SchemeMode): string 
   <meta name="color-scheme" content="${scheme}">
   <meta name="theme-color" content="${themeColor}">
   <link rel="stylesheet" href="${origin}/slate-runtime/v2/tds.css">
+  <link rel="stylesheet" href="${origin}/slate-runtime/v2/charts-theme.css">
+  <link rel="stylesheet" href="${origin}/slate-runtime/v2/bklit.css">
   <style>body{margin:0}</style>
   <script type="importmap">${importMap}</script>
 </head>
@@ -311,7 +326,10 @@ export function PlaygroundSection() {
     if (mode === "document") {
       try {
         const mod = (await import("@kiko/slate-runtime/document-lint")) as {
-          lint: (html: string, opts?: { page?: boolean }) => readonly { rule?: string; message?: string }[];
+          lint: (
+            html: string,
+            opts?: { page?: boolean },
+          ) => readonly { rule?: string; message?: string }[];
         };
         const diags = mod.lint(documentCode, { page: true });
         setLintCount(diags.length);
@@ -424,7 +442,9 @@ export function PlaygroundSection() {
         <Alert intent="negative">
           <Alert.Icon />
           <Alert.Content>
-            <Alert.Title>{mode === "document" ? "Document.lint diagnostics" : "Compile / Runtime error"}</Alert.Title>
+            <Alert.Title>
+              {mode === "document" ? "Document.lint diagnostics" : "Compile / Runtime error"}
+            </Alert.Title>
             <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>{errorMsg}</pre>
           </Alert.Content>
         </Alert>
@@ -457,10 +477,7 @@ export function PlaygroundSection() {
           <Stack gap="8">
             <Inline justify="between" align="center">
               <Surface.Title>Live Output</Surface.Title>
-              <StatusChip
-                intent={status === "error" ? "negative" : "positive"}
-                size="small"
-              >
+              <StatusChip intent={status === "error" ? "negative" : "positive"} size="small">
                 {mode === "document" && lintCount !== null
                   ? `Lint: ${lintCount} issues`
                   : status === "error"
@@ -479,7 +496,7 @@ export function PlaygroundSection() {
             >
               <iframe
                 title="Playground live preview"
-                sandbox="allow-scripts allow-same-origin"
+                sandbox="allow-scripts"
                 srcDoc={srcDoc}
                 style={{ width: "100%", height: 560, border: 0, display: "block" }}
               />

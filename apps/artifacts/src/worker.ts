@@ -1,5 +1,10 @@
+import { media } from "./media";
+import { generate } from "./generate";
 interface ArtifactsEnv {
   readonly ASSETS: Fetcher;
+  AI: Ai;
+  OPENCODE_GO_KEY: string;
+  STUDIO_ACCESS: string;
 }
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -21,6 +26,9 @@ function cacheControlFor(pathname: string): string {
 export default {
   async fetch(request: Request, env: ArtifactsEnv): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/api/image" || url.pathname === "/api/review")
+      return media(request, env, url.pathname === "/api/review");
+    if (url.pathname === "/api/generate") return generate(request, env);
     if (url.pathname === "/api/health") {
       return Response.json(
         { ok: true, service: "kiko-artifacts", host: url.host },

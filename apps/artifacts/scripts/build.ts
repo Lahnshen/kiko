@@ -1,3 +1,5 @@
+import { base, sdk } from "../src/registry";
+import { zyzz } from "zyzz/esbuild";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -25,7 +27,7 @@ function buildImportMap(): Record<string, string> {
     "@tempoxyz/ds": "/slate-runtime/v2/tds.js",
     "@tempoxyz/ds/admin": "/slate-runtime/v2/tds-admin.js",
     "@tempoxyz/ds/icons": "/slate-runtime/v2/tds-icons.js",
-    recharts: "/slate-runtime/v2/recharts.js",
+    "@bklitui/ui/charts": "/slate-runtime/v2/studio-bklit.js",
     sucrase: "/assets/sucrase.js",
     "@kiko/slate-runtime/document-lint": "/assets/document-lint.js",
   };
@@ -45,14 +47,76 @@ async function main() {
   rmSync(DIST, { recursive: true, force: true });
   mkdirSync(ASSETS_DIR, { recursive: true });
 
+  cpSync(join(APP_ROOT, "examples"), join(DIST, "examples"), { recursive: true });
+
   // 1. Copy the exact Slate v2 runtime assets so artifacts.kiko.works runs the identical runtime.
   cpSync(RUNTIME_SRC, join(DIST, "slate-runtime/v2"), { recursive: true });
 
+  cpSync(
+    join(APP_ROOT, "node_modules/esbuild-wasm/esbuild.wasm"),
+    join(ASSETS_DIR, "esbuild.wasm"),
+  );
+  const runtime = join(DIST, "slate-runtime/v2");
+  cpSync(
+    import.meta.resolveSync("@ui-sdk/core/layer.css").replace("file://", ""),
+    join(runtime, "studio-layer.css"),
+  );
+  const entries: Record<string, string> = {
+    headless: Object.keys(base)
+      .map(
+        (name) =>
+          `export { ${name} } from "@base-ui/react/${name.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()}"`,
+      )
+      .join(";"),
+    bklit: 'export * from "./vendor/bklit.js"',
+    amicro: 'export * from "./vendor/amicro.js"',
+    vaul: 'export { Drawer } from "vaul"',
+    sonner: 'export { Toaster, toast } from "sonner"',
+    behaviors: 'export * from "./src/behaviors"',
+  };
+  for (const file of ["bklit.css", "charts-theme.css", "amicro.css", "NOTICE"])
+    cpSync(join(APP_ROOT, "vendor", file), join(runtime, file));
+  // Shared chunks keep contexts and overlay state consistent across SDK parts.
+  await build({
+    entryPoints: Object.fromEntries(
+      Object.keys(sdk).map((id) => [
+        "studio-sdk-" + id,
+        import.meta.resolveSync("@ui-sdk/react/" + id).replace("file://", ""),
+      ]),
+    ),
+    outdir: runtime,
+    chunkNames: "sdk/[name]-[hash]",
+    splitting: true,
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    minify: true,
+    external: ["react", "react-dom"],
+    define: { "process.env.NODE_ENV": '"production"' },
+  });
+  for (const [name, contents] of Object.entries(entries)) {
+    await build({
+      stdin: { contents, resolveDir: APP_ROOT },
+      outfile: join(runtime, "studio-" + name + ".js"),
+      bundle: true,
+      banner: {
+        js: 'import * as sharedReact from "react"; const require=(id)=>{if(id==="react")return sharedReact;throw Error("Unsupported dependency: "+id)};',
+      },
+      platform: "browser",
+      format: "esm",
+      minify: true,
+      external: ["react", "react-dom"],
+      define: { "process.env.NODE_ENV": '"production"' },
+    });
+  }
   // 2. Bundle the workbench app, keeping all Slate runtime packages external (resolved via import map).
   await build({
     absWorkingDir: APP_ROOT,
     entryPoints: [join(APP_ROOT, "src/main.tsx")],
-    outfile: join(ASSETS_DIR, "app.js"),
+    plugins: [zyzz({ root: APP_ROOT })],
+    outdir: ASSETS_DIR,
+    entryNames: "app",
+    write: true,
     bundle: true,
     format: "esm",
     minify: true,
@@ -102,8 +166,11 @@ async function main() {
     }),
   ]);
 
+  cpSync(join(APP_ROOT, "src/lab.css"), join(ASSETS_DIR, "lab.css"));
   const appHash = createHash("sha256")
     .update(readFileSync(join(ASSETS_DIR, "app.js")))
+    .update(readFileSync(join(ASSETS_DIR, "lab.css")))
+    .update(readFileSync(join(ASSETS_DIR, "zyzz.css")))
     .digest("hex")
     .slice(0, 10);
 
@@ -116,8 +183,11 @@ async function main() {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#ffffff">
-    <title>Kiko Artifacts — Slate Runtime &amp; TDS Workbench</title>
+    <title>Kiko — Artifact Design Lab</title>
     <link rel="stylesheet" href="/slate-runtime/v2/tds.css">
+    <link rel="stylesheet" href="/slate-runtime/v2/charts-theme.css">
+    <link rel="stylesheet" href="/assets/zyzz.css?v=${appHash}">
+    <link rel="stylesheet" href="/assets/lab.css?v=${appHash}">
     <style>body{margin:0}</style>
     <script type="importmap">${importMap}</script>
   </head>
