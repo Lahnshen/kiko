@@ -52,16 +52,18 @@ vi.mock("~/lib/idb", async (original) => {
   }
 })
 
-const { bootApp, hydrateHotThread, useAppStore } = await import("./app-store")
-
-it("merges the fuller IndexedDB tail over the short hot snapshot and resumes from its stream cursor", async () => {
+it.each(["e4", "orphan"])("restores full IndexedDB rows over a compact or disjoint hot tail (%s) and resumes its stream", async (id) => {
+  vi.resetModules()
+  backend.subscribed.length = 0
+  const { bootApp, hydrateHotThread, useAppStore } = await import("./app-store")
   window.history.replaceState(null, "", `/c/${THREAD}`)
   // Frame 0 paints only the newest hot-snapshot suffix, with no stream cursor because it was sliced.
-  hydrateHotThread(THREAD, [entry("e4")], { hasOlder: true })
-  expect(useAppStore.getState().committed[THREAD]?.entries.map((item) => item.id)).toEqual(["e4"])
+  hydrateHotThread(THREAD, [{ ...entry("compact"), id }], { hasOlder: true })
+  expect(useAppStore.getState().committed[THREAD]?.entries.map((item) => item.id)).toEqual([id])
   expect(useAppStore.getState().committed[THREAD]?.hasOlder).toBe(true)
 
   bootApp()
+  expect(useAppStore.getState().restoringThread).toBe(THREAD)
 
   await vi.waitFor(() =>
     expect(useAppStore.getState().committed[THREAD]?.entries.map((item) => item.id)).toEqual([
@@ -71,6 +73,8 @@ it("merges the fuller IndexedDB tail over the short hot snapshot and resumes fro
       "e4",
     ]),
   )
+  expect(useAppStore.getState().restoringThread).toBeNull()
+  expect(useAppStore.getState().committed[THREAD]?.entries[3]).toEqual(cachedEntries[3])
   expect(useAppStore.getState().committed[THREAD]?.hasOlder).toBe(false)
   await vi.waitFor(() => expect(backend.subscribed.length).toBeGreaterThan(0))
   expect(backend.subscribed[0]).toEqual({

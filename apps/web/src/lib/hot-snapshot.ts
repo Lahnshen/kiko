@@ -44,7 +44,7 @@ export interface HotSnapshot {
   readonly v: typeof HOT_SNAPSHOT_VERSION
   readonly schemaVersion: number
   readonly savedAt: number
-  /** The backend origin these rows came from; a snapshot is painted only while that backend is the configured one. */
+  /** The configured backend origin and user ID, joined by a pipe. Both must match before painting. */
   readonly owner?: string
   readonly sessions: readonly HotSessionSummary[]
   /** Compact newest entries of the active thread, painted alongside sessions on cold boot. */
@@ -317,9 +317,11 @@ export function createHotSnapshotWriter(producer: () => HotSnapshotInput | null)
     }
   }
 
-  const onPageHide = () => flush()
+  const onPageHide = () => {
+    if (idleId !== undefined || timerId !== undefined) flush()
+  }
   const onVisibilityChange = () => {
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") flush()
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") onPageHide()
   }
 
   if (typeof window !== "undefined") window.addEventListener("pagehide", onPageHide)

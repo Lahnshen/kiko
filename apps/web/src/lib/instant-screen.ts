@@ -2,12 +2,12 @@
  * Instant returning-screen paint: after the live React screen settles, capture a compact, sanitized
  * inline-style DOM snapshot (the visible viewport only) in localStorage. index.html paints that real
  * screen synchronously on the next open before any JS module evaluates, then the normal overlay lifecycle
- * fades in the mounted React screen underneath.
+ * swaps in the mounted React screen underneath.
  */
 
 import { clearInstantScreen, INSTANT_SCREEN_KEY } from "./instant-screen-key"
 
-export const INSTANT_SCREEN_VERSION = 1
+export const INSTANT_SCREEN_VERSION = 2
 export const INSTANT_SCREEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const INSTANT_SCREEN_MAX_BYTES = 420_000
 const VIEW_MARGIN_PX = 8
@@ -22,6 +22,8 @@ interface InstantScreen {
   readonly h: number
   readonly cssHref: string
   readonly bubbles: string
+  readonly layout: string
+  readonly anchor?: { readonly id: string; readonly top: number }
   readonly html: string
 }
 
@@ -65,8 +67,12 @@ const escapeHtml = (value: string): string =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
 
-/** Keep subpixel geometry without ever truncating a box below its measured size. */
-const px = (value: number): string => `${Math.ceil(value * 100) / 100}px`
+interface Origin {
+  readonly left: number
+  readonly top: number
+}
+
+const px = (value: number): string => `${value}px`
 
 const normalizeFlow = (value: string): string => {
   if (value === "flow-start") return "flex-start"
@@ -102,31 +108,23 @@ function buildStyle(
   inherited: InheritedStyle,
   isSvg: boolean,
   outputTag: string,
+  origin: Origin | null,
 ): string {
   const parts: string[] = []
   const add = (key: string, value: string | undefined | null) => {
     if (value) parts.push(`${key}:${value}`)
   }
-  add("box-sizing", "border-box")
-  if (cs.display === "contents") return ""
-  if (r.width > 0) add("width", px(r.width))
-  if (r.height > 0) add("height", px(r.height))
-  const defaultDisplay = defaultDisplayForTag(outputTag)
-  if (cs.display !== defaultDisplay) add("display", cs.display)
-  if (cs.position !== "static") {
-    add("position", cs.position)
-    for (const key of ["top", "right", "bottom", "left"] as const) {
-      if (cs[key] !== "auto") add(key, cs[key])
-    }
+  // A snapshot has no responsive layout to solve. Freeze boxes relative to their
+  // measured parent. This already includes scrolling, sticky headers, virtualizer
+  // transforms and scrollbar gutters. Only inline text runs need normal flow.
+  if (origin) {
+    add("position", "absolute")
+    add("left", px(r.left - origin.left))
+    add("top", px(r.top - origin.top))
   }
-  if (cs.translate && cs.translate !== "none") add("translate", cs.translate)
-  if (cs.rotate && cs.rotate !== "none") add("rotate", cs.rotate)
-  if (cs.scale && cs.scale !== "none") add("scale", cs.scale)
-  if (cs.flexGrow !== "0") add("flex-grow", cs.flexGrow)
-  if (cs.flexShrink !== "1") add("flex-shrink", cs.flexShrink)
-  if (cs.flexBasis !== "auto") add("flex-basis", cs.flexBasis)
-  if (cs.alignSelf !== "auto") add("align-self", normalizeFlow(cs.alignSelf))
-  if (cs.order !== "0") add("order", cs.order)
+  if (r.width > 0 && cs.display !== "inline") add("width", px(r.width))
+  if (r.height > 0 && cs.display !== "inline") add("height", px(r.height))
+  if (cs.display !== defaultDisplayForTag(outputTag)) add("display", cs.display)
   if (cs.overflowX !== "visible") add("overflow-x", cs.overflowX === "auto" || cs.overflowX === "scroll" ? "hidden" : cs.overflowX)
   if (cs.overflowY !== "visible") add("overflow-y", cs.overflowY === "auto" || cs.overflowY === "scroll" ? "hidden" : cs.overflowY)
   if (cs.flexDirection !== "row") add("flex-direction", cs.flexDirection)
@@ -137,26 +135,13 @@ function buildStyle(
   if (cs.justifyItems !== "normal") add("justify-items", normalizeFlow(cs.justifyItems))
   if (cs.justifySelf !== "auto") add("justify-self", normalizeFlow(cs.justifySelf))
   if (cs.gap !== "normal" && cs.gap !== "0px") add("gap", cs.gap)
-  for (const [key, value] of [
-    ["grid-template-columns", cs.gridTemplateColumns],
-    ["grid-template-rows", cs.gridTemplateRows],
-    ["grid-template-areas", cs.gridTemplateAreas],
-    ["grid-auto-flow", cs.gridAutoFlow],
-    ["grid-auto-columns", cs.gridAutoColumns],
-    ["grid-auto-rows", cs.gridAutoRows],
-    ["grid-column-start", cs.gridColumnStart],
-    ["grid-column-end", cs.gridColumnEnd],
-    ["grid-row-start", cs.gridRowStart],
-    ["grid-row-end", cs.gridRowEnd],
-  ] as const) {
-    if (value && value !== "normal" && value !== "none" && value !== "auto") add(key, value)
-  }
   if (isSvg) {
+    add("color", cs.color)
     if (cs.verticalAlign !== "baseline") add("vertical-align", cs.verticalAlign)
     return parts.join(";")
   }
   for (const key of ["Top", "Right", "Bottom", "Left"] as const) {
-    if (cs[`margin${key}`] !== "0px") add(`margin-${key.toLowerCase()}`, cs[`margin${key}`])
+    if (!origin && cs[`margin${key}`] !== "0px") add(`margin-${key.toLowerCase()}`, cs[`margin${key}`])
     if (cs[`padding${key}`] !== "0px") add(`padding-${key.toLowerCase()}`, cs[`padding${key}`])
   }
   if (!isTransparent(cs.backgroundColor)) add("background-color", cs.backgroundColor)
@@ -195,7 +180,8 @@ function buildStyle(
   if (cs.textOverflow !== "clip") add("text-overflow", cs.textOverflow)
   if (cs.wordBreak !== "normal") add("word-break", cs.wordBreak)
   if (cs.overflowWrap !== "normal") add("overflow-wrap", cs.overflowWrap)
-  if (cs.transform !== "none") add("transform", cs.transform)
+  if (cs.fontVariantNumeric !== "normal") add("font-variant-numeric", cs.fontVariantNumeric)
+  if (cs.direction === "rtl") add("direction", cs.direction)
   if (cs.opacity !== "1") add("opacity", cs.opacity)
   if (cs.zIndex !== "auto") add("z-index", cs.zIndex)
   if (cs.clipPath !== "none") add("clip-path", cs.clipPath)
@@ -209,9 +195,6 @@ function buildStyle(
   if (outputTag === "ul" || outputTag === "ol" || outputTag === "li") {
     add("list-style-type", cs.listStyleType)
     if (cs.listStylePosition !== "outside") add("list-style-position", cs.listStylePosition)
-  }
-  if (cs.transform !== "none" || cs.rotate !== "none" || cs.scale !== "none" || cs.translate !== "none") {
-    add("transform-origin", cs.transformOrigin)
   }
   return parts.join(";")
 }
@@ -270,7 +253,7 @@ function snapshotHtml(root: HTMLElement): string {
     r.bottom > -margin &&
     r.top < height + margin
 
-  const walk = (el: Element, inherited: InheritedStyle): WalkResult => {
+  const walk = (el: Element, inherited: InheritedStyle, parent: Origin | null): WalkResult => {
     if (++nodeCount > 2_000) throw new Error("instant screen snapshot node budget exceeded")
     if (["SCRIPT", "STYLE", "LINK", "NOSCRIPT", "OPTION", "META", "TEMPLATE"].includes(el.tagName)) {
       return { html: "", visible: false }
@@ -292,7 +275,7 @@ function snapshotHtml(root: HTMLElement): string {
             visible = true
           }
         } else if (child.nodeType === 1) {
-          const result = walk(child as Element, nextInherited)
+          const result = walk(child as Element, nextInherited, parent)
           if (result.visible) {
             html += result.html
             visible = true
@@ -302,20 +285,8 @@ function snapshotHtml(root: HTMLElement): string {
       return { html, visible }
     }
     const r = el.getBoundingClientRect()
-    const rootSpacer =
-      el !== root &&
-      !intersects(r) &&
-      !el.firstElementChild &&
-      !Array.from(el.childNodes).some((n) => n.nodeType === 3 && (n.textContent ?? "").trim()) &&
-      r.width > 0 &&
-      r.height > 0 &&
-      cs.position !== "fixed" &&
-      cs.position !== "absolute" &&
-      cs.display !== "inline" &&
-      cs.display !== "none"
-    // Cull offscreen text/icons/rows, but keep empty in-flow spacers (e.g. transcript header/footer)
-    // that determine where the visible rows sit.
-    if (el !== root && !intersects(r) && !rootSpacer) return { html: "", visible: false }
+    if (el !== root && !intersects(r)) return { html: "", visible: false }
+    const origin = cs.display.startsWith("inline") ? null : parent
     const semanticTags: Record<string, string> = {
       P: "p",
       SPAN: "span",
@@ -336,15 +307,15 @@ function snapshotHtml(root: HTMLElement): string {
     const tag =
       semanticTags[el.tagName] ??
       (cs.display.startsWith("inline") || cs.display === "ruby" ? "span" : "div")
-    // Invisible subtrees still reserve their box in flex/grid; keep only the footprint, not text/icons.
+    // No invisible text or controls, even when a hover would expose them.
     if (cs.opacity === "0") {
-      if (r.width <= 0 || r.height <= 0) return { html: "", visible: false }
-      const style = buildStyle(r, cs, inherited, false, tag)
+      if (origin || r.width <= 0 || r.height <= 0) return { html: "", visible: false }
+      const style = buildStyle(r, cs, inherited, false, tag, origin)
       return { html: `<${tag} style="${escapeHtml(style)}"></${tag}>`, visible: true }
     }
     if (el.tagName === "IMG") {
       if (!intersects(r)) return { html: "", visible: false }
-      const style = buildStyle(r, cs, inherited, false, "img")
+      const style = buildStyle(r, cs, inherited, false, "img", origin)
       return {
         html: `<img src="${escapeHtml((el as HTMLImageElement).getAttribute("src") ?? "")}" alt="" style="${escapeHtml(style)}">`,
         visible: true,
@@ -360,7 +331,7 @@ function snapshotHtml(root: HTMLElement): string {
           return { html: "", visible: false }
         }
       }
-      const style = buildStyle(r, cs, inherited, false, "div")
+      const style = buildStyle(r, cs, inherited, false, "div", origin)
       // Never serialize a form value or editable draft (API keys, passwords, tokens, unsent messages).
       const placeholder = !editable ? input.placeholder ?? "" : el.getAttribute("data-placeholder") ?? ""
       if (!placeholder) return { html: `<div style="${escapeHtml(style)}"></div>`, visible: true }
@@ -375,12 +346,18 @@ function snapshotHtml(root: HTMLElement): string {
       if (el !== svgRoot || !svgRoot) return { html: "", visible: false }
       const sr = svgRoot.getBoundingClientRect()
       if (!intersects(sr)) return { html: "", visible: false }
-      const style = buildStyle(sr, getComputedStyle(svgRoot), inherited, true, "svg")
+      const style = buildStyle(sr, cs, inherited, true, "svg", origin)
       return { html: serializeSvg(svgRoot, sr, style, xml), visible: true }
     }
 
     const nextInherited = inheritedOf(cs)
     const preserveWhitespace = cs.whiteSpace.startsWith("pre")
+    // Keep anonymous text alongside its icons/inline marks in the same line box.
+    const flow = !origin || Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent?.trim())
+    const childOrigin = flow ? null : {
+      left: r.left + (parseFloat(cs.borderLeftWidth) || 0),
+      top: r.top + (parseFloat(cs.borderTopWidth) || 0),
+    }
     let children = ""
     let childVisible = false
     for (const child of Array.from(el.childNodes)) {
@@ -395,7 +372,7 @@ function snapshotHtml(root: HTMLElement): string {
           children += " "
         }
       } else if (child.nodeType === 1) {
-        const result = walk(child as Element, nextInherited)
+        const result = walk(child as Element, nextInherited, childOrigin)
         if (result.visible) {
           children += result.html
           childVisible = true
@@ -411,10 +388,23 @@ function snapshotHtml(root: HTMLElement): string {
       parseFloat(cs.borderRightWidth) > 0 ||
       cs.boxShadow !== "none" ||
       cs.clipPath !== "none"
-    if (!childVisible && !ownBg && !rootSpacer) return { html: "", visible: false }
-    const style = buildStyle(r, cs, inherited, false, tag)
-    if (el.scrollTop > 0 || el.scrollLeft > 0) {
-      children = `<div style="position:relative;top:${px(-el.scrollTop)};left:${px(-el.scrollLeft)}">${children}</div>`
+    if (!childVisible && !ownBg) return { html: "", visible: false }
+    let style = buildStyle(r, cs, inherited, false, tag, origin)
+    // Paint-only decorations have no DOM box of their own.
+    if (el.matches("[data-chat-header], [data-composer-banner-surface]")) {
+      const before = getComputedStyle(el, "::before")
+      const fill = before.backgroundImage !== "none" ? before.backgroundImage : before.backgroundColor
+      if (fill && !fill.includes("url(")) style += `;background:${fill};border-radius:${before.borderRadius}`
+    }
+    if (el.matches('[data-minimap-strip][data-in-view="true"]')) {
+      style += `;background:${getComputedStyle(el, "::after").backgroundColor}`
+    }
+    if (el.matches(".tk-bubble-agent, .tk-bubble-me")) {
+      const tail = getComputedStyle(el, "::after")
+      if (tail.content === '""' && tail.clipPath !== "none") {
+        const shape = `position:absolute;bottom:0;left:${tail.left};width:${tail.width};height:${tail.height};background:${tail.backgroundColor};clip-path:${tail.clipPath}`
+        children += `<span style="${escapeHtml(shape)}"></span>`
+      }
     }
     return {
       html: `<${tag} style="${escapeHtml(style)}">${children}</${tag}>`,
@@ -422,7 +412,7 @@ function snapshotHtml(root: HTMLElement): string {
     }
   }
 
-  return walk(root, BASE_INHERITED).html
+  return walk(root, BASE_INHERITED, { left: 0, top: 0 }).html
 }
 
 function storedOwner(): string | null {
@@ -444,6 +434,20 @@ function storedOwner(): string | null {
   }
 }
 
+/** Persist a row, not a scrollTop based on the virtualizer's current estimates. */
+function readingAnchor(root: HTMLElement) {
+  const viewport = root.querySelector<HTMLElement>("[data-timeline-viewport]")
+  if (!viewport || viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 2) return
+  const box = viewport.getBoundingClientRect()
+  for (const row of viewport.querySelectorAll<HTMLElement>("[data-timeline-row-id]")) {
+    const rect = row.getBoundingClientRect()
+    const id = row.dataset.timelineRowId
+    if (id && rect.top <= box.top + 56 && rect.bottom > box.top + 56) {
+      return { id, top: rect.top - box.top }
+    }
+  }
+}
+
 function captureSnapshot(): boolean {
   try {
     if ((window as unknown as { __kikoScreenSuspended?: boolean }).__kikoScreenSuspended) return false
@@ -452,7 +456,7 @@ function captureSnapshot(): boolean {
     if (/^\/(?:a(?:\/|$)|mcp\/oauth\/callback|connect\/callback)/.test(location.pathname)) return false
     if (
       document.querySelector(
-        "#app [data-l0-hold], #app [role='alert'], #app [aria-busy='true'], #app .tk-skel, #app [data-tk-skeleton], [aria-modal='true'], [role='dialog']",
+        "html[data-still], #app [data-l0-hold], #app [role='alert'], #app [aria-busy='true'], #app .tk-skel, #app [data-tk-skeleton], [aria-modal='true'], [role='dialog']",
       )
     ) {
       return false
@@ -464,6 +468,7 @@ function captureSnapshot(): boolean {
     const css = document.getElementById("kiko-app-css")
     const cssHref = css?.getAttribute("href") ?? ""
     if (!cssHref) return false
+    const anchor = readingAnchor(root)
     const html = snapshotHtml(root)
     if (!html) return false
     const snapshot: InstantScreen = {
@@ -476,6 +481,13 @@ function captureSnapshot(): boolean {
       h: window.innerHeight,
       cssHref,
       bubbles: localStorage.getItem("kiko.bubbles.v1") ?? "",
+      layout: [
+        localStorage.getItem("kiko.sidebar.width"),
+        localStorage.getItem("kiko:right-panel-width"),
+        root.querySelector("[data-app-sidebar]")?.getBoundingClientRect().width || 0,
+        root.querySelector('[data-preview-panel-mode="inline"]')?.getBoundingClientRect().width || 0,
+      ].join("|"),
+      ...(anchor ? { anchor } : {}),
       html,
     }
     const serialized = JSON.stringify(snapshot)
@@ -508,25 +520,26 @@ export function installInstantScreen(): void {
   installed = true
   let captureTimer: number | undefined
   let idleId: number | undefined
-  let retryTimer: number | undefined
+  const installedOwner = storedOwner()
+  let dirty = true
+  const save = () => {
+    if (!dirty || installedOwner !== storedOwner()) return
+    if (captureSnapshot()) dirty = false
+  }
 
   const schedule = (delay = 1_000): void => {
     if (captureTimer !== undefined) window.clearTimeout(captureTimer)
+    if (idleId !== undefined && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId)
     captureTimer = window.setTimeout(() => {
       captureTimer = undefined
       if (document.visibilityState === "hidden") return
       if (!window.__kikoBooted || document.getElementById("kiko-l0")) {
-        if (retryTimer === undefined) {
-          retryTimer = window.setTimeout(() => {
-            retryTimer = undefined
-            schedule(400)
-          }, 500)
-        }
+        schedule(150)
         return
       }
       const run = () => {
         idleId = undefined
-        if (document.visibilityState !== "hidden") captureSnapshot()
+        if (document.visibilityState !== "hidden") save()
       }
       if (typeof requestIdleCallback === "function") {
         idleId = requestIdleCallback(run, { timeout: 2_000 })
@@ -540,13 +553,17 @@ export function installInstantScreen(): void {
     if (document.visibilityState === "hidden") {
       if (idleId !== undefined && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId)
       idleId = undefined
-      captureSnapshot()
+      save()
     } else {
       schedule(1_500)
     }
   })
-  window.addEventListener("pagehide", () => {
-    if (window.__kikoBooted) captureSnapshot()
+  // pagehide and visibilitychange both fire on reload. Do not serialize a
+  // settled screen again in either handler, or take two snapshots on exit.
+  window.addEventListener("pagehide", save)
+  window.addEventListener("resize", () => {
+    dirty = true
+    schedule(250)
   })
   window.addEventListener("storage", (event) => {
     if (event.key === null) {
@@ -569,18 +586,22 @@ export function installInstantScreen(): void {
     } catch {}
     if (!nextOwner || (snapshotOwner && snapshotOwner !== nextOwner)) clearInstantScreen()
   })
-  window.addEventListener("scroll", () => schedule(800), { capture: true, passive: true })
+  window.addEventListener("scroll", () => {
+    dirty = true
+    schedule(350)
+  }, { capture: true, passive: true })
   const app = document.getElementById("app")
   if (app && typeof MutationObserver !== "undefined") {
     let last = 0
     new MutationObserver(() => {
       if (document.visibilityState === "hidden") return
+      dirty = true
       const now = Date.now()
       if (now - last < 500) return
       last = now
-      schedule(1_800)
+      schedule(500)
     }).observe(app, { subtree: true, childList: true, attributes: true, characterData: true })
   }
-  schedule(900)
+  schedule(100)
 }
 

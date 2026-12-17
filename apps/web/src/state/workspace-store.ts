@@ -437,14 +437,11 @@ export function mergePersistedWorkspaceState(
       : currentState.rightSidebarOpen
   const rightSidebarOpen = sanitizedTabs.length === 0 ? false : persistedRightSidebarOpen
 
-  const sidebarOpen =
-    typeof persisted.sidebarOpen === "boolean"
-      ? persisted.sidebarOpen
-      : currentState.sidebarOpen
-  const sidebarWidth =
-    typeof persisted.sidebarWidth === "number" && Number.isFinite(persisted.sidebarWidth)
-      ? resolveInitialThreadSidebarWidth(persisted.sidebarWidth)
-      : currentState.sidebarWidth
+  // A desktop preference must not open an overlay over the chat on a phone.
+  const sidebarOpen = currentState.sidebarOpen && persisted.sidebarOpen !== false
+  // The dedicated width preference is also read by the inline boot shell. Older
+  // workspace snapshots stored a 285px default even when the sidebar rendered at 272px.
+  const sidebarWidth = currentState.sidebarWidth
   const rightSidebarWidth =
     typeof persisted.rightSidebarWidth === "number" &&
     Number.isFinite(persisted.rightSidebarWidth)

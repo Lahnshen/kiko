@@ -118,10 +118,10 @@ export function Transcript({
     lastScrollTopRef.current = scrollElement.scrollTop
     const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "])
     const touched = (event: Event) => {
-      if (event.type === "pointerdown") {
+      if (event.type !== "keydown") {
         const target = event.target
         if (!(target instanceof Node) || !scrollElement.contains(target)) return
-      } else if (event.type === "keydown") {
+      } else {
         const keyEvent = event as KeyboardEvent
         if (!SCROLL_KEYS.has(keyEvent.key)) return
         const target = keyEvent.target
@@ -148,12 +148,12 @@ export function Transcript({
   useEffect(() => {
     if (!scrollElement || typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver(() => {
-      if (document.documentElement.dataset.rightPanelTransition === "1") return
       if (!followingRef.current || jumpingToBottomRef.current) return
       if (performance.now() - lastInputRef.current < 600) return
       if (distanceFromBottom(scrollElement.scrollTop, scrollElement.scrollHeight, scrollElement.clientHeight) < 1) return
       scrollElement.scrollTop = scrollElement.scrollHeight
     })
+    observer.observe(scrollElement)
     const content = scrollElement.firstElementChild
     if (content) observer.observe(content)
     const lane = scrollElement.querySelector("[data-timeline-root]")
@@ -473,7 +473,7 @@ export function Transcript({
     <section
       data-tone={tone}
       className={cn(
-        "relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-page",
+        "@container/chat relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-page",
         className,
       )}
     >

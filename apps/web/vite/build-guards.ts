@@ -179,11 +179,10 @@ export function asyncAppStylesheet(): Plugin {
       handler: (html) => {
         const CSS_LINK = /<link rel="stylesheet" crossorigin href="(\/assets\/index-[\w-]+\.css)">/
         if (!CSS_LINK.test(html)) throw new Error("kiko:async-app-stylesheet: stylesheet link not found")
-        // Keep the href discoverable to the inline snapshot validator, but don't fetch/apply the full sheet
-        // before the first snapshot frame has painted.
+        // Fetch CSS in parallel with parsing, apply it only after the inline screen paints.
         let out = html.replace(
           CSS_LINK,
-          `<link crossorigin href="$1" id="kiko-app-css">`,
+          `<link rel="preload" as="style" crossorigin href="$1" id="kiko-app-css">`,
         )
         const SCRIPT = /<script type="module" crossorigin src="(\/assets\/index-[\w-]+\.js)"><\/script>/
         const match = out.match(SCRIPT)
@@ -199,7 +198,7 @@ export function asyncAppStylesheet(): Plugin {
           `var s=document.createElement("script");s.type="module";s.crossOrigin="";s.src="${src}";document.body.appendChild(s)}` +
           `if(document.visibilityState==="hidden"){g()}else{t=setTimeout(g,1500);` +
           `document.addEventListener("visibilitychange",function(){if(document.visibilityState==="hidden")g()});` +
-          `try{requestAnimationFrame(function(){requestAnimationFrame(function(){setTimeout(g,0)})})}catch(e){g()}}})()</script>`
+          `try{requestAnimationFrame(function(){setTimeout(g,0)})}catch(e){g()}}})()</script>`
         if (!out.includes("</body>")) throw new Error("kiko:async-app-stylesheet: body closing tag not found")
         // After the body's inline snapshot/error scripts so a fast failure still reaches the error screen.
         return out.replace("</body>", `${loader}</body>`)

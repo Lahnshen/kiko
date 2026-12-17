@@ -41,6 +41,19 @@ const MAX_COLUMN_SLIDE_PX = 180
 /** Suppresses row glide when column slide already glided the viewport in the same layout tick. */
 const COORDINATION_WINDOW_MS = 60
 
+// A width change is not a new streaming unit. LegendList can confirm a row
+// shrink on the following frame, after the pointer/toggle has already settled.
+const reflowUntil = new WeakMap<HTMLElement, number>()
+
+export function resetMotionForReflow(viewport: HTMLElement): void {
+  reflowUntil.set(viewport, performance.now() + 150)
+  for (const animation of viewport.getAnimations?.({ subtree: true }) ?? []) {
+    if (animation.id === "tk-col-slide" || animation.id === "tk-row-glide" || animation.id === "tk-open") {
+      animation.cancel()
+    }
+  }
+}
+
 const lastColumnSlideAt = new WeakMap<HTMLElement, number>()
 const openGenByBubble = new WeakMap<HTMLElement, number>()
 
@@ -183,7 +196,7 @@ export function installRowGlide(viewport: HTMLElement, active: () => boolean): (
   const observer = new MutationObserver((records) => {
     const now = performance.now()
     if (active()) lastActive = now
-    const live = now - lastActive < TURN_TAIL_MS && !still()
+    const live = now - lastActive < TURN_TAIL_MS && !still() && now >= (reflowUntil.get(viewport) ?? 0)
     const colSlideAt = lastColumnSlideAt.get(viewport) ?? Number.NEGATIVE_INFINITY
     const columnHandled = now - colSlideAt < COORDINATION_WINDOW_MS
     for (const record of records) {
@@ -288,7 +301,7 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
     if (isActive && !wasActive) input = Number.NEGATIVE_INFINITY
     wasActive = isActive
     if (isActive) lastActive = now
-    if (now - lastActive > TURN_TAIL_MS || now - input < 1000 || still()) return
+    if (now - lastActive > TURN_TAIL_MS || now - input < 1000 || still() || now < (reflowUntil.get(viewport) ?? 0)) return
     const distance = viewport.scrollHeight - nextTop - viewport.clientHeight
     // Tolerates LegendList's 2-step estimate-then-measure scroll when growing at the end so step 1 never snaps.
     const atEnd = distance <= 2 || (moved > 0 && grew > 0 && distance <= Math.max(64, grew + 16))

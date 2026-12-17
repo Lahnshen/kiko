@@ -16,7 +16,7 @@ import type { WorkspaceFile } from "~/state/workspace-source"
 import { useWorkspaceStore } from "~/state/workspace-store"
 
 /** The composer (and its model picker, attachments and banners) is its own chunk, fetched with this one at boot (B3). */
-const LazyComposer = lazyChunk(() => loadComposer().then((m) => ({ default: m.Composer })))
+const LazyComposer = lazyChunk(loadComposer, (m) => m.Composer)
 
 const LazyInlineVisualBlock = lazyChunk(() =>
   import("~/visual/VisualRenderer").then((m) => ({ default: m.InlineVisualBlock })),

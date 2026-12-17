@@ -80,6 +80,20 @@ describe("ApprovalDock & TimelinePendingApprovalRow", () => {
     ])
   })
 
+  it("uses a generic heading if any approval lacks the shared method", async () => {
+    const { method: _method, groupKey: _group, ...other } = makeApproval(2, "Other")
+    const container = document.createElement("div")
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(ApprovalDock, {
+        sessionId: "chat_host_1",
+        approvals: [makeApproval(1, "Chat"), { ...other, detail: "Deploy?" }],
+      }))
+    })
+    expect(container.textContent).toContain("2 actions need approval")
+    expect(container.textContent).not.toContain("Delete 2 chats?")
+  })
+
   it("supports unchecking an item in a grouped batch to approve selected and decline excluded", async () => {
     const approvals = [makeApproval(1, "Keep Me"), makeApproval(2, "Delete Me")]
     const container = document.createElement("div")

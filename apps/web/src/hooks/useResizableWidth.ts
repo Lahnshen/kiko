@@ -1,6 +1,7 @@
 import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useState } from "react"
 import { useStableCallback } from "./useStableCallback"
 
+import { hold } from "~/shell/resize"
 import { useResizeDrag } from "./useResizeDrag"
 
 /** The host must size itself from this custom property. */
@@ -24,7 +25,7 @@ export interface ResizableWidthHandlers {
 }
 
 /** Safe JSON read: a missing, malformed, or non-numeric value reads as no stored width. */
-function readStoredWidth(storageKey: string): number | null {
+export function readStoredWidth(storageKey: string): number | null {
   if (typeof window === "undefined") return null
   try {
     const raw = window.localStorage.getItem(storageKey)
@@ -81,8 +82,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
 
   const drag = useResizeDrag<HTMLElement>((event) => {
     const host = event.currentTarget.parentElement
-    // Disable drag transitions through transition-property; the host renders transition-duration.
-    host?.style.setProperty("transition-property", "none")
+    const release = hold("panel-resize")
     // The drag commits to the key and width it started from, even if the panel
     // switches keys before the pointer is released.
     const startStorageKey = storageKey
@@ -101,7 +101,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
         else restoreWidth(host)
       },
       cleanup(committed) {
-        host?.style.removeProperty("transition-property")
+        release()
         if (!committed) host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${startWidth}px`)
       },
     }

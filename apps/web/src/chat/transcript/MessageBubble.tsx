@@ -1110,7 +1110,7 @@ function AttachmentStrip({
 }
 
 const BUBBLE_COLUMN_CLASS =
-  "relative flex w-fit min-w-0 max-w-[max(calc(100%-clamp(7.5rem,37.5%-2.25rem,15rem)),12rem)] flex-col max-md:max-w-full"
+  "relative flex w-fit min-w-0 max-w-[calc(100%-clamp(0rem,50%-8rem,15rem))] flex-col"
 
 interface ProseAgentBubbleProps {
   readonly text: string

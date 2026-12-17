@@ -315,10 +315,11 @@ function TurnFoldTimelineRow({ row }: { readonly row: Row<"turn-fold"> }) {
           type="button"
           aria-expanded={row.expanded}
           data-scroll-anchor-ignore=""
+          title={row.label}
           onClick={() => ctx.onToggleTurnFold(row.runId)}
-          className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-body leading-relaxed text-secondary tabular-nums transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fill-accent"
+          className="flex min-w-0 cursor-pointer select-none items-center gap-1 rounded-md px-1 text-body leading-relaxed whitespace-nowrap text-secondary tabular-nums transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fill-accent"
         >
-          <span>{row.label}</span>
+          <span className="truncate">{row.label}</span>
           {row.expanded ? (
             <ChevronDownIcon className="size-3.5" />
           ) : (

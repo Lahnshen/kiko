@@ -71,7 +71,7 @@ describe("instant real-screen capture", () => {
     expect(captureInstantScreenNow()).toBe(true)
     const snap = saved()
     expect(snap).toMatchObject({
-      v: 1,
+      v: 2,
       owner: "https://backend.test|user_1",
       build: "build-1",
       path: "/c/chat-1?tab=active",
@@ -115,6 +115,20 @@ describe("instant real-screen capture", () => {
     history.replaceState(null, "", "/c/chat-1")
     localStorage.removeItem("kiko.backend.config.v1")
     expect(captureInstantScreenNow()).toBe(false)
+  })
+
+  it("keeps measured fractional offsets after scrolling without reapplying transforms", () => {
+    const root = document.querySelector<HTMLElement>(".root")!
+    root.scrollTop = 56
+    const child = root.querySelector("p")!
+    child.style.transform = "translateY(80px)"
+    Object.defineProperty(child, "getBoundingClientRect", {
+      value: () => new DOMRect(14.5, 24.25, 150.25, 40),
+    })
+    expect(captureInstantScreenNow()).toBe(true)
+    const { html } = saved()
+    expect(html).toContain("position:absolute;left:14.5px;top:24.25px;width:150.25px;height:40px")
+    expect(html).not.toContain("translateY")
   })
 
   it("escapes computed style quotes so snapshot markup stays inside the style attribute", () => {

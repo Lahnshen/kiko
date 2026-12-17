@@ -60,6 +60,7 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     localStorage.setItem("kiko:right-panel-width", "617")
     const l0 = paint("/c/chat-1")
     expect(l0?.querySelector(".l0-side")?.getAttribute("style")).toContain("width:272px")
+    expect(l0?.hasAttribute("data-files")).toBe(true)
     expect(l0?.querySelector(".l0-right")?.getAttribute("style")).toContain("width:617px")
     expect(l0?.querySelectorAll(".l0-right .l0-b").length).toBeGreaterThan(20)
     expect(l0?.innerHTML).toContain("border-left:1px solid rgba(255,255,255,.06)")
@@ -67,7 +68,7 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
 
   it("honors saved sidebar width and collapsed state, and hides the right panel off chat routes", () => {
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(1250)
-    localStorage.setItem("kiko.sidebar.width.v1", "312")
+    localStorage.setItem("kiko.sidebar.width", "312")
     localStorage.setItem(
       "kiko.react.workspace.v1",
       JSON.stringify({ state: { sidebarOpen: true, rightSidebarOpen: true } }),
@@ -99,7 +100,8 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     localStorage.setItem(
       "kiko:screen.v1",
       JSON.stringify({
-        v: 1,
+        v: 2,
+        layout: "||272|0",
         savedAt: Date.now(),
         owner: "https://backend.test|user_1",
         path: "/",
@@ -107,6 +109,7 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
         h: window.innerHeight,
         cssHref: "/assets/index-test.css",
         bubbles: "",
+        anchor: { id: "message-3", top: -17.25 },
         html: '<div style="width:100%;height:100%;background-color:rgb(20,20,20)"><p>Real cached screen</p><script>bad()</script></div>',
       }),
     )
@@ -117,6 +120,8 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     expect(window.__kikoL0).toBe(l0)
     expect(l0?.classList.contains("l0-instant")).toBe(true)
     expect(l0?.textContent).toContain("Real cached screen")
+    expect(l0?.dataset.row).toBe("message-3")
+    expect(l0?.dataset.top).toBe("-17.25")
     expect(l0?.querySelector("script")).toBeNull()
     expect(l0?.querySelector(".l0-side")).toBeNull()
     expect(document.getElementById("kiko-instant-style")).not.toBeNull()
@@ -125,8 +130,8 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     }
   })
 
-  it("removes the snapshot stylesheet and frees the app when the paint retires", () => {
-    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({ matches: query.includes("reduce"), media: query }) as MediaQueryList)
+  it("retires the cached screen atomically even when motion is enabled", () => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({ matches: false, media: query }) as MediaQueryList)
     document.head.innerHTML = '<link id="kiko-app-css" href="/assets/index-test.css">'
     localStorage.setItem(
       "kiko.backend.config.v1",
@@ -135,7 +140,8 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     localStorage.setItem(
       "kiko:screen.v1",
       JSON.stringify({
-        v: 1,
+        v: 2,
+        layout: "||272|0",
         savedAt: Date.now(),
         owner: "https://backend.test|user_1",
         path: "/",
@@ -157,7 +163,10 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     }
   })
 
-  it("does not restore a snapshot captured for different query parameters", () => {
+  it.each([
+    { path: "/?tab=other", layout: "||272|0" },
+    { path: "/", layout: "312||312|0" },
+  ])("rejects a snapshot for another route or pane layout ($path, $layout)", ({ path, layout }) => {
     document.head.innerHTML = '<link id="kiko-app-css" href="/assets/index-test.css">'
     localStorage.setItem(
       "kiko.backend.config.v1",
@@ -166,10 +175,11 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     localStorage.setItem(
       "kiko:screen.v1",
       JSON.stringify({
-        v: 1,
+        v: 2,
+        layout,
         savedAt: Date.now(),
         owner: "https://backend.test|user_1",
-        path: "/?tab=other",
+        path,
         w: window.innerWidth,
         h: window.innerHeight,
         cssHref: "/assets/index-test.css",
@@ -193,7 +203,8 @@ describe("index.html's reference 1:1 L0 skeleton shell", () => {
     localStorage.setItem(
       "kiko:screen.v1",
       JSON.stringify({
-        v: 1,
+        v: 2,
+        layout: "||272|0",
         savedAt: Date.now(),
         owner: "https://backend.test|user_1",
         path: "/",

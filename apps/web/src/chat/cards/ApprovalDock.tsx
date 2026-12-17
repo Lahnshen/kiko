@@ -55,9 +55,8 @@ const askIdOf = (approval: ThreadPendingApproval): string => approval.askId ?? a
 
 function groupHeading(approvals: readonly ThreadPendingApproval[]): string {
   const count = approvals.length
-  const methods = new Set(approvals.map((a) => a.method ?? a.groupKey).filter((m): m is string => Boolean(m)))
-  if (methods.size === 1) {
-    const sole = methods.values().next().value
+  const sole = approvals[0]?.method ?? approvals[0]?.groupKey
+  if (sole && approvals.every((a) => (a.method ?? a.groupKey) === sole)) {
     if (sole === "thread.delete") return `Delete ${count} chats?`
     if (sole === "routine.delete") return `Delete ${count} routines?`
     if (sole === "file.delete") return `Delete ${count} files?`
@@ -190,6 +189,7 @@ export const ApprovalDock = memo(function ApprovalDock({
           density="comfortable"
           data-chat-composer-top-drawer="true"
           data-approval-dock="single"
+          className="max-h-[50dvh] overflow-y-auto overscroll-contain"
         >
           <ComposerBannerRow layout="approval">
             <ComposerBannerIcon>
@@ -237,8 +237,8 @@ export const ApprovalDock = memo(function ApprovalDock({
         data-chat-composer-top-drawer="true"
         data-approval-dock="grouped"
       >
-        <div className="flex w-full flex-col gap-2 py-0.5">
-          <div className="flex items-start justify-between gap-3">
+        <div className="flex w-full min-w-0 flex-col gap-2 py-0.5">
+          <div className="flex min-w-0 flex-col gap-2 @min-[520px]:flex-row @min-[520px]:justify-between">
             <div className="flex min-w-0 items-start gap-2.5">
               <ComposerBannerIcon>
                 <AppIcon icon={Shield01Icon} size={20} aria-hidden="true" />
@@ -254,7 +254,7 @@ export const ApprovalDock = memo(function ApprovalDock({
                 </span>
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 @min-[520px]:shrink-0">
               <Button
                 type="button"
                 size="xs"
@@ -279,7 +279,7 @@ export const ApprovalDock = memo(function ApprovalDock({
           </div>
 
           <ul
-            className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-background/40 p-1.5 [scrollbar-width:thin]"
+            className="max-h-[min(11rem,25dvh)] space-y-1 overflow-y-auto rounded-md border border-border/60 bg-background/40 p-1.5 [scrollbar-width:thin]"
             aria-label="Pending actions"
           >
             {approvals.map((item) => {
@@ -293,6 +293,7 @@ export const ApprovalDock = memo(function ApprovalDock({
                     disabled={disabled || isResponding}
                     onClick={() => toggleItem(id)}
                     aria-pressed={checked}
+                    title={primaryLabel}
                     className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-caption transition-colors hover:bg-muted/60 disabled:opacity-60"
                   >
                     <AppIcon
@@ -304,7 +305,7 @@ export const ApprovalDock = memo(function ApprovalDock({
                       {primaryLabel}
                     </span>
                     {item.method ? (
-                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-secondary">
+                      <span title={item.method} className="max-w-[42%] shrink-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-secondary">
                         {item.method}
                       </span>
                     ) : null}

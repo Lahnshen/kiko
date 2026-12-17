@@ -83,10 +83,11 @@
   }
 }
 
-@media (min-width: 640px) {
-  :root {
-    --chat-gutter: 2.5rem;
-  }
+/* The Files split can make a desktop transcript narrower than a phone. Scale the
+   shared insets with the chat pane without a breakpoint that rewraps every row. */
+.messages-timeline-scroll,
+.chat-composer-lane {
+  --chat-gutter: clamp(0.75rem, 10cqi - 1.5rem, 2.5rem);
 }
 
 /* First-party GPU-composited skeletons (X.com-inspired: 8% fg base + 30vw directional light sweep on compositor). */
@@ -453,6 +454,7 @@ html[data-still] :is(.tk-chip-slide-in, .tk-roll-in, .tk-viz-in, [data-entering]
   .chat-composer-lane {
     width: 100%;
     padding-inline: calc(var(--chat-gutter) + var(--scrollbar-size));
+    --chat-composer-drawer-inset: clamp(0.5rem, 5cqi - 0.625rem, 1.25rem);
   }
   @media (pointer: coarse) {
     .chat-composer-lane {
