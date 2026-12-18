@@ -650,13 +650,15 @@ function statusOfChat(
   })
 }
 
-function samePendingList(a: readonly PendingSend[], b: readonly PendingSend[]): boolean {
+export function samePendingList(a: readonly PendingSend[], b: readonly PendingSend[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
     const x = a[i]!
     const y = b[i]!
-    if (x.id !== y.id || x.status !== y.status || x.text !== y.text) return false
+    if (x.id !== y.id || x.status !== y.status || x.text !== y.text || x.sideReply !== y.sideReply) {
+      return false
+    }
   }
   return true
 }

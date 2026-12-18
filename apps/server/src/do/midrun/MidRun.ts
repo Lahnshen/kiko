@@ -172,8 +172,9 @@ export async function readSideStream(
       }
       if (next.done) break;
       const event = next.value;
+      // Any token proves the model is answering: a reasoning model thinks before it writes.
+      if (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") clearTimeout(firstByte);
       if (event.type === "text_delta" && event.delta) {
-        clearTimeout(firstByte);
         onBody(parser.push(event.delta));
       } else if (event.type === "error") {
         return { ok: false, reason: event.error?.errorMessage ?? "model_error" };
@@ -280,7 +281,7 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
             models.registry.streamSimple(
               model,
               { systemPrompt: SIDE_SYSTEM_PROMPT, messages: [{ role: "user", content: prompt, timestamp: at }] },
-              { sessionId: `kiko-midrun-${send.session}`, signal: ctrl.signal, maxTokens: 400 },
+              { sessionId: `kiko-midrun-${send.session}`, signal: ctrl.signal, maxTokens: 400, reasoning: "minimal" },
             ),
             parser,
             ctrl,

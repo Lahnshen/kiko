@@ -3,10 +3,13 @@ import {
   describeDestructiveRpc,
   FOLLOWUPS_TOOL,
   isDestructiveRpc,
+  MIDRUN_STEER_KIND,
+  midRunEntryData,
   type AssistantMessage,
   type EntryRecord,
   type LiveState,
   type Message,
+  type MidRunEntryData,
   type OAuthNeedsData,
   type PendingAskItem,
   type StepsById,
@@ -408,11 +411,20 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
     : new Map();
   const savedAt: Set<number> = cacheHit ? (cachedPrefix.savedAt as Set<number>) : new Set();
 
-  let flat: Array<{ readonly entry: EntryRecord; readonly message: Message; readonly index: number; readonly key: string }> | undefined;
+  type FlatElement =
+    | { readonly entry: EntryRecord; readonly message: Message; readonly index: number; readonly key: string }
+    | { readonly entry: EntryRecord; readonly side: MidRunEntryData; readonly key: string };
+  let flat: FlatElement[] | undefined;
   if (!cacheHit) {
     flat = [];
     let basePos = 0;
     for (const entry of source.entries) {
+      if (entry.kind === MIDRUN_STEER_KIND) continue;
+      const side = midRunEntryData(entry);
+      if (side !== undefined) {
+        flat.push({ entry, side, key: entry.id });
+        continue;
+      }
       const extracted = extractEntry(entry);
       for (const tr of extracted.toolResults) {
         let bucket = results.get(tr.callId);
@@ -583,6 +595,27 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
       items[items.length - 1] = patch(items[items.length - 1]!);
     } else {
       tailItems[tailItems.length - 1] = patch(tailItems[tailItems.length - 1]!);
+    }
+  };
+
+  /** A mid-run side reply: a display-only exchange in the current run; never starts or ends a run. */
+  const sideExchange = (data: MidRunEntryData) => {
+    push(`midrun:${data.operationId}:user`, data.at, data.at, "completed", {
+      type: "user_message",
+      messageId: MessageId.make(data.operationId),
+      text: data.text,
+      attachments: [],
+      inputIntent: "steer",
+      createdBy: "user",
+      creationSource: "web",
+    });
+    if (data.reply.trim() !== "") {
+      push(`midrun:${data.operationId}:reply`, data.repliedAt, data.repliedAt, "completed", {
+        type: "assistant_message",
+        messageId: MessageId.make(`midrun:${data.operationId}:reply`),
+        text: data.reply,
+        streaming: false,
+      });
     }
   };
 
@@ -1550,7 +1583,9 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
     let lastUserIndex = -1;
     let lastAssistantIndex = -1;
     for (let i = flat.length - 1; i >= 0; i -= 1) {
-      const msg = flat[i]!.message;
+      const el = flat[i]!;
+      if ("side" in el) continue;
+      const msg = el.message;
       if (msg.role === "assistant") {
         if (lastAssistantIndex === -1) lastAssistantIndex = i;
         if (nextRole === "user") followedByUserFlags[i] = 1;
@@ -1565,7 +1600,12 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
     }
     let position = 0;
     for (let i = 0; i < flat.length; i += 1) {
-      const { entry, message, index, key } = flat[i]!;
+      const el = flat[i]!;
+      if ("side" in el) {
+        sideExchange(el.side);
+        continue;
+      }
+      const { entry, message, index, key } = el;
       position += 1;
       reading = position;
       if (message.role === "user") user(entry, message, key, index);

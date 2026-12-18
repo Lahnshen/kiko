@@ -164,17 +164,31 @@ export function createTimelineProjector(): TimelineProjector {
       const optimisticMessages: readonly ChatMessage[] =
         source.pending.length === 0
           ? NO_OPTIMISTIC_MESSAGES
-          : source.pending.map((item) => {
+          : source.pending.flatMap((item): ChatMessage[] => {
               const createdAt = new Date(sentAt(item.id, now)).toISOString()
-              return {
+              const user: ChatMessage = {
                 id: MessageId.make(item.id),
-                role: "user" as const,
+                role: "user",
                 text: item.text,
                 runId: null,
                 createdAt,
                 updatedAt: createdAt,
                 streaming: false,
+                ...(item.status === "placed" ? { inputIntent: "steer" as const } : {}),
               }
+              if (typeof item.sideReply !== "string" || item.sideReply.length === 0) return [user]
+              return [
+                user,
+                {
+                  id: MessageId.make(`midrun:${item.id}:reply`),
+                  role: "assistant",
+                  text: item.sideReply,
+                  runId: null,
+                  createdAt,
+                  updatedAt: createdAt,
+                  streaming: true,
+                },
+              ]
             })
 
       entriesProjection = deriveTimelineEntriesFromVisibleTurnItemsWithState(

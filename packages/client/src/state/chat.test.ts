@@ -614,6 +614,77 @@ describe("what the chat shows from the server's run state", () => {
   })
 })
 
+describe("mid-run side replies", () => {
+  const start: ChatEvent = { type: "snapshot", streamId: "s", seq: 0, entries: [], live: null, streaming: null, rev: 0, steps: [], queued: [], placed: [], window: { hasOlder: false, oldestCursor: null } }
+  const snapshot = (overrides: Partial<Extract<ChatEvent, { type: "snapshot" }>>): ChatEvent => ({ ...start, seq: 1, ...overrides })
+  const initial = applyServerEvent(initialChatState, start)
+  const midrunEntry = (operationId: string): EntryRecord => ({
+    id: `midrun-${operationId}`,
+    kind: "kiko.midrun",
+    data: { operationId, text: "t", reply: "r", route: "answer", status: "answered", at: 1, repliedAt: 2 },
+  })
+
+  it("merges string values and removes keys cleared with null", () => {
+    let state = applyServerEvent(initial, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Hel" } })
+    expect(state.sideReplies).toEqual({ op1: "Hel" })
+    state = applyServerEvent(state, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Hello", op2: "Hi" } })
+    expect(state.sideReplies).toEqual({ op1: "Hello", op2: "Hi" })
+    state = applyServerEvent(state, { type: "streaming", seq: 0, rev: 0, midrun: { op1: null } })
+    expect(state.sideReplies).toEqual({ op2: "Hi" })
+  })
+
+  it("ignores midrun updates on a stale state", () => {
+    const stale = fold([start, { type: "update", seq: 2 }])
+    expect(stale.stale).toBe(true)
+    const next = applyServerEvent(stale, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Hi" } })
+    expect(next).toBe(stale)
+    expect(next.sideReplies).toEqual({})
+  })
+
+  it("leaves streaming and stale identical on a midrun-only event", () => {
+    const base = applyLocalEvent(initial, { type: "send", operationId: "op1", text: "hey", at: 1 })
+    const next = applyServerEvent(base, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Hi" } })
+    expect(next.streaming).toBe(base.streaming)
+    expect(next.stale).toBe(base.stale)
+  })
+
+  it("removes the key when an update brings the kiko.midrun entry", () => {
+    let state = applyServerEvent(initial, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Hel" } })
+    state = applyServerEvent(state, { type: "update", seq: 1, entries: [midrunEntry("op1")] })
+    expect(state.sideReplies).toEqual({})
+  })
+
+  it("removes the key when a snapshot contains the kiko.midrun entry", () => {
+    let state = applyServerEvent(initial, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Hel" } })
+    state = applyServerEvent(state, snapshot({ entries: [midrunEntry("op1")] }))
+    expect(state.sideReplies).toEqual({})
+  })
+
+  it("hides queued handoffs from pendingSends", () => {
+    const state = applyServerEvent(initial, {
+      type: "update",
+      seq: 1,
+      queued: [
+        { operationId: "x:handoff", text: "handoff text" },
+        { operationId: "q1", text: "queued" },
+      ],
+    })
+    expect(pendingSends(state)).toEqual([{ id: "q1", text: "queued", status: "queued" }])
+  })
+
+  it("shows a side-replying send as placed with its sideReply", () => {
+    let state = applyLocalEvent(initial, { type: "send", operationId: "op1", text: "hey", at: 1 })
+    state = applyServerEvent(state, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Working on it" } })
+    expect(pendingSends(state)).toEqual([{ id: "op1", text: "hey", status: "placed", sideReply: "Working on it" }])
+  })
+
+  it("returns the same state for a midrun event repeating the same value", () => {
+    const state = applyServerEvent(initial, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Hel" } })
+    const same = applyServerEvent(state, { type: "streaming", seq: 0, rev: 0, midrun: { op1: "Hel" } })
+    expect(same).toBe(state)
+  })
+})
+
 describe("saved", () => {
   const unstamped = (text: string): AssistantMessage => ({ role: "assistant", content: [{ type: "text", text }] })
   const entry = (id: string, message: AssistantMessage): EntryRecord => ({ id, kind: "pi.assistant", model: [message] })
