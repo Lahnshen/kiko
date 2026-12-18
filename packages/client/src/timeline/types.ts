@@ -82,6 +82,8 @@ export interface ChatMessage {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent | undefined;
+  /** Sent beside the running work, or the side reply to such a message: the run's work never folds or heads it. */
+  readonly sideExchange?: true;
 }
 
 export interface ProposedPlan {

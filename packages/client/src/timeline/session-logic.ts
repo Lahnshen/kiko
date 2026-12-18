@@ -1,3 +1,4 @@
+import { isMidRunItemId } from "@kiko/protocol";
 import type { ThreadStructureRuntime } from "../state/shell";
 import { msg } from "../i18n";
 import {
@@ -627,6 +628,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         createdAt,
         updatedAt: DateTime.formatIso(item.updatedAt),
         ...(item.type === "user_message" ? { inputIntent: item.inputIntent } : {}),
+        ...(isMidRunItemId(String(item.id)) ? { sideExchange: true as const } : {}),
       };
       committedMessageIds.add(message.id);
       entries.push({

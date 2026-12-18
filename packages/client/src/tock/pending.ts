@@ -11,6 +11,10 @@ export interface Pending {
   readonly status: "sending" | "queued" | "placed";
   /** The mid-run side reply written so far for this send, drawn as an assistant message right after it. */
   readonly sideReply?: string;
+  /** Sent while the chat was working: drawn beside the running work from the start, never as a new turn. */
+  readonly midRun?: boolean;
+  /** The side reply is whole: drawn finished, its last word not held back for more. */
+  readonly sideReplyDone?: boolean;
 }
 
 /**

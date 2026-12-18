@@ -45,3 +45,51 @@ describe("a stored side reply in a settled run", () => {
     expect(order).toEqual(["task", "turn-fold", "op-side", reply, "turn-fold", "final"]);
   });
 });
+
+describe("the working row while the user talks beside the run", () => {
+  const live = (entries: TimelineEntry[]) =>
+    deriveMessagesTimelineRows({
+      timelineEntries: entries,
+      isWorking: true,
+      runningRunId: runId,
+      activeTurnStartedAt: at(0),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      expandedWorkGroupIds: new Set(),
+    }).map((row) => (row.kind === "message" ? (row.message.id as string) : row.kind))
+
+  it("heads the run before anything is said beside it", () => {
+    const order = live([message("task", "user", "GET it twice", 0, { inputIntent: "turn_start" })])
+    expect(order.indexOf("working")).toBe(order.indexOf("task") + 1)
+  })
+
+  it("trails the latest side exchange, below the questions and their replies", () => {
+    const reply = midRunReplyMessageId("op-side")
+    const order = live([
+      message("task", "user", "GET it twice", 0, { inputIntent: "turn_start" }),
+      message("op-side", "user", "how's it going?", 5, { inputIntent: "steer", sideExchange: true }),
+      message(reply, "assistant", "Going well, first request is in flight.", 6, { sideExchange: true }),
+      message("op-two", "user", "does this change the nav?", 7, { inputIntent: "steer", sideExchange: true }),
+    ])
+    const working = order.indexOf("working")
+    expect(working).toBeGreaterThan(order.indexOf(reply))
+    expect(working).toBeGreaterThan(order.indexOf("op-two"))
+    expect(order.filter((kind) => kind === "working")).toHaveLength(1)
+  })
+
+  it("trails a side question still waiting for its reply", () => {
+    const order = live([
+      message("task", "user", "GET it twice", 0, { inputIntent: "turn_start" }),
+      message("op-side", "user", "how's it going?", 5, { inputIntent: "steer", sideExchange: true }),
+    ])
+    expect(order.indexOf("working")).toBeGreaterThan(order.indexOf("op-side"))
+  })
+
+  it("stays at the prompt for a steer handed into the work", () => {
+    const order = live([
+      message("task", "user", "GET it twice", 0, { inputIntent: "turn_start" }),
+      message("steer", "user", "use the staging host", 5, { inputIntent: "steer" }),
+    ])
+    expect(order.indexOf("working")).toBe(order.indexOf("task") + 1)
+  })
+})

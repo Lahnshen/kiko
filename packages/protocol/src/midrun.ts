@@ -16,6 +16,9 @@ export const midRunReplyMessageId = (operationId: string): string => `midrun:${o
 /** A side reply is the user's answer, not the run's working output: the timeline never folds it into the run. */
 export const isMidRunReplyMessageId = (id: string): boolean => id.startsWith("midrun:") && id.endsWith(":reply")
 
+/** The transcript items one side exchange is drawn as: `midrun:<operationId>:user` and `midrun:<operationId>:reply`. */
+export const isMidRunItemId = (id: string): boolean => id.startsWith("midrun:") && (id.endsWith(":user") || id.endsWith(":reply"))
+
 /** What the side responder decided: answered on its own, hand the message to the running agent, or stop the run. */
 export type MidRunRoute = "answer" | "handoff" | "stop"
 
