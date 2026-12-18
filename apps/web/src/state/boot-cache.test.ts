@@ -36,6 +36,7 @@ vi.mock("~/lib/idb", async (original) => {
               schemaVersion: real.CACHE_SCHEMA_VERSION,
               cacheTrusted: true,
               sessions: [],
+              mainMeta: { config: { model: "iceman-contributor-free" } },
               olderSettled: null,
               outbox: [],
               activeThread: {
@@ -92,3 +93,28 @@ it.each(["e4", "orphan"])(
     })
   },
 )
+
+it("never lets an older larger IDB snapshot overwrite a newer stream-backed hot tail, and hydrates mainMeta", async () => {
+  vi.resetModules()
+  backend.subscribed.length = 0
+  const { bootApp, hydrateHotThread, useAppStore } = await import("./app-store")
+  window.history.replaceState(null, "", `/c/${THREAD}`)
+  // Hot snapshot has a newer stream seq (15 > IDB's 7) with disjoint newer entries.
+  hydrateHotThread(
+    THREAD,
+    [
+      { id: "new-1", kind: "message", model: [{ role: "user", content: "delete all the files", timestamp: 200 }] },
+      { id: "new-2", kind: "message", model: [{ role: "assistant", content: [{ type: "text", text: "Done." }], timestamp: 201 }] },
+    ],
+    { hasOlder: true, stream: { streamId: "stream-1", seq: 15 } },
+  )
+  bootApp()
+  await vi.waitFor(() => expect(useAppStore.getState().restoringThread).toBeNull())
+  expect(useAppStore.getState().committed[THREAD]?.entries.map((item) => item.id)).toEqual(["new-1", "new-2"])
+  expect(useAppStore.getState().mainMeta?.config?.model).toBe("iceman-contributor-free")
+  await vi.waitFor(() => expect(backend.subscribed.length).toBeGreaterThan(0))
+  expect(backend.subscribed[0]).toEqual({
+    tag: "chat.subscribe",
+    payload: { sessionId: THREAD, streamId: "stream-1", seq: 15 },
+  })
+})

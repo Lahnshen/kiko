@@ -492,7 +492,7 @@ export const layer = Layer.effect(
         if (stream.seq === seqBefore) break;
       }
 
-      const window = publicWindow(rawEntries);
+      const window = publicWindow(rawEntries, undefined, undefined, { alignToTurn: true });
       const stamped = stampLiveMessage(threadId, live?.generation?.message ?? null);
       const logged = loggedLive(live);
       if (logged === null || logged.run === undefined) yield* chatLog.markSent(threadId, window.entries.at(-1)?.id);

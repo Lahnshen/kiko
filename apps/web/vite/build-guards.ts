@@ -166,9 +166,9 @@ export function earlyHintsHeaders(outDir: string): Plugin {
 }
 
 /**
- * Makes the app stylesheet non-render-blocking. A head stylesheet blocks first paint and every inline script after
- * it, which held index.html's L0 paint until the CSS arrived. The boot splash and L0 paint style themselves inline;
- * main.tsx waits for this sheet (`#kiko-app-css`) before React renders.
+ * Makes the app stylesheet non-render-blocking while letting the browser's preload scanner fetch and parse the entry
+ * module graph immediately at t=0. The inline shell in index.html paints in <15ms without waiting on CSS, and the
+ * stylesheet upgrades immediately on load so real React mounts as fast as possible with zero artificial rAF delay.
  */
 export function asyncAppStylesheet(): Plugin {
   return {
@@ -179,29 +179,17 @@ export function asyncAppStylesheet(): Plugin {
       handler: (html) => {
         const CSS_LINK = /<link rel="stylesheet" crossorigin href="(\/assets\/index-[\w-]+\.css)">/
         if (!CSS_LINK.test(html)) throw new Error("kiko:async-app-stylesheet: stylesheet link not found")
-        // Fetch CSS in parallel with parsing, apply it only after the inline screen paints.
-        let out = html.replace(
-          CSS_LINK,
-          `<link rel="preload" as="style" crossorigin href="$1" id="kiko-app-css">`,
-        )
         const SCRIPT = /<script type="module" crossorigin src="(\/assets\/index-[\w-]+\.js)"><\/script>/
-        const match = out.match(SCRIPT)
-        if (!match) throw new Error("kiko:async-app-stylesheet: entry module script not found")
-        const src = match[1]!
-        const preloads = [...out.matchAll(/<link rel="modulepreload"[^>]*>\s*/g)].map((m) => m[0].trim())
-        out = out.replace(/<link rel="modulepreload"[^>]*>\s*/g, "").replace(SCRIPT, "")
-        preloads.push(`<link rel="modulepreload" crossorigin href="${src}">`)
-        const loader =
-          `<script>(function(){var b=false,t,P=${JSON.stringify(preloads.join(""))};function g(){if(b)return;b=true;if(t)clearTimeout(t);` +
-          `var l=document.getElementById("kiko-app-css");if(l&&l.rel!=="stylesheet")l.rel="stylesheet";` +
-          `if(P)document.head.insertAdjacentHTML("beforeend",P);` +
-          `var s=document.createElement("script");s.type="module";s.crossOrigin="";s.src="${src}";document.body.appendChild(s)}` +
-          `if(document.visibilityState==="hidden"){g()}else{t=setTimeout(g,1500);` +
-          `document.addEventListener("visibilitychange",function(){if(document.visibilityState==="hidden")g()});` +
-          `try{requestAnimationFrame(function(){setTimeout(g,0)})}catch(e){g()}}})()</script>`
+        if (!SCRIPT.test(html)) throw new Error("kiko:async-app-stylesheet: entry module script not found")
+        const out = html.replace(
+          CSS_LINK,
+          `<link rel="preload" as="style" crossorigin href="$1" id="kiko-app-css" onload="this.onload=null;this.rel='stylesheet'">` +
+            `<noscript><link rel="stylesheet" crossorigin href="$1"></noscript>`,
+        )
+        const activate =
+          `<script>(function(){var l=document.getElementById("kiko-app-css");if(l&&l.rel!=="stylesheet")l.rel="stylesheet"})()</script>`
         if (!out.includes("</body>")) throw new Error("kiko:async-app-stylesheet: body closing tag not found")
-        // After the body's inline snapshot/error scripts so a fast failure still reaches the error screen.
-        return out.replace("</body>", `${loader}</body>`)
+        return out.replace("</body>", `${activate}</body>`)
       },
     },
   }

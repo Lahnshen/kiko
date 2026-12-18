@@ -1,7 +1,7 @@
 import "./index.css"
 import { RegistryContext } from "@effect/atom-react"
 import { RouterProvider } from "@tanstack/react-router"
-import { ChannelIcon, ChannelTone, type NeedsKind } from "@kiko/protocol"
+import { ChannelIcon, ChannelTone, type NeedsKind, type ThreadMeta } from "@kiko/protocol"
 import * as Schema from "effect/Schema"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -32,7 +32,14 @@ import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
 import { initialChatChunks, router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
-import { bootApp, getThreadStreamCursor, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
+import {
+  bootApp,
+  getThreadStreamCursor,
+  hydrateHotThread,
+  noMeta,
+  useAppStore,
+  type Session,
+} from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
 import { reloadPage } from "~/lib/reload"
 
@@ -67,7 +74,7 @@ function snapshotOwner(): string | undefined {
 function hydrateFromHotSnapshot(): void {
   const hot = readHotSnapshot()
   const state = useAppStore.getState()
-  if (!hot || hot.sessions.length === 0 || state.sessionsLoaded) return
+  if (!hot || (hot.sessions.length === 0 && !hot.activeThread && !hot.mainMeta) || state.sessionsLoaded) return
   // Age + owner check: never trust a stale snapshot, or one left behind by a
   // previous signed-out user on this browser (auth on but no backend owner).
   if (Date.now() - hot.savedAt > HOT_SNAPSHOT_MAX_AGE_MS) {
@@ -100,7 +107,15 @@ function hydrateFromHotSnapshot(): void {
       folder: typeof item.folder === "string" ? item.folder : null,
     },
   }))
-  useAppStore.setState((s) => (s.sessionsLoaded ? s : { sessions, sessionsLoaded: true }))
+  const mainMeta: ThreadMeta | null = hot.mainMeta ? { ...noMeta, ...(hot.mainMeta as Partial<ThreadMeta>) } : null
+  useAppStore.setState((s) =>
+    s.sessionsLoaded
+      ? s
+      : {
+          ...(sessions.length > 0 ? { sessions, sessionsLoaded: true } : {}),
+          ...(mainMeta !== null && s.mainMeta === null ? { mainMeta } : {}),
+        },
+  )
   if (hot.activeThread && hot.activeThread.entries.length > 0) {
     hydrateHotThread(hot.activeThread.id, hot.activeThread.entries, {
       ...(hot.activeThread.hasOlder !== undefined ? { hasOlder: hot.activeThread.hasOlder } : {}),
@@ -113,7 +128,6 @@ function hydrateFromHotSnapshot(): void {
 function installHotSnapshotSync(): void {
   const writer = createHotSnapshotWriter(() => {
     const state = useAppStore.getState()
-    if (state.sessions.length === 0) return null
     const summaries: HotSessionSummary[] = []
     for (const session of state.sessions) {
       const summary = toHotSessionSummary(session)
@@ -132,16 +146,18 @@ function installHotSnapshotSync(): void {
             stream: getThreadStreamCursor(activeId),
           }
         : undefined
+    if (summaries.length === 0 && !activeThread && !state.mainMeta) return null
     return {
       schemaVersion: CACHE_SCHEMA_VERSION,
       ...(owner !== undefined ? { owner } : {}),
       sessions: summaries,
+      ...(state.mainMeta ? { mainMeta: state.mainMeta as unknown as Readonly<Record<string, unknown>> } : {}),
       ...(activeThread !== undefined ? { activeThread } : {}),
     }
   })
 
   useAppStore.subscribe((state, prev) => {
-    if (state.sessionsLoaded && state.sessions.length === 0) {
+    if (state.sessionsLoaded && state.sessions.length === 0 && !state.mainMeta) {
       // Empty (e.g. after sign-out reset): drop the snapshot instead of leaving
       // the previous user's sessions behind for the next paint.
       clearHotSnapshot()
@@ -149,6 +165,7 @@ function installHotSnapshotSync(): void {
     }
     if (
       state.sessions !== prev.sessions ||
+      state.mainMeta !== prev.mainMeta ||
       state.activeThreadId !== prev.activeThreadId ||
       state.committed[state.activeThreadId] !== prev.committed[prev.activeThreadId]
     ) {
@@ -206,19 +223,6 @@ function seedServiceWorkerCache(): void {
     if (urls.length > 0) send(urls)
   }).observe({ type: "resource", buffered: true })
   navigator.serviceWorker.addEventListener("controllerchange", () => send(unsent.splice(0)), { once: true })
-}
-
-/** Loaded after the first screen settles so snapshot capture stays out of the boot bundle. */
-function scheduleInstantScreenCapture(): void {
-  const load = () => {
-    void import("~/lib/instant-screen")
-      .then((module) => module.installInstantScreen())
-      .catch(reportAndNull)
-  }
-  window.setTimeout(() => {
-    if (typeof requestIdleCallback === "function") requestIdleCallback(load, { timeout: 1_500 })
-    else load()
-  }, 150)
 }
 
 async function start(): Promise<void> {
@@ -296,7 +300,7 @@ async function start(): Promise<void> {
       </StrictMode>,
     )
     window.__kikoBooted = true
-    if (!fixturesEnabled) scheduleInstantScreenCapture()
+    performance.mark?.("react-render")
   }
 }
 

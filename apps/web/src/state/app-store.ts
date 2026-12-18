@@ -1190,11 +1190,23 @@ async function hydrateThreadSubagents(sessionId: string): Promise<void> {
   }
 }
 
+function newestEntryTimestamp(entries: readonly EntryRecord[]): number {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const model = entries[i]?.model
+    if (!model) continue
+    for (let j = model.length - 1; j >= 0; j -= 1) {
+      const ts = model[j]?.timestamp
+      if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) return ts
+    }
+  }
+  return 0
+}
+
 /**
- * Combines a cached thread with what is already in memory. The hot snapshot is only a short suffix of the
- * IndexedDB tail (and has no stream cursor when sliced), so a list intersection alone would drop the cached
- * prefix. Preserve the older prefix from whichever side reaches further back, keep newer trailing entries, and
- * prefer the newest stream cursor so chat.subscribe can resume with deltas instead of a full snapshot.
+ * Combines a cached thread with what is already in memory. Never lets a strictly older disk cache overwrite
+ * or regress a newer in-memory stream/tail; when both are on the same stream and compatible, preserves the
+ * older prefix and newer trailing entries and prefers the newest stream cursor so chat.subscribe resumes with
+ * deltas instead of a full snapshot.
  */
 function mergeCachedThread(sessionId: string, cached: CachedThread): void {
   const cur = chatOf(sessionId)
@@ -1203,6 +1215,18 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
   if (cachedEntries.length === 0) return
   if (curEntries.length === 0) {
     adoptCachedThread(sessionId, cached)
+    return
+  }
+
+  const curStream: SessionStream | null = cur.streamId ? { streamId: cur.streamId, seq: cur.seq } : null
+  if (
+    curStream !== null &&
+    cached.stream !== null &&
+    cached.stream.streamId === curStream.streamId &&
+    cached.stream.seq < curStream.seq
+  ) {
+    // Disk is strictly older than memory: reject the stale cache and rewrite disk from memory.
+    cacheThread(sessionId)
     return
   }
 
@@ -1219,11 +1243,17 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
     }
   }
 
-  const curStream: SessionStream | null = cur.streamId ? { streamId: cur.streamId, seq: cur.seq } : null
   if (cachedAt < 0) {
-    // Disjoint histories. A stream-backed thread is live; otherwise the fuller cached tail wins over a
-    // short streamless hot-snapshot paint.
-    if (curStream !== null || fresh.has(sessionId) || curEntries.length >= cachedEntries.length) return
+    // Disjoint histories: a live, stream-backed, or strictly newer in-memory tail must never be replaced
+    // by an older cached snapshot regardless of entry count.
+    if (
+      curStream !== null ||
+      fresh.has(sessionId) ||
+      newestEntryTimestamp(curEntries) > newestEntryTimestamp(cachedEntries) ||
+      curEntries.length >= cachedEntries.length
+    ) {
+      return
+    }
     replaceCachedThread(sessionId, cached, false)
     return
   }
@@ -1549,7 +1579,9 @@ const fetchSessionsOnce: Effect.Effect<void, RequestError> = Effect.gen(function
       ...(pendingOAuthByThread !== prev.pendingOAuthByThread ? { pendingOAuthByThread } : {}),
     }
   })
-  void idb.putSessions(merged)
+  const persistedMainMeta =
+    list.mainMeta !== undefined ? (list.mainMeta ? { ...noMeta, ...list.mainMeta } : null) : undefined
+  void idb.putSessions(merged, undefined, persistedMainMeta)
   for (const sessionId of drifted) streamChat(sessionId, true)
 })
 
@@ -1577,7 +1609,9 @@ function refreshSessions(): Promise<void> {
 function setMeta(threadId: string, patch: Partial<ThreadMeta>): void {
   useAppStore.setState((prev) => {
     if (threadId === MAIN_THREAD_ID) {
-      return { mainMeta: { ...(prev.mainMeta ?? noMeta), ...patch } }
+      const nextMainMeta = { ...(prev.mainMeta ?? noMeta), ...patch }
+      void idb.put("meta", "mainMeta", nextMainMeta)
+      return { mainMeta: nextMainMeta }
     }
     const idx = prev.sessions.findIndex((s) => s.id === threadId)
     if (idx < 0) return prev
@@ -2265,16 +2299,24 @@ export function bootApp(): void {
 
   const backend = getBackendConfig()
   const cacheOwner = backend ? `${backend.backendOrigin}|${backend.clerkUserId}` : "none"
+  const warmBootChat = chats.get(activeId)
+  const hasStreamedWarmTail = Boolean(
+    warmBootChat?.streamId && warmBootChat.entries.length > 0 && !hotPartialSessions.has(activeId),
+  )
   useAppStore.setState({ restoringThread: activeId })
   // Blocked IDB (e.g. another tab upgrading) must not strand an available hot
-  // or server transcript behind the overlay. Still merge a late local result.
+  // or server transcript behind the shell. Keep the wait tight when a stream-backed hot tail is already ready.
   const releaseCache = () => {
     if (useAppStore.getState().restoringThread === activeId) useAppStore.setState({ restoringThread: null })
   }
-  const deadline = window.setTimeout(releaseCache, 1_000)
+  const deadline = window.setTimeout(releaseCache, hasStreamedWarmTail ? 120 : 1_000)
   idbTailChecked.add(activeId)
   void idb.bootSnapshot<unknown, Outgoing, EntryRecord>(cacheOwner, activeId, HISTORY_ON_OPEN).then((snap) => {
     const cached = decodeEach(ThreadRow)(snap.sessions).items as Session[]
+    const cachedMainMeta =
+      snap.mainMeta && typeof snap.mainMeta === "object"
+        ? { ...noMeta, ...(snap.mainMeta as Partial<ThreadMeta>) }
+        : null
     // ThreadRow decoding drops the locally-kept `status`/`plainTitle`; recover them from
     // the raw persisted rows so a cold boot paints the same sidebar the last session left.
     const rawById = new Map<string, Record<string, unknown>>()
@@ -2285,7 +2327,7 @@ export function bootApp(): void {
     }
     const validStatus = (value: unknown): ChatStatus | undefined =>
       value === "needs" || value === "working" || value === "failed" || value === "idle" ? value : undefined
-    if (cached.length > 0 && !sessionsFromServer) {
+    if ((cached.length > 0 || cachedMainMeta !== null) && !sessionsFromServer) {
       const hydrated = ordered(
         cached.map((session) => {
           const raw = rawById.get(session.id)
@@ -2299,7 +2341,14 @@ export function bootApp(): void {
           }
         }),
       )
-      useAppStore.setState((s) => (sessionsFromServer ? s : { sessions: hydrated, sessionsLoaded: true }))
+      useAppStore.setState((s) =>
+        sessionsFromServer
+          ? s
+          : {
+              ...(hydrated.length > 0 ? { sessions: hydrated, sessionsLoaded: true } : {}),
+              ...(cachedMainMeta !== null && s.mainMeta === null ? { mainMeta: cachedMainMeta } : {}),
+            },
+      )
     }
     if (snap.activeThread && snap.activeThread.entries.length > 0) {
       const entries = decodeEach(EntrySchema)(snap.activeThread.entries).items
