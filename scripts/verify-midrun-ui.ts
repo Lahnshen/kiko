@@ -4,8 +4,13 @@
  * exchange is still in the transcript.
  *
  *   bun run --cwd apps/web build
- *   OPENCODE_API_KEY=... bun scripts/verify-midrun-ui.ts [--model <id>] [--out <dir>] [--port <n>]
+ *   OPENCODE_API_KEY=... bun scripts/verify-midrun-ui.ts [--model <id>] [--out <dir>] [--port <n>] [--video]
  *   (the worker serves apps/web/dist: run `bun run --cwd apps/web build` first)
+ *
+ * --video replays the reference recording after the first side reply: three more messages 2.5s apart (a status
+ * question, a task addition, a scope question), sampling the transcript throughout. Each must get its own reply while
+ * the work runs, the running tool row must stay above them, the working row must trail them, and the final answer
+ * must honor the addition. The samples go to timeline.json.
  *
  * Evidence (screenshots, wrangler.log, results.json) goes to --out, default /tmp/kiko-verify/midrun-ui/<timestamp>.
  */
@@ -29,6 +34,7 @@ const KEY = "m".repeat(64)
 const WS = `${ORIGIN.replace(/^http/, "ws")}/ws`
 const PROTOCOLS = ["kiko.v4", `kiko.auth.${Buffer.from(KEY).toString("base64url")}`]
 const model = flag("model")
+const video = process.argv.includes("--video")
 const out = flag("out") ?? `/tmp/kiko-verify/midrun-ui/${new Date().toISOString().replace(/[:.]/g, "-")}`
 
 const apiKey = process.env.OPENCODE_API_KEY
@@ -49,10 +55,15 @@ const focusComposer = async (p: Page, timeout: number): Promise<void> => {
   await editor.click()
 }
 
-const TASK =
-  "Use the http_request tool to GET https://httpbin.org/delay/8, then GET https://httpbin.org/delay/8 again, one after the other. Then reply with one sentence containing FINISHED."
+/** --video needs the work to outlast four exchanges, so it fetches three times. */
+const TASK = video
+  ? "Use the http_request tool to GET https://httpbin.org/delay/10 three times, one after the other. Then reply with one sentence containing FINISHED."
+  : "Use the http_request tool to GET https://httpbin.org/delay/8, then GET https://httpbin.org/delay/8 again, one after the other. Then reply with one sentence containing FINISHED."
 const TASK_ANCHOR = "Use the http_request tool to GET"
 const SIDE_QUESTION = "Quick question: what are you doing right now?"
+/** The reference recording's three mid-run messages: status, a task addition, scope. */
+const BURST = ["how's it going?", "also make your final reply end with the word BANANA", "does this change anything else?"]
+const BURST_GAP_MS = 2_500
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const chatId = () => {
@@ -163,12 +174,13 @@ const rpc = <T = unknown>(tag: string, payload: unknown, timeoutMs = 20_000): Pr
 
 // ---------- step results ----------
 
-type StepName = "start-backend-and-open-thread" | "send-task" | "working-indicator" | "side-reply" | "run-done" | "reload"
+type StepName = "start-backend-and-open-thread" | "send-task" | "working-indicator" | "side-reply" | "video-burst" | "run-done" | "reload"
 const STEP_NAMES: readonly StepName[] = [
   "start-backend-and-open-thread",
   "send-task",
   "working-indicator",
   "side-reply",
+  ...(video ? (["video-burst"] as const) : []),
   "run-done",
   "reload",
 ]
@@ -387,6 +399,83 @@ try {
     return shot("02-side-reply.png")
   })
 
+  if (video) {
+    await step("video-burst", async (facts) => {
+      const p = getPage()
+      const started = Date.now()
+      const timeline: Array<{ t: number; rows: string[] }> = []
+      let last = ""
+      const sample = async () => {
+        const rows = await p
+          .evaluate(() =>
+            [...document.querySelectorAll("[data-timeline-row-kind]")]
+              .filter((el) => el.getBoundingClientRect().height > 0)
+              .map((el) => {
+                const kind = el.getAttribute("data-timeline-row-kind")
+                const role = el.getAttribute("data-message-role")
+                const text = ((el as HTMLElement).innerText || "").replace(/\s+/g, " ").trim().slice(0, 120)
+                return `${kind}${role ? `/${role}` : ""}: ${text}`
+              }),
+          )
+          .catch(() => [] as string[])
+        const key = rows.join("\n")
+        if (key !== last) timeline.push({ t: Date.now() - started, rows })
+        last = key
+        return rows
+      }
+      const replyAfter = (rows: readonly string[], text: string) => {
+        const at = rows.findIndex((row) => row.startsWith("message/user") && row.includes(text))
+        return at >= 0 && rows.slice(at + 1).some((row) => row.startsWith("message/assistant") && row.length > "message/assistant: ".length + 3)
+      }
+      const replyMs: number[] = []
+      for (const [i, text] of BURST.entries()) {
+        await focusComposer(p, 10_000)
+        await p.keyboard.type(text)
+        const sent = Date.now()
+        await p.keyboard.press("Enter")
+        let answered = false
+        while (Date.now() - sent < 15_000) {
+          const rows = await sample()
+          if (!answered && replyAfter(rows, text)) {
+            answered = true
+            replyMs.push(Date.now() - sent)
+          }
+          if (answered && Date.now() - sent >= BURST_GAP_MS) break
+          await sleep(150)
+        }
+        assert(answered, `no side reply appeared under ${JSON.stringify(text)} within 15s`)
+        await p.screenshot({ path: shot(`02-burst-${i + 1}.png`) })
+      }
+      facts.replyMs = replyMs
+
+      // What the recording shows while the work runs, checked on every sample taken during it.
+      const working = timeline.filter(({ rows }) => rows.some((row) => row.startsWith("working")))
+      assert(working.length > 0, "no sample showed the working row during the burst")
+      const trailing = working.filter(({ rows }) => !rows.at(-1)?.startsWith("working") && !rows.at(-1)?.startsWith("thinking"))
+      facts.workingRowNotLast = trailing.length
+      assert(trailing.length === 0, `the working row was not last in ${trailing.length} samples, e.g. ${JSON.stringify(trailing[0]?.rows.slice(-3))}`)
+      const firstBurst = (rows: readonly string[]) => rows.findIndex((row) => row.startsWith("message/user") && row.includes(BURST[0]!))
+      const anchored = working.filter(({ rows }) => {
+        const prompt = rows.findIndex((row) => row.startsWith("message/user") && row.includes(TASK_ANCHOR))
+        const tool = rows.findIndex((row) => row.startsWith("work-live"))
+        const burst = firstBurst(rows)
+        return prompt >= 0 && tool > prompt && (burst < 0 || tool < burst)
+      })
+      facts.toolRowAnchoredSamples = `${anchored.length}/${working.length}`
+      assert(anchored.length > 0, "the running tool row never showed between the task and the mid-run messages")
+      const misplaced = working.filter(({ rows }) => {
+        const tool = rows.findIndex((row) => row.startsWith("work-live"))
+        const burst = firstBurst(rows)
+        return tool >= 0 && burst >= 0 && tool > burst
+      })
+      assert(misplaced.length === 0, `the running tool row moved below the mid-run messages in ${misplaced.length} samples`)
+      const stuck = timeline.filter(({ rows }) => rows.some((row) => row.includes(TASK_ANCHOR) && row.includes("Sending…")) && replyAfter(rows, BURST[0]!))
+      assert(stuck.length === 0, "the task bubble still read Sending… after the work had answered a side message")
+      writeFileSync(join(out, "timeline.json"), JSON.stringify(timeline, null, 1))
+      return shot("02-burst-3.png")
+    })
+  }
+
   await step("run-done", async (facts) => {
     const p = getPage()
     await p.waitForFunction(
@@ -400,10 +489,12 @@ try {
     )
     const finalText = await p.evaluate(() => {
       const bubbles = [...document.querySelectorAll("[data-agent-message-bubble]")]
-      const hit = bubbles.find((bubble) => /\bFINISHED\b/.test((bubble as HTMLElement).innerText || bubble.textContent || ""))
+      // The last one: a side reply can quote the task's FINISHED too.
+      const hit = bubbles.findLast((bubble) => /\bFINISHED\b/.test((bubble as HTMLElement).innerText || bubble.textContent || ""))
       return hit ? ((hit as HTMLElement).innerText || hit.textContent || "").trim() : ""
     })
     facts.finalText = finalText
+    if (video) assert(/BANANA\W*$/.test(finalText), `the final answer does not end with BANANA, the addition sent mid-run: ${JSON.stringify(finalText)}`)
 
     const sideCount = await p.locator("[data-user-message-bubble]").filter({ hasText: SIDE_QUESTION }).count()
     facts.sideQuestionBubbleCount = sideCount
