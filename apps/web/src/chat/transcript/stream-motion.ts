@@ -43,11 +43,46 @@ const COORDINATION_WINDOW_MS = 60
 
 const lastColumnSlideAt = new WeakMap<HTMLElement, number>()
 const openGenByBubble = new WeakMap<HTMLElement, number>()
+// A width change is not a new streaming unit. LegendList can confirm a row
+// shrink on the following frame, after the pointer/toggle has already settled.
+const reflowUntil = new WeakMap<HTMLElement, number>()
+
+export function resetMotionForReflow(viewport: HTMLElement): void {
+  reflowUntil.set(viewport, performance.now() + 150)
+  for (const animation of viewport.getAnimations?.({ subtree: true }) ?? []) {
+    if (animation.id === "tk-col-slide" || animation.id === "tk-row-glide" || animation.id === "tk-open") {
+      animation.cancel()
+    }
+  }
+}
 
 const still = () =>
   prefersReducedMotion() ||
   (typeof document !== "undefined" &&
-    (document.hidden || document.documentElement.hasAttribute("data-still")))
+    (document.hidden ||
+      document.documentElement.hasAttribute("data-still") ||
+      document.documentElement.dataset.rightPanelTransition === "1"))
+
+const TRANSCRIPT_MOTION_IDS = new Set(["tk-open", "tk-part-in", "tk-row-glide", "tk-col-slide"])
+
+/** Cancels any in-flight transcript WAAPI springs so a pane resize or toggle starts from settled geometry. */
+export function cancelTranscriptMotion(root?: Element | null): void {
+  if (typeof document === "undefined") return
+  const scope = root ?? document.getElementById("main") ?? document.documentElement
+  if (!scope || typeof scope.getAnimations !== "function") return
+  for (const anim of scope.getAnimations({ subtree: true })) {
+    if (TRANSCRIPT_MOTION_IDS.has(anim.id)) anim.cancel()
+  }
+  for (const node of scope.querySelectorAll<HTMLElement>("[data-tk-opening]")) {
+    delete node.dataset.tkOpening
+  }
+  for (const viewport of scope.querySelectorAll<HTMLElement>("[data-timeline-viewport]")) {
+    const content = viewport.firstElementChild
+    if (content instanceof HTMLElement && content.style.overflowY === "clip") {
+      content.style.overflowY = ""
+    }
+  }
+}
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 
@@ -183,7 +218,7 @@ export function installRowGlide(viewport: HTMLElement, active: () => boolean): (
   const observer = new MutationObserver((records) => {
     const now = performance.now()
     if (active()) lastActive = now
-    const live = now - lastActive < TURN_TAIL_MS && !still()
+    const live = now - lastActive < TURN_TAIL_MS && !still() && now >= (reflowUntil.get(viewport) ?? 0)
     const colSlideAt = lastColumnSlideAt.get(viewport) ?? Number.NEGATIVE_INFINITY
     const columnHandled = now - colSlideAt < COORDINATION_WINDOW_MS
     for (const record of records) {
@@ -220,6 +255,7 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
   const contentOf = () => (viewport.firstElementChild instanceof HTMLElement ? viewport.firstElementChild : null)
   let top = viewport.scrollTop
   let height = contentOf()?.offsetHeight ?? 0
+  let pendingShrinkUntil = 0
   let input = Number.NEGATIVE_INFINITY
   let lastActive = Number.NEGATIVE_INFINITY
   let wasActive = false
@@ -273,26 +309,31 @@ export function installColumnSlide(viewport: HTMLElement, active: () => boolean)
   }
 
   const settle = () => {
+    const now = performance.now()
     const nextTop = viewport.scrollTop
     const nextHeight = contentOf()?.offsetHeight ?? 0
     const moved = nextTop - top
     const grew = nextHeight - height
     top = nextTop
     if (moved === 0) {
-      if (grew < 0) height = nextHeight
+      if (grew < 0) {
+        height = nextHeight
+        pendingShrinkUntil = now + 80
+      }
       return
     }
     height = nextHeight
-    const now = performance.now()
     const isActive = active()
     if (isActive && !wasActive) input = Number.NEGATIVE_INFINITY
     wasActive = isActive
     if (isActive) lastActive = now
-    if (now - lastActive > TURN_TAIL_MS || now - input < 1000 || still()) return
+    if (now - lastActive > TURN_TAIL_MS || now - input < 1000 || still() || now < (reflowUntil.get(viewport) ?? 0)) return
     const distance = viewport.scrollHeight - nextTop - viewport.clientHeight
     // Tolerates LegendList's 2-step estimate-then-measure scroll when growing at the end so step 1 never snaps.
     const atEnd = distance <= 2 || (moved > 0 && grew > 0 && distance <= Math.max(64, grew + 16))
-    const follows = moved > 0 || (moved < 0 && grew < 0)
+    const shrank = grew < 0 || now < pendingShrinkUntil
+    if (moved < 0 && shrank) pendingShrinkUntil = 0
+    const follows = moved > 0 || (moved < 0 && shrank)
     if (follows && atEnd && Math.abs(moved) <= 600) slide(moved)
   }
 

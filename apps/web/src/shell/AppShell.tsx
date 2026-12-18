@@ -15,6 +15,8 @@ import {
 import type { RightPanelTabsHandle } from "~/components/right-panel/RightPanelTabs"
 import { ErrorBoundary } from "~/components/ui/error-boundary"
 import { lazyChunk } from "~/lib/chunkReloadGuard"
+import { getPreviewPanelMaxWidth } from "~/hooks/usePreviewPanelInlineSize"
+import { readStoredWidth } from "~/hooks/useResizableWidth"
 import { retireL0Paint } from "~/lib/l0"
 import { markOnce } from "~/lib/rum"
 import {
@@ -27,6 +29,7 @@ import { cn } from "~/lib/utils"
 import { createChannel, openThread, useActiveThreadId } from "~/state/app-store"
 import { useWorkspaceStore } from "~/state/workspace-store"
 import { PackageKernelMount } from "~/packages/PackageKernelMount"
+import { cancelTranscriptMotion } from "~/chat/transcript/stream-motion"
 import { AdditiveSlot, ExclusiveSlot } from "~/packages/SlotOutlet"
 import { LeftSidebar } from "./LeftSidebar"
 import { holdFrame } from "./resize"
@@ -111,6 +114,20 @@ function hasOpenOverlayInPeek(): boolean {
   )
 }
 
+function RightPanelPlaceholder() {
+  const left = useWorkspaceStore((s) => (s.sidebarOpen ? s.sidebarWidth : 0))
+  const [preferred] = useState(() => readStoredWidth("kiko:right-panel-width") ?? 540)
+  const width = Math.min(getPreviewPanelMaxWidth(window.innerWidth, left), Math.max(360, preferred))
+  return (
+    <div
+      aria-hidden="true"
+      data-l0-hold=""
+      className="hidden h-full shrink-0 border-s border-hairline bg-page min-[981px]:block"
+      style={{ width }}
+    />
+  )
+}
+
 export function AppShell({
   children,
   onNavigateThread,
@@ -121,7 +138,6 @@ export function AppShell({
   const activeThreadId = useActiveThreadId()
   const sidebarOpen = useWorkspaceStore((s) => s.sidebarOpen)
   const rightSidebarOpen = useWorkspaceStore((s) => s.rightSidebarOpen)
-  const rightSidebarWidth = useWorkspaceStore((s) => s.rightSidebarWidth)
   const rightSidebarExpanded = useWorkspaceStore((s) => s.rightSidebarExpanded)
   const paletteOpen = useWorkspaceStore((s) => s.paletteOpen)
   const shortcutsOpen = useWorkspaceStore((s) => s.shortcutsOpen)
@@ -131,8 +147,13 @@ export function AppShell({
   const isNonThreadRoute = isNonThreadPathname(pathname)
   const effectiveRightPanelOpen = rightSidebarOpen && !isNonThreadRoute
   const effectiveRightPanelExpanded = effectiveRightPanelOpen && rightSidebarExpanded
-  // Mount the right panel lazily on first open, then keep it warm across subsequent toggles so close/open
-  // CSS transitions run cleanly and @pierre/trees never remounts from scratch.
+  // Suppress stream glides during a pane reflow, including virtualizer corrections.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- coordinates DOM motion with pane changes before paint
+  useLayoutEffect(() => {
+    holdFrame("workspace-layout")
+    cancelTranscriptMotion()
+  }, [sidebarOpen, effectiveRightPanelOpen, effectiveRightPanelExpanded])
+  // Keep the tree mounted after the first open.
   const [rightPanelMounted, setRightPanelMounted] = useState(() => effectiveRightPanelOpen)
   if (effectiveRightPanelOpen && !rightPanelMounted) setRightPanelMounted(true)
 
@@ -476,14 +497,7 @@ export function AppShell({
         {rightPanelMounted && (
           <ErrorBoundary variant="panel" label="right panel">
             <Suspense
-              fallback={
-                <div
-                  aria-hidden="true"
-                  data-l0-hold=""
-                  className="hidden h-full shrink-0 border-s border-hairline bg-page min-[981px]:block"
-                  style={{ width: rightSidebarWidth }}
-                />
-              }
+              fallback={effectiveRightPanelOpen ? <RightPanelPlaceholder /> : null}
             >
               <LazyChatRightPanel
                 ref={rightPanelTabsRef}

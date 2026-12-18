@@ -1110,7 +1110,7 @@ function AttachmentStrip({
 }
 
 const BUBBLE_COLUMN_CLASS =
-  "relative flex w-fit min-w-0 max-w-[max(calc(100%-clamp(7.5rem,37.5%-2.25rem,15rem)),12rem)] flex-col max-md:max-w-full"
+  "relative flex w-fit min-w-0 max-w-[calc(100%-clamp(0rem,50%-8rem,15rem))] flex-col"
 
 interface ProseAgentBubbleProps {
   readonly text: string
@@ -1154,7 +1154,7 @@ function ProseAgentBubble({
   const air = useAirEdge(isStreaming, allowSignOff)
 
   return (
-    <div className="flex w-full items-center justify-start gap-sm max-md:flex-col max-md:items-start max-md:gap-1 @max-[500px]/timeline:flex-col @max-[500px]/timeline:items-start @max-[500px]/timeline:gap-1 pointer-coarse:flex-col pointer-coarse:items-start pointer-coarse:gap-1">
+    <div className="relative flex w-full items-center justify-start gap-sm max-md:flex-col max-md:items-start max-md:gap-1 pointer-coarse:flex-col pointer-coarse:items-start pointer-coarse:gap-1">
       <div className={cn(BUBBLE_COLUMN_CLASS, "items-start")}>
         <div
           ref={streamMotionRef}
@@ -1234,12 +1234,12 @@ function DefaultMessageBubble(props: MessageBubbleProps) {
     const actionBarEl = !isPending ? (
       <div
         className={cn(
-          "flex shrink-0 items-center",
+          "flex shrink-0 items-center @max-[500px]/timeline:absolute @max-[500px]/timeline:start-1 @max-[500px]/timeline:bottom-1 @max-[500px]/timeline:z-10 @max-[500px]/timeline:rounded-full @max-[500px]/timeline:bg-surface-panel/95 @max-[500px]/timeline:px-1 @max-[500px]/timeline:py-0.5 @max-[500px]/timeline:shadow-sm max-md:static max-md:bg-transparent max-md:p-0 max-md:shadow-none pointer-coarse:static pointer-coarse:bg-transparent pointer-coarse:p-0 pointer-coarse:shadow-none",
           !showUserBubble && "pb-1",
           reaction && "max-md:mt-3 pointer-coarse:mt-3",
           actionsOpen
-            ? "opacity-100"
-            : "opacity-0 transition-opacity duration-0 group-hover:opacity-100 group-hover:duration-snap group-focus-within:opacity-100 group-focus-within:duration-snap pointer-coarse:opacity-100",
+            ? "pointer-events-auto opacity-100"
+            : "pointer-events-none opacity-0 transition-opacity duration-0 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:duration-snap group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-focus-within:duration-snap pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
         )}
       >
         <MuseActionBar
@@ -1296,7 +1296,7 @@ function DefaultMessageBubble(props: MessageBubbleProps) {
 
         <div
           className={cn(
-            "flex w-full justify-end gap-sm max-md:flex-col-reverse max-md:items-end max-md:gap-1 @max-[500px]/timeline:flex-col-reverse @max-[500px]/timeline:items-end @max-[500px]/timeline:gap-1 pointer-coarse:flex-col-reverse pointer-coarse:items-end pointer-coarse:gap-1",
+            "relative flex w-full justify-end gap-sm max-md:flex-col-reverse max-md:items-end max-md:gap-1 pointer-coarse:flex-col-reverse pointer-coarse:items-end pointer-coarse:gap-1",
             showUserBubble ? "items-center" : "items-end",
           )}
         >
@@ -1397,11 +1397,11 @@ function DefaultMessageBubble(props: MessageBubbleProps) {
   const actionBarEl = !isStreaming ? (
     <div
       className={cn(
-        "flex shrink-0 items-center",
+        "flex shrink-0 items-center @max-[500px]/timeline:absolute @max-[500px]/timeline:end-1 @max-[500px]/timeline:bottom-1 @max-[500px]/timeline:z-10 @max-[500px]/timeline:rounded-full @max-[500px]/timeline:bg-surface-panel/95 @max-[500px]/timeline:px-1 @max-[500px]/timeline:py-0.5 @max-[500px]/timeline:shadow-sm max-md:static max-md:bg-transparent max-md:p-0 max-md:shadow-none pointer-coarse:static pointer-coarse:bg-transparent pointer-coarse:p-0 pointer-coarse:shadow-none",
         reaction && "max-md:mt-3 pointer-coarse:mt-3",
         actionsOpen
-          ? "opacity-100"
-          : "opacity-0 transition-opacity duration-0 group-hover:opacity-100 group-hover:duration-snap group-hover/assistant:opacity-100 group-hover/assistant:duration-snap group-focus-within:opacity-100 group-focus-within:duration-snap pointer-coarse:opacity-100",
+          ? "pointer-events-auto opacity-100"
+          : "pointer-events-none opacity-0 transition-opacity duration-0 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:duration-snap group-hover/assistant:pointer-events-auto group-hover/assistant:opacity-100 group-hover/assistant:duration-snap group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-focus-within:duration-snap pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
       )}
     >
       <MuseActionBar

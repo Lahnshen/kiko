@@ -39,6 +39,7 @@ jobs:
           for i in $(seq 1 120); do curl -sf -o /dev/null http://127.0.0.1:8787/ && exit 0; sleep 1; done
           cat /tmp/wrangler.log
           exit 1
+      - run: node scripts/chat-layout-check.mjs http://127.0.0.1:8787
       - run: bun run stability-check --url http://127.0.0.1:8787
       - if: failure()
         run: tail -n 200 /tmp/wrangler.log

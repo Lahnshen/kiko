@@ -2230,7 +2230,7 @@ export function Composer({
       onDragOverCapture={handleComposerDragOverCapture}
       onDragLeaveCapture={handleComposerDragLeaveCapture}
       onDropCapture={handleComposerDropCapture}
-      className="group/composer glass-composer-dock chat-composer-lane shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] [--chat-composer-drawer-inset:1.25rem] [--chat-composer-glass-surface:var(--cds-surface-popover)]"
+      className="group/composer glass-composer-dock chat-composer-lane shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] [--chat-composer-glass-surface:var(--cds-surface-popover)]"
     >
       <div className="mx-auto w-full max-w-(--chat-content-max-width)">
       <ComposerCommandMenu
@@ -2403,9 +2403,9 @@ export function Composer({
               ) : null}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex min-w-0 shrink items-center justify-end gap-2">
             {liveItems.length > 1 ? (
-              <span className="text-caption whitespace-nowrap text-muted tabular-nums">
+              <span className="hidden text-caption whitespace-nowrap text-muted tabular-nums @min-[420px]/chat:inline">
                 {`${liveItems.length} files, ${formatCompactAttachmentSize(liveTotalBytes)}`}
               </span>
             ) : null}

@@ -30,9 +30,9 @@ import { runtime } from "~/lib/runtime"
 import { AuthBridgeHost } from "~/backend/auth-react"
 import { clerkPublishableKey } from "~/backend/clerk-key"
 import { appRegistry, BackendQueriesContext } from "~/state/query-atoms"
-import { router } from "~/router"
+import { initialChatChunks, router } from "~/router"
 import { installLiveResize } from "~/shell/resize"
-import { bootApp, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
+import { bootApp, getThreadStreamCursor, hydrateHotThread, noMeta, useAppStore, type Session } from "~/state/app-store"
 import { reportAndNull } from "~/lib/expected"
 import { reloadPage } from "~/lib/reload"
 
@@ -59,6 +59,11 @@ const isChannelTone = Schema.is(ChannelTone)
 const isNeedsKind = (value: string): value is NeedsKind =>
   value === "approval" || value === "question" || value === "secret" || value === "oauth" || value === "feedback"
 
+function snapshotOwner(): string | undefined {
+  const config = getBackendConfig()
+  return config ? `${config.backendOrigin}|${config.clerkUserId}` : undefined
+}
+
 function hydrateFromHotSnapshot(): void {
   const hot = readHotSnapshot()
   const state = useAppStore.getState()
@@ -69,7 +74,7 @@ function hydrateFromHotSnapshot(): void {
     clearHotSnapshot()
     return
   }
-  if (clerkPublishableKey() && hot.owner !== getBackendConfig()?.backendOrigin) {
+  if (hot.owner !== snapshotOwner() || (clerkPublishableKey() && !hot.owner)) {
     clearHotSnapshot()
     return
   }
@@ -100,6 +105,7 @@ function hydrateFromHotSnapshot(): void {
     hydrateHotThread(hot.activeThread.id, hot.activeThread.entries, {
       ...(hot.activeThread.hasOlder !== undefined ? { hasOlder: hot.activeThread.hasOlder } : {}),
       ...(hot.activeThread.stream !== undefined ? { stream: hot.activeThread.stream } : {}),
+      ...(hot.activeThread.steps !== undefined ? { steps: hot.activeThread.steps } : {}),
     })
   }
 }
@@ -113,7 +119,7 @@ function installHotSnapshotSync(): void {
       const summary = toHotSessionSummary(session)
       if (summary) summaries.push(summary)
     }
-    const owner = getBackendConfig()?.backendOrigin
+    const owner = snapshotOwner()
     const activeId = state.activeThreadId
     const activeCommitted = activeId ? state.committed[activeId] : undefined
     const activeThread =
@@ -121,7 +127,9 @@ function installHotSnapshotSync(): void {
         ? {
             id: activeId,
             entries: activeCommitted.entries,
+            ...(Object.keys(activeCommitted.steps).length > 0 ? { steps: activeCommitted.steps } : {}),
             hasOlder: activeCommitted.hasOlder,
+            stream: getThreadStreamCursor(activeId),
           }
         : undefined
     return {
@@ -210,7 +218,7 @@ function scheduleInstantScreenCapture(): void {
   window.setTimeout(() => {
     if (typeof requestIdleCallback === "function") requestIdleCallback(load, { timeout: 1_500 })
     else load()
-  }, 700)
+  }, 150)
 }
 
 async function start(): Promise<void> {
@@ -260,7 +268,13 @@ async function start(): Promise<void> {
     )
   }
 
-  await appStylesheet()
+  const styles = appStylesheet()
+  if (window.__kikoL0 && initialChatChunks) {
+    // Give already cached route modules a chance to settle in parallel with CSS.
+    // A slow chunk must still reach the shell's own error and loading boundaries.
+    await Promise.race([initialChatChunks, new Promise((resolve) => window.setTimeout(resolve, 150))])
+  }
+  await styles
   const rootEl = document.getElementById("app")
   if (rootEl) {
     rootEl.innerHTML = ""

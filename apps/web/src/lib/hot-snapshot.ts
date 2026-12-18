@@ -36,6 +36,7 @@ export interface HotSessionSummary {
 export interface HotThreadSnapshot {
   readonly id: string
   readonly entries: readonly unknown[]
+  readonly steps?: Readonly<Record<string, unknown>>
   readonly hasOlder?: boolean
   readonly stream?: { readonly streamId: string; readonly seq: number } | null
 }
@@ -77,6 +78,7 @@ function isHotSnapshot(value: unknown): value is HotSnapshot {
   if (value.activeThread !== undefined) {
     const activeThread = value.activeThread
     if (!Predicate.isObject(activeThread) || typeof activeThread.id !== "string" || !Array.isArray(activeThread.entries)) return false
+    if (activeThread.steps !== undefined && !Predicate.isObject(activeThread.steps)) return false
   }
   return true
 }
@@ -205,9 +207,14 @@ function compactActiveThread(thread: HotThreadSnapshot): HotThreadSnapshot | nul
     .filter((entry) => entry !== undefined)
   const stream = sliced ? undefined : compactStream(thread.stream)
   const hasOlder = sliced ? true : thread.hasOlder
+  const steps =
+    thread.steps && Predicate.isObject(thread.steps) && Object.keys(thread.steps).length > 0
+      ? thread.steps
+      : undefined
   return {
     id: thread.id,
     entries,
+    ...(steps !== undefined ? { steps } : {}),
     ...(typeof hasOlder === "boolean" ? { hasOlder } : {}),
     ...(stream !== undefined ? { stream } : {}),
   }
@@ -233,6 +240,14 @@ export function serializeHotSnapshot(input: HotSnapshotInput): string {
 
   let serialized = JSON.stringify(build())
   if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
+
+  // 0. Drop step timing metadata first if the snapshot exceeds the 48 KB budget.
+  if (activeThread?.steps) {
+    const { steps: _droppedSteps, ...rest } = activeThread
+    activeThread = rest
+    serialized = JSON.stringify(build())
+    if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
+  }
 
   // 1. Shrink the active thread from the front, keeping at least the 4 newest entries.
   while (activeThread && activeThread.entries.length > HOT_SNAPSHOT_MIN_ACTIVE_ENTRIES) {
@@ -317,9 +332,11 @@ export function createHotSnapshotWriter(producer: () => HotSnapshotInput | null)
     }
   }
 
-  const onPageHide = () => flush()
+  const onPageHide = () => {
+    if (idleId !== undefined || timerId !== undefined) flush()
+  }
   const onVisibilityChange = () => {
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") flush()
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") onPageHide()
   }
 
   if (typeof window !== "undefined") window.addEventListener("pagehide", onPageHide)

@@ -38,9 +38,13 @@ export function useStreamMotion<T extends HTMLElement>(streaming: boolean, text:
   useEffect(() => {
     const element = ref.current
     if (!element || !streaming || typeof ResizeObserver === "undefined") return
+    let lastWidth = element.offsetWidth
     const observer = new ResizeObserver(() => {
+      const width = element.offsetWidth
       const height = element.offsetHeight
-      if (shown.current > 0 && height - shown.current >= MIN_OPEN_DELTA_PX) {
+      const widthChanged = Math.abs(width - lastWidth) >= 1
+      lastWidth = width
+      if (!widthChanged && shown.current > 0 && height - shown.current >= MIN_OPEN_DELTA_PX) {
         openBubble(element, shown.current, radiusOf(element))
       }
       shown.current = height

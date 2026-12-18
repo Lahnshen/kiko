@@ -43,9 +43,9 @@ const speculativePreloadErrors = new WeakSet<object>()
 const requiredChunkLoadErrors = new WeakSet<object>()
 
 /** Warms a lazy chunk on idle or hover without reloading the page when the speculative fetch fails. */
-export function preloadChunk(load: () => Promise<unknown>): void {
+export function preloadChunk(load: () => Promise<unknown>): Promise<void> {
   pendingSpeculativePreloads += 1
-  void load()
+  return load()
     .then((module) => void loadedModules.set(load, module))
     .catch((error: unknown) => {
       if (Predicate.isObjectOrArray(error)) speculativePreloadErrors.add(error)

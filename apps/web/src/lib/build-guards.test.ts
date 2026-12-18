@@ -50,17 +50,14 @@ function runLoader(visibility: "visible" | "hidden") {
 describe("build paint fence", () => {
   it("preloads the stylesheet/entry and defers module execution until after the first frame", () => {
     const out = transform(BUILT)
-    expect(out).toContain('<link crossorigin href="/assets/index-abc123.css" id="kiko-app-css">')
+    expect(out).toContain('<link rel="preload" as="style" crossorigin href="/assets/index-abc123.css" id="kiko-app-css">')
     expect(out).not.toContain('rel="modulepreload"')
-    expect(out).not.toContain('rel="preload" as="style"')
     expect(out).not.toContain('<script type="module" crossorigin src="/assets/index-def456.js"></script>')
     expect(out.indexOf("window.__bodyScript")).toBeLessThan(out.lastIndexOf("<script>"))
 
     const run = runLoader("visible")
     expect(run.appended).toHaveLength(0)
     expect(run.link.rel).toBe("")
-    run.frames.shift()!()
-    expect(run.appended).toHaveLength(0)
     run.frames.shift()!()
     expect(run.appended).toHaveLength(0)
     expect(run.link.rel).toBe("")

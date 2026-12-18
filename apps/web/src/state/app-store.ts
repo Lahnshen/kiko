@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
 import * as FiberHandle from "effect/FiberHandle"
 import * as Latch from "effect/Latch"
+import * as Option from "effect/Option"
 import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
 import * as Scope from "effect/Scope"
@@ -15,6 +16,7 @@ import {
   fileParts,
   MAIN_THREAD_ID,
   splitMentions,
+  StepRecord as StepRecordSchema,
   ThreadRow,
   type AppEvent,
   type AssistantMessage,
@@ -95,6 +97,8 @@ export interface ThreadCommitted {
   readonly readFrom: number | null
   /** The server holds entries older than the loaded window (C4); `loadOlder` fetches the next page. */
   readonly hasOlder: boolean
+  /** True while only a sliced localStorage hot suffix is hydrated and IndexedDB's fuller tail is still loading. */
+  readonly hotPartial: boolean
 }
 
 export interface ThreadLive {
@@ -149,6 +153,7 @@ export const EMPTY_COMMITTED: ThreadCommitted = {
   loaded: false,
   readFrom: null,
   hasOlder: false,
+  hotPartial: false,
 }
 
 export const EMPTY_LIVE: ThreadLive = {
@@ -328,6 +333,7 @@ export interface AppStoreState {
   owner: OwnerProfile | null
   sessions: readonly Session[]
   sessionsLoaded: boolean
+  restoringThread: string | null
   /** Metadata for the unlisted MAIN_THREAD_ID (holds its per-thread model/thinking config). */
   mainMeta: ThreadMeta | null
   activeThreadId: string
@@ -363,6 +369,7 @@ export const useAppStore = create<AppStoreState>()(() => ({
   owner: null,
   sessions: [],
   sessionsLoaded: false,
+  restoringThread: null,
   mainMeta: null,
   activeThreadId: MAIN_THREAD_ID,
   committed: {},
@@ -567,7 +574,41 @@ export const titleOf = (session: Session | undefined) => {
 interface CachedThread {
   readonly window: ChatState["window"]
   readonly entries: readonly EntryRecord[]
+  readonly steps?: StepsById
   readonly stream: SessionStream | null
+}
+
+const decodeStepOption = Schema.decodeUnknownOption(StepRecordSchema)
+
+function decodeSteps(raw: unknown): StepsById {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
+  let out: Record<string, StepRecordSchema> | null = null
+  for (const [id, value] of Object.entries(raw)) {
+    const parsed = Option.getOrUndefined(decodeStepOption(value))
+    if (parsed) {
+      out ??= {}
+      out[id] = parsed
+    }
+  }
+  return out ?? {}
+}
+
+function mergeSteps(cached: StepsById | undefined, current: StepsById): StepsById {
+  if (!cached) return current
+  let merged: Record<string, StepRecordSchema> | null = null
+  for (const [id, step] of Object.entries(cached)) {
+    if (!(id in current)) {
+      merged ??= { ...current }
+      merged[id] = step
+    }
+  }
+  return merged ?? current
+}
+
+const hotPartialSessions = new Set<string>()
+
+function clearHotPartial(sessionId: string): void {
+  if (hotPartialSessions.delete(sessionId)) markChatDirty(sessionId)
 }
 
 const WARM_CACHE_MAX = 64
@@ -635,12 +676,22 @@ function cacheThread(sessionId: string): void {
   const stream = chat.streamId ? { streamId: chat.streamId, seq: chat.seq } : null
   if (!stream) return // A partial boot paint cannot replace the full persisted thread.
   const window = { hasOlder: chat.window.hasOlder, oldestCursor: chat.entries[0]?.id ?? null }
-  const key = `${stream.streamId}:${stream.seq}:${chat.entries.length}:${window.oldestCursor}:${window.hasOlder}`
+  const stepCount = Object.keys(chat.steps).length
+  const key = `${stream.streamId}:${stream.seq}:${chat.entries.length}:${stepCount}:${window.oldestCursor}:${window.hasOlder}`
   if (lastCachedKey.get(sessionId) === key) return
   lastCachedKey.set(sessionId, key)
-  const payload: CachedThread = { entries: chat.entries, stream, window }
+  const payload: CachedThread = {
+    entries: chat.entries,
+    ...(stepCount > 0 ? { steps: chat.steps } : {}),
+    stream,
+    window,
+  }
   rememberWarm(sessionId, payload)
-  void idb.appendEntries(sessionId, payload.entries, { stream, window })
+  void idb.appendEntries(sessionId, payload.entries, {
+    stream,
+    window,
+    ...(stepCount > 0 ? { steps: chat.steps } : {}),
+  })
 }
 
 function ordered(list: readonly Session[]): Session[] {
@@ -675,6 +726,7 @@ function flushChats(): void {
       const loaded = fresh.has(id) || chat.entries.length > 0
       const rf = readFromMap.get(id) ?? null
       const nextPending = pendingSends(chat)
+      const hotPartial = hotPartialSessions.has(id)
 
       // Only allocate a new committed snapshot when committed fields actually changed!
       const cChanged =
@@ -686,7 +738,8 @@ function flushChats(): void {
         prevC.error !== chat.error ||
         prevC.loaded !== loaded ||
         prevC.readFrom !== rf ||
-        prevC.hasOlder !== chat.window.hasOlder
+        prevC.hasOlder !== chat.window.hasOlder ||
+        prevC.hotPartial !== hotPartial
 
       if (cChanged) {
         nextCommitted ??= { ...prev.committed }
@@ -700,6 +753,7 @@ function flushChats(): void {
           loaded,
           readFrom: rf,
           hasOlder: chat.window.hasOlder,
+          hotPartial,
         }
       }
 
@@ -957,6 +1011,7 @@ function streamChat(sessionId: string, reset = false): void {
       })
     }
     fresh.add(sessionId)
+    hotPartialSessions.delete(sessionId)
     const prev = chatOf(sessionId)
     const next = applyServerEvent(prev, ev)
     chats.set(sessionId, next)
@@ -1168,8 +1223,8 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
   if (cachedAt < 0) {
     // Disjoint histories. A stream-backed thread is live; otherwise the fuller cached tail wins over a
     // short streamless hot-snapshot paint.
-    if (curStream !== null || curEntries.length >= cachedEntries.length) return
-    adoptCachedThread(sessionId, cached)
+    if (curStream !== null || fresh.has(sessionId) || curEntries.length >= cachedEntries.length) return
+    replaceCachedThread(sessionId, cached, false)
     return
   }
 
@@ -1189,9 +1244,17 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
         ? cachedEntries.slice(0, cachedAt)
         : curEntries.slice(0, curAt)
       : []
-  const tailEntries = curEntries.slice(curAt)
+  // The hot suffix is intentionally lossy (images and large tool bodies omitted).
+  // Restore full records by ID, without overwriting a live turn that raced the read.
+  const useDiskOverlap =
+    cachedEntries !== curEntries &&
+    !fresh.has(sessionId) &&
+    (!curStream || (cached.stream?.streamId === curStream.streamId && cached.stream.seq >= curStream.seq))
+  const tailEntries = useDiskOverlap
+    ? [...cachedEntries.slice(cachedAt, cachedAt + run), ...curEntries.slice(curAt + run)]
+    : curEntries.slice(curAt)
   let entries: readonly EntryRecord[]
-  if (prefix.length === 0 && curAt === 0) {
+  if (!useDiskOverlap && prefix.length === 0 && curAt === 0) {
     entries = curEntries
   } else {
     entries = [...prefix, ...tailEntries]
@@ -1204,7 +1267,7 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
   const startWindow =
     entries === curEntries
       ? cur.window
-      : useCachedPrefix
+      : useCachedPrefix || (useDiskOverlap && curAt === 0)
         ? cached.window
         : cur.window
   const nextWindow =
@@ -1218,16 +1281,19 @@ function mergeCachedThread(sessionId: string, cached: CachedThread): void {
   }
   const streamId = stream?.streamId ?? cur.streamId
   const seq = stream?.seq ?? cur.seq
+  const steps = mergeSteps(cached.steps, cur.steps)
   const changed =
     entries !== curEntries ||
+    steps !== cur.steps ||
     nextWindow !== cur.window ||
     streamId !== cur.streamId ||
     seq !== cur.seq
-  rememberWarm(sessionId, { entries, window: nextWindow, stream })
+  rememberWarm(sessionId, { entries, ...(Object.keys(steps).length > 0 ? { steps } : {}), window: nextWindow, stream })
   if (!changed) return
   chats.set(sessionId, {
     ...cur,
     entries,
+    steps,
     window: nextWindow,
     streamId,
     seq,
@@ -1246,14 +1312,18 @@ function paintCachedThread(sessionId: string): void {
   idbTailChecked.add(sessionId)
   void idb.getThreadTail<unknown>(sessionId).then(({ meta, entries: raw }) => {
     const entries = decodeEach(EntrySchema)(raw).items
-    if (entries.length === 0) return
-    const complete = entries.length >= (meta?.count ?? entries.length)
-    const cached: CachedThread = {
-      entries,
-      stream: complete ? (meta?.stream ?? null) : null,
-      window: { hasOlder: !complete || meta?.window?.hasOlder === true, oldestCursor: entries[0]?.id ?? null },
+    if (entries.length > 0) {
+      const complete = entries.length >= (meta?.count ?? entries.length)
+      const steps = decodeSteps(meta?.steps)
+      const cached: CachedThread = {
+        entries,
+        ...(Object.keys(steps).length > 0 ? { steps } : {}),
+        stream: complete ? (meta?.stream ?? null) : null,
+        window: { hasOlder: !complete || meta?.window?.hasOlder === true, oldestCursor: entries[0]?.id ?? null },
+      }
+      adoptCachedThread(sessionId, cached)
     }
-    adoptCachedThread(sessionId, cached)
+    clearHotPartial(sessionId)
   })
 }
 
@@ -1271,21 +1341,28 @@ function adoptCachedThread(
     }
     return
   }
+  replaceCachedThread(sessionId, cached, flushNow)
+}
+
+function replaceCachedThread(sessionId: string, cached: CachedThread, flushNow: boolean): void {
+  const cur = chatOf(sessionId)
   const curStream: SessionStream | null = cur.streamId ? { streamId: cur.streamId, seq: cur.seq } : null
   let stream = cached.stream
   if (curStream && (!stream || curStream.streamId !== stream.streamId || curStream.seq >= stream.seq)) {
     stream = curStream
   }
   const entries = cached.entries
+  const steps = mergeSteps(cached.steps, cur.steps)
   const window = cached.window
   chats.set(sessionId, {
     ...cur,
     entries,
+    steps,
     window,
     streamId: stream?.streamId ?? cur.streamId,
     seq: stream?.seq ?? cur.seq,
   })
-  rememberWarm(sessionId, { entries, window, stream })
+  rememberWarm(sessionId, { entries, ...(Object.keys(steps).length > 0 ? { steps } : {}), window, stream })
   if (flushNow) {
     dirty.add(sessionId)
     flushChats()
@@ -1306,15 +1383,25 @@ export function getThreadStreamCursor(sessionId: string): SessionStream | null {
 export function hydrateHotThread(
   sessionId: string,
   rawEntries: readonly unknown[],
-  opts?: { readonly hasOlder?: boolean; readonly stream?: SessionStream | null },
+  opts?: {
+    readonly hasOlder?: boolean
+    readonly stream?: SessionStream | null
+    readonly steps?: Readonly<Record<string, unknown>>
+  },
 ): void {
   if (!sessionId || !sessionId.trim()) return
   if (chats.get(sessionId)?.entries.length) return
   const entries = decodeEach(EntrySchema)(rawEntries).items
   if (entries.length === 0) return
+  const steps = decodeSteps(opts?.steps)
+  const stream = opts?.stream ?? null
+  if (opts?.hasOlder === true && stream === null) {
+    hotPartialSessions.add(sessionId)
+  }
   const cached: CachedThread = {
     entries,
-    stream: opts?.stream ?? null,
+    ...(Object.keys(steps).length > 0 ? { steps } : {}),
+    stream,
     window: { hasOlder: opts?.hasOlder === true, oldestCursor: entries[0]?.id ?? null },
   }
   rememberWarm(sessionId, cached)
@@ -2178,6 +2265,13 @@ export function bootApp(): void {
 
   const backend = getBackendConfig()
   const cacheOwner = backend ? `${backend.backendOrigin}|${backend.clerkUserId}` : "none"
+  useAppStore.setState({ restoringThread: activeId })
+  // Blocked IDB (e.g. another tab upgrading) must not strand an available hot
+  // or server transcript behind the overlay. Still merge a late local result.
+  const releaseCache = () => {
+    if (useAppStore.getState().restoringThread === activeId) useAppStore.setState({ restoringThread: null })
+  }
+  const deadline = window.setTimeout(releaseCache, 1_000)
   idbTailChecked.add(activeId)
   void idb.bootSnapshot<unknown, Outgoing, EntryRecord>(cacheOwner, activeId, HISTORY_ON_OPEN).then((snap) => {
     const cached = decodeEach(ThreadRow)(snap.sessions).items as Session[]
@@ -2212,15 +2306,23 @@ export function bootApp(): void {
       if (entries.length > 0) {
         const total = snap.activeThread.meta?.count ?? entries.length
         const isComplete = entries.length >= total
+        const steps = decodeSteps(snap.activeThread.meta?.steps)
         const cached: CachedThread = {
           entries,
+          ...(Object.keys(steps).length > 0 ? { steps } : {}),
           stream: isComplete ? (snap.activeThread.meta?.stream ?? null) : null,
           window: { hasOlder: !isComplete || snap.activeThread.meta?.window?.hasOlder === true, oldestCursor: entries[0]?.id ?? null },
         }
         // Merge even when the synchronous hot snapshot already warmed this session: the IDB
-        // tail carries the older history and stream cursor the last session painted from.
+        // tail carries the older history, step timings, and stream cursor the last session painted from.
+        hotPartialSessions.delete(snap.activeThread.sessionId)
         adoptCachedThread(snap.activeThread.sessionId, cached, true)
+        if (dirty.has(snap.activeThread.sessionId)) flushChats()
       }
+    }
+    if (hotPartialSessions.delete(activeId)) {
+      dirty.add(activeId)
+      flushChats()
     }
     if (snap.outbox.length > 0) {
       for (const item of [...snap.outbox].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))) {
@@ -2234,6 +2336,9 @@ export function bootApp(): void {
       void drainOutbox()
     }
     warmThread(activeId)
+  }).finally(() => {
+    window.clearTimeout(deadline)
+    releaseCache()
   })
 
 }

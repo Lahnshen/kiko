@@ -70,7 +70,8 @@ function finishRemoval(l0: HTMLElement): void {
 /** Compositor-only opacity fade (replaces the old 420ms non-composited mask-position sweep). */
 function fadeAway(l0: HTMLElement): void {
   const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
-  if (reduced) {
+  // Never composite two copies of text or leave the live controls inert during the handoff.
+  if (reduced || l0.classList.contains("l0-instant")) {
     finishRemoval(l0)
     return
   }
