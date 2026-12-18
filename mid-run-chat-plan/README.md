@@ -17,6 +17,8 @@ This plan replaces that hard-interrupt default with a **Two-Lane Unified Agent**
 
 ## Document Index
 
+> **What shipped:** [`06-shipped-design.md`](./06-shipped-design.md) is the source of truth for the v1 implementation. Files 01–05 are the original research and plan; where they differ, 06 wins.
+
 | File | What It Covers |
 |---|---|
 | [`01-research-and-product-semantics.md`](./01-research-and-product-semantics.md) | Frame-by-frame analysis of Claude Code Desktop's video, comparison with CLI `/btw` (`CacheSafeParams`) and `pingdotgg/t3code` (`#26901` side chats), and the exact user-facing contract. |
@@ -24,6 +26,7 @@ This plan replaces that hard-interrupt default with a **Two-Lane Unified Agent**
 | [`03-kiko-implementation-blueprint.md`](./03-kiko-implementation-blueprint.md) | File-by-file Kiko engineering blueprint: DO SQLite schema, protocol dual-stream separation, `chat-session.ts` gate, `MidRunResponder` Effect service, `PiHarness` + `edge-loop.ts` handoff injection, `RunSettlement` safety net, and `turnItems.ts` projection. |
 | [`04-edge-cases-and-failure-modes.md`](./04-edge-cases-and-failure-modes.md) | 16 production edge cases (dangling `tool_use` HTTP 400 invariant, end-of-turn races, `PendingAsk` approval pauses, `chat.abort` zombie turns, first-turn mid-run, prompt injection, reloads/hibernation, cost caps) + lessons from `t3code` evals. |
 | [`05-rollout-and-verification-plan.md`](./05-rollout-and-verification-plan.md) | Phased rollout milestones (Phases 1–5), feature flags, test & behavioral eval matrix, and open engineering thoughts / design tradeoffs. |
+| [`06-shipped-design.md`](./06-shipped-design.md) | The design that actually shipped: side reply with `ROUTE:` header, `kiko.midrun` entries, steer handoff, invariants and verification. |
 
 ## Core Non-Negotiable Invariants
 
