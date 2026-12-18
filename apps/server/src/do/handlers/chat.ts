@@ -18,6 +18,11 @@ import { requestedModel, SessionOps } from "../SessionOps.js";
 import { publicEntries, publicEntryById, publicWindow } from "../stream-diff.js";
 import { StreamHub } from "../StreamHub.js";
 import { boundSession, sendSession, sessionOf, takeOverAndFoldBacklog } from "./chat-session.js";
+import { midRunEnabled, sendMode } from "../midrun/decide.js";
+import { abortSideReplies, replyBeside, sideReceipt } from "../midrun/MidRun.js";
+import { Models } from "../../runtime/Models.js";
+import { Settings } from "../../storage/Settings.js";
+import { Vault } from "../../storage/Vault.js";
 import { asRpcFailure, promised } from "./failure.js";
 import type { Payload } from "./types.js";
 
@@ -185,6 +190,9 @@ export const chatHandlers = {
         if (payload.operationId !== undefined) {
           const earlier = yield* earlierReceipt(session, payload.operationId);
           if (Option.isSome(earlier)) return { ...earlier.value, sessionId: session, queued: yield* hub.announceQueue(session).pipe(asRpcFailure) };
+          if (yield* sideReceipt(session, payload.operationId)) {
+            return { operationId: payload.operationId, session, accepted: false, sessionId: session, mode: "side" as const, queued: yield* hub.announceQueue(session).pipe(asRpcFailure) };
+          }
         }
         const visualContext = sanitizeVisualContext(payload.visualContext);
         const threadId = yield* threads.thread(session);
@@ -196,6 +204,26 @@ export const chatHandlers = {
         const latestAnsweredAt = allAsks.reduce((max, item) => (item.answered ? Math.max(max, item.answeredAt ?? 0) : max), 0);
         // Only treat a send as paired with an ask answer when NO unanswered asks remain in the batch.
         const answeredAsk = !hasUnansweredAsk && latestAnsweredAt > 0 && now - latestAnsweredAt < ANSWER_SEND_WINDOW_MS;
+        const live = yield* hub.conversationDoc(session, "pi.live").pipe(Effect.orElseSucceed(() => undefined));
+        const busy = (live as { run?: unknown } | undefined)?.run !== undefined || state.runningSessions.has(session);
+        const env = yield* Effect.serviceOption(DoEnv);
+        const mode = sendMode({
+          busy,
+          answeredAsk,
+          text: payload.text,
+          enabled: payload.operationId !== undefined && midRunEnabled(Option.isSome(env) ? env.value.KIKO_MIDRUN_REPLIES : undefined),
+        });
+        if (mode === "side" && payload.operationId !== undefined) {
+          // Answered beside the running work, which keeps going; the reply and any handoff happen off this request.
+          const sideContext = yield* Effect.context<DoEnv | DoInstance | DoState | Models | RunState | SessionOps | Settings | StreamHub | Vault>();
+          yield* (yield* DoWork).start(
+            replyBeside({ session, threadId, operationId: payload.operationId, text: payload.text }).pipe(
+              Effect.provideContext(sideContext),
+              Effect.catchCause((cause) => state.warn(`midrun:${session}`, "side reply crashed", cause)),
+            ),
+          );
+          return { operationId: payload.operationId, session, accepted: true, sessionId: session, mode, queued: yield* hub.announceQueue(session).pipe(asRpcFailure) };
+        }
         const receipt = yield* waking(
           state,
           session,
@@ -253,6 +281,8 @@ export const chatHandlers = {
     if (session === undefined) return { aborted: false };
     const aborted = yield* promised(() => harness.abort({ session, operationId: payload.operationId }));
     if (payload.operationId === undefined) {
+      // Stop also stops side replies in flight, so none of them hands work to a run the user just stopped.
+      yield* abortSideReplies(session);
       const runs = yield* RunState;
       yield* runs.clearSessionAsks(session);
       if ((yield* hub.queuedSends(session).pipe(asRpcFailure)).length > 0) {

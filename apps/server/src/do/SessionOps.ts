@@ -358,7 +358,8 @@ export const layer = Layer.effect(
           }
           const alreadyBusy = state.runningSessions.has(live);
           yield* prepareWake({ ...opts, sessionId: live }, true, alreadyBusy);
-          if (!opts.background) {
+          // A steer must reach pi's running work, never a package loop that would answer it as a separate turn.
+          if (!opts.background && opts.whenBusy === undefined) {
             const channelId = opts.threadId ?? (yield* threads.threadOfSession(live)) ?? null;
             const threadId = channelId ?? live;
             const loopOutcome = yield* runSessionPackageLoop({
@@ -385,6 +386,7 @@ export const layer = Layer.effect(
               session: live,
               ...(opts.operationId ? { operationId: opts.operationId } : {}),
               ...(opts.onAbort ? { onAbort: opts.onAbort } : {}),
+              ...(opts.whenBusy ? { whenBusy: opts.whenBusy } : {}),
               ...(opts.entry ? { entry: opts.entry } : {}),
             }),
           );

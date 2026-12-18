@@ -24,6 +24,8 @@ export interface ServerEnv {
   /** Legacy name for KIKO_MODEL; still accepted so existing deployment config keep working. */
   TOCK_MODEL?: string;
   BACKGROUND_MODEL?: string;
+  /** `off` turns mid-run side replies off: a send during a run ends that run, as before. */
+  KIKO_MIDRUN_REPLIES?: string;
   /** Seeded on boot into the vault as llm:opencode-go when that credential is absent. */
   OPENCODE_API_KEY?: string;
   DEFAULT_TIMEZONE?: string;

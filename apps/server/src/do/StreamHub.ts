@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationView, ConversationWatch, InboxItem, WatchCall } from "@earendil-works/pi-durable";
 import { ROOT_SESSION } from "agents/harness/pi";
-import { omitToolBodies } from "@kiko/protocol";
+import { omitToolBodies, stripMidRunNote } from "@kiko/protocol";
 import type { AssistantMessage, ChatEvent, ChatSnapshot, ChatUpdate, EntryRecord, LiveState } from "@kiko/protocol";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -62,6 +62,8 @@ export class StreamHub extends Context.Service<
     readonly onView: (sessionId: string, view: ConversationView) => Effect.Effect<void, PiError>;
     readonly queueStreaming: (threadId: string, message: AssistantMessage | null) => Effect.Effect<void>;
     readonly flushStreaming: (threadId: string) => Effect.Effect<void>;
+    /** Broadcasts a mid-run side reply's text so far by the send's operationId; null clears it. */
+    readonly sideReply: (threadId: string, operationId: string, text: string | null) => Effect.Effect<void>;
     readonly conversationDoc: (sessionId: string, kind: string) => Effect.Effect<unknown, PiError>;
     readonly queuedSends: (sessionId: string, inbox?: unknown) => Effect.Effect<QueuedSend[], PiError>;
     readonly announceQueue: (sessionId: string) => Effect.Effect<QueuedSend[], PiError>;
@@ -138,6 +140,7 @@ export const layer = Layer.effect(
       stampLiveMessage,
       queueStreaming,
       flushStreaming,
+      sendSideReply,
     } = makeStreamHubCaches({
       ctx,
       state,
@@ -188,7 +191,7 @@ export const layer = Layer.effect(
               requestId = (yield* pi(() => storage.submission(item.id, BACKGROUND_CONTEXT)))?.requestId ?? null;
               submissionIds.set(key, requestId);
             }
-            return { requestId, text: inputText(item.content) };
+            return { requestId, text: stripMidRunNote(inputText(item.content)) };
           }),
         { concurrency: "unbounded" },
       );
@@ -608,6 +611,7 @@ export const layer = Layer.effect(
       onView,
       queueStreaming,
       flushStreaming,
+      sideReply: sendSideReply,
       conversationDoc,
       queuedSends,
       announceQueue,

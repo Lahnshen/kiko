@@ -194,6 +194,16 @@ export function makeStreamHubCaches({
     yield* broadcast(threadId, { type: "streaming", seq: (yield* chatLog.stream(threadId)).seq, rev, ...body });
   });
 
+  /**
+   * A side reply's text so far (null: gone), at the stream's current sequence and revision. It never takes a revision of
+   * its own, so the main answer's appends stay contiguous and a client that does not know `midrun` drops the event.
+   */
+  const sendSideReply = Effect.fnUntraced(function* (threadId: string, operationId: string, text: string | null) {
+    yield* seedFromSockets();
+    const rev = cacheGet(revisions, threadId) ?? 0;
+    yield* broadcast(threadId, { type: "streaming", seq: (yield* chatLog.stream(threadId)).seq, rev, midrun: { [operationId]: text } });
+  });
+
   /** The answer being generated is gone: tell subscribers once. */
   const clearStreaming = Effect.fnUntraced(function* (threadId: string) {
     if (cacheGet(streamingEmitted, threadId)?.message === null) return;
@@ -265,5 +275,6 @@ export function makeStreamHubCaches({
     stampLiveMessage,
     queueStreaming,
     flushStreaming,
+    sendSideReply,
   };
 }

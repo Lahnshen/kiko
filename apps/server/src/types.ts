@@ -46,6 +46,8 @@ export interface WakeSessionOptions {
   readonly thinkingLevel?: ThinkingLevelOption;
   readonly operationId?: string;
   readonly onAbort?: "withdraw" | "keep";
+  /** `steer`: join the running work after its current tool round, or start a run when the session is idle. */
+  readonly whenBusy?: "steer";
   readonly entry?: InputEntry;
   readonly skipModelSync?: boolean;
 }

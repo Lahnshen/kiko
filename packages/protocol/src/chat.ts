@@ -104,6 +104,12 @@ const ChatStreaming = Schema.Struct({
   message: LenientOptionalNullOr(AssistantMessage, null),
   append: LenientOptional(LenientArray(Schema.Struct({ index: Seq, text: Schema.String }))),
   outputs: LenientOptional(Schema.Record(Schema.String, Schema.String)),
+  /**
+   * Side replies being written while a run works, by the operationId of the send they answer: the whole text so far, or
+   * null once the reply is gone (its `kiko.midrun` entry landed, or it failed). Sent without a new `rev`, so it never
+   * moves the main answer's stream; a client that does not know the field ignores the event.
+   */
+  midrun: LenientOptional(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
 })
 export type ChatStreaming = typeof ChatStreaming.Type
 
