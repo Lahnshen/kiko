@@ -281,7 +281,13 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
             models.registry.streamSimple(
               model,
               { systemPrompt: SIDE_SYSTEM_PROMPT, messages: [{ role: "user", content: prompt, timestamp: at }] },
-              { sessionId: `kiko-midrun-${send.session}`, signal: ctrl.signal, maxTokens: 400, reasoning: "minimal" },
+              {
+                sessionId: `kiko-midrun-${send.session}`,
+                signal: ctrl.signal,
+                // "low" is the floor every reasoning provider accepts; "minimal" is rejected by some (400).
+                // Reasoning spends from the same budget, so a thinking model gets headroom for its answer.
+                ...(model.reasoning ? { reasoning: "low" as const, maxTokens: 1600 } : { maxTokens: 400 }),
+              },
             ),
             parser,
             ctrl,
