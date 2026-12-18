@@ -29,6 +29,8 @@
     "verify:slate-visual": "bun scripts/verify-slate-visual.ts",
     "verify:pi-ai": "bun apps/server/scripts/verify-pi-ai.ts",
     "verify:reconnect": "node scripts/verify-reconnect.ts",
+    "verify:midrun": "bun scripts/verify-midrun.ts",
+    "verify:midrun-ui": "bun scripts/verify-midrun-ui.ts",
     "knip": "knip",
     "knip:check:files": "knip --include files,dependencies --no-config-hints",
     "knip:check:exports": "knip --include exports,nsExports --no-config-hints",
