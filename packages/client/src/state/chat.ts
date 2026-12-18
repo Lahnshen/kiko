@@ -39,13 +39,20 @@ export interface ChatState {
   readonly error: string | null
   /** Where the loaded entries start (contract C4): older ones load through `chat.history` from `window.oldestCursor`. */
   readonly window: ChatWindow
+  /**
+   * Mid-run side replies being written, by the operationId of the send they answer. Fed by `streaming.midrun`; a key
+   * leaves once the `kiko.midrun` entry for that operationId is in `entries` (or the server sends null for it).
+   */
+  readonly sideReplies: Readonly<Record<string, string>>
 }
 
 const noStreaming: Streaming = { rev: 0, message: null, outputs: {}, unsaved: [] }
 
 const noWindow: ChatWindow = { hasOlder: false, oldestCursor: null }
 
-export const initialChatState: ChatState = { streamId: null, seq: 0, phase: "loading", stale: false, entries: [], live: null, streaming: noStreaming, steps: {}, queued: [], placed: {}, sends: [], error: null, window: noWindow }
+const noSideReplies: Readonly<Record<string, string>> = {}
+
+export const initialChatState: ChatState = { streamId: null, seq: 0, phase: "loading", stale: false, entries: [], live: null, streaming: noStreaming, steps: {}, queued: [], placed: {}, sends: [], error: null, window: noWindow, sideReplies: noSideReplies }
 
 /** What this client does to a chat, folded by the same reducer as the server's events. */
 export type LocalEvent =
@@ -390,7 +397,10 @@ export const isWorking = (state: ChatState | undefined, online: boolean): boolea
 export interface PendingSend {
   readonly id: string
   readonly text: string
-  readonly status: "sending" | "queued"
+  /** `placed`: the server is answering it beside the running work (a side reply exists for it). */
+  readonly status: "sending" | "queued" | "placed"
+  /** The side reply written so far, while the run keeps working. */
+  readonly sideReply?: string
 }
 
 /** The bubbles a chat draws below its transcript: sends the server holds queued, then this client's sends on their way. */

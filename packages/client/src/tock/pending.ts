@@ -9,6 +9,8 @@ export interface Pending {
   readonly id: string;
   readonly text: string;
   readonly status: "sending" | "queued" | "placed";
+  /** The mid-run side reply written so far for this send, drawn as an assistant message right after it. */
+  readonly sideReply?: string;
 }
 
 /**
