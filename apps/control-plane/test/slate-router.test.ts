@@ -176,6 +176,36 @@ describe("SlateRouter registry", () => {
       ),
     ).toMatchObject({ ownerKey: "rotated-key", visibility: "public" });
   });
+
+  it("repoints every app of one user to a new backend and invalidates its cached entry", async () => {
+    const user = "user_slate_repoint";
+    const slug = "router-repoint-cache";
+    const otherSlug = "router-repoint-other";
+    await register(slug, {
+      clerkUserId: user,
+      ownerKey: "old-key",
+      backendOrigin: "https://old.fake-sub.workers.dev",
+      visibility: "public",
+    });
+    await register(otherSlug, {
+      clerkUserId: "user_slate_repoint_other",
+      ownerKey: "other-key",
+      backendOrigin: "https://other.fake-sub.workers.dev",
+      visibility: "public",
+    });
+    expect(await run(SlateRouter.getRegisteredApp(env.AUTH_DB, slug))).toMatchObject({ ownerKey: "old-key" });
+
+    const newOrigin = `relay://${"c".repeat(32)}`;
+    expect(await run(SlateRouter.repointOwner(env.AUTH_DB, user, "new-key", newOrigin))).toBe(1);
+    expect(await run(SlateRouter.getRegisteredApp(env.AUTH_DB, slug))).toMatchObject({
+      ownerKey: "new-key",
+      backendOrigin: newOrigin,
+    });
+    expect(await run(SlateRouter.getRegisteredApp(env.AUTH_DB, otherSlug))).toMatchObject({
+      ownerKey: "other-key",
+      backendOrigin: "https://other.fake-sub.workers.dev",
+    });
+  });
 });
 
 describe("SlateRouter subdomain requests", () => {

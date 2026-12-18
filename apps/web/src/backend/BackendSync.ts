@@ -48,11 +48,11 @@ export const layer = Layer.effect(
     const syncing = yield* SubscriptionRef.make(false)
     const latestWebBuildId = yield* SubscriptionRef.make(Option.none<string>())
 
-    const refresh = Effect.fn("BackendSync.refresh")(function* () {
+    const readBackend = Effect.fn("BackendSync.refresh")(function* (fresh: boolean) {
       const user = yield* auth.settledUser
       if (Option.isNone(user)) return Option.none<StoredBackend>()
       const token = yield* auth.token
-      const next = yield* controlPlane.backend(token, user.value.id)
+      const next = yield* controlPlane.backend(token, user.value.id, { fresh })
       // A detached gateway refresh can outlive the identity that started it.
       const current = yield* SubscriptionRef.get(auth.state)
       if (current._tag !== "SignedIn" || current.user.id !== user.value.id) return Option.none<StoredBackend>()
@@ -74,7 +74,7 @@ export const layer = Layer.effect(
         yield* SubscriptionRef.set(latestWebBuildId, Option.some(remote))
       }
       const stored = yield* SubscriptionRef.get(config.current)
-      if (Option.isSome(stored) && stored.value.latestVersion !== health.latestServerVersion) yield* Effect.ignore(refresh())
+      if (Option.isSome(stored) && stored.value.latestVersion !== health.latestServerVersion) yield* Effect.ignore(readBackend(false))
     })
 
     const keepStorage = yield* Effect.cached(Effect.promise(async () => navigator.storage?.persist?.().catch(() => false)))
@@ -85,7 +85,7 @@ export const layer = Layer.effect(
         if (Option.isSome(stored) && stored.value.clerkUserId !== userId) yield* config.set(Option.none())
         yield* SubscriptionRef.set(syncing, true)
         // Fail open: an unreachable control plane keeps the cached backend.
-        yield* refresh().pipe(Effect.ignore, Effect.ensuring(SubscriptionRef.set(syncing, false)))
+        yield* readBackend(false).pipe(Effect.ignore, Effect.ensuring(SubscriptionRef.set(syncing, false)))
         if (Option.isSome(yield* SubscriptionRef.get(config.current))) yield* keepStorage
       })
       const releaseChecks = Stream.merge(
@@ -131,6 +131,6 @@ export const layer = Layer.effect(
       Effect.forkScoped,
     )
 
-    return BackendSync.of({ syncing, latestWebBuildId, refresh: refresh() })
+    return BackendSync.of({ syncing, latestWebBuildId, refresh: readBackend(true) })
   }),
 )

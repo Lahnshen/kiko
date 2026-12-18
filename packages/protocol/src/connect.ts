@@ -57,6 +57,8 @@ export const ConnectedBackend = Schema.Struct({
   kind: Schema.optionalKey(BackendKind),
   /** A self-hosted server linked by the setup command: the name of the computer it runs on. */
   serverName: Schema.optionalKey(Schema.String),
+  /** A self-hosted server linked by the setup command: its operating system, for the commands the app shows. */
+  serverPlatform: Schema.optionalKey(Schema.Literals(["darwin", "linux", "win32"])),
   cfAccountId: Schema.NullOr(Schema.String),
   cfSubdomain: Schema.NullOr(Schema.String),
   workerName: Schema.NullOr(Schema.String),
@@ -99,20 +101,65 @@ export const CONTROL_API = {
   signout: () => "/api/control/signout",
 } as const
 
-/** `GET /install.sh` on app.kiko.works: the setup script the pairing command pipes into `sh`. */
+/** `GET /install.sh` on app.kiko.works: the setup script for macOS and Linux, piped into `sh`. */
 export const INSTALL_SCRIPT_PATH = "/install.sh"
+/** `GET /install.ps1` on app.kiko.works: the setup script for Windows, piped into PowerShell's `iex`. */
+export const INSTALL_PS1_PATH = "/install.ps1"
 
-/** The command a user pastes on the machine that should run Kiko. The code is single-use and expires. */
-export const selfHostedInstallCommand = (appOrigin: string, code: string): string =>
-  `curl -fsSL ${appOrigin}${INSTALL_SCRIPT_PATH} | sh -s -- --pair ${code}`
+/** Which terminal a command is for: `sh` on macOS and Linux, PowerShell on Windows. */
+export type CommandShell = "unix" | "windows"
 
-/** Updates Kiko on a computer the setup command installed, keeping its data and its link. */
-export const selfHostedUpdateCommand = (appOrigin: string): string => `curl -fsSL ${appOrigin}${INSTALL_SCRIPT_PATH} | sh`
+/**
+ * The command a user pastes on the machine that should run Kiko. The code is single-use and expires. It travels in the
+ * environment, not as an argument: other accounts on the same machine can read a process's arguments, and whoever
+ * holds a `link` code first can link a server of their own to the account.
+ */
+export const selfHostedInstallCommand = (appOrigin: string, code: string, shell: CommandShell = "unix"): string =>
+  shell === "windows"
+    ? `$env:KIKO_PAIR="${code}"; irm ${appOrigin}${INSTALL_PS1_PATH} | iex`
+    : `curl -fsSL ${appOrigin}${INSTALL_SCRIPT_PATH} | KIKO_PAIR=${code} sh`
 
-/** `POST CONTROL_API.selfHostedPairing()`: a fresh one-time code for the setup command. */
+/** Lets one more browser open the encrypted tunnel to an already linked server: run on that server. */
+export const selfHostedAddDeviceCommand = (code: string, shell: CommandShell = "unix"): string =>
+  shell === "windows" ? `& "$env:USERPROFILE\\.kiko\\bin\\kiko.cmd" add-device ${code}` : `~/.kiko/bin/kiko add-device ${code}`
+
+const HEX_64 = /^[0-9a-f]{64}$/
+/** A Kiko release as a server reports it, such as `0.3.25` or `0.4.0-beta.1`. */
+const RELEASE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/
+const HEX_32 = /^[0-9a-f]{32}$/
+const BASE64URL = /^[A-Za-z0-9_-]+$/
+/** A raw P-256 public key (65 bytes) as unpadded base64url. */
+const PublicKeyText = Schema.String.check(Schema.isPattern(BASE64URL), Schema.isMinLength(87), Schema.isMaxLength(87))
+/** An HMAC-SHA256 tag (32 bytes) as unpadded base64url. */
+const TagText = Schema.String.check(Schema.isPattern(BASE64URL), Schema.isMinLength(43), Schema.isMaxLength(43))
+
+/**
+ * What a setup command is for: `link` installs and links a server to the account (replacing any backend it had);
+ * `device` lets this browser open the encrypted tunnel to the server the account already has.
+ */
+const SelfHostedPairingPurpose = Schema.Literals(["link", "device"])
+type SelfHostedPairingPurpose = typeof SelfHostedPairingPurpose.Type
+
+/**
+ * `POST CONTROL_API.selfHostedPairing()`. The browser makes the one-time code itself (`newPairingCode` in
+ * `./tunnel.ts`) and sends only its hash, with its device key tagged by the code: app.kiko.works never learns the code,
+ * so it can neither claim it nor swap the keys it carries.
+ */
+export const SelfHostedPairingRequest = Schema.Struct({
+  purpose: SelfHostedPairingPurpose,
+  /** `pairingCodeHash(code)`. */
+  codeHash: Schema.String.check(Schema.isPattern(HEX_64)),
+  devicePublicKey: PublicKeyText,
+  /** `pairingTag(code, "device", devicePublicKey)`. */
+  deviceTag: TagText,
+  /** How the browser describes itself in the server's device list, e.g. "Chrome on macOS". */
+  deviceName: Schema.String.check(Schema.isMaxLength(120)),
+})
+export type SelfHostedPairingRequest = typeof SelfHostedPairingRequest.Type
+
+/** The answer to `SelfHostedPairingRequest`: the handle the web app polls with. */
 export const SelfHostedPairing = Schema.Struct({
   pairingId: Schema.String,
-  code: Schema.String,
   expiresAt: Schema.Number,
 })
 export type SelfHostedPairing = typeof SelfHostedPairing.Type
@@ -124,23 +171,57 @@ export type SelfHostedPairing = typeof SelfHostedPairing.Type
 export const SelfHostedPairingState = Schema.Literals(["waiting", "linked", "online", "expired"])
 export type SelfHostedPairingState = typeof SelfHostedPairingState.Type
 
+/** `GET CONTROL_API.selfHostedPairing()?id=`. Once linked it carries the server's tagged identity key to pin. */
 export const SelfHostedPairingStatus = Schema.Struct({
   state: SelfHostedPairingState,
   serverName: Schema.optionalKey(Schema.String),
+  relayId: Schema.optionalKey(Schema.String),
+  serverPublicKey: Schema.optionalKey(Schema.String),
+  /** `pairingTag(code, "server", serverPublicKey)`: the browser pins the key only when this verifies. */
+  serverTag: Schema.optionalKey(Schema.String),
+  serverPlatform: Schema.optionalKey(Schema.Literals(["darwin", "linux", "win32"])),
 })
 export type SelfHostedPairingStatus = typeof SelfHostedPairingStatus.Type
 
 /** `POST CONTROL_API.selfHostedPair()`: what the setup command reports about the server it installed. */
 export const SelfHostedPairBody = Schema.Struct({
-  code: Schema.String.check(Schema.isMinLength(16), Schema.isMaxLength(128)),
-  accessKey: Schema.String.check(Schema.isMinLength(16), Schema.isMaxLength(512)),
+  /** `pairingCodeHash(code)`: the code itself never leaves the server either. */
+  codeHash: Schema.String.check(Schema.isPattern(HEX_64)),
+  /**
+   * The key the server's agent connects to the relay with. It opens nothing else: the server accepts the owner's
+   * requests only through the encrypted tunnel, never on this key.
+   */
+  relayKey: Schema.String.check(Schema.isMinLength(32), Schema.isMaxLength(512)),
+  serverPublicKey: PublicKeyText,
+  /** `pairingTag(code, "server", serverPublicKey)`. */
+  serverTag: TagText,
   serverName: Schema.String.check(Schema.isMaxLength(256)),
-  version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  version: Schema.String.check(Schema.isPattern(RELEASE_VERSION)),
+  /**
+   * What the command on the server was: the setup command (`link`) or `kiko add-device` (`device`). A code made for
+   * the other purpose is refused before anything changes, so a mixed-up code cannot replace the account's server.
+   */
+  purpose: SelfHostedPairingPurpose,
   protocol: Schema.Number,
   r2: Schema.Boolean,
   maxFileBytes: Schema.Number,
+  platform: Schema.Literals(["darwin", "linux", "win32"]),
+  /** The relay this server is already linked as, if any: required for a `device` code. */
+  relayId: Schema.optionalKey(Schema.String.check(Schema.isPattern(HEX_32))),
 })
 export type SelfHostedPairBody = typeof SelfHostedPairBody.Type
+
+/** The answer to `SelfHostedPairBody`: the browser's tagged device key, for the server to verify and accept. */
+export const SelfHostedPairAnswer = Schema.Struct({
+  ok: Schema.Literal(true),
+  purpose: SelfHostedPairingPurpose,
+  relayId: Schema.String,
+  serverName: Schema.String,
+  devicePublicKey: Schema.String,
+  deviceTag: Schema.String,
+  deviceName: Schema.String,
+})
+export type SelfHostedPairAnswer = typeof SelfHostedPairAnswer.Type
 
 /**
  * The backend origin stored for a server linked through the relay. It is no network address: app.kiko.works reaches

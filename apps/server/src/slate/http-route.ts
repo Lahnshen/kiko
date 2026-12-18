@@ -1,4 +1,5 @@
 import type { SlateApp, SlateVersionDetail } from "@kiko/protocol/slate";
+import { withoutGatewayHeaders } from "../lib/slate-gateway-headers.js";
 import {
   matchesSlateEtag,
   publicSlateEtag,
@@ -314,7 +315,7 @@ function proxyApiRequest(request: Request, rest: string, url: URL): Request {
   const target = new URL(rest + url.search, url.origin);
   const init: RequestInit = {
     method: request.method,
-    headers: new Headers(request.headers),
+    headers: withoutGatewayHeaders(request.headers),
     redirect: request.redirect,
   };
   if (request.method !== "GET" && request.method !== "HEAD") {

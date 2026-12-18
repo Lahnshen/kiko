@@ -88,6 +88,25 @@ export const TOOL_SENTENCES: Readonly<Record<string, ToolSentence>> = {
   backend_discover: { kind: "read", action: "read", status: say("Checking backend capabilities[ ({object})]", "Checked backend capabilities[ ({object})]", "checking backend capabilities"), object: (args) => text(args.domain) ?? text(args.query) },
   backend_call: { kind: "run", action: "other", status: { inProgress: "Running[ {object}]", completed: "Ran[ {object}]", failed: "Couldn't run[ {object}]", declined: "You declined[ {object}]", stopped: "Stopped[ {object}]" }, object: (args) => text(args.method), counted: (n) => `Ran ${n} backend actions` },
   webhook: { kind: "connect", action: "other", status: say("Managing webhooks[ ({object})]", "Managed webhooks[ ({object})]", "managing webhooks"), object: (args) => text(args.id) ?? text(args.name) ?? text(args.action) },
+  computer_run: {
+    kind: "run",
+    action: "command",
+    status: {
+      ...say("Running[ {object}] on your computer", "Ran[ {object}] on your computer", "running a command on your computer"),
+      declined: "You declined[ {object}]",
+    },
+    object: (args) => {
+      const line = text(args.command)?.split(/\r?\n/, 1)[0]?.trim();
+      if (!line) return undefined;
+      return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+    },
+    counted: (n) => `Ran ${n} commands on your computer`,
+  },
+  computer_read_file: { kind: "read", action: "read", status: say("Reading[ {object}] on your computer", "Read[ {object}] on your computer", "reading a file on your computer"), object: (args) => text(args.path), counted: (n) => `Read ${n} files on your computer` },
+  computer_list_files: { kind: "read", action: "read", status: say("Listing[ {object}] on your computer", "Listed[ {object}] on your computer", "listing folders on your computer"), object: (args) => text(args.path), counted: (n) => `Listed ${n} folders on your computer` },
+  computer_write_file: { kind: "write", action: "edit", status: say("Writing[ {object}] on your computer", "Wrote[ {object}] on your computer", "writing a file on your computer"), object: (args) => text(args.path), counted: (n) => `Wrote ${n} files on your computer` },
+  computer_save_to_kiko: { kind: "write", action: "other", status: say("Saving[ {object}] to Kiko files", "Saved[ {object}] to Kiko files", "saving a file to Kiko files"), object: (args) => text(args.path) },
+  computer_save_from_kiko: { kind: "write", action: "other", status: say("Copying[ {object}] to your computer", "Copied[ {object}] to your computer", "copying a file to your computer"), object: (args) => text(args.file) },
 }
 
 /** Fill a sentence's [optional {object}] part, or drop it when there is no object. */

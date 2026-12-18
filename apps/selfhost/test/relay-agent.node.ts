@@ -3,7 +3,7 @@
  * Node (`node --test`), as the agent does in production: Bun substitutes its own `ws`.
  */
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs"
 import { createServer, type IncomingMessage, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -128,7 +128,7 @@ describe("relay agent", () => {
     const states: RelayState[] = []
     const agent = startRelayAgent({
       link: { app: relay.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: local.port },
       userAgent: "test",
       log: () => {},
@@ -183,7 +183,7 @@ describe("relay agent", () => {
     servers.push(local.server, relay.server)
     const agent = startRelayAgent({
       link: { app: relay.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: local.port },
       userAgent: "test",
       log: () => {},
@@ -220,7 +220,7 @@ describe("relay agent", () => {
     servers.push(local.server, relay.server)
     const agent = startRelayAgent({
       link: { app: relay.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: local.port },
       userAgent: "test",
       log: () => {},
@@ -246,7 +246,7 @@ describe("relay agent", () => {
     servers.push(local.server, relay.server)
     const agent = startRelayAgent({
       link: { app: relay.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: local.port },
       userAgent: "test",
       log: () => {},
@@ -272,7 +272,7 @@ describe("relay agent", () => {
     servers.push(local.server, relay.server)
     const agent = startRelayAgent({
       link: { app: relay.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: local.port },
       userAgent: "test",
       log: () => {},
@@ -300,7 +300,7 @@ describe("relay agent", () => {
     servers.push(relay.server)
     const agent = startRelayAgent({
       link: { app: relay.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: 1 },
       userAgent: "test",
       version: "9.9.9",
@@ -317,7 +317,7 @@ describe("relay agent", () => {
     servers.push(plain.server)
     const withoutVersion = startRelayAgent({
       link: { app: plain.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: 1 },
       userAgent: "test",
       log: () => {},
@@ -338,7 +338,7 @@ describe("relay agent", () => {
     const logs: string[] = []
     const agent = startRelayAgent({
       link: { app: relay.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: 1 },
       userAgent: "test",
       log: (line) => logs.push(line),
@@ -362,7 +362,7 @@ describe("relay agent", () => {
     const unlinked: RelayState[] = []
     const second = startRelayAgent({
       link: { app: live.app, relayId: RELAY_ID, serverName: "test" },
-      accessKey: KEY,
+      relayKey: KEY,
       local: { host: "127.0.0.1", port: 1 },
       userAgent: "test",
       log: () => {},
@@ -391,5 +391,16 @@ describe("relay link files", () => {
     assert.equal(JSON.parse(readFileSync(join(dir, "relay-status.json"), "utf8")).state, "connected")
     assert.equal(relayUrl("https://app.kiko.works"), "wss://app.kiko.works/api/control/relay")
     assert.equal(relayUrl("http://localhost:8852"), "ws://localhost:8852/api/control/relay")
+    assert.deepEqual(
+      readdirSync(dir).filter((name) => name.endsWith(".tmp")),
+      [],
+    )
+  })
+
+  it("removes its staging file when the final rename fails", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kiko-relay-"))
+    mkdirSync(join(dir, "relay.json"))
+    assert.throws(() => writeLink(dir, { app: "https://app.kiko.works", relayId: RELAY_ID, serverName: "studio" }))
+    assert.deepEqual(readdirSync(dir), ["relay.json"])
   })
 })

@@ -47,6 +47,7 @@ import {
 import type { WorkerEnv as Env } from "./worker-env.js";
 import type { AgentWorkflowParams } from "./workflows/checkpoint.js";
 import { handleSlateManagement, handleSlatePublicOrAuthed, serveAssets } from "./http/slate.js";
+import { handleHost } from "./http/host.js";
 import type {
   TockAgentWorkflowEnv,
   WorkflowRunOutcome,
@@ -343,6 +344,10 @@ const handleAuthed = Effect.fn("Worker.authed")(function* (
   nowMs: number,
   ctx?: ExecutionContext,
 ) {
+  if (url.pathname === "/api/host" || url.pathname.startsWith("/api/host/")) {
+    return yield* handleHost(request, url, env);
+  }
+
   if (url.pathname.startsWith("/api/visuals/") && request.method === "GET") {
     return yield* handleHtmlVisual(request, url, env, owner);
   }

@@ -1,6 +1,29 @@
 import type { FileMeta } from "@kiko/protocol"
-import { describe, expect, it } from "vitest"
-import { PresignedUploadError, uploadFileDirectOrFallback } from "./presigned-upload"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { isNativeBrowserUploadTransport, PresignedUploadError, uploadFileDirectOrFallback } from "./presigned-upload"
+
+const h = vi.hoisted(() => ({ tunnelMode: false }))
+
+vi.mock("~/backend/tunnel/manager", () => ({
+  isTunnelMode: () => h.tunnelMode,
+}))
+
+/** Runs `fn` as a real browser would: without Vitest's worker flag, which forces the fetch transport. */
+function asRealBrowser<T>(fn: () => T): T {
+  const worker = Object.getOwnPropertyDescriptor(globalThis, "__vitest_worker__")
+  if (worker !== undefined) Reflect.deleteProperty(globalThis, "__vitest_worker__")
+  try {
+    return fn()
+  } finally {
+    if (worker !== undefined) Object.defineProperty(globalThis, "__vitest_worker__", worker)
+  }
+}
+
+afterEach(() => {
+  h.tunnelMode = false
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 interface RecordedCall {
   readonly url: string
@@ -539,5 +562,87 @@ describe("uploadFileDirectOrFallback", () => {
     await expect(promise).rejects.toBeInstanceOf(PresignedUploadError)
     await expect(promise).rejects.toMatchObject({ code: "aborted", stage: "presign", name: "AbortError" })
     expect(calls).toHaveLength(1)
+  })
+
+  it("disables the XHR upload transport in tunnel mode", () => {
+    vi.stubGlobal("window", {})
+    vi.stubGlobal("XMLHttpRequest", class {})
+    h.tunnelMode = false
+    expect(asRealBrowser(() => isNativeBrowserUploadTransport())).toBe(true)
+    h.tunnelMode = true
+    expect(asRealBrowser(() => isNativeBrowserUploadTransport())).toBe(false)
+  })
+
+  it("uploads through fetch and never XMLHttpRequest in tunnel mode", async () => {
+    const file = makeFile()
+    const meta = makeMeta(file)
+    h.tunnelMode = true
+    vi.stubGlobal("window", {})
+    let xhrConstructed = 0
+    class FakeXhr {
+      constructor() {
+        xhrConstructed += 1
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", FakeXhr)
+    const { calls, fetchImpl } = recorder((_call, index) => {
+      if (index === 0) return presignResponse()
+      if (index === 1) return new Response(null, { status: 200 })
+      if (index === 2) return json(meta)
+      throw new Error("unexpected request")
+    })
+    vi.stubGlobal("fetch", fetchImpl)
+
+    const pending = asRealBrowser(() => uploadFileDirectOrFallback({ file, baseUrl: "https://backend.example.test" }))
+    await expect(pending).resolves.toEqual(meta)
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      "POST https://backend.example.test/api/files/presign-put",
+      "PUT https://r2.example.test/bucket/files/file_1/notes.txt?X-Amz-Signature=abc",
+      "POST https://backend.example.test/api/files/complete",
+    ])
+    expect(xhrConstructed).toBe(0)
+  })
+
+  it("keeps the browser XHR transport when tunnel mode is off", async () => {
+    const file = makeFile()
+    const meta = makeMeta(file)
+    h.tunnelMode = false
+    vi.stubGlobal("window", {})
+    let xhrConstructed = 0
+    class FakeXhr {
+      upload: { onprogress?: (event: ProgressEvent) => void } = {}
+      status = 204
+      responseText = ""
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onabort: (() => void) | null = null
+      constructor() {
+        xhrConstructed += 1
+      }
+      open() {}
+      setRequestHeader() {}
+      abort() {}
+      getAllResponseHeaders() {
+        return ""
+      }
+      send() {
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", FakeXhr)
+    const { calls, fetchImpl } = recorder((_call, index) => {
+      if (index === 0) return presignResponse()
+      if (index === 1) return json(meta)
+      throw new Error("unexpected request")
+    })
+    vi.stubGlobal("fetch", fetchImpl)
+
+    const pending = asRealBrowser(() => uploadFileDirectOrFallback({ file, baseUrl: "https://backend.example.test" }))
+    await expect(pending).resolves.toEqual(meta)
+    expect(xhrConstructed).toBe(1)
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      "POST https://backend.example.test/api/files/presign-put",
+      "POST https://backend.example.test/api/files/complete",
+    ])
   })
 })

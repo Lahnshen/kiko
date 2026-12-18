@@ -40,6 +40,7 @@ import {
   RequestError,
   type ConnectionPhase,
 } from "./connection-model"
+import { tunnelWebSocket } from "./tunnel/manager"
 
 /** The methods whose answer is a stream, and what each stream carries. */
 interface Streamed {
@@ -154,7 +155,9 @@ export const layer = Layer.effect(
     }
     const frameStampingWebSocket = (onSocket: (socket: WebSocket) => void) =>
       Layer.succeed(Socket.WebSocketConstructor)((url, options) => {
-        const socket = new globalThis.WebSocket(url, typeof options === "string" || Array.isArray(options) ? options : undefined)
+        const protocols = typeof options === "string" || Array.isArray(options) ? options : undefined
+        // For a linked server tunnelWebSocket never returns null, so a plain socket is only ever dialed for other backends.
+        const socket = tunnelWebSocket(url, protocols) ?? new globalThis.WebSocket(url, protocols)
         onSocket(socket)
         socket.addEventListener("message", stampFrame)
         return socket

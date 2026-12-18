@@ -116,6 +116,14 @@ export function checkClientArchitecture(
 
   return problems
 }
+
+export function checkServerVersionDrift(releasesSource: string, wranglerSource: string): string | null {
+  const newest = /\bversion:\s*"([^"]+)"/.exec(releasesSource)?.[1]
+  const configured = /"KIKO_SERVER_VERSION"\s*:\s*"([^"]+)"/.exec(wranglerSource)?.[1]
+  if (newest !== undefined && configured !== undefined && newest === configured) return null
+  return `apps/control-plane/wrangler.jsonc: KIKO_SERVER_VERSION (${configured ?? "missing"}) must equal the newest release in packages/protocol/src/releases.ts (${newest ?? "missing"})`
+}
+
 export function runRepoChecks(repoRoot: string): string[] {
   const read = (path: string) => readFileSync(join(repoRoot, path), "utf8")
   const problems: string[] = []
@@ -279,6 +287,12 @@ export function runRepoChecks(repoRoot: string): string[] {
   problems.push(
     ...auditPackageCompleteness(repoRoot, { enforceSlotMounts: true, enforceRpcGates: true }).problems,
   )
+
+  const versionDrift = checkServerVersionDrift(
+    read("packages/protocol/src/releases.ts"),
+    read("apps/control-plane/wrangler.jsonc"),
+  )
+  if (versionDrift !== null) problems.push(versionDrift)
 
   return problems
 }

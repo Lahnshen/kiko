@@ -11,6 +11,10 @@ export interface ThreadPendingApproval {
   readonly createdAt: string;
   readonly detail?: string;
   readonly reason?: string;
+  /** Kiko's own: the complete text being approved (a command, or a file's new content), shown in full. */
+  readonly body?: string;
+  /** Kiko's own: one short line above the body, such as the folder a command runs in or the file's path. */
+  readonly bodyLabel?: string;
   readonly method?: string;
   readonly groupKey?: string;
   readonly targetLabel?: string;

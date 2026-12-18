@@ -1,5 +1,6 @@
 import { expandAssistantCitationsForProvider } from "@kiko/client/shared/assistantCitations";
 import { formatMention, formatReleaseSummaryForAgent, parseMentions } from "@kiko/protocol";
+import { HOST_API, HOST_BINDING_ORIGIN, type HostInfo } from "@kiko/protocol/host";
 import type { PackageId, PackageScope } from "@kiko/protocol/packages";
 import {
   CompactionTask,
@@ -92,7 +93,37 @@ const STATIC_BACKGROUND_PROMPT = [MENTIONS_PROMPT, QUOTED_REPLIES_PROMPT, CODEMO
   "\n\n",
 );
 
-export function createPromptSections(deps: KikoToolsDeps): PromptSection[] {
+const HOST_INFO_TTL_MS = 5 * 60_000;
+const hostInfoCache = new WeakMap<Fetcher, { readonly at: number; readonly info: HostInfo }>();
+
+/** The self-hosted computer's details for the prompt; cached briefly so each turn does not fetch them again. */
+async function readHostInfo(selfhost: Fetcher): Promise<HostInfo | null> {
+  const cached = hostInfoCache.get(selfhost);
+  if (cached && Date.now() - cached.at < HOST_INFO_TTL_MS) return cached.info;
+  try {
+    const response = await selfhost.fetch(`${HOST_BINDING_ORIGIN}${HOST_API.info}`);
+    const parsed = (await response.json()) as Partial<HostInfo> & { ok?: unknown };
+    if (
+      !parsed ||
+      parsed.ok !== true ||
+      typeof parsed.platform !== "string" ||
+      typeof parsed.arch !== "string" ||
+      typeof parsed.user !== "string" ||
+      typeof parsed.shell !== "string" ||
+      !parsed.computer ||
+      typeof parsed.computer.workspace !== "string"
+    ) {
+      return null;
+    }
+    const info = parsed as HostInfo;
+    hostInfoCache.set(selfhost, { at: Date.now(), info });
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+export function createPromptSections(deps: KikoToolsDeps, selfhost?: Fetcher): PromptSection[] {
   const channelByInput = new WeakMap<
     object,
     { readonly value: Effect.Success<ReturnType<KikoToolsDeps["getChannelForSession"]>> }
@@ -335,7 +366,21 @@ export function createPromptSections(deps: KikoToolsDeps): PromptSection[] {
     ),
   );
 
-  return [
+  const computerSection = section("kiko_computer", () =>
+    runEffect(
+      deps,
+      Effect.gen(function* () {
+        if (!selfhost) return "";
+        const info = yield* Effect.promise(() => readHostInfo(selfhost));
+        const intro =
+          "## This computer\nKiko is running on the owner's own computer or server and can use it through the `computer_*` tools (`computer_run`, `computer_read_file`, `computer_write_file`, `computer_list_files`, `computer_save_to_kiko`, `computer_save_from_kiko`). Reading and listing inside the working folder is immediate; outside it, in ask mode, the owner approves first. Kiko's own folder (its keys and databases) is off limits to these tools. Never stop, restart, update or uninstall Kiko itself with a command (for example `kiko stop` or `kiko update`): it would end the run that is doing it. The owner updates Kiko from Settings. In background work you can only read inside the working folder unless the owner allowed more in Settings.";
+        if (!info) return intro;
+        return `${intro}\n- platform: ${info.platform} (${info.arch})\n- user: ${info.user}\n- shell: ${info.shell}\n- workspace: ${info.computer.workspace}`;
+      }),
+    ),
+  );
+
+  const sections: PromptSection[] = [
     staticSection,
     ownerContextSection,
     activeStateSection,
@@ -345,6 +390,8 @@ export function createPromptSections(deps: KikoToolsDeps): PromptSection[] {
     visualContextSection,
     dynamicRecallSection,
   ];
+  if (selfhost) sections.push(computerSection);
+  return sections;
 }
 
 export function createRuntimeHooks(deps: KikoToolsDeps): HookRegistration[] {

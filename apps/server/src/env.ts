@@ -53,6 +53,8 @@ export interface ServerEnv {
   EDGE_KV?: KVNamespace;
   /** Optional Workflows binding. Workflow-backed execution falls back to in-DO scheduling when absent. */
   AGENT_WORKFLOW?: Workflow;
+  /** Miniflare service binding to "this computer" on a self-hosted server; absent on Cloudflare. */
+  SELFHOST?: Fetcher;
   /** Package actor placement: "virtual" shares the host DO (default), "dedicated" requires TOCK_ACTOR_DO. */
   ACTOR_MODE?: "virtual" | "dedicated";
   /** Comma-separated allowlist of enabled execution workflow modes; unset or "all"/"*" enables every mode. */

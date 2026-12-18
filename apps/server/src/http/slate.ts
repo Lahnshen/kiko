@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import type { SlateHttpRequestInput, SlateHttpResult, SlateWebhookInput, TockDO } from "../do/index.js";
 import { bytesToBase64, constantTimeEqual } from "../lib/crypto.js";
+import { withoutGatewayHeaders } from "../lib/slate-gateway-headers.js";
 import { bearerToken, DEFAULT_LOCAL_OWNER } from "../security/access.js";
 import type { WorkerEnv as Env } from "../worker-env.js";
 
@@ -295,7 +296,7 @@ async function handleSlateRealtime(
   if (!auth.ok) return realtimeError(auth.status, auth.error);
   const actorStub = resolveActorRealtimeStub(env, auth.owner, auth.appId);
   if (actorStub === null) return realtimeError(503, "slate_realtime_unavailable");
-  const headers = new Headers(request.headers);
+  const headers = withoutGatewayHeaders(request.headers);
   headers.set("x-slate-viewer", auth.viewer);
   headers.delete("host");
   headers.delete("content-length");
@@ -405,7 +406,7 @@ export const handleSlatePublicOrAuthed = Effect.fn("Worker.slate")(function* (
       hookName,
       method,
       url: request.url,
-      headers: headersToRecord(request.headers),
+      headers: headersToRecord(withoutGatewayHeaders(request.headers)),
       body: new TextDecoder().decode(rawBody),
       rawBodyBase64: bytesToBase64(rawBody),
     };
@@ -416,7 +417,7 @@ export const handleSlatePublicOrAuthed = Effect.fn("Worker.slate")(function* (
   const input: SlateHttpRequestInput = {
     method,
     url: request.url,
-    headers: headersToRecord(request.headers),
+    headers: headersToRecord(withoutGatewayHeaders(request.headers)),
     body,
     isOwner,
     isDelegatedToken,
@@ -441,7 +442,7 @@ export const handleSlateManagement = Effect.fn("Worker.slateManagement")(functio
   const input: SlateHttpRequestInput = {
     method,
     url: request.url,
-    headers: headersToRecord(request.headers),
+    headers: headersToRecord(withoutGatewayHeaders(request.headers)),
     body,
     isOwner: true,
     isDelegatedToken: false,

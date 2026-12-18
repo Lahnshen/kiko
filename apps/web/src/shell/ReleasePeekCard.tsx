@@ -9,6 +9,8 @@ import {
 import { useEffect, useState } from "react"
 import { AppIcon } from "~/components/ui/huge-icon"
 import { useKikoAuth } from "~/backend/auth-react"
+import { isLinkedServer } from "~/backend/backend-display"
+import { linkedUpdateMessage, runLinkedUpdate } from "~/backend/linked-update"
 import { deployCloudflareBackend, startCloudflareOAuth } from "~/lib/cloudflare-onboarding"
 import { cn } from "~/lib/utils"
 import { withStorage } from "~/lib/web-storage"
@@ -137,7 +139,26 @@ export function ReleasePeekCard({ onOpenYukiReleaseChat, className }: ReleasePee
       setProgress((p) => (p < 88 ? Math.min(88, p + 12) : p))
     }, 650)
 
+    const linked = backend !== null && isLinkedServer(backend)
     try {
+      if (linked && backend !== null) {
+        const result = await runLinkedUpdate({ latestVersion: backend.latestVersion })
+        window.clearInterval(timer)
+        if (result.kind === "updated") {
+          setProgress(100)
+          setPhase("ready")
+        } else {
+          setErrorMsg(linkedUpdateMessage(result))
+          setPhase("error")
+        }
+        return
+      }
+      if (backend?.kind === "self_hosted") {
+        window.clearInterval(timer)
+        setErrorMsg(linkedUpdateMessage({ kind: "manual" }))
+        setPhase("error")
+        return
+      }
       const token = await getToken()
       if (!token) throw new Error("Sign in to update your backend")
       await deployCloudflareBackend(token, {
@@ -151,7 +172,7 @@ export function ReleasePeekCard({ onOpenYukiReleaseChat, className }: ReleasePee
     } catch (err) {
       window.clearInterval(timer)
       const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes("cf_reconnect_required")) {
+      if (!linked && msg.includes("cf_reconnect_required")) {
         setNeedsReconnect(true)
         setErrorMsg("Cloudflare sign-in expired. Reconnect to finish the update.")
       } else {

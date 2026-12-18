@@ -8,6 +8,7 @@ import {
   SelfHostedPairing,
   SelfHostedPairingStatus,
   type SelfHostedConnectBody,
+  type SelfHostedPairingRequest,
 } from "@kiko/protocol"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
@@ -84,7 +85,11 @@ export class ControlPlane extends Context.Service<
   {
     readonly health: Effect.Effect<ControlPlaneHealth, ControlPlaneError>
     /** The backend connected to the user the token belongs to, stamped with that user's id. */
-    readonly backend: (token: string, clerkUserId: string) => Effect.Effect<Option.Option<StoredBackend>, ControlPlaneError>
+    readonly backend: (
+      token: string,
+      clerkUserId: string,
+      options?: { readonly fresh?: boolean },
+    ) => Effect.Effect<Option.Option<StoredBackend>, ControlPlaneError>
     /** A connect job's state (C5). */
     readonly job: (token: string, jobId: string) => Effect.Effect<ConnectJob, ControlPlaneError>
     readonly chooseAccount: (token: string, jobId: string, accountId: string) => Effect.Effect<void, ControlPlaneError>
@@ -95,8 +100,8 @@ export class ControlPlane extends Context.Service<
     readonly deploy: (token: string, request: DeployRequest) => Effect.Effect<void, ControlPlaneError>
     /** Connects a server the user runs themselves, once the control plane reached it and it accepted the key. */
     readonly connectSelfHosted: (token: string, request: SelfHostedConnectBody) => Effect.Effect<void, ControlPlaneError>
-    /** A fresh one-time code for the self-host setup command; replaces the user's unspent one. */
-    readonly createPairing: (token: string) => Effect.Effect<SelfHostedPairing, ControlPlaneError>
+    /** Registers the browser's code hash and tagged device key for a self-host setup command; replaces the unspent one. */
+    readonly createPairing: (token: string, request: SelfHostedPairingRequest) => Effect.Effect<SelfHostedPairing, ControlPlaneError>
     /** How far the setup command with that code got. */
     readonly pairingStatus: (token: string, pairingId: string) => Effect.Effect<SelfHostedPairingStatus, ControlPlaneError>
     readonly disconnect: (token: string) => Effect.Effect<void, ControlPlaneError>
@@ -121,9 +126,17 @@ export const layer = Layer.effect(
       Effect.withSpan("ControlPlane.health"),
     )
 
-    const backend = Effect.fn("ControlPlane.backend")(function* (token: string, clerkUserId: string) {
+    const backend = Effect.fn("ControlPlane.backend")(function* (
+      token: string,
+      clerkUserId: string,
+      options?: { readonly fresh?: boolean },
+    ) {
       const response = yield* http
-        .execute(HttpClientRequest.get("/api/control/backend").pipe(HttpClientRequest.bearerToken(token)))
+        .execute(
+          HttpClientRequest.get(options?.fresh ? "/api/control/backend?fresh=1" : "/api/control/backend").pipe(
+            HttpClientRequest.bearerToken(token),
+          ),
+        )
         .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(BackendResponse)), Effect.timeout(TIMEOUT), Effect.mapError(failed("backend")))
       return response.connected
         ? Option.some({ ...response.backend, backendOrigin: response.backend.backendOrigin.replace(/\/+$/, ""), clerkUserId })
@@ -180,8 +193,8 @@ export const layer = Layer.effect(
       Effect.asVoid(call("deploy", authorized(HttpClientRequest.post("/api/control/cloudflare/deploy"), token, request), Answer))
     const connectSelfHosted = (token: string, request: SelfHostedConnectBody) =>
       Effect.asVoid(call("connectSelfHosted", authorized(HttpClientRequest.post(CONTROL_API.selfHosted()), token, request), Answer))
-    const createPairing = (token: string) =>
-      call("createPairing", authorized(HttpClientRequest.post(CONTROL_API.selfHostedPairing()), token, {}), SelfHostedPairing)
+    const createPairing = (token: string, request: SelfHostedPairingRequest) =>
+      call("createPairing", authorized(HttpClientRequest.post(CONTROL_API.selfHostedPairing()), token, request), SelfHostedPairing)
     const pairingStatus = (token: string, pairingId: string) =>
       call(
         "pairingStatus",

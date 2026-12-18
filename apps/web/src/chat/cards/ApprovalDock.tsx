@@ -1,12 +1,22 @@
 import { Alert02Icon, CheckmarkSquare02Icon, Shield01Icon, SquareIcon } from "@hugeicons/core-free-icons"
 import { AppIcon } from "~/components/ui/huge-icon"
-import { memo, useCallback, useMemo, useState } from "react"
+import { Fragment, memo, useCallback, useMemo, useState } from "react"
 import type {
   ProviderApprovalDecision,
   ProviderApprovalOption,
 } from "@kiko/client/contracts/index"
-import type { ThreadPendingApproval } from "@kiko/client/state/threadRequests"
+import {
+  approvalTextParts,
+  type ApprovalTextPart,
+  type ThreadPendingApproval,
+} from "@kiko/client/state/threadRequests"
 import type { WorkEntryIconName } from "@kiko/client/timeline/TimelineToolActivityIcon"
+import {
+  FULL_APPROVAL_TEXT_LIMIT,
+  approvalBodyRegionLabel,
+  approvalDockLayout,
+  approvalQueueCaption,
+} from "./approval-body"
 import {
   ComposerBannerActions,
   ComposerBannerAttachment,
@@ -108,6 +118,55 @@ function PendingApprovalActions({
   )
 }
 
+function ApprovalTextParts({ parts }: { readonly parts: readonly ApprovalTextPart[] }) {
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.named ? (
+          <span key={index} className="rounded bg-muted px-0.5 text-warning">
+            {part.text}
+          </span>
+        ) : (
+          <Fragment key={index}>{part.text}</Fragment>
+        ),
+      )}
+    </>
+  )
+}
+
+/**
+ * The exact command or file content being approved, in full, with characters a screen does not
+ * draw shown by name so nothing can hide inside the text the owner is agreeing to.
+ */
+function ApprovalBody({ approval }: { readonly approval: ThreadPendingApproval }) {
+  const body = approval.body ?? ""
+  const scan = useMemo(() => approvalTextParts(body, FULL_APPROVAL_TEXT_LIMIT), [body])
+  return (
+    <>
+      {approval.bodyLabel ? (
+        <span className="min-w-0 text-caption text-secondary select-text wrap-break-word">
+          {approval.bodyLabel}
+        </span>
+      ) : null}
+      <div
+        role="region"
+        aria-label={approvalBodyRegionLabel(approval)}
+        data-approval-body="complete"
+        dir="ltr"
+        className="max-h-[40dvh] w-full min-w-0 overflow-auto rounded-md bg-field px-2 py-1.5 font-mono text-caption text-primary whitespace-pre-wrap wrap-anywhere select-text"
+      >
+        <ApprovalTextParts parts={scan.parts} />
+        {scan.hiddenLength > 0 ? (
+          <span className="block text-warning">
+            {`${scan.hiddenLength} characters are not shown here. Decline and ask for it in smaller pieces.`}
+          </span>
+        ) : null}
+        <ApprovalTextParts parts={scan.tail} />
+      </div>
+    </>
+  )
+}
+
 export interface ApprovalDockProps {
   readonly sessionId: string
   readonly approvals: readonly ThreadPendingApproval[]
@@ -178,10 +237,13 @@ export const ApprovalDock = memo(function ApprovalDock({
     })().catch(unless(isRequestError))
   }, [approvals, disabled, isResponding, selectedIds, sessionId])
 
-  if (approvals.length === 0) return null
+  const layout = approvalDockLayout(approvals)
 
-  if (approvals.length === 1) {
+  if (layout === "none") return null
+
+  if (layout === "single" || layout === "sequential") {
     const approval = approvals[0]!
+    const queueCaption = approvalQueueCaption(approvals.length)
     return (
       <ComposerBannerAttachment>
         <ComposerBannerRoot
@@ -196,6 +258,9 @@ export const ApprovalDock = memo(function ApprovalDock({
               <AppIcon icon={Shield01Icon} size={24} aria-hidden="true" />
             </ComposerBannerIcon>
             <ComposerBannerContent className="flex-col items-start gap-0.5 py-0.5">
+              {queueCaption ? (
+                <span className="min-w-0 text-caption text-secondary">{queueCaption}</span>
+              ) : null}
               <span className="min-w-0 font-medium text-primary select-text wrap-break-word">
                 {approval.detail || "Permission request"}
               </span>
@@ -204,6 +269,7 @@ export const ApprovalDock = memo(function ApprovalDock({
                   {approval.reason}
                 </span>
               ) : null}
+              {approval.body !== undefined ? <ApprovalBody approval={approval} /> : null}
               {approval.responseCapability !== "live" ? (
                 <span className="min-w-0 text-caption text-secondary">
                   Waiting for a live connection to respond.

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test"
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { checkClientArchitecture } from "./check"
+import { checkClientArchitecture, checkServerVersionDrift } from "./check"
 import { auditPackageCompleteness, formatPackageAuditReport } from "./package-audit"
 
 type OxlintDiagnostic = { code: string; message: string; filename: string }
@@ -168,6 +168,37 @@ describe("client architecture (packages/lint/check.ts)", () => {
     ])
     const cleanConsumers = new Map([["apps/web/src/app.tsx", `import "@kiko/client/timeline/t"`]])
     expect(checkClientArchitecture(cleanClient, cleanConsumers)).toEqual([])
+  })
+})
+
+describe("server version drift (packages/lint/check.ts)", () => {
+  it("reports no problem when the control plane matches the newest release", () => {
+    expect(
+      checkServerVersionDrift(
+        `const RELEASE_CHANGELOG = [\n  { version: "0.3.25" },\n  { version: "0.3.24" },\n]`,
+        `// comments are allowed in wrangler.jsonc\n{ "vars": { "KIKO_SERVER_VERSION": "0.3.25" } }`,
+      ),
+    ).toBeNull()
+  })
+
+  it("reports a problem when the versions differ", () => {
+    expect(
+      checkServerVersionDrift(
+        `const RELEASE_CHANGELOG = [{ version: "0.3.26" }]`,
+        `{ "vars": { "KIKO_SERVER_VERSION": "0.3.25" } }`,
+      ),
+    ).toBe(
+      "apps/control-plane/wrangler.jsonc: KIKO_SERVER_VERSION (0.3.25) must equal the newest release in packages/protocol/src/releases.ts (0.3.26)",
+    )
+  })
+
+  it("reports a problem when either version is missing", () => {
+    expect(checkServerVersionDrift(`const RELEASE_CHANGELOG = []`, `{ "vars": { "KIKO_SERVER_VERSION": "0.3.25" } }`)).toBe(
+      "apps/control-plane/wrangler.jsonc: KIKO_SERVER_VERSION (0.3.25) must equal the newest release in packages/protocol/src/releases.ts (missing)",
+    )
+    expect(checkServerVersionDrift(`const RELEASE_CHANGELOG = [{ version: "0.3.25" }]`, `{ "vars": {} }`)).toBe(
+      "apps/control-plane/wrangler.jsonc: KIKO_SERVER_VERSION (missing) must equal the newest release in packages/protocol/src/releases.ts (0.3.25)",
+    )
   })
 })
 

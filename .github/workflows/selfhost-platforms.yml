@@ -1,0 +1,58 @@
+name: Self-hosted platforms
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  selfhost-platforms:
+    name: Self-hosted runner and installers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: Typecheck self-hosted runner
+        if: runner.os == 'Linux'
+        run: bun run --cwd apps/selfhost typecheck
+      - name: Self-hosted unit tests (unix)
+        if: runner.os != 'Windows'
+        run: bun run --cwd apps/selfhost test
+      - name: Self-hosted unit tests (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Location apps/selfhost
+          bun test test/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The *.test.ts files use bun:test; Node expands the *.node.ts pattern itself (PowerShell doesn't glob).
+          node --test "test/*.node.ts"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: bun run --cwd apps/server build
+      # The self-hosted e2e starts the runner in the checkout, which serves the web app from apps/web/dist.
+      - run: bun run --cwd apps/web build
+      - run: bun run --cwd apps/selfhost test:e2e
+        timeout-minutes: 10
+      - run: bun apps/selfhost/scripts/install-smoke.ts
+        timeout-minutes: 10
+      # GitHub's runners ship PowerShell 7 on every OS; the Windows-only checks run on windows-latest.
+      - name: install.ps1 tests
+        shell: pwsh
+        run: pwsh -NoProfile -File apps/selfhost/test/install-ps1.tests.ps1
+      - name: Parse install.ps1 with Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -Command '$t = $null; $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath "apps/selfhost/install.ps1").Path, [ref]$t, [ref]$e) | Out-Null; if ($e.Count -gt 0) { $e | ForEach-Object { Write-Host $_.ToString() }; exit 1 }'
+      - name: Parse install.ps1 with PowerShell 7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -Command '$t = $null; $e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath "apps/selfhost/install.ps1").Path, [ref]$t, [ref]$e) | Out-Null; if ($e.Count -gt 0) { $e | ForEach-Object { Write-Host $_.ToString() }; exit 1 }'

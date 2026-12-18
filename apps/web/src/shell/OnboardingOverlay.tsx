@@ -2,6 +2,7 @@ import {
   Alert02Icon,
   ArrowLeft01Icon,
   CloudIcon,
+  ComputerIcon,
   Key01Icon,
   LinkSquare02Icon,
   Mail01Icon,
@@ -285,8 +286,16 @@ export function OnboardingOverlay({
     void refreshBackend().then(() => setStep(1))
   }, [refreshBackend])
   const finishLinkedServer = useCallback(async () => {
-    await refreshBackend()
-    setStep(1)
+    if (await refreshBackend()) {
+      setStep(1)
+      return
+    }
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 1_500))
+    if (await refreshBackend()) {
+      setStep(1)
+      return
+    }
+    throw new Error("Your server is linked, but the app could not load it yet.")
   }, [refreshBackend])
   const startOverConnectJob = useCallback(() => {
     clearPendingConnectJob()
@@ -545,7 +554,7 @@ export function OnboardingOverlay({
     try {
       const ready = await waitForBackendReady()
       if (!ready) {
-        setProviderError("Still connecting to your new Yuki backend — please click Sign in again in a second.")
+        setProviderError("Still connecting to your new Yuki backend. Please click Sign in again in a second.")
         return
       }
       const res = await oauthStartMutation.mutateAsync(providerId)
@@ -609,7 +618,7 @@ export function OnboardingOverlay({
     try {
       const ready = await waitForBackendReady()
       if (!ready) {
-        setProviderError("Still connecting to your new Yuki backend — please click Connect again in a second.")
+        setProviderError("Still connecting to your new Yuki backend. Please click Connect again in a second.")
         return
       }
       await setApiKeyMutation.mutateAsync({ providerId, apiKey: trimmed })
@@ -690,8 +699,8 @@ export function OnboardingOverlay({
                       ? "Your own Kiko server is connected and ready."
                       : "Your private Cloudflare backend is connected and ready."
                     : serverMode
-                      ? "Yuki can run on your own computer or server instead."
-                      : "Connect your Cloudflare account so Yuki runs privately on your own Worker and SQLite."}
+                      ? "Run Yuki on your own computer or server."
+                      : "Run Yuki on your own computer or server. One command sets it up, and only you can use it. Or run her on your Cloudflare account."}
               </p>
 
               {authNotice && <SignInNotice notice={authNotice} />}
@@ -892,19 +901,38 @@ export function OnboardingOverlay({
                   )}
                   <button
                     type="button"
-                    disabled={cfPhase === "redirecting"}
-                    onClick={() => void handleConnectCloudflare()}
+                    onClick={() => {
+                      setServerMode(true)
+                      setCfError(null)
+                    }}
                     className={cn(
-                      "inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--yk-radius-pill)] border-0 text-body font-medium transition-colors duration-base disabled:cursor-default disabled:opacity-45",
+                      "inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--yk-radius-pill)] border-0 text-body font-medium transition-colors duration-base",
                       pendingGrant
                         ? "bg-control text-primary hover:bg-control-hover"
                         : "text-white [background:var(--yk-btn-primary)] hover:[background:var(--yk-btn-primary-hover)]",
                     )}
                   >
+                    <AppIcon icon={ComputerIcon} size={16} strokeWidth={1.5} />
+                    Use your computer or server
+                  </button>
+                  <div
+                    role="separator"
+                    className="my-1 flex items-center gap-3 text-caption text-muted"
+                  >
+                    <span className="h-px flex-1 bg-hairline" />
+                    or
+                    <span className="h-px flex-1 bg-hairline" />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={cfPhase === "redirecting"}
+                    onClick={() => void handleConnectCloudflare()}
+                    className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--yk-radius-pill)] border-0 bg-control text-body font-medium text-primary transition-colors duration-base hover:bg-control-hover disabled:cursor-default disabled:opacity-45"
+                  >
                     <AppIcon icon={CloudIcon} size={16} strokeWidth={1.5} />
                     {cfPhase === "redirecting"
                       ? "Redirecting to Cloudflare…"
-                      : "Connect Cloudflare backend"}
+                      : "Connect Cloudflare"}
                   </button>
                   <button
                     type="button"
@@ -914,17 +942,7 @@ export function OnboardingOverlay({
                     }}
                     className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-[var(--yk-radius-pill)] border-0 bg-transparent text-footnote font-medium text-secondary transition-colors duration-base hover:bg-hover hover:text-primary"
                   >
-                    Or paste a Cloudflare API token
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setServerMode(true)
-                      setCfError(null)
-                    }}
-                    className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-[var(--yk-radius-pill)] border-0 bg-transparent text-footnote font-medium text-secondary transition-colors duration-base hover:bg-hover hover:text-primary"
-                  >
-                    Or use your own computer or server
+                    Paste a Cloudflare API token
                   </button>
                 </div>
               )}
@@ -1268,7 +1286,7 @@ export function OnboardingOverlay({
                           </span>
                           <span className="truncate text-caption text-muted">
                             {m.providerName}
-                            {m.reasoning ? " — reasoning" : ""}
+                            {m.reasoning ? ", reasoning" : ""}
                           </span>
                         </div>
                         {active && (

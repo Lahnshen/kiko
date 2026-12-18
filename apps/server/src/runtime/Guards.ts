@@ -38,6 +38,9 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "read_history",
   "html_preview",
   "web_fetch",
+  // Reading the owner's own computer (a server linked with the setup command) changes nothing on it.
+  "computer_read_file",
+  "computer_list_files",
 ]);
 
 export type BudgetNudgeAction = { readonly kind: "update"; readonly note: string };

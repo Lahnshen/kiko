@@ -1,4 +1,11 @@
-import { isTimeZone, type CloudflareAccount, type SelfHostedPairing, type SelfHostedPairingStatus } from "@kiko/protocol"
+import {
+  isTimeZone,
+  relayIdOf,
+  type CloudflareAccount,
+  type SelfHostedPairing,
+  type SelfHostedPairingRequest,
+  type SelfHostedPairingStatus,
+} from "@kiko/protocol"
 import * as Effect from "effect/Effect"
 import { ControlPlane, ControlPlaneError } from "~/backend/ControlPlane"
 import { runtime } from "~/lib/runtime"
@@ -6,6 +13,9 @@ import { getAuthToken, refreshBackend, forgetBackend as forgetStoredBackend } fr
 import { clearSlotBundleCache } from "../packages/runtime/slot-bundle-cache"
 import { forgetRememberedScreen } from "./l0"
 import { getBackendConfig } from "./backend-config"
+import { isLinkedServer } from "~/backend/backend-display"
+import { linkedUpdateMessage, runLinkedUpdate } from "~/backend/linked-update"
+import { forgetDevice } from "~/backend/tunnel/device-keys"
 import * as Schema from "effect/Schema"
 import { storedJson, withStorage } from "./web-storage"
 
@@ -240,9 +250,9 @@ export async function connectSelfHostedBackend(clerkToken: string, origin: strin
   await refreshBackend()
 }
 
-/** Starts a setup command for this account: the command to show, with its one-time code, and when it expires. */
-export async function createSelfHostedPairing(clerkToken: string): Promise<SelfHostedPairing> {
-  return controlPlane((plane) => plane.createPairing(clerkToken))
+/** Starts a setup command for this account, registering the browser's code hash and tagged device key. */
+export async function createSelfHostedPairing(clerkToken: string, request: SelfHostedPairingRequest): Promise<SelfHostedPairing> {
+  return controlPlane((plane) => plane.createPairing(clerkToken, request))
 }
 
 /** How far the setup command got: not run yet, linked and starting, connected, or expired. */
@@ -270,14 +280,29 @@ export async function forgetBackend(): Promise<void> {
 
 export async function disconnectBackend(clerkToken: string): Promise<void> {
   await controlPlane((plane) => plane.disconnect(clerkToken))
+  const stored = getBackendConfig()
+  // A linked server's id is part of its relay address; any other backend has no device key to forget.
+  const relayId = stored === null ? null : relayIdOf(stored.backendOrigin)
+  if (relayId !== null) {
+    try {
+      await forgetDevice(relayId)
+    } catch {
+      // The server already forgot this browser; a local key that cannot be removed must not block unlinking.
+    }
+  }
   await forgetBackend()
 }
 
 /** One-click update of the connected backend to the release the control plane serves (C1's unsupported_version). */
 export async function updateBackend(): Promise<void> {
-  const token = await getAuthToken()
   const backend = getBackendConfig()
-  if (backend?.kind === "self_hosted") throw new Error("Update Kiko on your server, then retry.")
+  if (backend !== null && isLinkedServer(backend)) {
+    const result = await runLinkedUpdate({ latestVersion: backend.latestVersion })
+    if (result.kind !== "updated") throw new Error(linkedUpdateMessage(result))
+    return
+  }
+  if (backend?.kind === "self_hosted") throw new Error(linkedUpdateMessage({ kind: "manual" }))
+  const token = await getAuthToken()
   if (!token || !backend?.cfAccountId) throw new Error("Sign in to update your backend.")
   await deployCloudflareBackend(token, { accountId: backend.cfAccountId, ...(backend.workerName ? { workerName: backend.workerName } : {}) })
 }

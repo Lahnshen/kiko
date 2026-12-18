@@ -366,6 +366,35 @@ export const unregisterApp = Effect.fn("SlateRouter.unregisterApp")(function* (
   return (result.meta?.changes ?? 0) > 0;
 });
 
+/** Points every app the user published at the backend they have now, after a server is linked again. */
+export const repointOwner = Effect.fn("SlateRouter.repointOwner")(function* (
+  db: D1Database,
+  clerkUserId: string,
+  ownerKey: string,
+  backendOrigin: string,
+) {
+  const user = clerkUserId.trim();
+  const key = ownerKey.trim();
+  const origin = backendOrigin.trim();
+  if (!user || !key || !isForwardableOrigin(origin)) return 0;
+  yield* ensureRegistryTable(db);
+  const now = yield* Clock.currentTimeMillis;
+  const rows = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `UPDATE slate_apps_registry
+         SET owner_key = ?1, backend_origin = ?2, updated_at = ?3
+         WHERE clerk_user_id = ?4
+         RETURNING slug`,
+      )
+      .bind(key, origin, now, user)
+      .all<{ slug: string }>(),
+  );
+  const repointed = rows.results ?? [];
+  for (const row of repointed) invalidateEntry(db, row.slug);
+  return repointed.length;
+});
+
 const readRegistryEntry = Effect.fnUntraced(function* (db: D1Database, slug: string) {
   const now = yield* Clock.currentTimeMillis;
   const cached = readCachedEntry(db, slug, now);

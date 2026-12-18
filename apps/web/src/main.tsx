@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Stream from "effect/Stream"
 import { BackendConfig } from "~/backend/BackendConfig"
+import { startTunnelManager } from "~/backend/tunnel/manager"
 import * as LiveSync from "~/backend/LiveSync"
 import { getBackendConfig } from "~/lib/backend-config"
 import { runtime } from "~/lib/runtime"
@@ -227,6 +228,7 @@ function seedServiceWorkerCache(): void {
 
 async function start(): Promise<void> {
   if (window.__kikoUnsupported) return
+  startTunnelManager()
   const chatBoot = true
   handleChunkLoadErrors()
   initTheme()

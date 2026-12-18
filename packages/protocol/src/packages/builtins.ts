@@ -185,6 +185,13 @@ export const KERNEL_CORE_TOOLS: ReadonlySet<string> = new Set([
   "backend_call",
   "package_tools_list",
   "package_tool_call",
+  // "This computer" on a self-hosted server: offered only when the runner provides it, and switched on or off there.
+  "computer_run",
+  "computer_read_file",
+  "computer_write_file",
+  "computer_list_files",
+  "computer_save_to_kiko",
+  "computer_save_from_kiko",
 ])
 
 /** Kernel-owned DO handler modules that always stay active. */

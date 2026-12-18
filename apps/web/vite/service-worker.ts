@@ -76,6 +76,266 @@ const CLEAR_PACKAGE_MESSAGE_TYPES = new Set([
   "signed-out",
   "logout",
 ])
+const TUNNEL_MODE_CACHE = "yuki-tunnel-mode"
+const TUNNEL_MODE_KEY = "/__kiko-tunnel-mode"
+const TUNNEL_REQUEST_TIMEOUT_MS = 60000
+let tunnelMode
+let tunnelModeLoad = null
+
+function isTunnelApiPath(pathname) {
+  return pathname.startsWith("/api/") && !pathname.startsWith("/api/control/")
+}
+
+async function loadTunnelMode() {
+  try {
+    const cache = await caches.open(TUNNEL_MODE_CACHE)
+    const stored = await cache.match(TUNNEL_MODE_KEY)
+    const on = stored ? (await stored.text()) === "1" : false
+    if (tunnelMode === undefined) tunnelMode = on
+  } catch {
+    if (tunnelMode === undefined) tunnelMode = false
+  }
+}
+
+function ensureTunnelMode() {
+  if (tunnelMode !== undefined) return Promise.resolve(tunnelMode === true)
+  if (tunnelModeLoad === null) {
+    tunnelModeLoad = loadTunnelMode().finally(() => {
+      tunnelModeLoad = null
+    })
+  }
+  return tunnelModeLoad.then(() => tunnelMode === true)
+}
+
+async function persistTunnelMode(on) {
+  try {
+    const cache = await caches.open(TUNNEL_MODE_CACHE)
+    await cache.put(TUNNEL_MODE_KEY, new Response(on ? "1" : "0"))
+  } catch {}
+}
+
+function requestHeaders(request) {
+  const headers = []
+  try {
+    if (request.headers && typeof request.headers.forEach === "function") {
+      request.headers.forEach((value, key) => headers.push([key, value]))
+    }
+  } catch {}
+  return headers
+}
+
+async function pickTunnelClient(clientId) {
+  if (clientId && typeof self.clients.get === "function") {
+    const client = await self.clients.get(clientId)
+    if (client && client.type === "window") return client
+  }
+  if (typeof self.clients.matchAll !== "function") return null
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true })
+  return windows && windows.length > 0 ? windows[0] : null
+}
+
+function isBinaryChunk(value) {
+  return (
+    Object.prototype.toString.call(value) === "[object ArrayBuffer]" ||
+    (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView(value))
+  )
+}
+
+function parseTunnelReplyHead(data) {
+  const status = typeof data.status === "number" && data.status >= 200 && data.status <= 599 ? data.status : 502
+  const statusText = typeof data.statusText === "string" ? data.statusText : ""
+  const headers = []
+  if (Array.isArray(data.headers)) {
+    for (const pair of data.headers) {
+      if (Array.isArray(pair) && pair.length >= 2) headers.push([String(pair[0]), String(pair[1])])
+    }
+  }
+  return { status, statusText, headers }
+}
+
+function requestThroughTunnelClient(client, request, url) {
+  return new Promise((resolve, reject) => {
+    const channel = new MessageChannel()
+    let headTimer = null
+    let inactivityTimer = null
+    let streamController = null
+    let settled = false
+    let finished = false
+
+    const clearHeadTimer = () => {
+      if (headTimer !== null) {
+        clearTimeout(headTimer)
+        headTimer = null
+      }
+    }
+    const clearTimers = () => {
+      clearHeadTimer()
+      if (inactivityTimer !== null) {
+        clearTimeout(inactivityTimer)
+        inactivityTimer = null
+      }
+    }
+    const settleReject = (error) => {
+      if (settled) return
+      settled = true
+      finished = true
+      clearTimers()
+      channel.port1.onmessage = null
+      reject(error)
+    }
+    const failStream = (error) => {
+      if (finished) return
+      finished = true
+      clearTimers()
+      if (streamController) {
+        try {
+          streamController.error(error)
+        } catch {}
+      }
+    }
+    const resetInactivityTimer = () => {
+      if (inactivityTimer !== null) clearTimeout(inactivityTimer)
+      inactivityTimer = setTimeout(() => {
+        inactivityTimer = null
+        failStream(new Error("tunnel stream timed out"))
+      }, TUNNEL_REQUEST_TIMEOUT_MS)
+    }
+    const isNullBody = (status) => request.method === "HEAD" || status === 204 || status === 205 || status === 304
+
+    headTimer = setTimeout(() => {
+      headTimer = null
+      settleReject(new Error("tunnel request timed out"))
+    }, TUNNEL_REQUEST_TIMEOUT_MS)
+
+    channel.port1.onmessage = (event) => {
+      const data = event.data
+      if (!settled) {
+        clearHeadTimer()
+        if (!data || typeof data !== "object") {
+          settleReject(new Error("invalid tunnel reply"))
+          return
+        }
+        if (data.error) {
+          settleReject(new Error(String(data.error)))
+          return
+        }
+        const head = parseTunnelReplyHead(data)
+        if (data.head === true) {
+          settled = true
+          if (isNullBody(head.status)) {
+            finished = true
+            try {
+              resolve(new Response(null, { status: head.status, statusText: head.statusText, headers: head.headers }))
+            } catch (error) {
+              reject(error)
+            }
+            return
+          }
+          try {
+            const stream = new ReadableStream({
+              start(controller) {
+                streamController = controller
+              },
+              cancel() {
+                finished = true
+                clearTimers()
+                try {
+                  channel.port1.postMessage({ cancel: true })
+                } catch {}
+              },
+            })
+            resolve(new Response(stream, { status: head.status, statusText: head.statusText, headers: head.headers }))
+          } catch (error) {
+            reject(error)
+            return
+          }
+          resetInactivityTimer()
+          return
+        }
+        // An older page answers in one message with the whole body.
+        finished = true
+        try {
+          resolve(
+            new Response(isNullBody(head.status) ? null : (data.body ?? null), {
+              status: head.status,
+              statusText: head.statusText,
+              headers: head.headers,
+            }),
+          )
+        } catch (error) {
+          reject(error)
+        }
+        return
+      }
+      if (finished) return
+      if (!data || typeof data !== "object") {
+        failStream(new Error("invalid tunnel reply"))
+        return
+      }
+      if (data.error) {
+        failStream(new Error(String(data.error)))
+        return
+      }
+      if (data.done === true) {
+        finished = true
+        clearTimers()
+        if (streamController) {
+          try {
+            streamController.close()
+          } catch {}
+        }
+        return
+      }
+      if (data.chunk !== undefined && isBinaryChunk(data.chunk)) {
+        if (streamController) {
+          try {
+            const view = ArrayBuffer.isView(data.chunk)
+              ? new Uint8Array(data.chunk.buffer, data.chunk.byteOffset, data.chunk.byteLength)
+              : new Uint8Array(data.chunk)
+            if (view.byteLength > 0) streamController.enqueue(view)
+          } catch {}
+        }
+        resetInactivityTimer()
+      }
+    }
+    try {
+      client.postMessage(
+        { type: "kiko-tunnel-fetch", url: url.href, method: request.method, headers: requestHeaders(request), stream: true },
+        [channel.port2],
+      )
+    } catch (error) {
+      settleReject(error)
+    }
+  })
+}
+
+function tunnelRequiredResponse() {
+  return new Response(JSON.stringify({ ok: false, error: "tunnel_required" }), {
+    status: 503,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  })
+}
+
+async function tunnelFetchThroughClient(event, request, url) {
+  try {
+    const client = await pickTunnelClient(event.clientId)
+    if (!client) return new Response("Tunnel unavailable", { status: 503 })
+    return await requestThroughTunnelClient(client, request, url)
+  } catch {
+    return new Response("Tunnel request failed", { status: 502 })
+  }
+}
+
+async function networkFetch(event, request) {
+  const url = new URL(request.url)
+  const on = await ensureTunnelMode()
+  if (on && isTunnelApiPath(url.pathname)) return tunnelFetchThroughClient(event, request, url)
+  return fetch(request)
+}
+
+// A worker restarted after the page set tunnel mode reads it back from Cache Storage; until it finishes an
+// unknown mode is treated as off, and the page also posts the mode on every boot and controller change.
+void ensureTunnelMode()
 
 function isStaticAssetPath(pathname) {
   return STATIC_PREFIXES.some((prefix) => pathname.startsWith(prefix))
@@ -98,7 +358,7 @@ async function cacheFirstUserFile(event, request, key) {
   const cache = await caches.open(USER_FILES_CACHE)
   const cached = await cache.match(key)
   if (cached) return cached
-  const response = await fetch(request)
+  const response = await networkFetch(event, request)
   if (response.status === 401 || response.status === 403) {
     event.waitUntil(caches.delete(USER_FILES_CACHE))
     return response
@@ -131,11 +391,11 @@ async function clearAllCaches() {
   )
 }
 
-async function cacheFirst(cacheName, request, key) {
+async function cacheFirst(cacheName, request, key, event) {
   const cache = await caches.open(cacheName)
   const cached = await cache.match(key)
   if (cached) return cached
-  const response = await fetch(request)
+  const response = await networkFetch(event, request)
   if (response.ok) {
     try {
       await cache.put(key, response.clone())
@@ -270,6 +530,11 @@ self.addEventListener("message", (event) => {
     event.waitUntil(clearPackageCache())
     return
   }
+  if (type === "kiko-tunnel-mode") {
+    tunnelMode = data.on === true
+    event.waitUntil(persistTunnelMode(tunnelMode))
+    return
+  }
   if (type !== "loaded-assets" || !Array.isArray(data.urls)) return
   event.waitUntil(
     (async () => {
@@ -305,14 +570,46 @@ self.addEventListener("fetch", (event) => {
     event.waitUntil(clearPackageCache())
     return
   }
-  if (request.method !== "GET") return
+  if (request.method === "HEAD") {
+    if (isTunnelApiPath(url.pathname)) {
+      if (tunnelMode === true) {
+        event.respondWith(tunnelFetchThroughClient(event, request, url))
+      } else if (tunnelMode === undefined) {
+        // The first request that wakes an idle worker must wait for the stored flag before choosing a path.
+        event.respondWith(
+          ensureTunnelMode().then((on) => (on ? tunnelFetchThroughClient(event, request, url) : fetch(event.request))),
+        )
+      }
+    }
+    return
+  }
+  if (request.method !== "GET") {
+    if (isTunnelApiPath(url.pathname)) {
+      if (tunnelMode === true) {
+        event.respondWith(tunnelRequiredResponse())
+      } else if (tunnelMode === undefined) {
+        event.respondWith(ensureTunnelMode().then((on) => (on ? tunnelRequiredResponse() : fetch(event.request))))
+      }
+    }
+    return
+  }
 
   if (isImmutablePackageAssetPath(url.pathname)) {
-    event.respondWith(cacheFirst(PACKAGE_CACHE, request, url.href))
+    event.respondWith(cacheFirst(PACKAGE_CACHE, request, url.href, event))
     return
   }
   if (isImmutableUserFileRequest(request, url.pathname)) {
     event.respondWith(cacheFirstUserFile(event, request, url.href))
+    return
+  }
+  if (isTunnelApiPath(url.pathname)) {
+    if (tunnelMode === true) {
+      event.respondWith(tunnelFetchThroughClient(event, request, url))
+    } else if (tunnelMode === undefined) {
+      event.respondWith(
+        ensureTunnelMode().then((on) => (on ? tunnelFetchThroughClient(event, request, url) : fetch(event.request))),
+      )
+    }
     return
   }
   if (
@@ -324,7 +621,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isStaticAssetPath(url.pathname)) {
-    event.respondWith(cacheFirst(STATIC_CACHE, request, url.href))
+    event.respondWith(cacheFirst(STATIC_CACHE, request, url.href, event))
     return
   }
 

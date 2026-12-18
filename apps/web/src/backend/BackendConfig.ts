@@ -15,6 +15,8 @@ export const StoredBackend = Schema.Struct({
   kind: Schema.optionalKey(BackendKind),
   /** A server linked by the setup command: the computer it runs on. */
   serverName: Schema.optionalKey(Schema.String),
+  /** A server linked by the setup command: its operating system, for the commands the app shows. */
+  serverPlatform: Schema.optionalKey(Schema.Literals(["darwin", "linux", "win32"])),
   /** The Clerk user this backend belongs to. A config is only ever used for that user. */
   clerkUserId: Schema.String,
   cfAccountId: Schema.NullOr(Schema.String),

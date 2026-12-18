@@ -130,6 +130,19 @@ export const turnWorkKey = (runId: RunId | null): string | null => (runId === nu
 /** The tools that pause for the owner; t3code records them as approval, user input and secret requests. */
 export const ASK_TOOLS = new Set(["ask_owner", "request_secret", "request_feedback"]);
 
+/**
+ * Computer tools that can ask the owner first when the server's settings say "ask": commands and writes always, reads,
+ * listings and copies into Kiko only outside the working folder.
+ */
+export const COMPUTER_APPROVAL_TOOLS = new Set([
+  "computer_run",
+  "computer_write_file",
+  "computer_save_from_kiko",
+  "computer_read_file",
+  "computer_list_files",
+  "computer_save_to_kiko",
+]);
+
 /** What Kiko's ask_owner offers, in t3code's approval options (Kiko's run reads "Approve" or "Deny"). */
 export const ASK_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
   { decision: "decline", label: "Decline" },
@@ -209,6 +222,45 @@ const toolKind = (name: string) => {
   if (sentence?.kind === "read") return "read";
   return sentence?.kind === "write" && sentence.action === "edit" ? "edit" : undefined;
 };
+
+const computerRunInput = (args: Record<string, unknown>): string => {
+  const command = typeof args.command === "string" ? args.command : "";
+  const cwd = typeof args.cwd === "string" ? args.cwd.trim() : "";
+  return cwd === "" ? command : `# in ${cwd}\n${command}`;
+};
+
+const computerReadInput = (args: Record<string, unknown>): Record<string, unknown> => {
+  const path = typeof args.path === "string" && args.path.trim() !== "" ? args.path.trim() : undefined;
+  return path === undefined ? {} : { file_path: path };
+};
+
+/** The computer_run tool wraps stdout and stderr in a metadata block; the command row shows only the streams. */
+function parseComputerRunResult(text: string): { readonly output: string; readonly exitCode?: number } {
+  const lines = text.split("\n");
+  const stdoutIndex = lines.indexOf("stdout:");
+  const headerEnd = stdoutIndex < 0 ? lines.length : stdoutIndex;
+  let exitCode: number | undefined;
+  for (let index = 0; index < headerEnd; index += 1) {
+    const match = /^exit_code:\s*(-?\d+)\s*$/.exec(lines[index]!);
+    if (match !== null) {
+      exitCode = Number(match[1]!);
+      break;
+    }
+  }
+  const withExitCode = (output: string) => (exitCode === undefined ? { output } : { output, exitCode });
+  if (stdoutIndex < 0) return withExitCode(text);
+  const stderrIndex = lines.findIndex((line, index) => index > stdoutIndex && line === "stderr:");
+  if (stderrIndex < 0) return withExitCode(text);
+  let stdoutLines = lines.slice(stdoutIndex + 1, stderrIndex);
+  if (stdoutLines.length > 0 && stdoutLines[stdoutLines.length - 1]!.startsWith("stderr_truncated:")) {
+    stdoutLines = stdoutLines.slice(0, -1);
+  }
+  const stdout = stdoutLines.join("\n");
+  const stderr = lines.slice(stderrIndex + 1).join("\n");
+  if (stderr === "") return withExitCode(stdout);
+  if (stdout === "") return withExitCode(stderr);
+  return withExitCode(stdout.endsWith("\n") ? `${stdout}${stderr}` : `${stdout}\n${stderr}`);
+}
 
 /** A step starts after its message; this absorbs the server's clock between the two writes. */
 const STEP_CLOCK_SLACK_MS = 1_000;
@@ -715,6 +767,83 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
         !fromEntries ||
         ((lastCallIndexById.get(block.id) ?? flatIndex) === flatIndex && (!hasNewerStreamingMessage || !liveCallIds.has(block.id)));
       const slot = isLatestCallForId ? slots.get(block.id) : undefined;
+      const activeToolAsk = () =>
+        inCurrentTurn &&
+        message.stopReason !== "aborted" &&
+        message.stopReason !== "error" &&
+        (running
+          ? slot !== undefined
+            ? slot.status !== "done"
+            : isActiveRunAssistant
+          : isActiveRunAssistant && message.stopReason === "toolUse" && source.live?.runFailure === undefined);
+      const requestApproval = (
+        startedAt: number | undefined,
+        ask: {
+          question: string;
+          summary?: string;
+          method: string;
+          groupKey: string;
+          askId?: string;
+          targetLabel?: string;
+          body?: string;
+          bodyLabel?: string;
+        },
+      ) => {
+        const requestId = RuntimeRequestId.make(block.id);
+        push(block.id, startedAt, null, "waiting", {
+          type: "approval_request",
+          title: ask.question,
+          requestId,
+          requestKind: "permission",
+          prompt: ask.question,
+          ...(ask.summary !== undefined ? { reason: ask.summary } : {}),
+          options: ASK_APPROVAL_OPTIONS,
+        });
+        pushPendingApproval({
+          requestId,
+          ...(ask.askId !== undefined ? { askId: ask.askId } : {}),
+          requestKind: "permission",
+          createdAt: new Date(startedAt ?? lastAt).toISOString(),
+          detail: ask.question,
+          ...(ask.summary !== undefined ? { reason: ask.summary } : {}),
+          method: ask.method,
+          groupKey: ask.groupKey,
+          ...(ask.targetLabel ? { targetLabel: ask.targetLabel } : {}),
+          ...(ask.body !== undefined ? { body: ask.body } : {}),
+          ...(ask.bodyLabel !== undefined ? { bodyLabel: ask.bodyLabel } : {}),
+          options: ASK_APPROVAL_OPTIONS,
+          responseCapability: "live",
+        });
+      };
+      /** The exact input the server will execute, so the owner can read the whole command or file before approving. */
+      const computerApprovalBody = (name: string, args: Record<string, unknown>) => {
+        if (name === "computer_run") {
+          const command = typeof args.command === "string" ? args.command : undefined;
+          const cwd = typeof args.cwd === "string" && args.cwd !== "" ? args.cwd : undefined;
+          return {
+            ...(command !== undefined ? { body: command } : {}),
+            ...(cwd !== undefined ? { bodyLabel: `In ${cwd}` } : {}),
+          };
+        }
+        if (name === "computer_write_file") {
+          const content = typeof args.content === "string" ? args.content : undefined;
+          const body =
+            content === undefined
+              ? undefined
+              : args.encoding === "base64"
+                ? `Binary content, ${content.length} base64 characters`
+                : content;
+          const bodyLabel =
+            typeof args.path === "string"
+              ? `${args.append === true ? "Add to" : "Write"} ${args.path}`
+              : undefined;
+          return {
+            ...(body !== undefined ? { body } : {}),
+            ...(bodyLabel !== undefined ? { bodyLabel } : {}),
+          };
+        }
+        return {};
+      };
       if (ASK_TOOLS.has(block.name)) {
         if (streaming && !slots.has(block.id)) return;
         const answered = result !== undefined;
@@ -811,47 +940,44 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
             : undefined;
         if (rpcMethod && isDestructiveRpc(rpcMethod, rpcPayload) && result === undefined) {
           if (streaming && !slots.has(block.id)) return;
-          const activeAsk =
-            inCurrentTurn &&
-            message.stopReason !== "aborted" &&
-            message.stopReason !== "error" &&
-            (running
-              ? slot !== undefined
-                ? slot.status !== "done"
-                : isActiveRunAssistant
-              : isActiveRunAssistant && message.stopReason === "toolUse" && source.live?.runFailure === undefined);
-          if (activeAsk) {
+          if (activeToolAsk()) {
             const record = stepFor(block.id, at);
             const startedAt = record?.startedAt ?? at;
-            const requestId = RuntimeRequestId.make(block.id);
             const { question, summary, targetLabel } = describeDestructiveRpc(rpcMethod, rpcPayload);
             const serverAsk = source.pendingAsks?.find(
               (ask) => !ask.answered && ask.kind === "approval" && ask.callId === block.id,
             );
-            const displayQuestion = serverAsk?.question ?? question;
-            const displaySummary = serverAsk?.summary ?? summary;
             const displayTarget = serverAsk?.targetLabel ?? targetLabel;
-            push(block.id, startedAt, null, "waiting", {
-              type: "approval_request",
-              title: displayQuestion,
-              requestId,
-              requestKind: "permission",
-              prompt: displayQuestion,
-              reason: displaySummary,
-              options: ASK_APPROVAL_OPTIONS,
-            });
-            pushPendingApproval({
-              requestId,
-              ...(serverAsk ? { askId: serverAsk.askId } : {}),
-              requestKind: "permission",
-              createdAt: new Date(startedAt ?? lastAt).toISOString(),
-              detail: displayQuestion,
-              reason: displaySummary,
+            requestApproval(startedAt, {
+              question: serverAsk?.question ?? question,
+              summary: serverAsk?.summary ?? summary,
               method: serverAsk?.method ?? rpcMethod,
               groupKey: serverAsk?.groupKey ?? rpcMethod,
+              ...(serverAsk ? { askId: serverAsk.askId } : {}),
               ...(displayTarget ? { targetLabel: displayTarget } : {}),
-              options: ASK_APPROVAL_OPTIONS,
-              responseCapability: "live",
+            });
+            return;
+          }
+        }
+      }
+      if (COMPUTER_APPROVAL_TOOLS.has(block.name)) {
+        const serverAsk =
+          result === undefined
+            ? source.pendingAsks?.find((ask) => !ask.answered && ask.kind === "approval" && ask.callId === block.id)
+            : undefined;
+        if (serverAsk !== undefined) {
+          if (streaming && !slots.has(block.id)) return;
+          if (activeToolAsk()) {
+            const record = stepFor(block.id, at);
+            const startedAt = record?.startedAt ?? at;
+            const method = serverAsk.method ?? block.name;
+            requestApproval(startedAt, {
+              question: serverAsk.question,
+              ...(serverAsk.summary !== undefined ? { summary: serverAsk.summary } : {}),
+              method,
+              groupKey: method,
+              askId: serverAsk.askId,
+              ...computerApprovalBody(block.name, block.arguments),
             });
             return;
           }
@@ -1479,6 +1605,38 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
         }
       }
 
+      if (block.name === "computer_run") {
+        const parsed = typeof output === "string" ? parseComputerRunResult(output) : undefined;
+        push(block.id, startAt, endAt, status, {
+          type: "command_execution",
+          title,
+          input: computerRunInput(args),
+          ...(parsed === undefined ? {} : { output: parsed.output }),
+          ...(!unfinished && !cancelled && parsed?.exitCode !== undefined ? { exitCode: parsed.exitCode } : {}),
+        });
+        return;
+      }
+      if (block.name === "computer_write_file") {
+        const content = typeof args.content === "string" && args.encoding !== "base64" ? args.content : "";
+        push(block.id, startAt, endAt, status, {
+          type: "file_change",
+          title,
+          fileName: typeof args.path === "string" ? args.path : "",
+          newStr: content,
+          additions: content === "" ? 0 : content.split("\n").length,
+        });
+        return;
+      }
+      if (kind === "read" && (block.name === "computer_read_file" || block.name === "computer_list_files")) {
+        push(block.id, startAt, endAt, status, {
+          type: "dynamic_tool",
+          title,
+          toolName: READ_TOOL,
+          input: computerReadInput(args),
+          ...(output === undefined ? {} : { output }),
+        });
+        return;
+      }
       if (kind === "execute" && typeof output !== "object") {
         const code = typeof args.code === "string" ? args.code : JSON.stringify(args);
         push(block.id, startAt, endAt, status, {

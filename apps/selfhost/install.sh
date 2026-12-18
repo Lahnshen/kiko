@@ -3,7 +3,7 @@
 # and links it to your account at __KIKO_APP__. Nothing to open, forward or configure: the server connects out to the
 # app, and the app reaches it over that connection.
 #
-#   curl -fsSL __KIKO_APP__/install.sh | sh -s -- --pair <code>
+#   curl -fsSL __KIKO_APP__/install.sh | KIKO_PAIR=<code> sh
 #
 # Options:
 #   --pair <code>   link this computer to your account (get the command with its code from the app; a code works once
@@ -21,13 +21,10 @@ main() {
 set -eu
 
 APP="__KIKO_APP__"
-KIKO_HOME="${KIKO_HOME:-$HOME/.kiko}"
 NODE_LINE="latest-v24.x"
 NODE_MIN_MAJOR=22
 NODE_MIN_MINOR=19
 LABEL="works.kiko.server"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-USER_UNIT="$HOME/.config/systemd/user/kiko.service"
 SYSTEM_UNIT="/etc/systemd/system/kiko.service"
 
 if [ -t 1 ]; then BOLD=$(printf '\033[1m'); DIM=$(printf '\033[2m'); GREEN=$(printf '\033[32m'); RESET=$(printf '\033[0m'); else BOLD=""; DIM=""; GREEN=""; RESET=""; fi
@@ -35,7 +32,15 @@ say() { printf '%s\n' "$*"; }
 step() { printf '\n%s%s%s\n' "$BOLD" "$*" "$RESET"; }
 die() { printf '\n%skiko: %s%s\n' "$BOLD" "$*" "$RESET" >&2; exit 1; }
 
-PAIR=""
+if [ -z "${KIKO_HOME:-}" ] && [ -z "${HOME:-}" ]; then
+  die "HOME is not set: run this as a logged-in user, or set KIKO_HOME to the folder Kiko should live in"
+fi
+KIKO_HOME="${KIKO_HOME:-$HOME/.kiko}"
+PLIST="${HOME:-}/Library/LaunchAgents/$LABEL.plist"
+USER_UNIT="${HOME:-}/.config/systemd/user/kiko.service"
+
+PAIR="${KIKO_PAIR:-}"
+unset KIKO_PAIR
 NAME=""
 PORT=""
 SERVICE=1
@@ -50,11 +55,14 @@ while [ $# -gt 0 ]; do
     --port) [ $# -ge 2 ] || die "--port needs a number"; PORT="$2"; shift 2 ;;
     --port=*) PORT="${1#--port=}"; shift ;;
     --no-service) SERVICE=0; shift ;;
-    -h|--help) say "Usage: curl -fsSL $APP/install.sh | sh -s -- [--pair <code>] [--name <name>] [--port <n>] [--no-service]"; exit 0 ;;
+    -h|--help) say "Usage: curl -fsSL $APP/install.sh | KIKO_PAIR=<code> sh -s -- [--pair <code>] [--name <name>] [--port <n>] [--no-service]"; exit 0 ;;
     *) die "unknown option: $1 (see $APP/install.sh)" ;;
   esac
 done
-case "$PAIR" in *[!0-9a-f]*) die "that pairing code does not look right: copy the whole command from the app again" ;; esac
+if [ -n "$PAIR" ]; then
+  case "$PAIR" in *[!0-9a-f]*) die "that pairing code does not look right: copy the whole command from the app again" ;; esac
+  [ ${#PAIR} -eq 32 ] || die "that pairing code does not look right: copy the whole command from the app again"
+fi
 case "$PORT" in *[!0-9]*) die "--port must be a number" ;; esac
 
 # ── This computer ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -73,6 +81,9 @@ if [ "$OS" = linux ] && ldd --version 2>&1 | grep -qi musl; then
 fi
 if [ "$OS" = darwin ] && [ "$(id -u)" = 0 ]; then
   die "Run this as yourself, not with sudo: Kiko runs as your user on a Mac."
+fi
+if [ "$(id -u)" = 0 ]; then
+  say "You are installing Kiko as root: commands Yuki runs on this computer will run as root. To avoid that, run the same command as a normal user."
 fi
 for tool in curl tar gzip; do
   command -v "$tool" >/dev/null 2>&1 || die "this needs $tool; install it and run the command again"
@@ -93,6 +104,7 @@ say "${BOLD}Installing Kiko's backend on this computer${RESET} ${DIM}($OS-$ARCH,
 # ── Node.js ────────────────────────────────────────────────────────────────────────────────────────────────────────
 node_ok() {
   [ -x "$1" ] || return 1
+  [ -x "$(dirname "$1")/npm" ] || return 1
   version=$("$1" -p 'process.versions.node' 2>/dev/null) || return 1
   major=${version%%.*}
   rest=${version#*.}
@@ -120,7 +132,7 @@ if [ -z "$NODE" ]; then
     die "$NODE_FILE does not match its published checksum; run the command again"
   rm -rf "$KIKO_HOME/node.new"
   mkdir -p "$KIKO_HOME/node.new"
-  tar -xzf "$TMP/$NODE_FILE" -C "$KIKO_HOME/node.new" --strip-components=1
+  tar -xzf "$TMP/$NODE_FILE" -C "$KIKO_HOME/node.new" --strip-components=1 --no-same-owner
   rm -rf "$KIKO_HOME/node"
   mv "$KIKO_HOME/node.new" "$KIKO_HOME/node"
   NODE="$KIKO_HOME/node/bin/node"
@@ -136,7 +148,7 @@ fetch "$APP/selfhost/kiko-selfhost.tar.gz.sha256" "$TMP/kiko.sha256" || die "cou
 [ "$(sha256_of "$TMP/kiko.tar.gz")" = "$(awk '{print $1}' "$TMP/kiko.sha256")" ] || die "the download was damaged; run the command again"
 rm -rf "$KIKO_HOME/app.new"
 mkdir -p "$KIKO_HOME/app.new"
-tar -xzf "$TMP/kiko.tar.gz" -C "$KIKO_HOME/app.new" --strip-components=1
+tar -xzf "$TMP/kiko.tar.gz" -C "$KIKO_HOME/app.new" --strip-components=1 --no-same-owner
 [ -f "$KIKO_HOME/app.new/kiko-selfhost.mjs" ] || die "the download is not a Kiko bundle"
 VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$KIKO_HOME/app.new/bundle.json" | head -n 1)
 
@@ -155,8 +167,11 @@ port_free() {
 }
 
 # Whether a service file runs the Kiko in this folder. The service has one name per user, so a Kiko installed in
-# another folder may hold it: that one is left running, unless this run registers the service and so takes it over.
-own_service() { [ -f "$1" ] && { [ "$SERVICE" = 1 ] || grep -qF "$KIKO_HOME/bin/kiko" "$1"; }; }
+# another folder may hold it: that one is foreign and is never stopped, rewritten or removed.
+own_service() { [ -f "$1" ] && grep -qF "$KIKO_HOME/bin/kiko" "$1"; }
+
+# True when the process is this install's Kiko: the pid file can be left over from before a restart.
+our_pid() { case "$(ps -p "$1" -o args= 2>/dev/null || true)" in *"$KIKO_HOME/bin/kiko"*|*"$KIKO_HOME/app/kiko-selfhost.mjs"*) return 0 ;; esac; return 1; }
 
 stop_service() {
   if [ "$OS" = darwin ] && own_service "$PLIST"; then
@@ -167,7 +182,11 @@ stop_service() {
     if own_service "$USER_UNIT"; then systemctl --user stop kiko.service 2>/dev/null || true; fi
   fi
   if [ -f "$KIKO_HOME/kiko.pid" ]; then
-    kill "$(cat "$KIKO_HOME/kiko.pid")" 2>/dev/null || true
+    PID=$(cat "$KIKO_HOME/kiko.pid" 2>/dev/null || true)
+    case "$PID" in
+      ''|*[!0-9]*) ;;
+      *) if kill -0 "$PID" 2>/dev/null && our_pid "$PID"; then kill "$PID" 2>/dev/null || true; fi ;;
+    esac
     rm -f "$KIKO_HOME/kiko.pid"
   fi
 }
@@ -182,6 +201,8 @@ if [ -d "$KIKO_HOME/app" ]; then
   waited=0
   while [ -n "$PREVIOUS_PORT" ] && ! port_free "$PREVIOUS_PORT" && [ $waited -lt 15 ]; do sleep 1; waited=$((waited + 1)); done
 fi
+# Leftovers from an update that did not finish; the old Kiko has stopped, so they are no longer needed.
+rm -rf "$KIKO_HOME/app.next" "$KIKO_HOME/app.old" "$KIKO_HOME/app.failed" "$KIKO_HOME/update.tmp"
 if [ -z "$PORT" ]; then PORT="$PREVIOUS_PORT"; fi
 if [ -z "$PORT" ]; then
   for candidate in 8787 8788 8789 8790 8791 8792 8793 8794 8795 8796 8797; do
@@ -206,36 +227,218 @@ EOF
 cat > "$KIKO_HOME/bin/kiko" <<'EOF'
 #!/bin/sh
 # Kiko's backend on this computer, installed by the setup script.
-#   kiko start | key | pair --code <code> | rotate-key | help   the runner's own commands
+#   kiko start | key | pair --code <code> | add-device <code> | rotate-key | help   the runner's own commands
 #   kiko logs        follow the log
+#   kiko stop        stop Kiko until the next login or computer start
+#   kiko status      show whether Kiko is running and connected
 #   kiko restart     restart the background service
+#   kiko update      install the latest Kiko, keeping the data and the link
 #   kiko uninstall   stop Kiko and remove it, keeping the data in ~/.kiko/data
 set -eu
 KIKO_HOME=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$KIKO_HOME/kiko.env"
 export KIKO_DATA_DIR="$KIKO_HOME/data" KIKO_SERVER_DIR="$KIKO_HOME/app/server" KIKO_SERVE_WEB=false KIKO_PORT KIKO_APP_URL
 LABEL="works.kiko.server"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-USER_UNIT="$HOME/.config/systemd/user/kiko.service"
+PLIST="${HOME:-}/Library/LaunchAgents/$LABEL.plist"
+USER_UNIT="${HOME:-}/.config/systemd/user/kiko.service"
 SYSTEM_UNIT="/etc/systemd/system/kiko.service"
 # A service file counts only when it runs the Kiko in this folder: another install's service is not this one's to touch.
 own_service() { [ -f "$1" ] && grep -qF "$KIKO_HOME/bin/kiko" "$1"; }
+# True when the process is this install's Kiko: the pid file can be left over from before a restart.
+our_pid() { case "$(ps -p "$1" -o args= 2>/dev/null || true)" in *"$KIKO_HOME/bin/kiko"*|*"$KIKO_HOME/app/kiko-selfhost.mjs"*) return 0 ;; esac; return 1; }
 case "${1:-}" in
+  start)
+    export KIKO_SUPERVISED=1 KIKO_HOME
+    SWAPPED_AT=0
+    SWAPPED_VERSION=""
+    CHILD=""
+    STOPPING=""
+    trap 'if [ -z "$STOPPING" ]; then STOPPING=143; fi; kill -TERM "$CHILD" 2>/dev/null || true' TERM
+    trap 'if [ -z "$STOPPING" ]; then STOPPING=130; fi; kill -TERM "$CHILD" 2>/dev/null || true' INT
+    trap 'if [ -z "$STOPPING" ]; then STOPPING=129; fi; kill -TERM "$CHILD" 2>/dev/null || true' HUP
+    while :; do
+      # A stop that arrived between two runs ends the loop instead of starting another one.
+      if [ -n "$STOPPING" ]; then exit "$STOPPING"; fi
+      # A swap interrupted between the two moves leaves the old app in app.old: put it back before touching anything.
+      if [ ! -d "$KIKO_HOME/app" ] && [ -d "$KIKO_HOME/app.old" ]; then mv "$KIKO_HOME/app.old" "$KIKO_HOME/app"; fi
+      # The runner leaves a staged update in app.next; swap it in before starting.
+      if [ -f "$KIKO_HOME/app.next/.ready" ]; then
+        if [ -d "$KIKO_HOME/app" ]; then rm -rf "$KIKO_HOME/app.old"; fi
+        if [ -f "$KIKO_HOME/app.next/.reuse-modules" ] && [ -d "$KIKO_HOME/app/node_modules" ]; then
+          mv "$KIKO_HOME/app/node_modules" "$KIKO_HOME/app.next/node_modules"
+        fi
+        if mv "$KIKO_HOME/app" "$KIKO_HOME/app.old" && mv "$KIKO_HOME/app.next" "$KIKO_HOME/app"; then
+          rm -f "$KIKO_HOME/app/.ready" "$KIKO_HOME/app/.reuse-modules"
+          SWAPPED_AT=$(date +%s)
+          SWAPPED_VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$KIKO_HOME/app/bundle.json" 2>/dev/null | head -n 1)
+          [ -n "$SWAPPED_VERSION" ] || SWAPPED_VERSION="unknown"
+        else
+          # The swap failed: put the previous app back and keep running it.
+          if [ -d "$KIKO_HOME/app.old" ] && [ ! -d "$KIKO_HOME/app" ]; then
+            mv "$KIKO_HOME/app.old" "$KIKO_HOME/app"
+          fi
+          if [ -d "$KIKO_HOME/app.next/node_modules" ] && [ ! -d "$KIKO_HOME/app/node_modules" ]; then
+            mv "$KIKO_HOME/app.next/node_modules" "$KIKO_HOME/app/node_modules"
+          fi
+          rm -rf "$KIKO_HOME/app.next"
+        fi
+      fi
+
+      "$KIKO_NODE" "$KIKO_HOME/app/kiko-selfhost.mjs" start &
+      CHILD=$!
+      while :; do
+        STATUS=0
+        wait "$CHILD" || STATUS=$?
+        if [ -n "$STOPPING" ]; then
+          kill -0 "$CHILD" 2>/dev/null || exit "$STOPPING"
+        else
+          kill -0 "$CHILD" 2>/dev/null || break
+        fi
+      done
+      CHILD=""
+
+      if [ "$STATUS" -eq 75 ]; then continue; fi
+      if [ "$STATUS" -ne 0 ] && [ "$SWAPPED_AT" -ne 0 ] && [ -d "$KIKO_HOME/app.old" ] && [ $(( $(date +%s) - SWAPPED_AT )) -lt 60 ]; then
+        rm -rf "$KIKO_HOME/app.failed"
+        mv "$KIKO_HOME/app" "$KIKO_HOME/app.failed"
+        mv "$KIKO_HOME/app.old" "$KIKO_HOME/app"
+        if [ -d "$KIKO_HOME/app.failed/node_modules" ] && [ ! -d "$KIKO_HOME/app/node_modules" ]; then
+          mv "$KIKO_HOME/app.failed/node_modules" "$KIKO_HOME/app/node_modules"
+        fi
+        printf 'kiko: the update to %s did not start; went back to the previous version\n' "$SWAPPED_VERSION" >&2
+        SWAPPED_AT=0
+        continue
+      fi
+      exit "$STATUS"
+    done ;;
   logs)
     if own_service "$USER_UNIT"; then exec journalctl --user -u kiko.service -f; fi
     if own_service "$SYSTEM_UNIT" && [ "$(id -u)" = 0 ]; then exec journalctl -u kiko.service -f; fi
     exec tail -n 100 -f "$KIKO_HOME/logs/kiko.log" ;;
   restart)
-    if own_service "$PLIST"; then launchctl kickstart -k "gui/$(id -u)/$LABEL" 2>/dev/null || launchctl kickstart -k "user/$(id -u)/$LABEL"; exit $?; fi
+    if own_service "$PLIST"; then
+      launchctl kickstart -k "gui/$(id -u)/$LABEL" 2>/dev/null ||
+        launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null ||
+        launchctl kickstart -k "user/$(id -u)/$LABEL" 2>/dev/null ||
+        launchctl bootstrap "user/$(id -u)" "$PLIST"
+      exit $?
+    fi
     if own_service "$USER_UNIT"; then exec systemctl --user restart kiko.service; fi
     if own_service "$SYSTEM_UNIT"; then exec systemctl restart kiko.service; fi
     echo "Kiko is not installed as a service; stop it and run: $0 start" >&2; exit 1 ;;
+  stop)
+    if own_service "$PLIST"; then
+      launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || launchctl bootout "user/$(id -u)/$LABEL" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
+      echo "Kiko is stopped. It starts again at the next login."
+      exit 0
+    fi
+    if own_service "$USER_UNIT"; then
+      systemctl --user stop kiko.service
+      echo "Kiko is stopped."
+      exit 0
+    fi
+    if own_service "$SYSTEM_UNIT"; then
+      systemctl stop kiko.service
+      echo "Kiko is stopped."
+      exit 0
+    fi
+    if [ -f "$KIKO_HOME/kiko.pid" ]; then
+      PID=$(cat "$KIKO_HOME/kiko.pid" 2>/dev/null || true)
+      case "$PID" in
+        ''|*[!0-9]*) rm -f "$KIKO_HOME/kiko.pid" ;;
+        *)
+          if kill -0 "$PID" 2>/dev/null && our_pid "$PID"; then
+            kill "$PID" 2>/dev/null || true
+            rm -f "$KIKO_HOME/kiko.pid"
+            echo "Kiko is stopped."
+            exit 0
+          fi
+          rm -f "$KIKO_HOME/kiko.pid" ;;
+      esac
+    fi
+    echo "Kiko is not running."
+    exit 0 ;;
+  status)
+    SERVICE="not installed as a service"
+    if own_service "$PLIST"; then
+      if PRINT=$(launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null); then
+        if printf '%s\n' "$PRINT" | grep -Eq 'pid = [0-9]+'; then SERVICE="running"; else SERVICE="stopped"; fi
+      else
+        SERVICE="not loaded"
+      fi
+    elif own_service "$USER_UNIT"; then
+      SERVICE=$(systemctl --user is-active kiko.service 2>/dev/null || true)
+      [ -n "$SERVICE" ] || SERVICE="unknown"
+    elif own_service "$SYSTEM_UNIT"; then
+      SERVICE=$(systemctl is-active kiko.service 2>/dev/null || true)
+      [ -n "$SERVICE" ] || SERVICE="unknown"
+    elif [ -f "$KIKO_HOME/kiko.pid" ]; then
+      PID=$(cat "$KIKO_HOME/kiko.pid" 2>/dev/null || true)
+      SERVICE="not running"
+      case "$PID" in
+        ''|*[!0-9]*) rm -f "$KIKO_HOME/kiko.pid" ;;
+        *)
+          if kill -0 "$PID" 2>/dev/null && our_pid "$PID"; then
+            SERVICE="running (pid $PID)"
+          else
+            rm -f "$KIKO_HOME/kiko.pid"
+          fi ;;
+      esac
+    fi
+    VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$KIKO_HOME/app/bundle.json" 2>/dev/null | head -n 1)
+    [ -n "$VERSION" ] || VERSION="unknown"
+    if [ -f "$KIKO_HOME/data/relay-status.json" ]; then
+      RELAY=$(sed -n 's/.*"state": *"\([a-z]*\)".*/\1/p' "$KIKO_HOME/data/relay-status.json" | head -n 1)
+      [ -n "$RELAY" ] || RELAY="no status yet"
+    elif [ ! -f "$KIKO_HOME/data/relay.json" ]; then
+      RELAY="not linked"
+    else
+      RELAY="no status yet"
+    fi
+    printf 'Service:   %s\n' "$SERVICE"
+    printf 'Version:   %s\n' "$VERSION"
+    printf 'Relay:     %s\n' "$RELAY"
+    printf 'Port:      %s\n' "$KIKO_PORT"
+    printf 'Data:      %s\n' "$KIKO_HOME/data"
+    exit 0 ;;
+  update)
+    TMPFILE=$(mktemp "${TMPDIR:-/tmp}/kiko-update.XXXXXX") || { echo "kiko: could not make a temporary file for the update" >&2; exit 1; }
+    trap 'rm -f "$TMPFILE"' EXIT
+    if ! curl -fsSL "$KIKO_APP_URL/install.sh" -o "$TMPFILE"; then
+      echo "kiko: could not download the update from $KIKO_APP_URL" >&2
+      exit 1
+    fi
+    if [ ! -s "$TMPFILE" ]; then
+      echo "kiko: the update download was empty" >&2
+      exit 1
+    fi
+    OWN_SERVICE=0
+    if own_service "$PLIST" || own_service "$USER_UNIT" || own_service "$SYSTEM_UNIT"; then OWN_SERVICE=1; fi
+    if [ "$OWN_SERVICE" = 0 ] && [ -f "$KIKO_HOME/kiko.pid" ]; then
+      PID=$(cat "$KIKO_HOME/kiko.pid" 2>/dev/null || true)
+      case "$PID" in
+        ''|*[!0-9]*) ;;
+        *) if kill -0 "$PID" 2>/dev/null && our_pid "$PID"; then OWN_SERVICE=1; fi ;;
+      esac
+    fi
+    if [ "$OWN_SERVICE" = 1 ]; then
+      KIKO_HOME="$KIKO_HOME" sh "$TMPFILE"
+    else
+      KIKO_HOME="$KIKO_HOME" sh "$TMPFILE" --no-service
+    fi
+    exit $? ;;
   uninstall)
     if own_service "$PLIST"; then launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true; rm -f "$PLIST"; fi
     if own_service "$USER_UNIT"; then systemctl --user disable --now kiko.service 2>/dev/null || true; rm -f "$USER_UNIT"; fi
     if own_service "$SYSTEM_UNIT" && [ "$(id -u)" = 0 ]; then systemctl disable --now kiko.service 2>/dev/null || true; rm -f "$SYSTEM_UNIT"; fi
-    if [ -f "$KIKO_HOME/kiko.pid" ]; then kill "$(cat "$KIKO_HOME/kiko.pid")" 2>/dev/null || true; fi
-    rm -rf "$KIKO_HOME/app" "$KIKO_HOME/node" "$KIKO_HOME/logs" "$KIKO_HOME/kiko.env" "$KIKO_HOME/kiko.pid" "$KIKO_HOME/bin"
+    if [ -f "$KIKO_HOME/kiko.pid" ]; then
+      PID=$(cat "$KIKO_HOME/kiko.pid" 2>/dev/null || true)
+      case "$PID" in
+        ''|*[!0-9]*) ;;
+        *) if kill -0 "$PID" 2>/dev/null && our_pid "$PID"; then kill "$PID" 2>/dev/null || true; fi ;;
+      esac
+    fi
+    rm -rf "$KIKO_HOME/app" "$KIKO_HOME/app.next" "$KIKO_HOME/app.old" "$KIKO_HOME/app.failed" "$KIKO_HOME/update.tmp" "$KIKO_HOME/node" "$KIKO_HOME/logs" "$KIKO_HOME/kiko.env" "$KIKO_HOME/kiko.pid" "$KIKO_HOME/bin"
     echo "Kiko is uninstalled. Your data is still in $KIKO_HOME/data: delete that folder to remove it too."
     echo "To unlink this computer from your account, use Settings → Account and backend in the app."
     exit 0 ;;
@@ -248,8 +451,8 @@ KIKO="$KIKO_HOME/bin/kiko"
 # ── Linking ────────────────────────────────────────────────────────────────────────────────────────────────────────
 if [ -n "$PAIR" ]; then
   step "Linking this computer to your account…"
-  if [ -n "$NAME" ]; then "$KIKO" pair --code "$PAIR" --app "$APP" --name "$NAME" || PAIR_FAILED=1
-  else "$KIKO" pair --code "$PAIR" --app "$APP" || PAIR_FAILED=1; fi
+  if [ -n "$NAME" ]; then KIKO_PAIR="$PAIR" "$KIKO" pair --app "$APP" --name "$NAME" || PAIR_FAILED=1
+  else KIKO_PAIR="$PAIR" "$KIKO" pair --app "$APP" || PAIR_FAILED=1; fi
 fi
 LINKED=0
 if [ -f "$KIKO_HOME/data/relay.json" ]; then LINKED=1; fi
@@ -288,6 +491,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+Environment="HOME=${HOME:-}"
 ExecStart="$KIKO" start
 Restart=always
 RestartSec=5
@@ -305,27 +509,41 @@ start_nohup() {
 STARTED_WITH=""
 rm -f "$KIKO_HOME/data/relay-status.json"
 if [ "$SERVICE" = 1 ]; then
-  step "Starting Kiko and setting it to start with this computer…"
+  TARGET_SERVICE=""
   if [ "$OS" = darwin ]; then
-    if start_launchd; then STARTED_WITH=launchd; else start_nohup; STARTED_WITH=nohup; fi
+    TARGET_SERVICE="$PLIST"
   elif [ -d /run/systemd/system ] && [ "$(id -u)" = 0 ]; then
-    write_unit "$SYSTEM_UNIT" multi-user.target
-    { systemctl daemon-reload && systemctl enable kiko.service >/dev/null 2>&1 && systemctl restart kiko.service; } ||
-      die "could not start the kiko service (see: systemctl status kiko)"
-    STARTED_WITH=systemd
+    TARGET_SERVICE="$SYSTEM_UNIT"
   elif [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then
-    mkdir -p "$(dirname "$USER_UNIT")"
-    write_unit "$USER_UNIT" default.target
-    { systemctl --user daemon-reload && systemctl --user enable kiko.service >/dev/null 2>&1 && systemctl --user restart kiko.service; } ||
-      die "could not start the kiko service (see: systemctl --user status kiko)"
-    STARTED_WITH=systemd-user
-    # Without lingering, a user's services stop when they log out (of an SSH session, say).
-    if ! loginctl enable-linger "$(id -un)" >/dev/null 2>&1; then
-      say "${DIM}Note: Kiko stops when you log out. To keep it running, run: sudo loginctl enable-linger $(id -un)${RESET}"
-    fi
-  else
+    TARGET_SERVICE="$USER_UNIT"
+  fi
+  if [ -n "$TARGET_SERVICE" ] && [ -f "$TARGET_SERVICE" ] && ! own_service "$TARGET_SERVICE"; then
+    say "Another Kiko on this computer already uses the background service, so this one will not start by itself after a restart."
     start_nohup
     STARTED_WITH=nohup
+  else
+    step "Starting Kiko and setting it to start with this computer…"
+    if [ "$OS" = darwin ]; then
+      if start_launchd; then STARTED_WITH=launchd; else start_nohup; STARTED_WITH=nohup; fi
+    elif [ -d /run/systemd/system ] && [ "$(id -u)" = 0 ]; then
+      write_unit "$SYSTEM_UNIT" multi-user.target
+      { systemctl daemon-reload && systemctl enable kiko.service >/dev/null 2>&1 && systemctl restart kiko.service; } ||
+        die "could not start the kiko service (see: systemctl status kiko)"
+      STARTED_WITH=systemd
+    elif [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then
+      mkdir -p "$(dirname "$USER_UNIT")"
+      write_unit "$USER_UNIT" default.target
+      { systemctl --user daemon-reload && systemctl --user enable kiko.service >/dev/null 2>&1 && systemctl --user restart kiko.service; } ||
+        die "could not start the kiko service (see: systemctl --user status kiko)"
+      STARTED_WITH=systemd-user
+      # Without lingering, a user's services stop when they log out (of an SSH session, say).
+      if ! loginctl enable-linger "$(id -un)" >/dev/null 2>&1; then
+        say "${DIM}Note: Kiko stops when you log out. To keep it running, run: sudo loginctl enable-linger $(id -un)${RESET}"
+      fi
+    else
+      start_nohup
+      STARTED_WITH=nohup
+    fi
   fi
 fi
 
@@ -363,12 +581,16 @@ elif [ "$LINKED" = 1 ]; then
   say "${BOLD}✓ Kiko ${VERSION} is installed and linked.${RESET} Start it with: $KIKO start"
 else
   say "${BOLD}✓ Kiko ${VERSION} is installed${RESET}, but not linked to an account yet."
-  say "  In $APP, choose \"Or use your own computer or server\" and run the command it shows."
+  say "  In $APP, choose \"Use your computer or server\" and run the command it shows."
 fi
 say ""
 say "  Data:       $KIKO_HOME/data ${DIM}(back this folder up)${RESET}"
 say "  Logs:       $KIKO logs"
 say "  Uninstall:  $KIKO uninstall"
+if [ "$LINKED" = 1 ]; then
+  say "  ${DIM}Your chats, files, keys and commands travel end-to-end encrypted: only your browsers can read them.${RESET}"
+  say "  ${DIM}You can start updates from Settings in the app.${RESET}"
+fi
 if [ "$OS" = darwin ]; then say "  ${DIM}Kiko is reachable while this Mac is awake.${RESET}"; fi
 if [ "$STARTED_WITH" = nohup ]; then say "  ${DIM}Kiko was started without a service manager: run the command again after a restart.${RESET}"; fi
 if [ "$PAIR_FAILED" = 1 ]; then exit 1; fi

@@ -21,7 +21,7 @@ const server = (answer: (request: Seen) => Response | "network") => {
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* () {
       const body = request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : undefined
-      const entry = { method: request.method, url: url.pathname, authorization: request.headers.authorization, body }
+      const entry = { method: request.method, url: `${url.pathname}${url.search}`, authorization: request.headers.authorization, body }
       seen.push(entry)
       const response = answer(entry)
       if (response === "network")
@@ -104,6 +104,26 @@ describe("ControlPlane.backend", () => {
   it("answers none when no backend is connected", async () => {
     const exit = await run(server(() => json({ connected: false })), Effect.flatMap(ControlPlane, (control) => control.backend("jwt", "u")))
     expect(exit).toEqual(Exit.succeed(Option.none()))
+  })
+
+  it("asks for a fresh record when the caller skips the control plane's cache", async () => {
+    const fake = server(() => json({ connected: false }))
+    const exit = await run(
+      fake,
+      Effect.flatMap(ControlPlane, (control) => control.backend("jwt-1", "user_1", { fresh: true })),
+    )
+    expect(exit).toEqual(Exit.succeed(Option.none()))
+    expect(fake.seen).toEqual([
+      { method: "GET", url: "/api/control/backend?fresh=1", authorization: "Bearer jwt-1", body: undefined },
+    ])
+  })
+
+  it("uses the cached record when freshness is not requested", async () => {
+    const fake = server(() => json({ connected: false }))
+    await run(fake, Effect.flatMap(ControlPlane, (control) => control.backend("jwt-1", "user_1", { fresh: false })))
+    expect(fake.seen).toEqual([
+      { method: "GET", url: "/api/control/backend", authorization: "Bearer jwt-1", body: undefined },
+    ])
   })
 
   it("fails with the status when refused", async () => {
@@ -195,6 +215,51 @@ describe("ControlPlane onboarding calls", () => {
     expect(await deploy(json({ ok: false, message: "Worker limit reached" }, 200))).toEqual({ message: "Worker limit reached", fault: "unknown", status: 200 })
     expect(await deploy(new Response("upstream timeout", { status: 502 }))).toEqual({ message: "Control plane request failed (502)", fault: "platform", status: 502 })
     expect(await deploy(new Response("<html>ok</html>", { status: 200 }))).toEqual({ message: "Control plane request failed (200)", fault: "unknown", status: 200 })
+  })
+
+  it("posts the pairing request body and reads the status it polls", async () => {
+    const pairingRequest = {
+      purpose: "link" as const,
+      codeHash: "a".repeat(64),
+      devicePublicKey: "A".repeat(87),
+      deviceTag: "B".repeat(43),
+      deviceName: "Chrome on macOS",
+    }
+    const status = {
+      state: "linked" as const,
+      serverName: "Ada's Mac",
+      relayId: "b".repeat(32),
+      serverPublicKey: "A".repeat(87),
+      serverTag: "B".repeat(43),
+      serverPlatform: "darwin" as const,
+    }
+    const fake = server((request) =>
+      request.method === "POST" ? json({ ok: true, pairingId: "pair-1", expiresAt: 123 }) : json({ ok: true, ...status }),
+    )
+    const exit = await run(
+      fake,
+      Effect.gen(function* () {
+        const control = yield* ControlPlane
+        const pairing = yield* control.createPairing("jwt", pairingRequest)
+        const polled = yield* control.pairingStatus("jwt", pairing.pairingId)
+        return { pairing, polled }
+      }),
+    )
+    expect(exit).toEqual(Exit.succeed({ pairing: { pairingId: "pair-1", expiresAt: 123 }, polled: status }))
+    expect(fake.seen).toEqual([
+      {
+        method: "POST",
+        url: "/api/control/backend/self-hosted/pairing",
+        authorization: "Bearer jwt",
+        body: pairingRequest,
+      },
+      {
+        method: "GET",
+        url: "/api/control/backend/self-hosted/pairing?id=pair-1",
+        authorization: "Bearer jwt",
+        body: undefined,
+      },
+    ])
   })
 
   it("fails every onboarding call the control plane refuses, instead of answering empty", async () => {

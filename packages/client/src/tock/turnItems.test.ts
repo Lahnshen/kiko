@@ -1,10 +1,11 @@
 import type { AssistantMessage, EntryRecord, LiveState } from "@kiko/protocol";
+import { fillSentence, TOOL_SENTENCES } from "@kiko/protocol/work-log/sentences";
 import { describe, expect, it } from "vitest";
 
 import { deriveMessagesTimelineRows } from "../timeline/MessagesTimeline.logic";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../timeline/session-logic";
 import { turnItemOutputImages, turnItemOutputText } from "../work-log/itemDetail";
-import { kikoTimelineInput, type KikoTimelineSource } from "./turnItems";
+import { ASK_APPROVAL_OPTIONS, kikoTimelineInput, type KikoTimelineSource } from "./turnItems";
 
 const T0 = Date.UTC(2026, 10, 30, 9, 0, 0);
 const at = (second: number) => T0 + second * 1000;
@@ -327,6 +328,191 @@ describe("kikoTimelineInput", () => {
       }));
       expect(nonDestructive.pendingApprovals).toEqual([]);
       expect(nonDestructive.visibleTurnItems.at(-1)?.item.type).toBe("command_execution");
+    });
+
+    const pendingApprovalAsk = (overrides: Partial<NonNullable<KikoTimelineSource["pendingAsks"]>[number]> = {}) => ({
+      askId: "ask-1",
+      callId: "call-ask",
+      kind: "approval" as const,
+      question: "Approve this action?",
+      options: ["Approve", "Deny"],
+      createdAt: at(4),
+      answered: false,
+      ...overrides,
+    });
+
+    it("docks a computer_run call with a pending server approval ask as approval_request and pending approval", () => {
+      const question = "Run on your computer: rm -rf build";
+      const input = kikoTimelineInput(source({
+        entries: [askTurn("computer_run", { command: "rm -rf build" })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ question, summary: "In /repo", method: "computer_run" })],
+      }));
+      expect(input.visibleTurnItems.at(-1)?.item).toMatchObject({
+        type: "approval_request",
+        status: "waiting",
+        requestId: "call-ask",
+        title: question,
+        requestKind: "permission",
+        prompt: question,
+        reason: "In /repo",
+        options: ASK_APPROVAL_OPTIONS,
+      });
+      expect(input.pendingApprovals).toEqual([
+        {
+          requestId: "call-ask",
+          askId: "ask-1",
+          requestKind: "permission",
+          createdAt: new Date(at(3)).toISOString(),
+          detail: question,
+          reason: "In /repo",
+          method: "computer_run",
+          groupKey: "computer_run",
+          body: "rm -rf build",
+          options: ASK_APPROVAL_OPTIONS,
+          responseCapability: "live",
+        },
+      ]);
+    });
+
+    it("carries the complete multi-line command and its folder on a pending computer_run approval", () => {
+      const command = Array.from({ length: 100 }, (_, index) => `echo line ${index} ${"x".repeat(50)}`).join("\n");
+      expect(command.length).toBeGreaterThanOrEqual(5000);
+      const input = kikoTimelineInput(source({
+        entries: [askTurn("computer_run", { command, cwd: "/repo" })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ question: "Run a command?", summary: "In /repo", method: "computer_run" })],
+      }));
+      expect(input.pendingApprovals).toEqual([
+        expect.objectContaining({
+          detail: "Run a command?",
+          reason: "In /repo",
+          body: command,
+          bodyLabel: "In /repo",
+        }),
+      ]);
+      expect(input.pendingApprovals[0]?.body).toHaveLength(command.length);
+
+      const noCwd = kikoTimelineInput(source({
+        entries: [askTurn("computer_run", { command: "ls" })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ method: "computer_run" })],
+      }));
+      expect(noCwd.pendingApprovals[0]?.body).toBe("ls");
+      expect(noCwd.pendingApprovals[0]?.bodyLabel).toBeUndefined();
+    });
+
+    it("carries a write approval's content, append label and base64 summary, and gives reads and other approvals no body", () => {
+      const write = kikoTimelineInput(source({
+        entries: [askTurn("computer_write_file", { path: "/repo/notes.md", content: "line 1\nline 2\n" })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ method: "computer_write_file" })],
+      }));
+      expect(write.pendingApprovals[0]).toMatchObject({
+        body: "line 1\nline 2\n",
+        bodyLabel: "Write /repo/notes.md",
+      });
+
+      const append = kikoTimelineInput(source({
+        entries: [askTurn("computer_write_file", { path: "/repo/notes.md", content: "more", append: true })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ method: "computer_write_file" })],
+      }));
+      expect(append.pendingApprovals[0]).toMatchObject({
+        body: "more",
+        bodyLabel: "Add to /repo/notes.md",
+      });
+
+      const base64 = kikoTimelineInput(source({
+        entries: [askTurn("computer_write_file", { path: "/repo/logo.png", content: "QUJDREVG", encoding: "base64" })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ method: "computer_write_file" })],
+      }));
+      expect(base64.pendingApprovals[0]).toMatchObject({
+        body: "Binary content, 8 base64 characters",
+        bodyLabel: "Write /repo/logo.png",
+      });
+
+      const read = kikoTimelineInput(source({
+        entries: [askTurn("computer_read_file", { path: "/etc/hosts" })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ method: "computer_read_file" })],
+      }));
+      expect(read.pendingApprovals[0]?.detail).toBe("Approve this action?");
+      expect(read.pendingApprovals[0]?.body).toBeUndefined();
+      expect(read.pendingApprovals[0]?.bodyLabel).toBeUndefined();
+
+      const other = kikoTimelineInput(source({
+        entries: [askTurn("computer_list_files", { path: "/repo" })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ method: "computer_list_files" })],
+      }));
+      expect(other.pendingApprovals[0]?.body).toBeUndefined();
+      expect(other.pendingApprovals[0]?.bodyLabel).toBeUndefined();
+
+      const ask = kikoTimelineInput(source({ entries: [askTurn("ask_owner", approval)], live: waiting }));
+      expect(ask.pendingApprovals[0]).not.toHaveProperty("body");
+      expect(ask.pendingApprovals[0]).not.toHaveProperty("bodyLabel");
+    });
+
+    it("docks computer_write_file and computer_save_from_kiko asks, falling back to the tool name for method and groupKey", () => {
+      for (const [name, args, question] of [
+        ["computer_write_file", { path: "notes.md", content: "hi" }, "Write notes.md on your computer"],
+        ["computer_save_from_kiko", { file: "@file:abc", path: "copy.txt" }, "Write copy.txt on your computer"],
+      ] as const) {
+        const input = kikoTimelineInput(source({
+          entries: [askTurn(name, args)],
+          live: waiting,
+          pendingAsks: [pendingApprovalAsk({ askId: `ask-${name}`, question, summary: "12 bytes" })],
+        }));
+        expect(input.visibleTurnItems.at(-1)?.item).toMatchObject({
+          type: "approval_request",
+          status: "waiting",
+          title: question,
+          prompt: question,
+          reason: "12 bytes",
+          requestKind: "permission",
+          options: ASK_APPROVAL_OPTIONS,
+        });
+        expect(input.pendingApprovals).toEqual([
+          expect.objectContaining({
+            requestId: "call-ask",
+            askId: `ask-${name}`,
+            detail: question,
+            reason: "12 bytes",
+            method: name,
+            groupKey: name,
+          }),
+        ]);
+      }
+    });
+
+    it("renders a computer tool normally without an approval item when no server approval ask exists", () => {
+      const input = kikoTimelineInput(source({
+        entries: [askTurn("computer_run", { command: "npm test" })],
+        live: waiting,
+      }));
+      expect(input.pendingApprovals).toEqual([]);
+      expect(input.visibleTurnItems.at(-1)?.item).toMatchObject({ type: "command_execution", status: "running" });
+      expect(input.visibleTurnItems.some(({ item }) => item.type === "approval_request")).toBe(false);
+    });
+
+    it("shows no approval for a computer tool once its server ask is answered or the tool has returned", () => {
+      const answeredAsk = kikoTimelineInput(source({
+        entries: [askTurn("computer_run", { command: "npm test" })],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ answered: true })],
+      }));
+      expect(answeredAsk.pendingApprovals).toEqual([]);
+      expect(answeredAsk.visibleTurnItems.some(({ item }) => item.type === "approval_request")).toBe(false);
+
+      const settled = kikoTimelineInput(source({
+        entries: [askTurn("computer_run", { command: "npm test" }, "exit_code: 0")],
+        live: waiting,
+        pendingAsks: [pendingApprovalAsk({ answered: true })],
+      }));
+      expect(settled.pendingApprovals).toEqual([]);
+      expect(settled.visibleTurnItems.some(({ item }) => item.type === "approval_request")).toBe(false);
     });
 
     it("renders pending connect_mcp OAuth card from pendingOAuth and settles into compact oauth_request receipt", () => {
@@ -1202,5 +1388,350 @@ describe("surface cards", () => {
     const items = surfaceItems(input);
     expect(items.map((item) => item.id)).toEqual(["pub-1"]);
     expect(cardOf(input, items[0]!)).toMatchObject({ type: "surface", surface: { id: "vis-rev", status: "open" } });
+  });
+});
+
+describe("computer tools", () => {
+  const callTurn = (
+    name: string,
+    args: Record<string, unknown>,
+    result?: { readonly text: string; readonly isError?: boolean },
+    id = "call-1",
+  ): EntryRecord[] => [
+    { id: "u-computer", kind: "message", model: [{ role: "user", content: "Use the computer", timestamp: at(0) }] },
+    {
+      id: "a-computer",
+      kind: "message",
+      model: [
+        { role: "assistant", timestamp: at(1), stopReason: "toolUse", content: [{ type: "toolCall", id, name, arguments: args }] },
+        ...(result === undefined
+          ? []
+          : [
+              {
+                role: "toolResult" as const,
+                toolCallId: id,
+                toolName: name,
+                content: [{ type: "text" as const, text: result.text }],
+                isError: result.isError === true,
+                timestamp: at(2),
+              },
+            ]),
+      ],
+    },
+  ];
+  const waiting: LiveState = { run: { taskId: "task-1", turns: 2 } };
+  const itemOf = (
+    name: string,
+    args: Record<string, unknown>,
+    result?: { readonly text: string; readonly isError?: boolean },
+    live: LiveState | null = null,
+  ) => kikoTimelineInput(source({ entries: callTurn(name, args, result), steps: {}, live })).visibleTurnItems.at(-1)?.item;
+  const runText = (options: { readonly exitCode?: string; readonly stdout?: string; readonly stderr?: string } = {}): string =>
+    [
+      `exit_code: ${options.exitCode ?? "0"}`,
+      "signal: none",
+      "timed_out: false",
+      "duration_ms: 12",
+      "cwd: /repo",
+      "stdout:",
+      options.stdout ?? "",
+      "stderr:",
+      options.stderr ?? "",
+    ].join("\n");
+
+  it("names the computer in sentences, clips the command's first line, and counts groups", () => {
+    const sentence = (name: string) => {
+      const found = TOOL_SENTENCES[name];
+      if (!found) throw new Error(`missing sentence: ${name}`);
+      return found;
+    };
+    const run = sentence("computer_run");
+    expect(fillSentence(run.status.inProgress, run.object?.({ command: "echo a\necho b" }))).toBe("Running echo a on your computer");
+    expect(fillSentence(run.status.declined, run.object?.({ command: "rm -rf build" }))).toBe("You declined rm -rf build");
+    expect(run.counted?.(3)).toBe("Ran 3 commands on your computer");
+    const long = "a".repeat(70);
+    expect(run.object?.({ command: `${long}\necho second` })).toBe(`${"a".repeat(59)}…`);
+    expect(sentence("computer_read_file").counted?.(2)).toBe("Read 2 files on your computer");
+    expect(sentence("computer_list_files").counted?.(4)).toBe("Listed 4 folders on your computer");
+    expect(fillSentence(sentence("computer_list_files").status.inProgress, undefined)).toBe("Listing on your computer");
+    expect(sentence("computer_write_file").counted?.(1)).toBe("Wrote 1 files on your computer");
+    const toKiko = sentence("computer_save_to_kiko");
+    expect(fillSentence(toKiko.status.completed, toKiko.object?.({ path: "a.txt" }))).toBe("Saved a.txt to Kiko files");
+    const fromKiko = sentence("computer_save_from_kiko");
+    expect(fillSentence(fromKiko.status.completed, fromKiko.object?.({ file: "@file:abc", path: "copy.txt" }))).toBe(
+      "Copied @file:abc to your computer",
+    );
+  });
+
+  it("renders computer_run as a command item while running, completed and failed", () => {
+    const running = itemOf("computer_run", { command: "npm test", cwd: "/repo" }, undefined, waiting);
+    expect(running).toMatchObject({
+      type: "command_execution",
+      status: "running",
+      title: "Running npm test on your computer",
+      input: "# in /repo\nnpm test",
+    });
+    expect(running).not.toHaveProperty("exitCode");
+    expect(running).not.toHaveProperty("output");
+
+    const completed = itemOf("computer_run", { command: "npm test" }, { text: runText({ exitCode: "0", stdout: "ok\n", stderr: "warn\n" }) });
+    expect(completed).toMatchObject({
+      type: "command_execution",
+      status: "completed",
+      title: "Ran npm test on your computer",
+      input: "npm test",
+      output: "ok\nwarn\n",
+      exitCode: 0,
+    });
+
+    const failed = itemOf("computer_run", { command: "npm test" }, { text: "The owner did not allow this.", isError: true });
+    expect(failed).toMatchObject({
+      type: "command_execution",
+      status: "failed",
+      title: "Couldn't finish running a command on your computer",
+      input: "npm test",
+      output: "The owner did not allow this.",
+    });
+    expect(failed).not.toHaveProperty("exitCode");
+  });
+
+  it("parses computer_run exit codes, appends stderr, keeps cwd, and omits exitCode while unfinished", () => {
+    const zero = itemOf("computer_run", { command: "true", cwd: "/repo/sub" }, { text: runText({ exitCode: "0", stdout: "out", stderr: "" }) });
+    expect(zero).toMatchObject({ type: "command_execution", input: "# in /repo/sub\ntrue", output: "out", exitCode: 0 });
+
+    const two = itemOf("computer_run", { command: "false" }, { text: runText({ exitCode: "2", stdout: "", stderr: "bad\n" }) });
+    expect(two).toMatchObject({ type: "command_execution", output: "bad\n", exitCode: 2 });
+
+    const none = itemOf("computer_run", { command: "kill" }, { text: runText({ exitCode: "none", stdout: "bye" }) });
+    expect(none).toMatchObject({ type: "command_execution", output: "bye" });
+    expect(none).not.toHaveProperty("exitCode");
+
+    const malformed = itemOf("computer_run", { command: "odd" }, { text: "plain output" });
+    expect(malformed).toMatchObject({ type: "command_execution", output: "plain output" });
+    expect(malformed).not.toHaveProperty("exitCode");
+
+    const unfinished = itemOf("computer_run", { command: "sleep 1" }, undefined, {
+      run: { taskId: "task-1", turns: 2 },
+      tools: [{ callId: "call-1", name: "computer_run", status: "running", output: runText({ exitCode: "0", stdout: "partial" }) }],
+    });
+    expect(unfinished).toMatchObject({ type: "command_execution", status: "running", output: "partial" });
+    expect(unfinished).not.toHaveProperty("exitCode");
+  });
+
+  it("renders computer_read_file as a Read item carrying file_path while running, completed and failed", () => {
+    const args = { path: "/repo/a.txt" };
+    const running = itemOf("computer_read_file", args, undefined, waiting);
+    expect(running).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "Read",
+      status: "running",
+      title: "Reading /repo/a.txt on your computer",
+      input: { file_path: "/repo/a.txt" },
+    });
+    expect(running).not.toHaveProperty("output");
+
+    const text = "path: /repo/a.txt\nsize: 2\nencoding: utf8\ntruncated: false\ncontent:\nhi";
+    const completed = itemOf("computer_read_file", args, { text });
+    expect(completed).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "Read",
+      status: "completed",
+      title: "Read /repo/a.txt on your computer",
+      input: { file_path: "/repo/a.txt" },
+      output: text,
+    });
+
+    const failed = itemOf("computer_read_file", args, { text: "The computer did not answer.", isError: true });
+    expect(failed).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "Read",
+      status: "failed",
+      title: "Couldn't finish reading a file on your computer",
+      input: { file_path: "/repo/a.txt" },
+      output: "The computer did not answer.",
+    });
+  });
+
+  it("renders computer_list_files as a Read item with the folder path while running, completed and failed", () => {
+    const args = { path: "/repo/src" };
+    const running = itemOf("computer_list_files", args, undefined, waiting);
+    expect(running).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "Read",
+      status: "running",
+      title: "Listing /repo/src on your computer",
+      input: { file_path: "/repo/src" },
+    });
+
+    const text = "path: /repo/src\nentries: 0";
+    const completed = itemOf("computer_list_files", args, { text });
+    expect(completed).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "Read",
+      status: "completed",
+      title: "Listed /repo/src on your computer",
+      input: { file_path: "/repo/src" },
+      output: text,
+    });
+
+    const failed = itemOf("computer_list_files", args, { text: "The computer did not answer.", isError: true });
+    expect(failed).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "Read",
+      status: "failed",
+      title: "Couldn't finish listing folders on your computer",
+      input: { file_path: "/repo/src" },
+      output: "The computer did not answer.",
+    });
+
+    const workspace = itemOf("computer_list_files", {}, { text: "path: /repo\nentries: 0" });
+    expect(workspace).toMatchObject({ type: "dynamic_tool", toolName: "Read", title: "Listed on your computer", input: {} });
+  });
+
+  it("renders computer_write_file as a file_change item and keeps base64 content out of newStr", () => {
+    const args = { path: "/repo/notes.md", content: "one\ntwo" };
+    const running = itemOf("computer_write_file", args, undefined, waiting);
+    expect(running).toMatchObject({
+      type: "file_change",
+      status: "running",
+      title: "Writing /repo/notes.md on your computer",
+      fileName: "/repo/notes.md",
+      newStr: "one\ntwo",
+      additions: 2,
+    });
+
+    const completed = itemOf("computer_write_file", args, { text: "path: /repo/notes.md\nsize: 7 bytes\nappended: false" });
+    expect(completed).toMatchObject({
+      type: "file_change",
+      status: "completed",
+      title: "Wrote /repo/notes.md on your computer",
+      fileName: "/repo/notes.md",
+      newStr: "one\ntwo",
+      additions: 2,
+    });
+
+    const failed = itemOf("computer_write_file", args, { text: "The owner did not allow this.", isError: true });
+    expect(failed).toMatchObject({
+      type: "file_change",
+      status: "failed",
+      title: "Couldn't finish writing a file on your computer",
+      fileName: "/repo/notes.md",
+      newStr: "one\ntwo",
+      additions: 2,
+    });
+
+    const binary = itemOf(
+      "computer_write_file",
+      { path: "/repo/bin.dat", content: "aGk=", encoding: "base64" },
+      { text: "path: /repo/bin.dat\nsize: 2 bytes\nappended: false" },
+    );
+    expect(binary).toMatchObject({
+      type: "file_change",
+      status: "completed",
+      fileName: "/repo/bin.dat",
+      newStr: "",
+      additions: 0,
+    });
+  });
+
+  it("renders computer_save_to_kiko while running, completed and failed", () => {
+    const args = { path: "/repo/report.pdf" };
+    const running = itemOf("computer_save_to_kiko", args, undefined, waiting);
+    expect(running).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "computer_save_to_kiko",
+      status: "running",
+      title: "Saving /repo/report.pdf to Kiko files",
+      input: args,
+    });
+
+    const completed = itemOf("computer_save_to_kiko", args, {
+      text: '{"id":"file-1","name":"report.pdf","size":2,"ref":"@file:file-1"}',
+    });
+    expect(completed).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "computer_save_to_kiko",
+      status: "completed",
+      title: "Saved /repo/report.pdf to Kiko files",
+      input: args,
+    });
+
+    const failed = itemOf("computer_save_to_kiko", args, { text: "File is larger than the limit.", isError: true });
+    expect(failed).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "computer_save_to_kiko",
+      status: "failed",
+      title: "Couldn't finish saving a file to Kiko files",
+      input: args,
+    });
+  });
+
+  it("renders computer_save_from_kiko while running, completed and failed", () => {
+    const args = { file: "@file:abc", path: "/repo/copy.txt" };
+    const running = itemOf("computer_save_from_kiko", args, undefined, waiting);
+    expect(running).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "computer_save_from_kiko",
+      status: "running",
+      title: "Copying @file:abc to your computer",
+      input: args,
+    });
+
+    const completed = itemOf("computer_save_from_kiko", args, { text: "path: /repo/copy.txt\nsize: 2 bytes" });
+    expect(completed).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "computer_save_from_kiko",
+      status: "completed",
+      title: "Copied @file:abc to your computer",
+      input: args,
+    });
+
+    const failed = itemOf("computer_save_from_kiko", args, { text: "Kiko file not found: abc", isError: true });
+    expect(failed).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "computer_save_from_kiko",
+      status: "failed",
+      title: "Couldn't finish copying a file to your computer",
+      input: args,
+    });
+  });
+
+  it("keeps an unanswered computer approval ask as the approval request instead of a computer item", () => {
+    for (const [name, args] of [
+      ["computer_run", { command: "npm test" }],
+      ["computer_write_file", { path: "/repo/notes.md", content: "hi" }],
+      ["computer_save_from_kiko", { file: "@file:abc", path: "/repo/copy.txt" }],
+    ] as const) {
+      const input = kikoTimelineInput(
+        source({
+          entries: callTurn(name, args),
+          steps: {},
+          live: waiting,
+          pendingAsks: [
+            {
+              askId: `ask-${name}`,
+              callId: "call-1",
+              kind: "approval",
+              question: `Approve ${name}?`,
+              options: ["Approve", "Deny"],
+              createdAt: at(1),
+              answered: false,
+            },
+          ],
+        }),
+      );
+      expect(input.visibleTurnItems.at(-1)?.item).toMatchObject({
+        type: "approval_request",
+        status: "waiting",
+        requestId: "call-1",
+        prompt: `Approve ${name}?`,
+      });
+      expect(
+        input.visibleTurnItems.some(
+          ({ item }) => item.type === "command_execution" || item.type === "file_change",
+        ),
+      ).toBe(false);
+      expect(input.pendingApprovals).toHaveLength(1);
+    }
   });
 });

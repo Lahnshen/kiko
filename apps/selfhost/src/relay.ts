@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { Agent, request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http"
+import { randomBytes } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import WebSocket from "ws"
 import {
@@ -7,7 +7,6 @@ import {
   decodeData,
   encodeControl,
   encodeData,
-  RELAY_CHUNK_BYTES,
   RELAY_CLOSE_REPLACED,
   RELAY_CLOSE_UNLINKED,
   RELAY_ID_HEADER,
@@ -17,18 +16,14 @@ import {
   RELAY_PROTOCOL,
   RELAY_PROTOCOL_HEADER,
   RELAY_VERSION_HEADER,
-  RELAY_WINDOW_BYTES,
-  RelayData,
-  relayHeaders,
-  sendableCloseCode,
   type RelayControl,
 } from "@kiko/protocol/relay"
-import { headerObject } from "./proxy.ts"
+import { createFrameServer, type DataKind, type FrameServer } from "./frame-server.ts"
 
 /**
- * The relay agent: how app.kiko.works reaches this server without any inbound port. It keeps one WebSocket open to
- * app.kiko.works and carries each request and WebSocket that arrives over it to this runner's own listener on loopback,
- * so every request still passes the same proxy and the same access-key check as one arriving directly.
+ * The relay agent: how app.kiko.works carries encrypted tunnels to this server without any inbound port. It keeps
+ * one WebSocket open to app.kiko.works and carries each request and WebSocket that arrives over it to this runner's
+ * relay listener on loopback, which only lets in the encrypted tunnel, health checks and Slate app pages (`/s/*`).
  */
 
 /** What linking (`pair`) leaves in the data directory: which app this server is linked to, and as which relay. */
@@ -57,10 +52,20 @@ export function readLink(dataDir: string): RelayLink | null {
 }
 
 function writeJson(path: string, value: unknown): void {
-  const staging = `${path}.tmp`
-  writeFileSync(staging, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  chmodSync(staging, 0o600)
-  renameSync(staging, path)
+  // Its own staging name: the running agent and `kiko pair` in another process may write at the same time.
+  const staging = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+  try {
+    writeFileSync(staging, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
+    chmodSync(staging, 0o600)
+    renameSync(staging, path)
+  } catch (error) {
+    try {
+      rmSync(staging, { force: true })
+    } catch {
+      // Nothing left to clean up.
+    }
+    throw error
+  }
 }
 
 export function writeLink(dataDir: string, link: RelayLink): void {
@@ -87,8 +92,9 @@ export function relayUrl(app: string): string {
 
 export interface RelayAgentOptions {
   readonly link: RelayLink
-  readonly accessKey: string
-  /** This runner's own listener. */
+  /** The key app.kiko.works holds for this server's agent, sent as the relay's bearer token. */
+  readonly relayKey: string
+  /** This runner's relay listener. */
   readonly local: { readonly host: string; readonly port: number }
   readonly userAgent: string
   readonly version?: string
@@ -102,24 +108,19 @@ export interface RelayAgent {
   readonly stop: () => void
 }
 
-interface HttpStream {
-  readonly request: ClientRequest
-  response: IncomingMessage | null
-  /** Answer bytes sent to the relay and not yet acked. */
-  unacked: number
-}
-
 const PING_MS = 25_000
 const MIN_BACKOFF_MS = 1_000
 const MAX_BACKOFF_MS = 30_000
 /** Largest single message either side may send: WebSocket messages pass through whole. */
 const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024
+/** Unsent bytes kept on the relay socket before it is dropped and remade by the normal reconnect. */
+export const MAX_RELAY_BUFFERED_BYTES = 64 * 1024 * 1024
 
 /** Answers an agent connection can get instead of a WebSocket, and what each means for this server. */
 const REFUSALS: Readonly<Record<number, { readonly state: RelayState; readonly message: string }>> = {
   401: {
     state: "unlinked",
-    message: "app.kiko.works holds a different access key for this server (was the key rotated?). Run the setup command from app.kiko.works again to link it.",
+    message: "app.kiko.works holds a different key for this server. Run the setup command from app.kiko.works again to link it.",
   },
   404: { state: "unlinked", message: "This server is no longer linked to an account. Run the setup command from app.kiko.works to link it again." },
   426: { state: "outdated", message: "This server's Kiko is too old for app.kiko.works. Run the setup command from app.kiko.works again to update it." },
@@ -130,10 +131,8 @@ export function startRelayAgent(options: RelayAgentOptions): RelayAgent {
   const pingMs = options.timing?.pingMs ?? PING_MS
   const minBackoff = options.timing?.minBackoffMs ?? MIN_BACKOFF_MS
   const maxBackoff = options.timing?.maxBackoffMs ?? MAX_BACKOFF_MS
-  const keepAlive = new Agent({ keepAlive: true })
-  const http = new Map<string, HttpStream>()
-  const sockets = new Map<string, WebSocket>()
   let relay: WebSocket | null = null
+  let activeFrames: FrameServer | null = null
   let stopped = false
   let backoff = minBackoff
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -145,164 +144,20 @@ export function startRelayAgent(options: RelayAgentOptions): RelayAgent {
   const setState = (state: RelayState, detail = "") => options.onState?.(state, detail)
 
   const sendFrame = (frame: RelayControl) => {
-    if (relay?.readyState === WebSocket.OPEN) relay.send(encodeControl(frame))
-  }
-  const sendData = (kind: (typeof RelayData)[keyof typeof RelayData], id: string, payload: Uint8Array) => {
-    if (relay?.readyState === WebSocket.OPEN) relay.send(encodeData(kind, id, payload))
-  }
-
-  /** Everything carried over a connection ends with it. */
-  const dropStreams = () => {
-    for (const stream of http.values()) {
-      stream.request.destroy()
-      stream.response?.destroy()
-    }
-    http.clear()
-    for (const socket of sockets.values()) socket.terminate()
-    sockets.clear()
-  }
-
-  const startRequest = (frame: Extract<RelayControl, { t: "req" }>) => {
-    let request: ClientRequest
-    try {
-      request = httpRequest({
-        host: local.host,
-        port: local.port,
-        method: frame.method,
-        path: frame.path,
-        headers: headerObject(frame.headers.flatMap(([name, value]) => [name, value])),
-        agent: keepAlive,
-      })
-    } catch {
-      // A method, path or header Node refuses to send: this request fails, the server carries on.
-      sendFrame({ t: "err", id: frame.id, message: "invalid request" })
+    if (relay?.readyState !== WebSocket.OPEN) return
+    if (relay.bufferedAmount > MAX_RELAY_BUFFERED_BYTES) {
+      relay.terminate()
       return
     }
-    const stream: HttpStream = { request, response: null, unacked: 0 }
-    http.set(frame.id, stream)
-    request.on("response", (response) => {
-      stream.response = response
-      sendFrame({ t: "res", id: frame.id, status: response.statusCode ?? 502, headers: relayHeaders(pairs(response.rawHeaders)) })
-      response.on("data", (chunk: Buffer) => {
-        for (let offset = 0; offset < chunk.length; offset += RELAY_CHUNK_BYTES) {
-          sendData(RelayData.body, frame.id, chunk.subarray(offset, offset + RELAY_CHUNK_BYTES))
-        }
-        stream.unacked += chunk.length
-        // A slow browser holds the server's answer back here, not in the relay's memory.
-        if (stream.unacked >= RELAY_WINDOW_BYTES) response.pause()
-      })
-      response.on("end", () => {
-        if (http.delete(frame.id)) sendFrame({ t: "end", id: frame.id })
-      })
-      response.on("error", (error) => {
-        if (http.delete(frame.id)) sendFrame({ t: "err", id: frame.id, message: error.message })
-      })
-    })
-    request.on("error", (error) => {
-      if (http.delete(frame.id)) sendFrame({ t: "err", id: frame.id, message: error.message })
-    })
+    relay.send(encodeControl(frame))
   }
-
-  const openSocket = (frame: Extract<RelayControl, { t: "ws-open" }>) => {
-    const protocols = frame.headers
-      .filter(([name]) => name === "sec-websocket-protocol")
-      .flatMap(([, value]) => value.split(","))
-      .map((value) => value.trim())
-      .filter(Boolean)
-    const headers = Object.fromEntries(frame.headers.filter(([name]) => name !== "sec-websocket-protocol"))
-    let socket: WebSocket
-    try {
-      socket = new WebSocket(`ws://${hostForUrl(local.host)}:${local.port}${frame.path}`, protocols, {
-        headers,
-        perMessageDeflate: false,
-        maxPayload: MAX_PAYLOAD_BYTES,
-      })
-    } catch {
-      // A subprotocol list or header the WebSocket client refuses: this upgrade fails, the server carries on.
-      sendFrame({ t: "ws-reject", id: frame.id, status: 400 })
+  const sendData = (kind: DataKind, id: string, payload: Uint8Array) => {
+    if (relay?.readyState !== WebSocket.OPEN) return
+    if (relay.bufferedAmount > MAX_RELAY_BUFFERED_BYTES) {
+      relay.terminate()
       return
     }
-    sockets.set(frame.id, socket)
-    let opened = false
-    socket.on("open", () => {
-      opened = true
-      sendFrame({ t: "ws-accept", id: frame.id, protocol: socket.protocol })
-    })
-    socket.on("unexpected-response", (_request, response) => {
-      response.resume()
-      if (sockets.get(frame.id) === socket) sockets.delete(frame.id)
-      sendFrame({ t: "ws-reject", id: frame.id, status: response.statusCode ?? 502 })
-      socket.terminate()
-    })
-    socket.on("message", (data: Buffer, isBinary: boolean) => {
-      sendData(isBinary ? RelayData.wsBinary : RelayData.wsText, frame.id, data)
-    })
-    socket.on("close", (code: number, reason: Buffer) => {
-      if (sockets.get(frame.id) !== socket) return
-      sockets.delete(frame.id)
-      sendFrame({ t: "ws-close", id: frame.id, code: sendableCloseCode(code, 1000), reason: reason.toString("utf8").slice(0, 120) })
-    })
-    socket.on("error", () => {
-      if (opened || sockets.get(frame.id) !== socket) return
-      sockets.delete(frame.id)
-      sendFrame({ t: "ws-reject", id: frame.id, status: 502 })
-    })
-  }
-
-  const onControl = (frame: RelayControl) => {
-    switch (frame.t) {
-      case "req":
-        startRequest(frame)
-        return
-      case "end":
-        http.get(frame.id)?.request.end()
-        return
-      case "abort": {
-        const stream = http.get(frame.id)
-        http.delete(frame.id)
-        stream?.request.destroy()
-        stream?.response?.destroy()
-        return
-      }
-      case "ack": {
-        const stream = http.get(frame.id)
-        if (!stream) return
-        stream.unacked = Math.max(0, stream.unacked - frame.n)
-        if (stream.response?.isPaused() && stream.unacked < RELAY_WINDOW_BYTES / 2) stream.response.resume()
-        return
-      }
-      case "ws-open":
-        openSocket(frame)
-        return
-      case "ws-close": {
-        const socket = sockets.get(frame.id)
-        sockets.delete(frame.id)
-        if (socket?.readyState === WebSocket.OPEN) {
-          let reason = Buffer.from(frame.reason).subarray(0, 123).toString()
-          while (Buffer.byteLength(reason) > 123) reason = reason.slice(0, -1)
-          socket.close(sendableCloseCode(frame.code, 1000), reason)
-        } else socket?.terminate()
-        return
-      }
-      default:
-        return
-    }
-  }
-
-  const onData = (kind: number, id: string, payload: Uint8Array) => {
-    if (kind === RelayData.body) {
-      const stream = http.get(id)
-      if (!stream) return
-      // The relay drops Content-Length, and Node frames a body on its own only for POST, PUT and PATCH: on any other
-      // method (DELETE) the bytes would go out bare. A request with no body keeps Node's own framing.
-      if (!stream.request.headersSent) stream.request.setHeader("transfer-encoding", "chunked")
-      // Acked once written onwards, so the relay never runs further ahead than the window.
-      stream.request.write(payload, () => sendFrame({ t: "ack", id, n: payload.length }))
-      return
-    }
-    const socket = sockets.get(id)
-    if (socket?.readyState !== WebSocket.OPEN) return
-    socket.send(kind === RelayData.wsText ? Buffer.from(payload).toString("utf8") : payload)
+    relay.send(encodeData(kind, id, payload))
   }
 
   const scheduleRetry = () => {
@@ -323,7 +178,7 @@ export function startRelayAgent(options: RelayAgentOptions): RelayAgent {
     setState("connecting")
     const ws = new WebSocket(relayUrl(link.app), {
       headers: {
-        authorization: `Bearer ${options.accessKey}`,
+        authorization: `Bearer ${options.relayKey}`,
         [RELAY_ID_HEADER]: link.relayId,
         [RELAY_PROTOCOL_HEADER]: String(RELAY_PROTOCOL),
         ...(typeof options.version === "string" && options.version !== "" ? { [RELAY_VERSION_HEADER]: options.version } : {}),
@@ -334,6 +189,12 @@ export function startRelayAgent(options: RelayAgentOptions): RelayAgent {
       handshakeTimeout: 20_000,
     })
     relay = ws
+    let frames: FrameServer | null = null
+    const closeFrames = () => {
+      frames?.close()
+      if (activeFrames === frames) activeFrames = null
+      frames = null
+    }
     ws.on("unexpected-response", (_request, response) => {
       response.resume()
       const refusal = REFUSALS[response.statusCode ?? 0]
@@ -346,6 +207,8 @@ export function startRelayAgent(options: RelayAgentOptions): RelayAgent {
       lastPong = Date.now()
       log(everConnected ? `Reconnected to ${link.app}.` : `Connected to ${link.app}: use Kiko there.`)
       everConnected = true
+      frames = createFrameServer({ target: local, sendControl: sendFrame, sendData })
+      activeFrames = frames
       setState("connected")
       pingTimer = setInterval(() => {
         // No answer to two pings: the connection is dead even if the socket has not noticed.
@@ -364,29 +227,17 @@ export function startRelayAgent(options: RelayAgentOptions): RelayAgent {
           return
         }
         const frame = decodeControl(text)
-        if (frame !== null) {
-          try {
-            onControl(frame)
-          } catch (error) {
-            log(`Ignoring a frame that failed: ${error instanceof Error ? error.message : String(error)}`)
-          }
-        }
+        if (frame !== null) frames?.onControl(frame)
         return
       }
       lastPong = Date.now()
       const frame = decodeData(data)
-      if (frame !== null) {
-        try {
-          onData(frame.kind, frame.id, frame.payload)
-        } catch (error) {
-          log(`Ignoring a frame that failed: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      }
+      if (frame !== null) frames?.onData(frame.kind, frame.id, frame.payload)
     })
     ws.on("close", (code: number) => {
       clearInterval(pingTimer)
       if (relay === ws) relay = null
-      dropStreams()
+      closeFrames()
       if (stopped) return
       if (code === RELAY_CLOSE_UNLINKED) {
         halt("unlinked", REFUSALS[404]!.message)
@@ -414,20 +265,11 @@ export function startRelayAgent(options: RelayAgentOptions): RelayAgent {
       clearTimeout(retryTimer)
       clearInterval(pingTimer)
       relay?.close(1001, "server stopping")
-      dropStreams()
-      keepAlive.destroy()
+      activeFrames?.close()
+      activeFrames = null
     },
   }
 }
-
-/** Node's flat `[name, value, name, value]` headers as pairs. */
-function pairs(raw: readonly string[]): Array<readonly [string, string]> {
-  const out: Array<readonly [string, string]> = []
-  for (let i = 0; i + 1 < raw.length; i += 2) out.push([raw[i]!, raw[i + 1]!])
-  return out
-}
-
-const hostForUrl = (host: string) => (host.includes(":") ? `[${host}]` : host)
 
 /** The address this runner's own listener answers on from this machine. */
 export const loopbackFor = (host: string): string => (host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host)

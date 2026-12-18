@@ -27,6 +27,32 @@ interface FakeRequest {
   readonly method: string
   readonly url: string
   readonly mode?: string
+  readonly headers?: { forEach: (callback: (value: string, key: string) => void) => void }
+}
+
+interface FakeWindowClient {
+  readonly id: string
+  readonly type: string
+  readonly postMessage: (message: unknown, transfer?: Transferable[]) => void
+}
+
+function createFakeMessageChannel() {
+  const makePort = () => {
+    const port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: (data: unknown) => void } = {
+      onmessage: null,
+      postMessage() {},
+    }
+    return port
+  }
+  const port1 = makePort()
+  const port2 = makePort()
+  port1.postMessage = (data) => {
+    queueMicrotask(() => port2.onmessage?.({ data }))
+  }
+  port2.postMessage = (data) => {
+    queueMicrotask(() => port1.onmessage?.({ data }))
+  }
+  return { port1, port2 }
 }
 
 function shellResponse(
@@ -41,8 +67,15 @@ function shellResponse(
   return response
 }
 
-function createHarness(fetchImpl: (input: FakeRequest | string, init?: RequestInit) => Promise<Response>) {
-  const stores = new Map<string, Map<string, Response>>()
+function createHarness(
+  fetchImpl: (input: FakeRequest | string, init?: RequestInit) => Promise<Response>,
+  options: {
+    readonly stores?: Map<string, Map<string, Response>>
+    readonly windowClients?: readonly FakeWindowClient[]
+  } = {},
+) {
+  const stores = options.stores ?? new Map<string, Map<string, Response>>()
+  const windowClients = options.windowClients ?? []
   const timers = new Map<number, () => void>()
   let nextTimerId = 1
   const setTimeoutMock = (callback: () => void) => {
@@ -104,7 +137,11 @@ function createHarness(fetchImpl: (input: FakeRequest | string, init?: RequestIn
       navigationPreload: { enable: vi.fn(async () => undefined) },
       update: vi.fn(async () => undefined),
     },
-    clients: { claim: vi.fn(async () => undefined) },
+    clients: {
+      claim: vi.fn(async () => undefined),
+      get: vi.fn(async (id: string) => windowClients.find((client) => client.id === id)),
+      matchAll: vi.fn(async () => [...windowClients]),
+    },
     addEventListener(type: string, listener: (event: Record<string, unknown>) => void) {
       const list = listeners.get(type) ?? []
       list.push(listener)
@@ -117,7 +154,9 @@ function createHarness(fetchImpl: (input: FakeRequest | string, init?: RequestIn
     fetch: fetchImpl,
     URL,
     Response,
+    ReadableStream,
     AbortController,
+    MessageChannel: createFakeMessageChannel,
     setTimeout: setTimeoutMock,
     clearTimeout: clearTimeoutMock,
   })
@@ -306,6 +345,7 @@ describe("generated service worker caches", () => {
   it("does not intercept navigations to /sw.js, /api/, /s/, or /slate-runtime/ routes", async () => {
     const fetchMock = vi.fn(async () => shellResponse("<html>network</html>"))
     const harness = createHarness(fetchMock)
+    await drainMicrotasks()
     await harness.cacheFor("yuki-shell-build-1").put("/", shellResponse("<html>cached-shell</html>"))
 
     for (const pathname of ["/sw.js", "/api/sessions", "/s/daily-momentum-m1zmzi/", "/slate-runtime/v2/probe.js"]) {
@@ -441,6 +481,372 @@ describe("generated service worker caches", () => {
     expect(harness.stores.has("yuki-package-assets")).toBe(true)
     expect(harness.self.registration.navigationPreload.enable).toHaveBeenCalled()
     expect(harness.self.clients.claim).toHaveBeenCalled()
+  })
+})
+
+const drainMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+}
+
+const textBody = (text: string): ArrayBuffer => new TextEncoder().encode(text).buffer as ArrayBuffer
+
+interface TunnelRequestMessage {
+  readonly type: string
+  readonly url: string
+  readonly method: string
+  readonly headers?: unknown
+  readonly stream?: boolean
+}
+
+function tunnelWindowClient(
+  reply: (message: TunnelRequestMessage) =>
+    | { readonly status: number; readonly statusText?: string; readonly headers?: Array<[string, string]>; readonly body?: ArrayBuffer }
+    | { readonly error: string },
+) {
+  const messages: TunnelRequestMessage[] = []
+  const client: FakeWindowClient = {
+    id: "window-1",
+    type: "window",
+    postMessage: vi.fn((message: unknown, transfer?: Transferable[]) => {
+      const typed = message as TunnelRequestMessage
+      messages.push(typed)
+      const port = transfer?.[0] as unknown as { readonly postMessage: (data: unknown) => void } | undefined
+      if (!port) return
+      const answer = reply(typed)
+      queueMicrotask(() => port.postMessage(answer))
+    }),
+  }
+  return { client, messages }
+}
+
+type FakePort = {
+  onmessage: ((event: { data: unknown }) => void) | null
+  postMessage: (data: unknown, transfer?: Transferable[]) => void
+}
+
+function streamingTunnelClient(
+  reply: (message: TunnelRequestMessage, port: FakePort) => void | Promise<void>,
+) {
+  const messages: TunnelRequestMessage[] = []
+  const received: unknown[] = []
+  const client: FakeWindowClient = {
+    id: "window-1",
+    type: "window",
+    postMessage: vi.fn((message: unknown, transfer?: Transferable[]) => {
+      const typed = message as TunnelRequestMessage
+      messages.push(typed)
+      const raw = transfer?.[0] as unknown as FakePort | undefined
+      if (!raw) return
+      const port: FakePort = {
+        onmessage: null,
+        postMessage: (data, transferList) => raw.postMessage(data, transferList),
+      }
+      raw.onmessage = (event) => {
+        received.push(event.data)
+        port.onmessage?.(event)
+      }
+      void reply(typed, port)
+    }),
+  }
+  return { client, messages, received }
+}
+
+describe("service worker tunnel mode", () => {
+  it("bridges a same-origin /api/ image request through the page", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain-network", { status: 200 }))
+    const { client, messages } = tunnelWindowClient((message) => ({
+      status: 200,
+      statusText: "OK",
+      headers: [
+        ["content-type", "image/png"],
+        ["x-content-type-options", "nosniff"],
+        ["content-security-policy", "sandbox allow-scripts"],
+      ],
+      body: textBody(`image:${message.url}`),
+    }))
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    const result = await harness.dispatch("fetch", { request: request("/api/media/photo.png") })
+    expect(result.response).toBeDefined()
+    const response = await result.response!
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(`image:${ORIGIN}/api/media/photo.png`)
+    expect(response.headers.get("content-type")).toBe("image/png")
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({
+      type: "kiko-tunnel-fetch",
+      url: `${ORIGIN}/api/media/photo.png`,
+      method: "GET",
+      headers: [],
+      stream: true,
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("passes /api/ requests through when tunnel mode is off and never bridges /api/control/", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const { client, messages } = tunnelWindowClient(() => ({ status: 200, body: textBody("wrong") }))
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: false } })
+
+    for (const method of ["GET", "HEAD", "POST", "DELETE"]) {
+      const off = await harness.dispatch("fetch", { request: request("/api/media/photo.png", method) })
+      expect(off.response).toBeUndefined()
+    }
+    expect(messages).toHaveLength(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+    for (const path of ["/api/control/backend", "/api/control/sessions", "/api/control/signout"]) {
+      const control = await harness.dispatch("fetch", { request: request(path, "GET", "cors") })
+      expect(control.response).toBeUndefined()
+    }
+    expect(messages).toHaveLength(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("persists tunnel mode in Cache Storage so a restarted worker knows it", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const first = createHarness(fetchMock)
+    await first.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+    expect(await (await first.cacheFor("yuki-tunnel-mode").match("/__kiko-tunnel-mode"))!.text()).toBe("1")
+
+    const { client, messages } = tunnelWindowClient(() => ({ status: 200, body: textBody("persisted") }))
+    const restarted = createHarness(fetchMock, { stores: first.stores, windowClients: [client] })
+    await drainMicrotasks()
+    const result = await restarted.dispatch("fetch", { request: request("/api/media/photo.png") })
+    expect(await (await result.response!).text()).toBe("persisted")
+    expect(messages).toHaveLength(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await first.dispatch("message", { data: { type: "kiko-tunnel-mode", on: false } })
+    expect(await (await first.cacheFor("yuki-tunnel-mode").match("/__kiko-tunnel-mode"))!.text()).toBe("0")
+  })
+
+  it("routes cache-first package asset and user file misses through the page in tunnel mode", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const { client, messages } = tunnelWindowClient((message) => ({ status: 200, body: textBody(`bridged:${message.url}`) }))
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    const assetPath = "/api/packages/pkg/%40alex%2Fwidget/1.2.3/dist/ui.js"
+    const asset = await harness.dispatch("fetch", { request: request(assetPath) })
+    expect(await (await asset.response!).text()).toBe(`bridged:${ORIGIN}${assetPath}`)
+    expect(fetchMock).not.toHaveBeenCalled()
+    const cachedAsset = await harness.dispatch("fetch", { request: request(assetPath) })
+    expect(await (await cachedAsset.response!).text()).toBe(`bridged:${ORIGIN}${assetPath}`)
+    expect(messages).toHaveLength(1)
+
+    const file = await harness.dispatch("fetch", { request: request("/api/files/file-1") })
+    expect(await (await file.response!).text()).toBe(`bridged:${ORIGIN}/api/files/file-1`)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(messages).toHaveLength(2)
+  })
+
+  it("answers 503 when no window client can carry a tunnel request", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const harness = createHarness(fetchMock)
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    const result = await harness.dispatch("fetch", { request: request("/api/media/photo.png") })
+    expect((await result.response!).status).toBe(503)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("waits for the stored tunnel flag before routing GET, HEAD or POST on a cold start", async () => {
+    const storedModeStores = (value: string) =>
+      new Map<string, Map<string, Response>>([["yuki-tunnel-mode", new Map([["/__kiko-tunnel-mode", new Response(value)]])]])
+
+    // Stored on: the first request that wakes the worker must go through the tunnel.
+    for (const method of ["GET", "HEAD"] as const) {
+      const fetchMock = vi.fn(async () => new Response("plain-network", { status: 200 }))
+      const { client, messages } = tunnelWindowClient((message) => ({
+        status: 200,
+        statusText: "OK",
+        headers: [["content-type", "image/png"]],
+        body: textBody(`bridged:${message.method}`),
+      }))
+      const harness = createHarness(fetchMock, { stores: storedModeStores("1"), windowClients: [client] })
+      const pending = harness.dispatch("fetch", { request: request("/api/media/photo.png", method) })
+      const result = await pending
+      const response = await result.response!
+      expect(response.status).toBe(200)
+      if (method === "GET") expect(await response.text()).toBe("bridged:GET")
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(messages).toHaveLength(1)
+      expect(messages[0]).toMatchObject({ method, stream: true })
+    }
+
+    {
+      const fetchMock = vi.fn(async () => new Response("plain-network", { status: 200 }))
+      const { client, messages } = tunnelWindowClient(() => ({ status: 200, body: textBody("wrong") }))
+      const harness = createHarness(fetchMock, { stores: storedModeStores("1"), windowClients: [client] })
+      const pending = harness.dispatch("fetch", { request: request("/api/media/upload", "POST") })
+      const response = await (await pending).response!
+      expect(response.status).toBe(503)
+      expect(response.headers.get("cache-control")).toBe("no-store")
+      expect(await response.json()).toEqual({ ok: false, error: "tunnel_required" })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(messages).toHaveLength(0)
+    }
+
+    // Stored off: the cold-start race still resolves to plain network.
+    for (const method of ["GET", "HEAD", "POST"] as const) {
+      const fetchMock = vi.fn(async () => new Response("plain-network", { status: 200 }))
+      const { client, messages } = tunnelWindowClient(() => ({ status: 200, body: textBody("wrong") }))
+      const harness = createHarness(fetchMock, { stores: storedModeStores("0"), windowClients: [client] })
+      const pending = harness.dispatch("fetch", { request: request("/api/media/photo.png", method) })
+      const result = await pending
+      const response = await result.response!
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe("plain-network")
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(messages).toHaveLength(0)
+    }
+  })
+
+  it("refuses non-GET tunnel API methods in tunnel mode without touching the network", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const { client, messages } = tunnelWindowClient(() => ({ status: 200, body: textBody("wrong") }))
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const result = await harness.dispatch("fetch", { request: request("/api/media/photo.png", method) })
+      expect(result.response).toBeDefined()
+      const response = await result.response!
+      expect(response.status).toBe(503)
+      expect(response.headers.get("content-type")).toBe("application/json")
+      expect(response.headers.get("cache-control")).toBe("no-store")
+      expect(await response.json()).toEqual({ ok: false, error: "tunnel_required" })
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(messages).toHaveLength(0)
+  })
+
+  it("streams a tunnel reply in chunks and in order", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const { client, messages } = streamingTunnelClient(async (_message, port) => {
+      port.postMessage({
+        head: true,
+        status: 200,
+        statusText: "OK",
+        headers: [["content-type", "video/mp4"]],
+      })
+      for (const part of ["one", "two", "three"]) {
+        port.postMessage({ chunk: textBody(part) })
+        await Promise.resolve()
+      }
+      port.postMessage({ done: true })
+    })
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    const result = await harness.dispatch("fetch", { request: request("/api/media/movie.mp4") })
+    const response = await result.response!
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toBe("video/mp4")
+    expect(await response.text()).toBe("onetwothree")
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({ type: "kiko-tunnel-fetch", stream: true, method: "GET" })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("errors the stream when the page reports an error after the head", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const { client } = streamingTunnelClient(async (_message, port) => {
+      port.postMessage({ head: true, status: 200, statusText: "OK", headers: [] })
+      port.postMessage({ error: "stream broke" })
+    })
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    const result = await harness.dispatch("fetch", { request: request("/api/media/movie.mp4") })
+    const response = await result.response!
+    expect(response.status).toBe(200)
+    await expect(response.text()).rejects.toThrow("stream broke")
+  })
+
+  it("posts cancel to the page when the response stream is cancelled", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const { client, received } = streamingTunnelClient(async (_message, port) => {
+      port.postMessage({
+        head: true,
+        status: 200,
+        statusText: "OK",
+        headers: [["content-type", "application/octet-stream"]],
+      })
+    })
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    const result = await harness.dispatch("fetch", { request: request("/api/media/big.bin") })
+    const response = await result.response!
+    await response.body!.cancel()
+    await drainMicrotasks()
+    expect(received).toContainEqual({ cancel: true })
+  })
+
+  it("gives HEAD and bodyless statuses a null body even when streaming", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    for (const testCase of [
+      { method: "HEAD", status: 200 },
+      { method: "GET", status: 204 },
+      { method: "GET", status: 205 },
+      { method: "GET", status: 304 },
+    ] as const) {
+      const { client } = streamingTunnelClient(async (_message, port) => {
+        port.postMessage({ head: true, status: testCase.status, statusText: "", headers: [] })
+        port.postMessage({ chunk: textBody("ignored") })
+        port.postMessage({ done: true })
+      })
+      const harness = createHarness(fetchMock, { windowClients: [client] })
+      await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+      const result = await harness.dispatch("fetch", {
+        request: request("/api/media/bodyless", testCase.method),
+      })
+      const response = await result.response!
+      expect(response.status).toBe(testCase.status)
+      expect(response.body).toBeNull()
+    }
+  })
+
+  it("answers 502 when the page never sends the head", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const { client } = streamingTunnelClient(() => {})
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    const pending = await harness.dispatch(
+      "fetch",
+      { request: request("/api/media/slow.mp4") },
+      { awaitWaits: false },
+    )
+    await drainMicrotasks()
+    expect(harness.timers.size).toBe(1)
+    for (const fire of harness.timers.values()) fire()
+    const response = await pending.response!
+    expect(response.status).toBe(502)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("errors the stream when no chunk arrives after the head within the timeout", async () => {
+    const fetchMock = vi.fn(async () => new Response("plain", { status: 200 }))
+    const { client } = streamingTunnelClient(async (_message, port) => {
+      port.postMessage({ head: true, status: 200, statusText: "OK", headers: [] })
+    })
+    const harness = createHarness(fetchMock, { windowClients: [client] })
+    await harness.dispatch("message", { data: { type: "kiko-tunnel-mode", on: true } })
+
+    const result = await harness.dispatch("fetch", { request: request("/api/media/slow.mp4") })
+    const response = await result.response!
+    expect(response.status).toBe(200)
+    expect(harness.timers.size).toBe(1)
+    const reading = response.text()
+    for (const fire of harness.timers.values()) fire()
+    await expect(reading).rejects.toThrow("timed out")
   })
 })
 

@@ -5,6 +5,7 @@ import * as Result from "effect/Result";
 import type { Push } from "../automation/Push.js";
 import { Email } from "../channels/Email.js";
 import type { Env } from "../env.js";
+import { withoutGatewayHeaders } from "../lib/slate-gateway-headers.js";
 import type { Mcp } from "../mcp/Mcp.js";
 import { DomainEvents } from "../platform/DomainEvents.js";
 import { allowedSpec, defaultModelSpec, resolveModel } from "../runtime/model-spec.js";
@@ -346,7 +347,7 @@ function slateRouterDeps(
         return Response.json({ ok: false, error: "no_server_backend" }, { status: 501 });
       }
       const headers: Record<string, string> = {};
-      request.headers.forEach((value, key) => { headers[key] = value; });
+      withoutGatewayHeaders(request.headers).forEach((value, key) => { headers[key] = value; });
       const method = request.method.toUpperCase();
       const body = method === "GET" || method === "HEAD" ? null : await request.text();
       const resolved = resolveAppSqlBackend(host, app.id);

@@ -44,9 +44,9 @@ const fakeControlPlane = (remote: {
       if (remote.failHealth?.()) return Effect.fail(new ControlPlaneError({ operation: "health" }))
       return Effect.succeed(remote.health?.() ?? { webBuildId: null, latestServerVersion: "0.3.0", cfOAuthClientId: "", cfOAuthRedirectUri: "" })
     }),
-    backend: (token, clerkUserId) =>
+    backend: (token, clerkUserId, options) =>
       Effect.suspend(() => {
-        calls.push(`backend ${token} ${clerkUserId}`)
+        calls.push(`backend ${token} ${clerkUserId}${options?.fresh ? " fresh" : ""}`)
         return remote.backend(clerkUserId)
       }),
     job: () => Effect.die("unused"),
@@ -328,6 +328,22 @@ describe("BackendSync.refresh", () => {
     )
     expect(result).toEqual(Option.some(backendFor("user_1", "0.2.8")))
     expect(stored()?.deployedVersion).toBe("0.2.8")
+  })
+
+  it("asks the control plane for a fresh record, unlike the sign-in confirmation", async () => {
+    const control = fakeControlPlane({ backend: (id) => Effect.succeedSome(backendFor(id)) })
+    await run(
+      control.layer,
+      Effect.gen(function* () {
+        const sync = yield* BackendSync.BackendSync
+        const auth = yield* AuthSession.AuthSession
+        yield* auth.attachClerk(clerk)
+        yield* auth.publish(user("user_1"))
+        yield* until(() => control.calls.length === 1 && !SubscriptionRef.getUnsafe(sync.syncing))
+        yield* sync.refresh
+      }),
+    )
+    expect(control.calls).toEqual(["backend jwt user_1", "backend jwt user_1 fresh"])
   })
 })
 

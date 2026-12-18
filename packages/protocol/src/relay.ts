@@ -85,6 +85,15 @@ const isHeaders = (value: unknown): value is RelayHeaders =>
   Array.isArray(value) &&
   value.every((pair) => Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string")
 
+const isStatus = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 100 && value <= 599
+
+const isCloseCode = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1000 && value <= 4999
+
+const isAckCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+
 /** A control frame, or null for anything malformed (which the receiver ignores). */
 export const decodeControl = (text: string): RelayControl | null => {
   let value: unknown
@@ -103,19 +112,19 @@ export const decodeControl = (text: string): RelayControl | null => {
         ? (frame as RelayControl)
         : null
     case "res":
-      return typeof frame.status === "number" && isHeaders(frame.headers) ? (frame as RelayControl) : null
+      return isStatus(frame.status) && isHeaders(frame.headers) ? (frame as RelayControl) : null
     case "err":
       return typeof frame.message === "string" ? (frame as RelayControl) : null
     case "ack":
-      return typeof frame.n === "number" && frame.n >= 0 ? (frame as RelayControl) : null
+      return isAckCount(frame.n) ? (frame as RelayControl) : null
     case "ws-open":
       return typeof frame.path === "string" && frame.path.startsWith("/") && isHeaders(frame.headers) ? (frame as RelayControl) : null
     case "ws-accept":
       return typeof frame.protocol === "string" ? (frame as RelayControl) : null
     case "ws-reject":
-      return typeof frame.status === "number" ? (frame as RelayControl) : null
+      return isStatus(frame.status) ? (frame as RelayControl) : null
     case "ws-close":
-      return typeof frame.code === "number" && typeof frame.reason === "string" ? (frame as RelayControl) : null
+      return isCloseCode(frame.code) && typeof frame.reason === "string" ? (frame as RelayControl) : null
     default:
       return frame as RelayControl
   }

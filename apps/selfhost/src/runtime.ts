@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { convertV4MiniflareOptions, Log, LogLevel, Miniflare, type V4MiniflareOptions } from "miniflare"
+import { HOST_BINDING } from "@kiko/protocol/host"
+import { convertV4MiniflareOptions, Log, LogLevel, Miniflare, Response as MiniflareResponse, type V4MiniflareOptions } from "miniflare"
 import type { SelfHostConfig } from "./config.ts"
 import type { Secrets } from "./secrets.ts"
 
@@ -46,7 +47,13 @@ function workerBindings(config: SelfHostConfig, secrets: Secrets): Record<string
   return { ...DEPLOYED_VARS, ...config.vars, KIKO_ACCESS_KEY: secrets.accessKey, VAULT_MASTER_KEY: secrets.vaultMasterKey }
 }
 
-function miniflareOptions(config: SelfHostConfig, secrets: Secrets, quiet: boolean): V4MiniflareOptions {
+export interface RuntimeOptions {
+  /** The runner's "this computer" handler: exposed to the Worker as the SELFHOST service binding. */
+  readonly selfhost?: (request: Request) => Promise<Response>
+}
+
+function miniflareOptions(config: SelfHostConfig, secrets: Secrets, quiet: boolean, options?: RuntimeOptions): V4MiniflareOptions {
+  const selfhost = options?.selfhost
   if (config.webDir !== null && !existsSync(join(config.webDir, "index.html"))) {
     throw new MissingBuildError(`No web build at ${config.webDir}. Build it first (bun run selfhost:build) or pass --no-web.`)
   }
@@ -75,6 +82,17 @@ function miniflareOptions(config: SelfHostConfig, secrets: Secrets, quiet: boole
         ),
         r2Buckets: { FILES: FILES_BUCKET },
         bindings: workerBindings(config, secrets),
+        // Miniflare hands the handler its own Request and needs its own Response class back.
+        ...(selfhost === undefined
+          ? {}
+          : {
+              serviceBindings: {
+                [HOST_BINDING]: async (request: Request): Promise<MiniflareResponse> => {
+                  const answer = await selfhost(request)
+                  return new MiniflareResponse(await answer.arrayBuffer(), { status: answer.status, headers: answer.headers })
+                },
+              },
+            }),
         ...(config.webDir === null
           ? {}
           : {
@@ -99,8 +117,8 @@ export interface Runtime {
 }
 
 /** Starts workerd with the backend and waits until it accepts requests. `quiet` keeps its routine logs to itself. */
-export async function startRuntime(config: SelfHostConfig, secrets: Secrets, quiet = false): Promise<Runtime> {
-  const miniflare = new Miniflare(convertV4MiniflareOptions(miniflareOptions(config, secrets, quiet)))
+export async function startRuntime(config: SelfHostConfig, secrets: Secrets, quiet = false, options?: RuntimeOptions): Promise<Runtime> {
+  const miniflare = new Miniflare(convertV4MiniflareOptions(miniflareOptions(config, secrets, quiet, options)))
   const url = await miniflare.ready
   return { url, dispose: () => miniflare.dispose() }
 }

@@ -1,6 +1,9 @@
+import { timingSafeEqual } from "node:crypto"
 import { Agent, createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http"
-import { connect, type Socket } from "node:net"
+import { connect, type AddressInfo, type Socket } from "node:net"
 import type { Duplex } from "node:stream"
+import { TUNNEL_PATH } from "@kiko/protocol/tunnel"
+import type { TunnelEndpoint } from "./tunnel.ts"
 
 /**
  * The public listener. workerd runs behind Miniflare's entry Worker, which is built for local development: it serves
@@ -34,6 +37,14 @@ export function isBlockedPath(rawTarget: string): boolean {
 export function forwardTarget(rawTarget: string): string {
   const url = new URL(rawTarget, "http://kiko.invalid")
   return `${url.pathname}${url.search}`
+}
+
+function normalizedPathname(rawTarget: string): string | null {
+  try {
+    return new URL(rawTarget, "http://kiko.invalid").pathname
+  } catch {
+    return null
+  }
 }
 
 const HOP_BY_HOP = new Set(["keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer", "transfer-encoding"])
@@ -130,10 +141,19 @@ const notFound = (res: ServerResponse) => {
   res.end("Not found")
 }
 
-function forwardHttp(req: IncomingMessage, res: ServerResponse, options: ProxyOptions, agent: Agent): void {
+type HeaderRewrite = (headers: string[]) => string[]
+
+function forwardHttp(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: ProxyOptions,
+  agent: Agent,
+  rewriteHeaders?: HeaderRewrite,
+): void {
   const target = req.url ?? "/"
   if (isBlockedPath(target)) return notFound(res)
-  const headers = headerObject(upstreamHeaders(req.rawHeaders, options, false))
+  const flat = upstreamHeaders(req.rawHeaders, options, false)
+  const headers = headerObject(rewriteHeaders ? rewriteHeaders(flat) : flat)
   // An upload without a declared length (chunked) stays framed: its Transfer-Encoding is this hop's to set.
   if (req.headers["transfer-encoding"] !== undefined) headers["transfer-encoding"] = "chunked"
   const upstream = httpRequest({
@@ -158,13 +178,20 @@ function forwardHttp(req: IncomingMessage, res: ServerResponse, options: ProxyOp
   req.pipe(upstream)
 }
 
-function forwardUpgrade(req: IncomingMessage, client: Duplex, head: Buffer, options: ProxyOptions): void {
+function forwardUpgrade(
+  req: IncomingMessage,
+  client: Duplex,
+  head: Buffer,
+  options: ProxyOptions,
+  rewriteHeaders?: HeaderRewrite,
+): void {
   const target = req.url ?? "/"
   if (isBlockedPath(target)) {
     client.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
     return
   }
-  const headers = upstreamHeaders(req.rawHeaders, options, true)
+  const baseHeaders = upstreamHeaders(req.rawHeaders, options, true)
+  const headers = rewriteHeaders ? rewriteHeaders(baseHeaders) : baseHeaders
   const lines = [`${req.method ?? "GET"} ${forwardTarget(target)} HTTP/1.1`]
   for (let i = 0; i + 1 < headers.length; i += 2) lines.push(`${headers[i]}: ${headers[i + 1]}`)
   const upstream: Socket = connect(Number(options.upstream.port), options.upstream.hostname, () => {
@@ -187,11 +214,99 @@ function forwardUpgrade(req: IncomingMessage, client: Duplex, head: Buffer, opti
   client.on("close", close)
 }
 
+const refuseUpgrade = (socket: Duplex, response: string): void => {
+  try {
+    if (socket.writable) socket.end(response, () => socket.destroy())
+    else socket.destroy()
+  } catch {
+    socket.destroy()
+  }
+}
+
+/** Health checks carry no credentials, and no Slate header (those mean something only on Slate paths). */
+const DROPPED_HEALTH_HEADERS = new Set(["authorization", "cookie", "x-kiko-slate-gateway", "x-kiko-slate-viewer", "x-kiko-slate-origin"])
+
+const dropHeaderEntries = (flat: readonly string[], names: ReadonlySet<string>): string[] => {
+  const out: string[] = []
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    if (!names.has(flat[i]!.toLowerCase())) out.push(flat[i]!, flat[i + 1]!)
+  }
+  return out
+}
+
+const constantTimeEqual = (left: string, right: string): boolean => {
+  const leftBytes = Buffer.from(left, "utf8")
+  const rightBytes = Buffer.from(right, "utf8")
+  return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes)
+}
+
+/**
+ * What the app's Slate pages get: no user credentials pass through, and the relay's gateway credential is replaced
+ * with this server's own access key only when it really came from the relay holding our relay key.
+ */
+const slateHeaders = (flat: readonly string[], relayKey: string, accessKey: string): string[] => {
+  const gateways: string[] = []
+  const rest: string[] = []
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    const lower = flat[i]!.toLowerCase()
+    if (lower === "authorization") continue
+    if (lower === "x-kiko-slate-gateway") {
+      gateways.push(flat[i + 1]!)
+      continue
+    }
+    rest.push(flat[i]!, flat[i + 1]!)
+  }
+  if (gateways.length === 1 && constantTimeEqual(gateways[0]!, relayKey)) {
+    rest.push("x-kiko-slate-gateway", accessKey)
+    return rest
+  }
+  const out: string[] = []
+  for (let i = 0; i + 1 < rest.length; i += 2) {
+    if (rest[i]!.toLowerCase() === "x-kiko-slate-viewer") continue
+    out.push(rest[i]!, rest[i + 1]!)
+  }
+  return out
+}
+
+const isSlatePath = (pathname: string): boolean => pathname === "/s" || pathname.startsWith("/s/")
+
+const endToEndRequired = (res: ServerResponse) => {
+  res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
+  res.end(
+    JSON.stringify({
+      ok: false,
+      error: "end_to_end_required",
+      message: "This server answers its owner only through the encrypted tunnel.",
+    }),
+  )
+}
+
 /** Starts the public listener. Resolves once it is listening. */
-export async function startProxy(options: ProxyOptions, listen: { readonly host: string; readonly port: number }): Promise<Server> {
-  const agent = new Agent({ keepAlive: true })
-  const server = createServer({ noDelay: true }, (req, res) => forwardHttp(req, res, options, agent))
-  server.on("upgrade", (req, socket, head) => forwardUpgrade(req, socket, head, options))
+export async function startProxy(
+  options: ProxyOptions,
+  listen: { readonly host: string; readonly port: number },
+  extras?: { readonly tunnel?: TunnelEndpoint },
+): Promise<Server> {
+  const agent = new Agent({ keepAlive: true, maxFreeSockets: 16 })
+  const server = createServer({ noDelay: true }, (req, res) => {
+    const target = req.url ?? "/"
+    if (!isBlockedPath(target) && normalizedPathname(target) === TUNNEL_PATH) {
+      res.writeHead(426, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
+      res.end(JSON.stringify({ ok: false, error: "upgrade_required" }))
+      return
+    }
+    forwardHttp(req, res, options, agent)
+  })
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => socket.destroy())
+    const target = req.url ?? "/"
+    if (!isBlockedPath(target) && normalizedPathname(target) === TUNNEL_PATH) {
+      if (extras?.tunnel) extras.tunnel.handleUpgrade(req, socket, head)
+      else refuseUpgrade(socket, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+      return
+    }
+    forwardUpgrade(req, socket, head, options)
+  })
   server.on("clientError", (_error, socket) => {
     if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
   })
@@ -204,4 +319,68 @@ export async function startProxy(options: ProxyOptions, listen: { readonly host:
     })
   })
   return server
+}
+
+export interface RelayListenerOptions {
+  readonly proxy: ProxyOptions
+  readonly tunnel: TunnelEndpoint
+  /** The key app.kiko.works holds for this server. */
+  readonly relayKey: string
+  readonly accessKey: string
+}
+
+/**
+ * The listener the relay agent connects to: it accepts only the encrypted tunnel, health checks and Slate app pages.
+ * Everything else answers 403, so the unencrypted relay path cannot reach the rest of the backend.
+ */
+export async function startRelayListener(
+  options: RelayListenerOptions,
+): Promise<{ readonly server: Server; readonly port: number }> {
+  const agent = new Agent({ keepAlive: true, maxFreeSockets: 16 })
+  const server = createServer({ noDelay: true }, (req, res) => {
+    const target = req.url ?? "/"
+    if (isBlockedPath(target)) return notFound(res)
+    const pathname = normalizedPathname(target)
+    if (pathname === null) return notFound(res)
+    const method = (req.method ?? "GET").toUpperCase()
+    if ((method === "GET" || method === "HEAD") && (pathname === "/api/v1/health" || pathname === "/api/health")) {
+      forwardHttp(req, res, options.proxy, agent, (headers) => dropHeaderEntries(headers, DROPPED_HEALTH_HEADERS))
+      return
+    }
+    if (isSlatePath(pathname)) {
+      forwardHttp(req, res, options.proxy, agent, (headers) => slateHeaders(headers, options.relayKey, options.accessKey))
+      return
+    }
+    endToEndRequired(res)
+  })
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => socket.destroy())
+    const target = req.url ?? "/"
+    if (isBlockedPath(target)) {
+      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+      return
+    }
+    const pathname = normalizedPathname(target)
+    if (pathname === TUNNEL_PATH) {
+      options.tunnel.handleUpgrade(req, socket, head)
+      return
+    }
+    if (pathname !== null && isSlatePath(pathname)) {
+      forwardUpgrade(req, socket, head, options.proxy, (headers) => slateHeaders(headers, options.relayKey, options.accessKey))
+      return
+    }
+    refuseUpgrade(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+  })
+  server.on("clientError", (_error, socket) => {
+    if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+  })
+  server.on("close", () => agent.destroy())
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject)
+      resolve()
+    })
+  })
+  return { server, port: (server.address() as AddressInfo).port }
 }

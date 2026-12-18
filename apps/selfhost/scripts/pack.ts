@@ -86,8 +86,16 @@ const work = mkdtempSync(join(tmpdir(), "kiko-pack-"))
 try {
   await stage(join(work, "kiko"))
   mkdirSync(out, { recursive: true })
-  // COPYFILE_DISABLE keeps macOS tar from adding ._ resource-fork files to the archive.
-  const tar = Bun.spawnSync(["tar", "-czf", join(out, ARCHIVE), "-C", work, "kiko"], {
+  // COPYFILE_DISABLE keeps macOS tar from adding ._ resource-fork files to the archive. The owner flags keep the
+  // archive free of the packer machine's user and group names.
+  const version = Bun.spawnSync(["tar", "--version"], { stdout: "pipe", stderr: "pipe" })
+  const tarName = `${version.stdout.toString()} ${version.stderr.toString()}`.toLowerCase()
+  const ownerArgs = tarName.includes("bsdtar")
+    ? ["--uid", "0", "--gid", "0"]
+    : tarName.includes("gnu tar")
+      ? ["--owner=0", "--group=0", "--numeric-owner"]
+      : fail(`could not tell which tar is installed (bsdtar or GNU tar) from: ${tarName.trim()}`)
+  const tar = Bun.spawnSync(["tar", "-czf", join(out, ARCHIVE), ...ownerArgs, "-C", work, "kiko"], {
     env: { ...process.env, COPYFILE_DISABLE: "1" },
     stderr: "inherit",
   })
@@ -95,6 +103,7 @@ try {
   const digest = createHash("sha256").update(readFileSync(join(out, ARCHIVE))).digest("hex")
   writeFileSync(join(out, `${ARCHIVE}.sha256`), `${digest}  ${ARCHIVE}\n`)
   copyFileSync(join(SELFHOST, "install.sh"), join(out, "install.sh"))
+  copyFileSync(join(SELFHOST, "install.ps1"), join(out, "install.ps1"))
   const megabytes = (Bun.file(join(out, ARCHIVE)).size / 1024 / 1024).toFixed(1)
   console.log(`✓ self-host bundle ${CURRENT_RELEASE.version}: ${join(out, ARCHIVE)} (${megabytes} MiB, sha256 ${digest.slice(0, 12)}…)`)
 } finally {

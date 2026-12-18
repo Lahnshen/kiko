@@ -21,6 +21,11 @@ import { BackendSync } from "./BackendSync"
 import { type ConnectionPhase, isConnected, phaseCopy } from "./connection-model"
 import { ConnectionSupervisor, layer } from "./ConnectionSupervisor"
 
+// The tunnel manager has its own suite; this one exercises the supervisor over the plain fake socket.
+vi.mock("./tunnel/manager", () => ({
+  tunnelWebSocket: () => null,
+}))
+
 const KEY = `pk_test_${btoa("clerk.example.test$")}`
 const ORIGIN = "https://kiko.user.workers.dev"
 

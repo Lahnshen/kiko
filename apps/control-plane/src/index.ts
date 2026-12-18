@@ -1,12 +1,15 @@
 import {
   CONTROL_API,
   CURRENT_RELEASE,
+  INSTALL_PS1_PATH,
   INSTALL_SCRIPT_PATH,
   maxUploadBytes,
+  isRelayOrigin,
   isTimeZone,
   RumBatch,
   SelfHostedConnectBody,
   SelfHostedPairBody,
+  SelfHostedPairingRequest,
   type ControlPlaneHealth,
 } from "@kiko/protocol";
 import { readCapped } from "@kiko/protocol/capped-body";
@@ -116,6 +119,7 @@ const decodeProbeTokenBody = Schema.decodeEffect(Schema.fromJsonString(ProbeToke
 const decodeDeployBody = Schema.decodeEffect(Schema.fromJsonString(DeployBody));
 const decodeRumBatch = Schema.decodeEffect(Schema.fromJsonString(RumBatch));
 const decodeSelfHostedBody = Schema.decodeEffect(Schema.fromJsonString(SelfHostedConnectBody));
+const decodePairingRequest = Schema.decodeEffect(Schema.fromJsonString(SelfHostedPairingRequest));
 const decodePairBody = Schema.decodeEffect(Schema.fromJsonString(SelfHostedPairBody));
 
 const UTF8_ENCODER = new TextEncoder();
@@ -423,27 +427,38 @@ const openSlateSubdomain = Effect.fn("ControlPlane.openSlateSubdomain")(function
   const owner = session.value;
   const existing = yield* SlateRouter.getRegisteredApp(env.AUTH_DB, slug);
   let visibility: SlateVisibility = existing?.visibility ?? "private";
+  const relayLinked = isRelayOrigin(owner.origin);
   if (!existing || existing.clerkUserId !== owner.sub) {
-    // Check if the signed-in owner actually owns this app on their backend and sync D1 on demand.
-    const lookup = yield* Effect.tryPromise({
-      try: () =>
-        fetchBackend(env, owner.origin, `/api/slate/apps/${encodeURIComponent(slug)}`, {
-          headers: { authorization: `Bearer ${owner.key}` },
-        }),
-      catch: () => null,
-    }).pipe(Effect.result);
-    if (lookup._tag !== "Success" || !lookup.success.ok) {
+    // A linked server only accepts the tunnel, health and its own Slate pages, so app metadata cannot be read from
+    // it: an app nobody registered yet is registered as private for its owner, but one registered to someone else is
+    // never taken over without the backend proving it owns it. Otherwise check the backend and sync D1.
+    if (relayLinked && existing) {
       return new Response("App not found.", {
         status: 404,
         headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
       });
     }
-    const payload = yield* Effect.tryPromise({
-      try: () => lookup.success.json() as Promise<{ app?: { visibility?: unknown } }>,
-      catch: () => null,
-    }).pipe(Effect.result);
-    const vis = payload._tag === "Success" ? payload.success?.app?.visibility : undefined;
-    visibility = vis === "public" ? "public" : "private";
+    if (!relayLinked) {
+      const lookup = yield* Effect.tryPromise({
+        try: () =>
+          fetchBackend(env, owner.origin, `/api/slate/apps/${encodeURIComponent(slug)}`, {
+            headers: { authorization: `Bearer ${owner.key}` },
+          }),
+        catch: () => null,
+      }).pipe(Effect.result);
+      if (lookup._tag !== "Success" || !lookup.success.ok) {
+        return new Response("App not found.", {
+          status: 404,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
+        });
+      }
+      const payload = yield* Effect.tryPromise({
+        try: () => lookup.success.json() as Promise<{ app?: { visibility?: unknown } }>,
+        catch: () => null,
+      }).pipe(Effect.result);
+      const vis = payload._tag === "Success" ? payload.success?.app?.visibility : undefined;
+      visibility = vis === "public" ? "public" : "private";
+    }
     const synced = yield* SlateRouter.registerApp(env.AUTH_DB, {
       slug,
       clerkUserId: owner.sub,
@@ -514,6 +529,9 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   if (url.pathname === INSTALL_SCRIPT_PATH && (request.method === "GET" || request.method === "HEAD")) {
     return yield* SelfHostedLink.installScript(env, url.origin);
   }
+  if (url.pathname === INSTALL_PS1_PATH && (request.method === "GET" || request.method === "HEAD")) {
+    return yield* SelfHostedLink.installPs1(env, url.origin);
+  }
   if (!url.pathname.startsWith("/api/control/")) {
     const asset = yield* Effect.promise(() => env.ASSETS.fetch(request));
     const response = new Response(asset.body, asset);
@@ -583,8 +601,15 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   // server's access key, never by a Clerk session.
   if (url.pathname === CONTROL_API.selfHostedPair() && request.method === "POST") {
     const body = yield* readBody(request, decodePairBody);
-    const outcome = yield* SelfHostedLink.pair(env, body, url.origin);
-    return outcome.ok ? json(outcome) : json(outcome, outcome.status);
+    const outcome = yield* SelfHostedLink.pair(env, body);
+    return outcome.ok
+      ? json(outcome)
+      : json(
+          outcome.message === undefined
+            ? { ok: false, error: outcome.error }
+            : { ok: false, error: outcome.error, message: outcome.message },
+          outcome.status,
+        );
   }
   if (url.pathname === CONTROL_API.relay() && request.method === "GET") {
     return yield* SelfHostedLink.acceptAgent(request, env);
@@ -655,7 +680,10 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
   }
 
   if (url.pathname === "/api/control/backend" && request.method === "GET") {
-    const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId, { includeRefreshToken: false });
+    const record = yield* backends.get(env.AUTH_DB, env.CONTROL_PLANE_MASTER_KEY, user.userId, {
+      includeRefreshToken: false,
+      fresh: url.searchParams.get("fresh") === "1",
+    });
     if (!record || !env.CONTROL_PLANE_MASTER_KEY) {
       return withCookies(json({ ok: true, connected: false, latestVersion: env.KIKO_SERVER_VERSION }), GatewaySession.clearedPair);
     }
@@ -677,7 +705,17 @@ const route = Effect.fn("ControlPlane.fetch")(function* (
 
   if (url.pathname === CONTROL_API.selfHostedPairing() && request.method === "POST") {
     if (!env.CONTROL_PLANE_MASTER_KEY) return json({ ok: false, error: "not_configured" }, 503);
-    return json({ ok: true, ...(yield* SelfHostedLink.createPairing(env, user.userId)) });
+    const body = yield* readBody(request, decodePairingRequest);
+    const outcome = yield* SelfHostedLink.createPairing(env, user.userId, body);
+    if (!outcome.ok) {
+      return json(
+        outcome.message === undefined
+          ? { ok: false, error: outcome.error }
+          : { ok: false, error: outcome.error, message: outcome.message },
+        outcome.status,
+      );
+    }
+    return json({ ok: true, pairingId: outcome.pairingId, expiresAt: outcome.expiresAt });
   }
   if (url.pathname === CONTROL_API.selfHostedPairing() && request.method === "GET") {
     const status = yield* SelfHostedLink.pairingStatus(env, user.userId, url.searchParams.get("id") ?? "");

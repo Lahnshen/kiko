@@ -41,7 +41,7 @@ const PASSTHROUGH_VARS = [
   "DO_START_BUDGET_MS",
 ] as const
 
-export type Command = "start" | "key" | "rotate-key" | "pair" | "help"
+export type Command = "start" | "key" | "rotate-key" | "pair" | "add-device" | "help"
 
 export interface SelfHostConfig {
   readonly command: Command
@@ -61,7 +61,7 @@ export interface SelfHostConfig {
   readonly logRequests: boolean
   /** Worker variables from `PASSTHROUGH_VARS` that are set (blank values are dropped). */
   readonly vars: Readonly<Record<string, string>>
-  /** `pair`: the app to link to, the one-time code from it, and the name to show there for this computer. */
+  /** `pair`/`add-device`: the one-time code from app.kiko.works, and for `pair` the app to link to. */
   readonly app: URL
   readonly pairCode: string | null
   readonly serverName: string
@@ -71,10 +71,24 @@ export class ConfigError extends Error {
   override readonly name = "ConfigError"
 }
 
-const COMMANDS: ReadonlySet<string> = new Set(["start", "key", "rotate-key", "pair", "help"])
+const COMMANDS: ReadonlySet<string> = new Set(["start", "key", "rotate-key", "pair", "add-device", "help"])
 const TRUE = new Set(["1", "true", "yes", "on"])
 const FALSE = new Set(["0", "false", "no", "off"])
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"])
+/** Flags that take a separate value, so a positional scan can skip past them. */
+const VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "host",
+  "port",
+  "data",
+  "server-dir",
+  "web-dir",
+  "public-url",
+  "code",
+  "app",
+  "name",
+])
+const PAIR_CODE = /^[0-9a-f]{32}$/
+const BAD_CODE = "that code does not look right: copy the whole command from app.kiko.works again"
 
 function flagValue(args: readonly string[], name: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -85,6 +99,17 @@ function flagValue(args: readonly string[], name: string): string | undefined {
       return value
     }
     if (arg.startsWith(`--${name}=`)) return arg.slice(name.length + 3)
+  }
+  return undefined
+}
+
+/** The first bare argument (or the one after `--`), skipping flags and their values. */
+function positional(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === "--") return args[i + 1]
+    if (!arg.startsWith("-")) return arg
+    if (arg.startsWith("--") && !arg.includes("=") && VALUE_FLAGS.has(arg.slice(2))) i++
   }
   return undefined
 }
@@ -133,7 +158,9 @@ function parsePublicUrl(raw: string): URL {
 /** Reads the command line and environment. Flags win over environment variables. */
 export function loadConfig(argv: readonly string[], env: Readonly<Record<string, string | undefined>>): SelfHostConfig {
   const first = argv[0]
-  const command = (first !== undefined && !first.startsWith("-") ? first : "start") as Command
+  const named = first !== undefined && !first.startsWith("-")
+  const command = (named ? first : "start") as Command
+  const args = named ? argv.slice(1) : argv
   if (!COMMANDS.has(command)) throw new ConfigError(`unknown command "${command}"`)
   if (argv.includes("--help") || argv.includes("-h")) return { ...loadConfig([], env), command: "help" }
 
@@ -158,9 +185,16 @@ export function loadConfig(argv: readonly string[], env: Readonly<Record<string,
   vars.DEFAULT_TIMEZONE ??= Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
 
   const app = parseApp(flagValue(argv, "app") ?? env.KIKO_APP_URL?.trim() ?? DEFAULT_APP)
-  const pairCode = flagValue(argv, "code")?.trim() || null
-  if (command === "pair" && pairCode === null) throw new ConfigError("pair needs --code <code> (from app.kiko.works)")
-  const serverName = (flagValue(argv, "name") ?? env.KIKO_SERVER_NAME ?? "").trim() || hostname().replace(/\.local$/i, "")
+  const givenCode =
+    flagValue(argv, "code")?.trim() || (command === "add-device" ? positional(args)?.trim() : undefined) || null
+  const pairCode = givenCode ?? (env.KIKO_PAIR?.trim() || null)
+  if (command === "pair" && pairCode === null) throw new ConfigError("pair needs --code <code> or KIKO_PAIR (from app.kiko.works)")
+  if (command === "add-device" && pairCode === null) throw new ConfigError("add-device needs the code from app.kiko.works")
+  if ((command === "pair" || command === "add-device") && pairCode !== null && !PAIR_CODE.test(pairCode)) {
+    throw new ConfigError(BAD_CODE)
+  }
+  const serverName =
+    (flagValue(argv, "name") ?? env.KIKO_NAME ?? env.KIKO_SERVER_NAME ?? "").trim() || hostname().replace(/\.local$/i, "")
 
   return { command, host, port, dataDir, serverDir, webDir, publicUrl, trustProxy, logRequests, vars, app, pairCode, serverName }
 }
@@ -174,6 +208,7 @@ Commands:
   key          Print the access key and a one-click sign-in link
   rotate-key   Replace the access key; signs every browser out
   pair         Link this server to your app.kiko.works account with a one-time code from there
+  add-device   Let one more browser use this server: run the command app.kiko.works shows
   help         Show this help
 
 Options (environment variable in brackets):
@@ -184,9 +219,9 @@ Options (environment variable in brackets):
   --no-web             Serve the API only, not the web app [KIKO_SERVE_WEB=false]
   --server-dir <dir>   Backend build [KIKO_SERVER_DIR] (default apps/server/.split-dist)
   --web-dir <dir>      Web build [KIKO_WEB_DIR] (default apps/web/dist)
-  --code <code>        pair: the one-time code app.kiko.works showed
+  --code <code>        pair, add-device: the one-time code app.kiko.works showed [KIKO_PAIR]
   --app <url>          pair: the app to link to [KIKO_APP_URL] (default ${DEFAULT_APP})
-  --name <name>        pair: what to call this computer there [KIKO_SERVER_NAME] (default its host name)
+  --name <name>        pair: what to call this computer there [KIKO_NAME] (default its host name)
 
 Also read: KIKO_ACCESS_KEY, VAULT_MASTER_KEY (generated into <data>/secrets.json when unset),
 KIKO_TRUST_PROXY, KIKO_LOG_REQUESTS, and the backend's own settings: ${PASSTHROUGH_VARS.join(", ")}.`

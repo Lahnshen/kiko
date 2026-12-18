@@ -198,7 +198,7 @@ export class TockDO extends DurableObject<Env> {
         isInBoxEnabled: (id: PackageId, scope: Parameters<PackageRegistry["Service"]["isEnabled"]>[1]) =>
           this.isSafeModeActive() ? Effect.succeed(true) : this.packageRegistry.isEnabled(id, scope),
       };
-      registry.install(createKikoExtension(deps));
+      registry.install(createKikoExtension(deps, this.env.SELFHOST));
       registry.install(createBackendAccessExtension(deps));
       registry.install(createScriptsExtension(deps));
       registry.install(Slate.createSlateExtension({
@@ -266,7 +266,7 @@ export class TockDO extends DurableObject<Env> {
         this.isSafeModeActive() ? Effect.succeed(true) : this.packageRegistry.isEnabled(id, scope),
     };
     return (this.cachedEdgeTools = EdgeLease.createEdgeToolDispatcher([
-      createKikoExtension(deps),
+      createKikoExtension(deps, this.env.SELFHOST),
       createBackendAccessExtension(deps),
       createScriptsExtension(deps),
       Slate.createSlateExtension({

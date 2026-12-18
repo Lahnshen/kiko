@@ -1,4 +1,5 @@
 import type { FileMeta } from "@kiko/protocol"
+import { isTunnelMode } from "~/backend/tunnel/manager"
 
 export type PresignedUploadStage = "presign" | "put" | "complete" | "fallback"
 
@@ -99,6 +100,7 @@ export function isNativeBrowserUploadTransport(fetchImpl?: typeof fetch): boolea
   if (fetchImpl !== undefined) return false
   if (typeof XMLHttpRequest !== "function" || typeof window === "undefined") return false
   if ("__vitest_worker__" in globalThis) return false
+  if (isTunnelMode()) return false
   return true
 }
 

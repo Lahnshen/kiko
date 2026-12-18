@@ -1,4 +1,5 @@
-import { maxUploadBytes, type BackendKind, type ConnectedBackend, type DeployFault } from "@kiko/protocol";
+import { isRelayOrigin, maxUploadBytes, type BackendKind, type ConnectedBackend, type DeployFault } from "@kiko/protocol";
+import { isOlderVersion } from "@kiko/protocol/host";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -25,27 +26,36 @@ export interface BackendRecord {
   readonly updatedAt: number;
   /** The computer a server linked by the setup command runs on; absent or null otherwise. */
   readonly serverName?: string | null;
+  /** The operating system a server linked by the setup command runs on; absent or null otherwise. */
+  readonly serverPlatform?: "darwin" | "linux" | "win32" | null;
 }
 
 /** Where a stored backend runs: only a Cloudflare deploy has an account. */
 const kindOf = (record: BackendRecord): BackendKind => (record.cfAccountId === null ? "self_hosted" : "cloudflare");
 
 /** What the signed-in user's browser gets for their backend. */
-export const toConnected = (record: BackendRecord, latestVersion: string): ConnectedBackend => ({
-  backendOrigin: record.backendOrigin,
-  kind: kindOf(record),
-  cfAccountId: record.cfAccountId,
-  cfSubdomain: record.cfSubdomain,
-  workerName: record.workerName,
-  r2Enabled: record.r2Enabled,
-  maxFileBytes: Math.min(record.maxFileBytes, maxUploadBytes(record.r2Enabled)),
-  deployedVersion: record.deployedVersion,
-  latestVersion,
-  ...(record.serverName ? { serverName: record.serverName } : {}),
-  // The control plane can only update a backend it deployed; a self-hosted server updates itself.
-  updateAvailable: kindOf(record) === "cloudflare" && record.deployedVersion !== latestVersion,
-  updatedAt: record.updatedAt,
-});
+export const toConnected = (record: BackendRecord, latestVersion: string): ConnectedBackend => {
+  const relayLinked = isRelayOrigin(record.backendOrigin);
+  return {
+    backendOrigin: record.backendOrigin,
+    kind: kindOf(record),
+    cfAccountId: record.cfAccountId,
+    cfSubdomain: record.cfSubdomain,
+    workerName: record.workerName,
+    r2Enabled: record.r2Enabled,
+    maxFileBytes: Math.min(record.maxFileBytes, maxUploadBytes(record.r2Enabled)),
+    deployedVersion: record.deployedVersion,
+    latestVersion,
+    ...(record.serverName ? { serverName: record.serverName } : {}),
+    ...(relayLinked && record.serverPlatform ? { serverPlatform: record.serverPlatform } : {}),
+    // The control plane updates a Cloudflare backend itself; a linked server updates itself when the app offers it.
+    updateAvailable:
+      kindOf(record) === "cloudflare"
+        ? record.deployedVersion !== latestVersion
+        : relayLinked && isOlderVersion(record.deployedVersion, latestVersion),
+    updatedAt: record.updatedAt,
+  };
+};
 
 /** A stored secret that cannot be read with this deployment's CONTROL_PLANE_MASTER_KEY. */
 export class SecretUnreadable extends Schema.TaggedError<SecretUnreadable, { readonly brand: unique symbol }>()(
@@ -71,10 +81,11 @@ const Row = Schema.Struct({
   deployed_version: Schema.String,
   updated_at: Schema.Number,
   server_name: Schema.NullOr(Schema.String),
+  server_platform: Schema.NullOr(Schema.Literals(["darwin", "linux", "win32"])),
 });
 const decodeRow = Schema.decodeUnknownEffect(Row);
 const COLUMNS = `clerk_user_id, backend_origin, access_key_enc, cf_account_id, cf_subdomain, worker_name,
-  cf_refresh_token_enc, r2_enabled, max_file_bytes, deployed_version, updated_at, server_name`;
+  cf_refresh_token_enc, r2_enabled, max_file_bytes, deployed_version, updated_at, server_name, server_platform`;
 
 const DEPLOY_EVENTS_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const AES_KEY_CACHE_MAX_ENTRIES = 16;
@@ -214,6 +225,7 @@ const toRecord = Effect.fnUntraced(function* (row: typeof Row.Type, masterKey: s
     deployedVersion: row.deployed_version,
     updatedAt: row.updated_at,
     serverName: row.server_name,
+    serverPlatform: row.server_platform,
   } satisfies BackendRecord;
 });
 
@@ -223,6 +235,8 @@ const toRecord = Effect.fnUntraced(function* (row: typeof Row.Type, masterKey: s
  */
 export interface BackendGetOptions {
   readonly includeRefreshToken?: boolean;
+  /** Skip this isolate's cache and read D1, so a change written by another isolate is seen now. */
+  readonly fresh?: boolean;
 }
 
 export class Backends extends Context.Service<
@@ -266,7 +280,7 @@ export const layer = Layer.succeed(
       const includeRefreshToken = options?.includeRefreshToken ?? true;
       const now = yield* Clock.currentTimeMillis;
       const cacheKey = `${clerkUserId}\0${masterKey?.trim() ?? ""}`;
-      const cached = readCachedBackend(db, cacheKey, includeRefreshToken, now);
+      const cached = options?.fresh ? undefined : readCachedBackend(db, cacheKey, includeRefreshToken, now);
       if (cached !== undefined) return cached;
       const raw = yield* Effect.promise(() =>
         db
@@ -298,8 +312,9 @@ export const layer = Layer.succeed(
           .prepare(
             `INSERT INTO user_backends (
                clerk_user_id, backend_origin, access_key_enc, cf_account_id, cf_subdomain,
-               worker_name, cf_refresh_token_enc, r2_enabled, max_file_bytes, deployed_version, updated_at, server_name
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+               worker_name, cf_refresh_token_enc, r2_enabled, max_file_bytes, deployed_version, updated_at, server_name,
+               server_platform
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(clerk_user_id) DO UPDATE SET
                backend_origin = excluded.backend_origin,
                access_key_enc = excluded.access_key_enc,
@@ -311,7 +326,8 @@ export const layer = Layer.succeed(
                max_file_bytes = excluded.max_file_bytes,
                deployed_version = excluded.deployed_version,
                updated_at = excluded.updated_at,
-               server_name = excluded.server_name`,
+               server_name = excluded.server_name,
+               server_platform = excluded.server_platform`,
           )
           .bind(
             record.clerkUserId,
@@ -326,6 +342,7 @@ export const layer = Layer.succeed(
             record.deployedVersion,
             record.updatedAt,
             record.serverName ?? null,
+            record.serverPlatform ?? null,
           )
           .run(),
       );
