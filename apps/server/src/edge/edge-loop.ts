@@ -142,11 +142,13 @@ function normalizeBatchResults(
   });
 }
 /** Default stateless Worker tool executor: `webfetch`/`web_fetch` runs in-isolate with 0 DO wakes. */
+/** The tools `executeDefaultStatelessTool` can run. */
+const DEFAULT_EXECUTOR_TOOLS: ReadonlySet<string> = new Set(["webfetch", "web_fetch"]);
 export async function executeDefaultStatelessTool(
   call: AccumulatedToolCall, context: EdgeStatelessToolContext,
 ): Promise<{ readonly ok: boolean; readonly output?: unknown; readonly error?: string }> {
   const name = call.name.trim().toLowerCase();
-  if (name !== "webfetch" && name !== "web_fetch") return { ok: false, error: "unsupported_stateless_tool" };
+  if (!DEFAULT_EXECUTOR_TOOLS.has(name)) return { ok: false, error: "unsupported_stateless_tool" };
   const args = parseArgs(call.arguments);
   const url = typeof args.url === "string"
     ? args.url
@@ -441,7 +443,13 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
   }
   const batchExecutor = input.executeDoToolBatch ?? leaseStub.executeEdgeToolBatch?.bind(leaseStub) ?? leaseStub.executeDoToolBatch?.bind(leaseStub);
   const builder = input.buildNextRequest ?? leaseStub.buildNextRequest?.bind(leaseStub) ?? buildDefaultNextRequest;
-  const statelessExecutor = input.executeStatelessTool ?? leaseStub.executeStatelessTool?.bind(leaseStub) ?? executeDefaultStatelessTool;
+  const customStateless = input.executeStatelessTool ?? leaseStub.executeStatelessTool?.bind(leaseStub);
+  const statelessExecutor = customStateless ?? executeDefaultStatelessTool;
+  // The built-in executor only fetches pages; any other "stateless" tool (http_request, mcp_call, ...) runs in the DO,
+  // where the real tool lives, unless a custom executor was given.
+  const runsAtEdge = (call: AccumulatedToolCall): boolean =>
+    classifyEdgeToolCall(call, statelessSet) === "stateless" &&
+    (customStateless !== undefined || DEFAULT_EXECUTOR_TOOLS.has(call.name.trim().toLowerCase()));
   const continuationEnabled = input.enableMultiStep ?? (batchExecutor !== undefined || builder !== undefined || statelessExecutor !== undefined);
   const statelessSet = toStringSet(input.statelessTools ?? lease.edgeStatelessTools);
   const maxToolHops = Math.max(1, Math.trunc(input.maxToolHops ?? lease.maxToolHops ?? MAX_EDGE_TOOL_HOPS));
@@ -521,7 +529,7 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
             if (!continuationEnabled) break;
             const statelessCalls: AccumulatedToolCall[] = [], statefulCalls: AccumulatedToolCall[] = [];
             for (const call of summary.toolCalls) {
-              if (classifyEdgeToolCall(call, statelessSet) === "stateless") statelessCalls.push(call);
+              if (runsAtEdge(call)) statelessCalls.push(call);
               else statefulCalls.push(call);
             }
             const resultsById = new Map<string, NormalizedToolResult>();

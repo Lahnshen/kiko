@@ -281,6 +281,28 @@ export const handleEdgeChatWarmRequest = Effect.fn("Worker.edgeChatWarm")(functi
 
 const IN_PROCESS_PROVIDERS = new Set(["kiko", "demo", "faux"]);
 
+/** A Durable Object stub answers every property name with an RPC method; a plain lease stub (as in tests) does not. */
+const isRpcStub = (stub: unknown): boolean =>
+  typeof stub === "object" && stub !== null && typeof (stub as Record<string, unknown>)["__kikoNoSuchRpcMethod__"] === "function";
+
+/**
+ * The lease stub the edge loop may call. Handed a raw DO stub, the loop's `typeof stub.hook === "function"` checks are
+ * always true, so it would call hooks TockDO never implemented: `executeStatelessTool` (an RPC that cannot carry the
+ * tool's AbortSignal, so every stateless tool failed) and `buildNextRequest` (an RPC to a missing method, which ended the
+ * stream silently after the first tool hop). Expose exactly the lease methods TockDO has.
+ */
+export function edgeLoopStubOf(stub: unknown): EdgeLoopStub {
+  if (!isRpcStub(stub)) return stub as EdgeLoopStub;
+  const rpc = stub as Required<EdgeLoopStub>;
+  return {
+    prepareTurnLease: (request) => rpc.prepareTurnLease(request),
+    commitTurnSlice: (commit) => rpc.commitTurnSlice(commit),
+    executeEdgeToolBatch: (request) => rpc.executeEdgeToolBatch(request),
+    takeMidRunInbox: (request) => rpc.takeMidRunInbox(request),
+    releaseTurnLease: (request) => rpc.releaseTurnLease(request),
+  };
+}
+
 /** Handles authenticated `POST /api/chat/stream` via stateless edge SSE streaming with DO fallback. */
 export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(function* (
   request: Request,
@@ -293,7 +315,7 @@ export const handleEdgeChatStreamRequest = Effect.fn("Worker.edgeChatStream")(fu
 ) {
   const parsed = yield* parseJsonBody(request, ChatStreamBody);
   if (!parsed.ok) return parsed.response;
-  const leaseStub = stub as unknown as EdgeLoopStub;
+  const leaseStub = edgeLoopStubOf(stub);
   if (typeof leaseStub.prepareTurnLease === "function") {
     return yield* Effect.promise(async () => {
       const lease = await leaseStub.prepareTurnLease!({
@@ -411,7 +433,7 @@ async function summarizeEdgeSse(body: string): Promise<LlmStreamSummary> {
 
 /** Runs a complete non-streaming stateless edge turn, awaiting commitTurnSlice before reporting the reply. */
 export async function runStatelessEdgeTurn(input: StatelessEdgeTurnInput): Promise<StatelessEdgeTurnResult> {
-  const leaseStub = input.stub as unknown as EdgeLoopStub;
+  const leaseStub = edgeLoopStubOf(input.stub);
   const prepare = leaseStub.prepareTurnLease;
   const fallback = (reason: string): StatelessEdgeTurnResult => ({ ok: false, fallback: true, reason });
   if (typeof prepare !== "function" || typeof leaseStub.commitTurnSlice !== "function") return fallback("rpc_unavailable");
