@@ -2,6 +2,10 @@ import type { ChatEvent } from "@kiko/protocol";
 import * as Effect from "effect/Effect";
 import { encodeChunk, encodeChunkPreSerialized, readAttachment, safeSend, writeAttachment, type RpcRequestId } from "./ws-codec.js";
 
+/** A streaming event that only carries mid-run side replies. */
+export const isSideReplyOnly = (event: Extract<ChatEvent, { type: "streaming" }>): boolean =>
+  event.midrun !== undefined && event.message === undefined && event.append === undefined && event.outputs === undefined;
+
 /** Sends one chat event to one socket's subscriptions of the thread; returns what it threw, if anything. */
 function sendToSocket(ws: WebSocket, threadId: string, event: ChatEvent, encoded: { values?: string }): unknown {
   try {
@@ -17,6 +21,12 @@ function sendToSocket(ws: WebSocket, threadId: string, event: ChatEvent, encoded
         return { ...sub, seenSeq: event.seq };
       }
       if (event.type === "streaming") {
+        // A side reply rides at the current revision on purpose: it is not ordered by the revision cursor and never moves it.
+        if (isSideReplyOnly(event)) {
+          encoded.values ??= JSON.stringify([event]);
+          safeSend(ws, encodeChunkPreSerialized(sub.requestId, encoded.values));
+          return sub;
+        }
         if (event.rev <= sub.seenRev) return sub;
         encoded.values ??= JSON.stringify([event]);
         if (!safeSend(ws, encodeChunkPreSerialized(sub.requestId, encoded.values))) return sub;

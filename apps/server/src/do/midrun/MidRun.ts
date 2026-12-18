@@ -12,6 +12,7 @@ import {
 } from "@kiko/protocol";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import { Threads } from "../../channels/Threads.js";
 import { DoEnv } from "../../platform/DoEnv.js";
 import { chatModelSpec, resolveModel, usesDemo } from "../../runtime/model-spec.js";
 import { Models } from "../../runtime/Models.js";
@@ -220,6 +221,7 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
   const settings = yield* Settings;
   const vault = yield* Vault;
   const env = yield* DoEnv;
+  const threads = yield* Threads;
   const at = yield* Clock.currentTimeMillis;
 
   const services = yield* Effect.context<never>();
@@ -254,7 +256,9 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
     );
 
     const cfg = yield* settings.get();
-    const spec = chatModelSpec(env, cfg.backgroundModel || env.BACKGROUND_MODEL || cfg.model);
+    // A configured background model is the fast lane; without one, the side reply speaks with this chat's own model.
+    const chatModel = (yield* threads.channelConfig(send.threadId).pipe(Effect.orElseSucceed(() => undefined)))?.model;
+    const spec = chatModelSpec(env, cfg.backgroundModel || env.BACKGROUND_MODEL || chatModel || cfg.model);
     const resolved = usesDemo(spec) ? undefined : resolveModel(models.registry, spec, env);
     const model = resolved && !String(resolved.api).startsWith("faux") ? resolved : undefined;
 

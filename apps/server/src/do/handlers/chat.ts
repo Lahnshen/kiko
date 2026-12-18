@@ -215,7 +215,7 @@ export const chatHandlers = {
         });
         if (mode === "side" && payload.operationId !== undefined) {
           // Answered beside the running work, which keeps going; the reply and any handoff happen off this request.
-          const sideContext = yield* Effect.context<DoEnv | DoInstance | DoState | Models | RunState | SessionOps | Settings | StreamHub | Vault>();
+          const sideContext = yield* Effect.context<DoEnv | DoInstance | DoState | Models | RunState | SessionOps | Settings | StreamHub | Threads | Vault>();
           yield* (yield* DoWork).start(
             replyBeside({ session, threadId, operationId: payload.operationId, text: payload.text }).pipe(
               Effect.provideContext(sideContext),
