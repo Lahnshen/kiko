@@ -89,7 +89,11 @@ const startBusyRun = async (kiko: Kiko, chat: string, model: RoutedModel) => {
   await until(() => (model.pending() > 0 ? true : undefined), "the main turn running");
 };
 
-type Frame = { _tag: string; requestId?: string | number; values?: Array<{ type?: string; midrun?: Record<string, string | null> }> };
+type Frame = {
+  _tag: string;
+  requestId?: string | number;
+  values?: Array<{ type?: string; midrun?: Record<string, string | null>; midrunDone?: string[] }>;
+};
 
 async function rawSocket(owner: string) {
   const res = await SELF.fetch("https://kiko.local/ws", { headers: { upgrade: "websocket", "x-kiko-owner": owner } });
@@ -143,6 +147,39 @@ describe("chat.send during a live run", () => {
     const messages = await kiko.reply(chat, "reply 1");
     expect(said(messages, "assistant")).toContain("reply 1");
     expect(said(messages, "user")).toEqual(["Start the task"]);
+    kiko.close();
+  }, 30_000);
+
+  it("ends a fast streamed side reply on its whole body, never on an earlier partial", async () => {
+    const owner = "midrun-last-frame@test";
+    const body = Array.from({ length: 80 }, (_, i) => `word${i}`).join(" ");
+    const model = routedModel({ side: `ROUTE: answer\n${body}` });
+    const kiko = await connect(owner, model.responses);
+    const chat = newChatId();
+    await startBusyRun(kiko, chat, model);
+
+    const raw = await rawSocket(owner);
+    raw.subscribe("sub-last", chat);
+    await raw.snapshot("sub-last");
+
+    const receipt = await send(kiko, chat, "Status?", "op-last");
+    expect(receipt.mode).toBe("side");
+    const sideFrames = () =>
+      raw
+        .of("sub-last")
+        .flatMap((frame) => (frame._tag === "Chunk" ? (frame.values ?? []) : []))
+        .filter((value) => value.type === "streaming" && typeof value.midrun?.["op-last"] === "string");
+    await until(() => (sideFrames().some((value) => value.midrunDone?.includes("op-last")) ? true : undefined), "the side reply marked whole");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const last = sideFrames().at(-1)!;
+    // The last frame is the whole reply and says so: a client draws it finished instead of holding back its last word.
+    expect(last.midrun?.["op-last"]).toBe(body);
+    expect(last.midrunDone).toEqual(["op-last"]);
+    expect(sideFrames().filter((value) => value.midrunDone !== undefined)).toHaveLength(1);
+
+    await runInDurableObject(kiko.stub, () => model.openOne());
+    await kiko.reply(chat, "reply 1");
+    raw.ws.close();
     kiko.close();
   }, 30_000);
 

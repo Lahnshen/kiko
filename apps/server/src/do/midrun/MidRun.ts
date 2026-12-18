@@ -14,7 +14,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { Threads } from "../../channels/Threads.js";
 import { DoEnv } from "../../platform/DoEnv.js";
-import { chatModelSpec, resolveModel, usesDemo } from "../../runtime/model-spec.js";
+import { sideModel } from "./sideModel.js";
 import { Models } from "../../runtime/Models.js";
 import { Settings } from "../../storage/Settings.js";
 import { Vault } from "../../storage/Vault.js";
@@ -281,23 +281,43 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
     );
 
     const cfg = yield* settings.get();
-    // A configured background model is the fast lane; without one, the side reply speaks with this chat's own model.
     const chatModel = (yield* threads.channelConfig(send.threadId).pipe(Effect.orElseSucceed(() => undefined)))?.model;
-    const spec = chatModelSpec(env, cfg.backgroundModel || env.BACKGROUND_MODEL || chatModel || cfg.model);
-    const model = usesDemo(spec) ? undefined : resolveModel(models.registry, spec, env);
+    const side = sideModel(models.registry, env, { backgroundModel: cfg.backgroundModel, chatModel, model: cfg.model });
+    const model = side.model;
 
     const parser = new RouteParser();
     let lastSent = 0;
     let lastBody = "";
-    const broadcast = (body: string, force: boolean) => {
-      if (body === lastBody) return;
-      const now = Date.now();
-      if (!force && now - lastSent < SIDE_BROADCAST_MS) return;
-      lastSent = now;
-      lastBody = body;
+    // One frame in flight at a time, and only the newest body waits: separate sends could land out of order, and a
+    // fast model's last partial overtaking its final body left the bubble cut short until the turn committed.
+    let sending = false;
+    let waiting: { readonly body: string; readonly done: boolean } | undefined;
+    const sendFrame = (body: string, done: boolean) => {
+      sending = true;
       // Fire-and-forget on the hub's own scheduler: a slow socket never holds the model stream.
       // oxlint-disable-next-line kiko/effect-run-at-boundary -- called from pi-ai's promise stream reader, not an Effect
-      Effect.runForkWith(services)(hub.sideReply(send.threadId, send.operationId, body));
+      Effect.runForkWith(services)(
+        hub.sideReply(send.threadId, send.operationId, body, done).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              sending = false;
+              const next = waiting;
+              waiting = undefined;
+              if (next !== undefined) sendFrame(next.body, next.done);
+            }),
+          ),
+        ),
+      );
+    };
+    /** `done`: the whole reply, sent even when unchanged so clients stop holding back its last word. */
+    const broadcast = (body: string, done: boolean) => {
+      if (body === lastBody && !done) return;
+      const now = Date.now();
+      if (!done && now - lastSent < SIDE_BROADCAST_MS) return;
+      lastSent = now;
+      lastBody = body;
+      if (sending) waiting = { body, done };
+      else sendFrame(body, done);
     };
 
     const outcome = model
@@ -309,9 +329,9 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
               {
                 sessionId: `kiko-midrun-${send.session}`,
                 signal: ctrl.signal,
-                // "low" is the floor every reasoning provider accepts; "minimal" is rejected by some (400).
-                // Reasoning spends from the same budget, so a thinking model gets headroom for its answer.
-                ...(model.reasoning ? { reasoning: "low" as const, maxTokens: 1600 } : { maxTokens: 400 }),
+                // The fast lane answers without thinking. A reasoning chat model gets "low", the floor every reasoning
+                // provider accepts ("minimal" is rejected by some), and headroom, as reasoning spends the same budget.
+                ...(model.reasoning && !side.fast ? { reasoning: "low" as const, maxTokens: 1600 } : { maxTokens: 400 }),
               },
             ),
             parser,

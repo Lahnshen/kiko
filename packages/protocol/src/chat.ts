@@ -110,6 +110,8 @@ const ChatStreaming = Schema.Struct({
    * moves the main answer's stream; a client that does not know the field ignores the event.
    */
   midrun: LenientOptional(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
+  /** The side replies in `midrun` that are whole: draw them finished, nothing more is coming for them. */
+  midrunDone: LenientOptional(LenientArray(Schema.String)),
 })
 export type ChatStreaming = typeof ChatStreaming.Type
 

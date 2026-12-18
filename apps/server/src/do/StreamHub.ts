@@ -63,7 +63,8 @@ export class StreamHub extends Context.Service<
     readonly queueStreaming: (threadId: string, message: AssistantMessage | null) => Effect.Effect<void>;
     readonly flushStreaming: (threadId: string) => Effect.Effect<void>;
     /** Broadcasts a mid-run side reply's text so far by the send's operationId; null clears it. */
-    readonly sideReply: (threadId: string, operationId: string, text: string | null) => Effect.Effect<void>;
+    /** `done`: the reply is whole, so clients draw it finished. */
+    readonly sideReply: (threadId: string, operationId: string, text: string | null, done?: boolean) => Effect.Effect<void>;
     readonly conversationDoc: (sessionId: string, kind: string) => Effect.Effect<unknown, PiError>;
     readonly queuedSends: (sessionId: string, inbox?: unknown) => Effect.Effect<QueuedSend[], PiError>;
     readonly announceQueue: (sessionId: string) => Effect.Effect<QueuedSend[], PiError>;
