@@ -283,7 +283,12 @@ describe("runStatelessMultiStepLoop tool routing from an RPC stub lease", () => 
       content: "batch:http_request",
       toolCallId: "call_http",
       toolName: "http_request",
+      at: expect.any(Number),
     });
+    // Each slice entry keeps when it happened, so a committed turn's work spans its hops instead of one instant.
+    const times = commits[0]?.entries.map((entry) => entry.at) ?? [];
+    expect(times.every((time) => typeof time === "number")).toBe(true);
+    expect(times).toEqual([...times].sort((a, b) => (a ?? 0) - (b ?? 0)));
   });
 
   it("runs webfetch at the edge without calling the batch executor", async () => {

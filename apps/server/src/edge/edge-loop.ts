@@ -196,10 +196,11 @@ function asEntryAssistant(summary: LlmStreamSummary): TurnSliceEntry | null {
   return {
     role: "assistant", content: summary.text, ...(summary.reasoning ? { reasoning: summary.reasoning } : {}),
     ...(summary.toolCalls.length > 0 ? { toolCalls: summary.toolCalls } : {}), finishReason: summary.finishReason, usage: summary.usage,
+    at: Date.now(),
   };
 }
 function toolEntry(result: NormalizedToolResult): TurnSliceEntry {
-  return { role: "tool", content: stringifyOutput(result.ok ? result.output : errorResult(result)), toolCallId: result.id, toolName: result.name };
+  return { role: "tool", content: stringifyOutput(result.ok ? result.output : errorResult(result)), toolCallId: result.id, toolName: result.name, at: Date.now() };
 }
 function parseJsonRecord(raw: string): Record<string, unknown> | null {
   try { const parsed: unknown = JSON.parse(raw); return isRecord(parsed) ? parsed : null; } catch { return null; }
@@ -455,7 +456,7 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
   const maxToolHops = Math.max(1, Math.trunc(input.maxToolHops ?? lease.maxToolHops ?? MAX_EDGE_TOOL_HOPS));
   const maxZeroOutputHops = Math.max(1, Math.trunc(input.maxZeroOutputHops ?? MAX_ZERO_OUTPUT_HOPS));
   const budget = createSubrequestBudget(ticketPayload.maxSubrequests);
-  const entries: TurnSliceEntry[] = [{ role: "user", content: requestBody.text }];
+  const entries: TurnSliceEntry[] = [{ role: "user", content: requestBody.text, at: Date.now() }];
   let settleLoop!: (value: LoopOutcome) => void;
   const loopSettled = new Promise<LoopOutcome>((resolve) => { settleLoop = resolve; });
   const commitWork = loopSettled.then(async (outcome) => {
@@ -595,8 +596,8 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
                 inbox = { items: [], stop: false };
               }
               for (const item of inbox.items) {
-                if (item.type === "side") entries.push({ role: "midrun", content: "", midrun: item.data });
-                else if (item.type === "steer") entries.push({ role: "user", content: item.text, steerOf: item.operationId });
+                if (item.type === "side") entries.push({ role: "midrun", content: "", midrun: item.data, at: Date.now() });
+                else if (item.type === "steer") entries.push({ role: "user", content: item.text, steerOf: item.operationId, at: Date.now() });
               }
               if (inbox.stop) {
                 anyAborted = true;

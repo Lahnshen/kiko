@@ -45,6 +45,8 @@ export interface TurnSliceEntry extends MidRunSliceFields {
   readonly toolCalls?: readonly AccumulatedToolCall[];
   readonly finishReason?: string | null;
   readonly usage?: LlmTokenUsage | null;
+  /** When the edge loop produced it; the commit's time when absent. A slice spans hops, so one time would flatten it. */
+  readonly at?: number;
 }
 
 export interface TurnSliceCommit {
@@ -192,7 +194,7 @@ export async function commitEdgeSliceEntries(input: CommitEdgeSliceEntriesInput)
         : entry,
     ),
   );
-  const drafts = entries.map((entry) => buildEdgeSliceDraft(entry, at));
+  const drafts = entries.map((entry) => buildEdgeSliceDraft(entry, entry.at ?? at));
   if (turnPack !== undefined) {
     const result = turnPack({ conversationId: conv.id, entries: drafts, dedupeKey });
     const lastId = result.lastId;

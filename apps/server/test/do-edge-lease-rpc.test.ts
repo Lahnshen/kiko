@@ -122,7 +122,7 @@ describe("TockDO edge-lease and archive-compaction RPCs", () => {
       turnId: lease.turnId,
       sessionId: lease.sessionId,
       seq: 0,
-      entries: [{ role: "assistant", content: "Edge reply persisted once", finishReason: "stop" }],
+      entries: [{ role: "assistant", content: "Edge reply persisted once", finishReason: "stop", at: 1_700_000_123_456 }],
       commitToken: lease.commitToken,
     };
     const first = await rpc.commitTurnSlice(commit);
@@ -140,6 +140,8 @@ describe("TockDO edge-lease and archive-compaction RPCs", () => {
       ),
     );
     expect(persisted).toHaveLength(1);
+    // The entry keeps when the edge loop produced it, not when its slice committed.
+    expect(persisted[0]?.model?.[0]?.timestamp).toBe(1_700_000_123_456);
   });
 
   it("commits living deltas idempotently and compacts cold archive as a no-op when TOCK_ARCHIVE_DB is unbound", async () => {
