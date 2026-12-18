@@ -4,7 +4,7 @@
  *
  *   OPENCODE_API_KEY=... bun scripts/verify-midrun.ts                       # spawns wrangler dev locally
  *   bun scripts/verify-midrun.ts --target https://<worker> --key <access>  # drives a deployed backend
- *   flags: --only answer,handoff,stop,reload,rapid,idle   --out <dir>
+ *   flags: --only answer,handoff,stop,reload,rapid,idle,edge-answer,edge-handoff,edge-stop   --out <dir>
  *
  * Evidence (every event received, per scenario, plus results.json) goes to --out, default /tmp/kiko-verify/midrun/<ts>.
  */
@@ -29,7 +29,7 @@ const out = flag("out") ?? `/tmp/kiko-verify/midrun/${new Date().toISOString().r
 /** The model Kiko runs in-app for these tests, first one the backend offers wins. */
 const MODEL_PRIORITY = (flag("models") ?? "opencode-go/iceman-contributor-free,opencode-go/muse-spark-1.3-contributor,opencode-go/muse-spark-1.2-contributor,opencode-go/deepseek-v4.1-flash").split(",")
 let MODEL: string | undefined
-const only = new Set((flag("only") ?? "answer,handoff,stop,reload,rapid,idle").split(","))
+const only = new Set((flag("only") ?? "answer,handoff,stop,reload,rapid,idle,edge-answer,edge-handoff,edge-stop").split(","))
 mkdirSync(out, { recursive: true })
 
 // ---------- backend lifecycle ----------
@@ -72,6 +72,20 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 type Frame = { _tag: string; requestId?: string; values?: unknown[]; exit?: { _tag: string; value?: unknown; cause?: unknown } }
 type Entry = { id: string; kind: string; data?: Record<string, unknown>; model?: Array<{ role: string; content?: unknown; stopReason?: string }> }
 type Live = { run?: { taskId: string; first?: number }; tools?: Array<{ name: string; status: string }>; runFailure?: { reason: string } } | null
+type SseFrame = { at: number; event?: string; data: unknown; raw: string }
+type EdgeStream = {
+  startedAt: number
+  status: number
+  headers: Record<string, string>
+  frames: SseFrame[]
+  firstHopAt?: number
+  endedAt?: number
+  readError?: string
+  done: Promise<void>
+  stopped: Promise<void>
+  waitFirstHopOr: (ms: number) => Promise<boolean>
+}
+type Snapshot = { entries: Entry[]; live: Live }
 
 class Client {
   #socket!: WebSocket
@@ -132,10 +146,12 @@ class Chat {
   live: Live = null
   events: Array<{ at: number; event: unknown }> = []
   side = new Map<string, { firstAt?: number; text: string }>()
+  edge?: EdgeStream
   constructor(
     readonly client: Client,
     readonly threadId: string,
   ) {
+    // oxlint-disable-next-line typescript/no-this-alias
     lastChat = this
   }
 
@@ -191,6 +207,10 @@ class Chat {
   dump(name: string) {
     writeFileSync(join(out, `${name}.events.json`), JSON.stringify(this.events, null, 1))
     writeFileSync(join(out, `${name}.entries.json`), JSON.stringify(this.entries, null, 1))
+    if (this.edge) {
+      const { startedAt, status, headers, frames, firstHopAt, endedAt, readError } = this.edge
+      writeFileSync(join(out, `${name}.sse.json`), JSON.stringify({ startedAt, status, headers, frames, firstHopAt, endedAt, readError }, null, 1))
+    }
   }
 }
 
@@ -233,6 +253,238 @@ const sendSide = async (chat: Chat, text: string) => {
   const sentAt = Date.now()
   const receipt = await chat.client.rpc<{ mode?: string; accepted?: boolean }>("chat.send", { sessionId: chat.threadId, text, operationId: op, ...(MODEL ? { model: MODEL } : {}) })
   return { op, sentAt, receipt }
+}
+
+const frameType = (frame: SseFrame): string | undefined => {
+  if (frame.event) return frame.event
+  if (typeof frame.data === "object" && frame.data !== null) {
+    const type = (frame.data as { type?: unknown }).type
+    if (typeof type === "string") return type
+  }
+  return undefined
+}
+
+/** Starts the edge turn for LONG_TASK via the same POST /api/chat/stream route the web app uses, reading SSE in the background. */
+async function startEdgeStream(threadId: string, text: string): Promise<EdgeStream> {
+  const startedAt = Date.now()
+  const response = await fetch(`${ORIGIN.replace(/\/+$/, "")}/api/chat/stream`, {
+    method: "POST",
+    headers: {
+      accept: "text/event-stream",
+      "content-type": "application/json",
+      authorization: `Bearer ${KEY}`,
+    },
+    body: JSON.stringify({
+      text,
+      sessionId: threadId,
+      clientOpId: opId(),
+      ...(MODEL ? { model: MODEL } : {}),
+    }),
+  })
+  const edgeHeader = response.headers.get("x-kiko-edge-stream")?.trim().toLowerCase()
+  if (response.status === 501 && edgeHeader === "fallback") {
+    throw new Error("edge stream unavailable: POST /api/chat/stream answered 501 with x-kiko-edge-stream: fallback")
+  }
+  if (edgeHeader === "fallback") {
+    throw new Error(`edge stream fell back: POST /api/chat/stream answered ${response.status} with x-kiko-edge-stream: fallback`)
+  }
+  if (!response.ok) {
+    const body = await response.text().catch(() => "")
+    throw new Error(`edge stream failed: HTTP ${response.status} ${body.slice(0, 200)}`)
+  }
+  const contentType = response.headers.get("content-type") ?? ""
+  if (!contentType.toLowerCase().includes("text/event-stream")) {
+    const body = await response.text().catch(() => "")
+    throw new Error(`edge stream was not an event stream (content-type ${contentType || "missing"}): ${body.slice(0, 200)}`)
+  }
+  if (!response.body) throw new Error("edge stream response has no body")
+  const headers: Record<string, string> = {}
+  response.headers.forEach((value, key) => {
+    headers[key] = value
+  })
+  const frames: SseFrame[] = []
+  let resolveStopped!: () => void
+  const stopped = new Promise<void>((resolve) => {
+    resolveStopped = resolve
+  })
+  let resolveHop!: () => void
+  const hopOrEnd = new Promise<void>((resolve) => {
+    resolveHop = resolve
+  })
+  const stream: EdgeStream = {
+    startedAt,
+    status: response.status,
+    headers,
+    frames,
+    done: Promise.resolve(),
+    stopped,
+    waitFirstHopOr: (ms) =>
+      stream.firstHopAt !== undefined
+        ? Promise.resolve(true)
+        : Promise.race([hopOrEnd.then(() => stream.firstHopAt !== undefined), sleep(ms).then(() => false)]),
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let lineBuffer = ""
+  let eventName: string | null = null
+  let dataLines: string[] = []
+  const dispatch = () => {
+    const name = eventName ?? undefined
+    eventName = null
+    if (dataLines.length === 0) return
+    const raw = dataLines.join("\n")
+    dataLines = []
+    if (!raw) return
+    let data: unknown = raw
+    try {
+      data = JSON.parse(raw)
+    } catch {
+      // keep raw
+    }
+    const frame: SseFrame = { at: Date.now(), ...(name ? { event: name } : {}), data, raw }
+    frames.push(frame)
+    const type = frameType(frame)
+    if (type === "edge_hop" && stream.firstHopAt === undefined) {
+      stream.firstHopAt = frame.at
+      resolveHop()
+    }
+    if (type === "edge_stopped") resolveStopped()
+  }
+  const processLine = (rawLine: string) => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
+    if (line === "") dispatch()
+    else if (line.startsWith(":")) return
+    else if (line.startsWith("event:")) eventName = line.slice(6).trim()
+    else if (line.startsWith("data:")) dataLines.push(line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5))
+    else if (line === "data") dataLines.push("")
+  }
+  const ingest = (textChunk: string) => {
+    let start = 0
+    while (start < textChunk.length) {
+      const nl = textChunk.indexOf("\n", start)
+      if (nl === -1) {
+        lineBuffer += textChunk.slice(start)
+        break
+      }
+      const segment = textChunk.slice(start, nl)
+      const line = lineBuffer ? lineBuffer + segment : segment
+      lineBuffer = ""
+      processLine(line)
+      start = nl + 1
+    }
+  }
+  stream.done = (async () => {
+    try {
+      for (;;) {
+        const step = await reader.read()
+        if (step.done) break
+        if (step.value) ingest(decoder.decode(step.value, { stream: true }))
+      }
+      const tail = decoder.decode()
+      if (tail) ingest(tail)
+      if (lineBuffer) {
+        processLine(lineBuffer)
+        lineBuffer = ""
+      }
+      dispatch()
+    } catch (error) {
+      stream.readError = error instanceof Error ? error.message : String(error)
+    } finally {
+      stream.endedAt = Date.now()
+      resolveHop()
+      reader.releaseLock()
+    }
+  })()
+  return stream
+}
+
+async function readSnapshot(threadId: string): Promise<Snapshot> {
+  const fresh = new Client()
+  await fresh.open()
+  try {
+    return await new Promise<Snapshot>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timed out waiting for chat snapshot")), 15_000)
+      fresh.subscribe("chat.subscribe", { sessionId: threadId }, (raw) => {
+        const event = raw as { type?: string; entries?: Entry[]; live?: Live }
+        if (event.type !== "snapshot") return
+        clearTimeout(timer)
+        resolve({ entries: event.entries ?? [], live: event.live ?? null })
+      })
+    })
+  } finally {
+    fresh.close()
+  }
+}
+
+async function waitSnapshot(threadId: string, what: string, test: (snapshot: Snapshot) => boolean, ms: number): Promise<Snapshot> {
+  const deadline = Date.now() + ms
+  let last: Snapshot = { entries: [], live: null }
+  let lastError: unknown
+  while (Date.now() < deadline) {
+    try {
+      last = await readSnapshot(threadId)
+      lastError = undefined
+      if (test(last)) return last
+    } catch (error) {
+      lastError = error
+    }
+    await sleep(300)
+  }
+  throw new Error(
+    `timed out after ${ms} ms waiting for ${what}` +
+      `${lastError ? ` (${String(lastError)})` : ""} (kinds: ${last.entries.map((entry) => entry.kind).join(",") || "none"})`,
+  )
+}
+
+async function waitStreamDone(stream: EdgeStream, ms: number) {
+  const outcome = await Promise.race([stream.done.then(() => "done" as const), sleep(ms).then(() => "timeout" as const)])
+  if (outcome === "timeout") throw new Error(`timed out after ${ms} ms waiting for the edge SSE stream to end`)
+  if (stream.readError) throw new Error(`edge SSE stream failed: ${stream.readError}`)
+}
+
+const recordEdgeFacts = (stream: EdgeStream, facts: Record<string, unknown>) => {
+  facts.firstEdgeHopMs = stream.firstHopAt !== undefined ? stream.firstHopAt - stream.startedAt : null
+  facts.streamEndedMs = stream.endedAt !== undefined ? stream.endedAt - stream.startedAt : null
+  facts.sseStatus = stream.status
+  const counts: Record<string, number> = {}
+  for (const frame of stream.frames) {
+    const type = frameType(frame) ?? "other"
+    counts[type] = (counts[type] ?? 0) + 1
+  }
+  facts.sseFrames = counts
+}
+
+async function edgeChat(client: Client, name: string) {
+  const threadId = chatId()
+  await client.rpc("session.create", { threadId, title: `midrun ${name}` })
+  const chat = new Chat(client, threadId)
+  chat.start()
+  await chat.until("subscription snapshot", () => chat.events.length > 0, 15_000)
+  return chat
+}
+
+async function startEdgeLongTask(client: Client, name: string, facts: Record<string, unknown>) {
+  const chat = await edgeChat(client, name)
+  const stream = await startEdgeStream(chat.threadId, LONG_TASK)
+  chat.edge = stream
+  const sawHopBeforeSide = await stream.waitFirstHopOr(6_000)
+  facts.firstHopBeforeSide = sawHopBeforeSide
+  if (!sawHopBeforeSide && stream.endedAt !== undefined) {
+    const errorFrame = stream.frames.find((frame) => frameType(frame) === "edge_error")
+    throw new Error(`edge stream ended before the first edge_hop${errorFrame ? `: ${JSON.stringify(errorFrame.data)}` : ""}`)
+  }
+  return { chat, stream }
+}
+
+const lastIndexWhere = (entries: Entry[], test: (entry: Entry) => boolean) => {
+  for (let i = entries.length - 1; i >= 0; i--) if (test(entries[i]!)) return i
+  return -1
+}
+const isAssistantEntry = (entry: Entry) => (entry.model ?? []).some((message) => message.role === "assistant")
+const isToolResultEntry = (entry: Entry) => entry.kind === "pi.tool-result" || (entry.model ?? []).some((message) => message.role === "toolResult")
+const sideReplyMsOf = (chat: Chat, op: string, sentAt: number) => {
+  const firstAt = chat.side.get(op)?.firstAt
+  return firstAt !== undefined ? firstAt - sentAt : null
 }
 
 // ---------- scenarios ----------
@@ -367,6 +619,127 @@ async function main(client: Client) {
     assert(receipt.mode === undefined, "an idle send took the side path")
     await chat.until("the answer", () => chat.live?.run === undefined && /HELLO/i.test(chat.finalText()), 90_000)
     assert(!chat.entries.some((e) => e.kind === "kiko.midrun"), "an idle send produced a side exchange")
+    return chat
+  })
+
+  await scenario("edge-answer", async (facts) => {
+    const { chat, stream } = await startEdgeLongTask(client, "edge-answer", facts)
+    const side = await sendSide(chat, "how's it going?")
+    facts.receiptMode = side.receipt.mode
+    assert(side.receipt.mode === "side", `chat.send answered with mode ${side.receipt.mode}, expected side`)
+    await waitStreamDone(stream, 180_000)
+    recordEdgeFacts(stream, facts)
+    const snapshot = await waitSnapshot(
+      chat.threadId,
+      "the kiko.midrun entry",
+      (value) => value.entries.some((entry) => entry.kind === "kiko.midrun" && entry.data?.operationId === side.op),
+      60_000,
+    )
+    chat.entries = [...snapshot.entries]
+    const matches = snapshot.entries.filter((entry) => entry.kind === "kiko.midrun" && entry.data?.operationId === side.op)
+    assert(matches.length === 1, `expected exactly one kiko.midrun entry for ${side.op}, got ${matches.length}`)
+    const entry = matches[0]!
+    facts.route = entry.data?.route
+    facts.status = entry.data?.status
+    facts.reply = entry.data?.reply
+    facts.sideReplyMs = sideReplyMsOf(chat, side.op, side.sentAt)
+    const reply = entry.data?.reply
+    assert(typeof reply === "string" && reply.trim().length > 0, "empty side reply")
+    const positions = {
+      midrun: snapshot.entries.indexOf(entry),
+      firstToolResult: snapshot.entries.findIndex(isToolResultEntry),
+      finalAssistant: lastIndexWhere(snapshot.entries, isAssistantEntry),
+    }
+    facts.positions = positions
+    facts.kinds = snapshot.entries.map((item) => item.kind)
+    assert(positions.firstToolResult >= 0, "the transcript has no tool-result entry")
+    assert(positions.midrun > positions.firstToolResult, `kiko.midrun at ${positions.midrun} is not after the first tool-result at ${positions.firstToolResult}`)
+    assert(positions.finalAssistant >= 0 && positions.midrun < positions.finalAssistant, `kiko.midrun at ${positions.midrun} is not before the final assistant at ${positions.finalAssistant}`)
+    const final = chat.finalText()
+    facts.final = final.slice(0, 300)
+    assert(/FINISHED/i.test(final), "the final assistant text does not contain FINISHED")
+    return chat
+  })
+
+  await scenario("edge-handoff", async (facts) => {
+    const { chat, stream } = await startEdgeLongTask(client, "edge-handoff", facts)
+    const side = await sendSide(chat, "also end your final reply with the word BANANA")
+    facts.receiptMode = side.receipt.mode
+    assert(side.receipt.mode === "side", `chat.send answered with mode ${side.receipt.mode}, expected side`)
+    await waitStreamDone(stream, 180_000)
+    recordEdgeFacts(stream, facts)
+    const snapshot = await waitSnapshot(
+      chat.threadId,
+      "the kiko.midrun entry",
+      (value) => value.entries.some((entry) => entry.kind === "kiko.midrun" && entry.data?.operationId === side.op),
+      60_000,
+    )
+    chat.entries = [...snapshot.entries]
+    const entry = snapshot.entries.find((item) => item.kind === "kiko.midrun" && item.data?.operationId === side.op)
+    assert(entry, `no kiko.midrun entry for ${side.op}`)
+    facts.route = entry.data?.route
+    facts.reply = entry.data?.reply
+    facts.sideReplyMs = sideReplyMsOf(chat, side.op, side.sentAt)
+    assert(entry.data?.route === "handoff", `route ${String(entry.data?.route)}, expected handoff`)
+    const steer = snapshot.entries.find((item) => item.kind === "kiko.midrun.steer")
+    assert(steer, "no kiko.midrun.steer entry")
+    facts.steerOperationId = steer.data?.operationId ?? null
+    const positions = {
+      midrun: snapshot.entries.indexOf(entry),
+      steer: snapshot.entries.indexOf(steer),
+      firstToolResult: snapshot.entries.findIndex(isToolResultEntry),
+      finalAssistant: lastIndexWhere(snapshot.entries, isAssistantEntry),
+    }
+    facts.positions = positions
+    facts.kinds = snapshot.entries.map((item) => item.kind)
+    const final = chat.finalText()
+    facts.final = final.slice(0, 300)
+    assert(/BANANA/.test(final), "the final answer ignored the handed-off addition")
+    return chat
+  })
+
+  await scenario("edge-stop", async (facts) => {
+    const { chat, stream } = await startEdgeLongTask(client, "edge-stop", facts)
+    const side = await sendSide(chat, "how's it going?")
+    facts.receiptMode = side.receipt.mode
+    assert(side.receipt.mode === "side", `chat.send answered with mode ${side.receipt.mode}, expected side`)
+    const abort = await client.rpc<{ aborted: boolean }>("chat.abort", { sessionId: chat.threadId })
+    facts.aborted = abort.aborted
+    facts.sideReplyMs = sideReplyMsOf(chat, side.op, side.sentAt)
+    const stopOutcome = await Promise.race([
+      stream.done.then(() => "ended" as const),
+      stream.stopped.then(() => "edge_stopped" as const),
+      sleep(40_000).then(() => "timeout" as const),
+    ])
+    facts.stopOutcome = stopOutcome
+    assert(stopOutcome !== "timeout", "the edge SSE stream neither emitted edge_stopped nor ended within 40 s")
+    if (stopOutcome === "edge_stopped") await Promise.race([stream.done, sleep(5_000)])
+    recordEdgeFacts(stream, facts)
+    const baseline = await waitSnapshot(
+      chat.threadId,
+      "the stopped edge turn to commit",
+      (value) => value.entries.some((entry) => entry.kind === "pi.user"),
+      45_000,
+    )
+    chat.entries = [...baseline.entries]
+    const midrun = baseline.entries.find((entry) => entry.kind === "kiko.midrun" && entry.data?.operationId === side.op)
+    facts.route = midrun?.data?.route ?? null
+    facts.reply = midrun?.data?.reply ?? null
+    facts.positions = {
+      midrun: midrun ? baseline.entries.indexOf(midrun) : -1,
+      kinds: baseline.entries.map((entry) => entry.kind),
+    }
+    const userEntriesBefore = baseline.entries.filter((entry) => entry.kind === "pi.user").length
+    await sleep(10_000)
+    const after = await readSnapshot(chat.threadId)
+    const userEntriesAfter = after.entries.filter((entry) => entry.kind === "pi.user").length
+    facts.userEntriesBefore = userEntriesBefore
+    facts.userEntriesAfter = userEntriesAfter
+    facts.liveRunAfter = after.live?.run ?? null
+    facts.entriesAfterStop = after.entries.map((entry) => entry.kind)
+    assert(chat.live?.run === undefined, `a pi run is live after Stop: ${JSON.stringify(chat.live?.run)}`)
+    assert(userEntriesAfter === userEntriesBefore, `a new user entry appeared after Stop (${userEntriesBefore} -> ${userEntriesAfter})`)
+    assert(after.live?.run === undefined, `a pi run started after Stop: ${JSON.stringify(after.live?.run)}`)
     return chat
   })
 }
