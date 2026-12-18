@@ -259,8 +259,7 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
     // A configured background model is the fast lane; without one, the side reply speaks with this chat's own model.
     const chatModel = (yield* threads.channelConfig(send.threadId).pipe(Effect.orElseSucceed(() => undefined)))?.model;
     const spec = chatModelSpec(env, cfg.backgroundModel || env.BACKGROUND_MODEL || chatModel || cfg.model);
-    const resolved = usesDemo(spec) ? undefined : resolveModel(models.registry, spec, env);
-    const model = resolved && !String(resolved.api).startsWith("faux") ? resolved : undefined;
+    const model = usesDemo(spec) ? undefined : resolveModel(models.registry, spec, env);
 
     const parser = new RouteParser();
     let lastSent = 0;
