@@ -16,6 +16,7 @@ import {
   type SubagentRecord,
   type ToolResultMessage,
   type ToolSlot,
+  midRunReplyMessageId,
 } from "@kiko/protocol";
 import { HTML_RENDER_DEFAULT_HEIGHT } from "@kiko/protocol/html-render";
 import {
@@ -610,9 +611,9 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
       creationSource: "web",
     });
     if (data.reply.trim() !== "") {
-      push(`midrun:${data.operationId}:reply`, data.repliedAt, data.repliedAt, "completed", {
+      push(midRunReplyMessageId(data.operationId), data.repliedAt, data.repliedAt, "completed", {
         type: "assistant_message",
-        messageId: MessageId.make(`midrun:${data.operationId}:reply`),
+        messageId: MessageId.make(midRunReplyMessageId(data.operationId)),
         text: data.reply,
         streaming: false,
       });

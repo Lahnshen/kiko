@@ -1,5 +1,5 @@
 import { useMemo, useRef } from "react"
-import type { AssistantMessage, EntryRecord, LiveState, OAuthNeedsData, PendingAskItem, StepsById, SubagentRecord } from "@kiko/protocol"
+import { midRunReplyMessageId, type AssistantMessage, type EntryRecord, type LiveState, type OAuthNeedsData, type PendingAskItem, type StepsById, type SubagentRecord } from "@kiko/protocol"
 import { MessageId, type RunAttemptId, type RunId } from "@kiko/client/contracts/index"
 import type { ThreadPendingApproval } from "@kiko/client/state/threadRequests"
 import {
@@ -180,7 +180,7 @@ export function createTimelineProjector(): TimelineProjector {
               return [
                 user,
                 {
-                  id: MessageId.make(`midrun:${item.id}:reply`),
+                  id: MessageId.make(midRunReplyMessageId(item.id)),
                   role: "assistant",
                   text: item.sideReply,
                   runId: null,

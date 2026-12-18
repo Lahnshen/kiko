@@ -10,6 +10,12 @@ export const MIDRUN_ENTRY_KIND = "kiko.midrun"
 /** The entry kind a handoff's steer is placed as. The model reads it as a user message; the transcript draws nothing. */
 export const MIDRUN_STEER_KIND = "kiko.midrun.steer"
 
+/** The message id a side reply is drawn under, live and after reload alike. */
+export const midRunReplyMessageId = (operationId: string): string => `midrun:${operationId}:reply`
+
+/** A side reply is the user's answer, not the run's working output: the timeline never folds it into the run. */
+export const isMidRunReplyMessageId = (id: string): boolean => id.startsWith("midrun:") && id.endsWith(":reply")
+
 /** What the side responder decided: answered on its own, hand the message to the running agent, or stop the run. */
 export type MidRunRoute = "answer" | "handoff" | "stop"
 

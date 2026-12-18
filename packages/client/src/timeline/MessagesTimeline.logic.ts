@@ -1,3 +1,4 @@
+import { isMidRunReplyMessageId } from "@kiko/protocol";
 import * as DateTime from "effect/DateTime";
 import {
   isAssistantReplyBlank,
@@ -948,6 +949,7 @@ function liveSubagentCardEntryIds(entries: ReadonlyArray<TimelineEntry>): Readon
 function timelineEntryFoldRunId(entry: TimelineEntry, runlessKey: RunId | null): RunId | null {
   if (entry.kind === "work" && entry.entry.itemType === "system_notice") return null;
   if (entry.kind === "message" && entry.message.role === "assistant") {
+    if (isMidRunReplyMessageId(entry.message.id)) return null;
     return entry.message.runId ?? runlessKey;
   }
   if (entry.kind === "work") {
