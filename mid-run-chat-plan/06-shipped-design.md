@@ -43,8 +43,11 @@ MidRunEntryData = { operationId, text, reply, route, status, at, repliedAt }
      user's text plus a note of what the side reply already said;
    - `stop`: ends the run like the Stop button;
    - failure or timeout: status `failed`, route forced to `handoff`. A message is never dropped.
-   - side model: `backgroundModel` setting, else `BACKGROUND_MODEL`, else the chat's own model. A reasoning model is
-     asked for `reasoning: "low"` (the floor every provider accepts; `"minimal"` is rejected by some) with 1600 tokens.
+   - side model (`midrun/sideModel.ts`): `backgroundModel` setting, else `BACKGROUND_MODEL`, else the first fast model
+     (Haiku, Flash Lite, nano) the chat's own provider serves, else the chat's own model. A fast model answers with
+     reasoning off in ~1s; the chat model is asked for `reasoning: "low"` (the floor every provider accepts; `"minimal"`
+     is rejected by some) with 1600 tokens, ~8s to a first word on Iceman;
+   - frames are serialized, and the final one carries `midrunDone: [operationId]` so the client shows the reply whole.
 4. `chat.abort` aborts in-flight side replies for that session; their entries land as `cancelled` and nothing is handed off.
 
 ## Edge-loop turns (`apps/server/src/do/midrun/edgeTurn.ts`)
@@ -78,6 +81,17 @@ appending the exchange right away are both impossible (the exchange would land b
 - `turnItems` turns a `kiko.midrun` entry into a `user_message` with `inputIntent: "steer"` and an `assistant_message` in
   the *current* run (no new run starts). `kiko.midrun.steer` entries render nothing.
 - `queuedSends` shows a handoff's original text, so `QueueStrip` reads naturally.
+- A send made while the chat works is a side exchange from the start (`midRun` on the pending send): it never opens a
+  turn or resets the timer, and while side exchanges follow the run's latest response the working row trails them.
+- An edge turn is drawn as a live run from the bridge's streamed message: tool rows run until their results arrive, the
+  prompt sits above the run and stops reading "Sending…" once the edge loop answers. Each slice entry keeps its own time.
+
+### Against the reference recording
+
+Same: each message answered on its own in ~1s while the work runs, the tool row stays above the exchanges, the working
+row trails them, the main agent resumes below without re-answering, the task addition is obeyed.
+Different: no separate "Send now" button. A handoff already waits in `QueueStrip` with `Steer now`, and the reply
+arrives before such a button would be useful.
 
 ## Invariants the verification proves
 

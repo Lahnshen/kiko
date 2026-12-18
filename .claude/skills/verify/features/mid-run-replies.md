@@ -32,16 +32,23 @@ bun scripts/verify-midrun.ts --out /tmp/kiko-verify/midrun/<run>
 bun scripts/verify-midrun.ts --target https://<worker>.workers.dev --key <access-key>
 # Real browser on the edge path (build apps/web first: `cd apps/web && bun run build`); spawns wrangler dev
 bun scripts/verify-midrun-ui.ts --model opencode-go/iceman-contributor-free --out /tmp/kiko-verify/midrun-ui/<run>
+# The reference recording: three more messages 2.5s apart; checks reply per message, tool row above, working row last, BANANA
+bun scripts/verify-midrun-ui.ts --video --model opencode-go/iceman-contributor-free --out /tmp/kiko-verify/midrun-ui/<run>
 ```
 Observable end state: `N/N scenarios passed` (answer, reload, handoff, stop, rapid, idle, edge-answer, edge-handoff,
 edge-stop); per-scenario events/entries (`.sse.json` for edge scenarios) and `wrangler.log` land in `--out`. The UI
 driver prints PASS per step and leaves a screenshot per step; on failure, `failed-<step>.png` plus page text, composer
-HTML and the browser's `/api/chat` log in `results.json`.
+HTML and the browser's `/api/chat` log in `results.json`. With `--video`, `results.json` has `replyMs` per burst message
+(~0.8–1.4s with the fast side lane), `workingRowNotLast: 0` and `toolRowAnchoredSamples`, and `timeline.json` holds
+every sampled transcript state.
 
 ## Gotchas
 - Side-only streaming frames carry no rev bump; `socket-subscriptions.ts` must deliver them past the per-socket `seenRev` cursor (`isSideReplyOnly`).
 - `live.run.taskId` changes every generation step; identify a run by `live.run.first`.
-- Some providers reject `reasoning: "minimal"`; the side call uses `"low"`.
+- Some providers reject `reasoning: "minimal"`; the side call uses `"low"`. Iceman at `"low"` still takes ~8s to a first
+  word, hence the fast side lane (`midrun/sideModel.ts`): Haiku on the same provider answers in ~1s.
+- A live side reply holds back its last word while `streaming: true`; the server's final frame carries `midrunDone` so the
+  reply reads whole before its entry lands.
 - Run the live driver from a separate worktree if anything else is editing the checkout: wrangler dev hot-reloads mid-run otherwise.
 - A raw Durable Object stub answers every property with an RPC function, so `typeof stub.hook === "function"` is always
   true. The edge loop gets `edgeLoopStubOf(stub)`, which exposes only the lease methods TockDO has.
@@ -49,4 +56,6 @@ HTML and the browser's `/api/chat` log in `results.json`.
   (`isMidRunReplyMessageId`). Live, it is an optimistic message with no run id, so only a reload shows this.
 - The UI driver opens the app from the worker origin and routes `/api` to the network: a Playwright `route.fetch` +
   `fulfill` proxy buffers the SSE stream, and the edge turn then looks like it never streams.
-- An edge turn shows "Thinking" while it works and no tool rows; don't wait on a tool row.
+- An edge turn is drawn from the bridge's streamed message (`edgeLiveState`), with run id `run:<operationId>` until its
+  first slice lands. Its tool rows run until each `tool_result` frame arrives.
+- Wait for the *last* FINISHED bubble: a side reply can quote the task's FINISHED.
