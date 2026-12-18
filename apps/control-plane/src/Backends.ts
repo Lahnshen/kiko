@@ -1,4 +1,4 @@
-import { maxUploadBytes, type ConnectedBackend, type DeployFault } from "@kiko/protocol";
+import { maxUploadBytes, type BackendKind, type ConnectedBackend, type DeployFault } from "@kiko/protocol";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -7,7 +7,10 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-/** A user's backend as stored in D1 `user_backends`, with its secrets decrypted. */
+/**
+ * A user's backend as stored in D1 `user_backends`, with its secrets decrypted. A self-hosted server has no Cloudflare
+ * account, Worker or refresh token: every `cf*` field and `workerName` are null.
+ */
 export interface BackendRecord {
   readonly clerkUserId: string;
   readonly backendOrigin: string;
@@ -20,11 +23,17 @@ export interface BackendRecord {
   readonly maxFileBytes: number;
   readonly deployedVersion: string;
   readonly updatedAt: number;
+  /** The computer a server linked by the setup command runs on; absent or null otherwise. */
+  readonly serverName?: string | null;
 }
+
+/** Where a stored backend runs: only a Cloudflare deploy has an account. */
+const kindOf = (record: BackendRecord): BackendKind => (record.cfAccountId === null ? "self_hosted" : "cloudflare");
 
 /** What the signed-in user's browser gets for their backend. */
 export const toConnected = (record: BackendRecord, latestVersion: string): ConnectedBackend => ({
   backendOrigin: record.backendOrigin,
+  kind: kindOf(record),
   cfAccountId: record.cfAccountId,
   cfSubdomain: record.cfSubdomain,
   workerName: record.workerName,
@@ -32,7 +41,9 @@ export const toConnected = (record: BackendRecord, latestVersion: string): Conne
   maxFileBytes: Math.min(record.maxFileBytes, maxUploadBytes(record.r2Enabled)),
   deployedVersion: record.deployedVersion,
   latestVersion,
-  updateAvailable: record.deployedVersion !== latestVersion,
+  ...(record.serverName ? { serverName: record.serverName } : {}),
+  // The control plane can only update a backend it deployed; a self-hosted server updates itself.
+  updateAvailable: kindOf(record) === "cloudflare" && record.deployedVersion !== latestVersion,
   updatedAt: record.updatedAt,
 });
 
@@ -59,8 +70,11 @@ const Row = Schema.Struct({
   max_file_bytes: Schema.Number,
   deployed_version: Schema.String,
   updated_at: Schema.Number,
+  server_name: Schema.NullOr(Schema.String),
 });
 const decodeRow = Schema.decodeUnknownEffect(Row);
+const COLUMNS = `clerk_user_id, backend_origin, access_key_enc, cf_account_id, cf_subdomain, worker_name,
+  cf_refresh_token_enc, r2_enabled, max_file_bytes, deployed_version, updated_at, server_name`;
 
 const DEPLOY_EVENTS_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const AES_KEY_CACHE_MAX_ENTRIES = 16;
@@ -186,6 +200,23 @@ const decrypt = Effect.fnUntraced(function* (stored: string, masterKey: string |
   return textDecoder.decode(plain);
 });
 
+const toRecord = Effect.fnUntraced(function* (row: typeof Row.Type, masterKey: string | undefined, includeRefreshToken: boolean) {
+  return {
+    clerkUserId: row.clerk_user_id,
+    backendOrigin: row.backend_origin,
+    accessKey: yield* decrypt(row.access_key_enc, masterKey),
+    cfAccountId: row.cf_account_id,
+    cfSubdomain: row.cf_subdomain,
+    workerName: row.worker_name,
+    cfRefreshToken: includeRefreshToken && row.cf_refresh_token_enc ? yield* decrypt(row.cf_refresh_token_enc, masterKey) : null,
+    r2Enabled: row.r2_enabled === 1,
+    maxFileBytes: row.max_file_bytes,
+    deployedVersion: row.deployed_version,
+    updatedAt: row.updated_at,
+    serverName: row.server_name,
+  } satisfies BackendRecord;
+});
+
 /**
  * D1 `kiko-auth`: which backend each Clerk user owns, and deploy telemetry. The schema is created by
  * `apps/control-plane/migrations`, never at request time.
@@ -203,8 +234,17 @@ export class Backends extends Context.Service<
       clerkUserId: string,
       options?: BackendGetOptions,
     ) => Effect.Effect<BackendRecord | null, SecretUnreadable>;
+    /** The backend stored under a relay origin (`relay://<id>`): how a linked server's agent is recognised. */
+    readonly getByRelay: (
+      db: D1Database,
+      masterKey: string | undefined,
+      relayOrigin: string,
+    ) => Effect.Effect<BackendRecord | null, SecretUnreadable>;
     readonly put: (db: D1Database, masterKey: string | undefined, record: BackendRecord) => Effect.Effect<void, SecretUnreadable>;
-    readonly remove: (db: D1Database, clerkUserId: string) => Effect.Effect<void>;
+    /** Records the release a backend runs now. Changes nothing unless the user still has that backend. */
+    readonly setVersion: (db: D1Database, clerkUserId: string, backendOrigin: string, version: string) => Effect.Effect<void>;
+    /** Deletes the user's backend; answers the origin it had, or null when there was none. */
+    readonly remove: (db: D1Database, clerkUserId: string) => Effect.Effect<string | null>;
     readonly recordEvent: (
       db: D1Database,
       event: {
@@ -230,11 +270,7 @@ export const layer = Layer.succeed(
       if (cached !== undefined) return cached;
       const raw = yield* Effect.promise(() =>
         db
-          .prepare(
-            `SELECT clerk_user_id, backend_origin, access_key_enc, cf_account_id, cf_subdomain, worker_name,
-                    cf_refresh_token_enc, r2_enabled, max_file_bytes, deployed_version, updated_at
-             FROM user_backends WHERE clerk_user_id = ?1`,
-          )
+          .prepare(`SELECT ${COLUMNS} FROM user_backends WHERE clerk_user_id = ?1`)
           .bind(clerkUserId)
           .first(),
       );
@@ -243,22 +279,16 @@ export const layer = Layer.succeed(
         return null;
       }
       const row = yield* Effect.orDie(decodeRow(raw));
-      const record: BackendRecord = {
-        clerkUserId: row.clerk_user_id,
-        backendOrigin: row.backend_origin,
-        accessKey: yield* decrypt(row.access_key_enc, masterKey),
-        cfAccountId: row.cf_account_id,
-        cfSubdomain: row.cf_subdomain,
-        workerName: row.worker_name,
-        cfRefreshToken:
-          includeRefreshToken && row.cf_refresh_token_enc ? yield* decrypt(row.cf_refresh_token_enc, masterKey) : null,
-        r2Enabled: row.r2_enabled === 1,
-        maxFileBytes: row.max_file_bytes,
-        deployedVersion: row.deployed_version,
-        updatedAt: row.updated_at,
-      };
+      const record = yield* toRecord(row, masterKey, includeRefreshToken);
       writeCachedBackend(db, cacheKey, record, includeRefreshToken || row.cf_refresh_token_enc === null, now);
       return record;
+    }),
+    getByRelay: Effect.fn("Backends.getByRelay")(function* (db, masterKey, relayOrigin) {
+      const raw = yield* Effect.promise(() =>
+        db.prepare(`SELECT ${COLUMNS} FROM user_backends WHERE backend_origin = ?1`).bind(relayOrigin).first(),
+      );
+      if (raw === null) return null;
+      return yield* toRecord(yield* Effect.orDie(decodeRow(raw)), masterKey, false);
     }),
     put: Effect.fn("Backends.put")(function* (db, masterKey, record) {
       const accessKeyEnc = yield* encrypt(record.accessKey, masterKey);
@@ -268,8 +298,8 @@ export const layer = Layer.succeed(
           .prepare(
             `INSERT INTO user_backends (
                clerk_user_id, backend_origin, access_key_enc, cf_account_id, cf_subdomain,
-               worker_name, cf_refresh_token_enc, r2_enabled, max_file_bytes, deployed_version, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+               worker_name, cf_refresh_token_enc, r2_enabled, max_file_bytes, deployed_version, updated_at, server_name
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(clerk_user_id) DO UPDATE SET
                backend_origin = excluded.backend_origin,
                access_key_enc = excluded.access_key_enc,
@@ -280,7 +310,8 @@ export const layer = Layer.succeed(
                r2_enabled = excluded.r2_enabled,
                max_file_bytes = excluded.max_file_bytes,
                deployed_version = excluded.deployed_version,
-               updated_at = excluded.updated_at`,
+               updated_at = excluded.updated_at,
+               server_name = excluded.server_name`,
           )
           .bind(
             record.clerkUserId,
@@ -294,14 +325,29 @@ export const layer = Layer.succeed(
             record.maxFileBytes,
             record.deployedVersion,
             record.updatedAt,
+            record.serverName ?? null,
           )
           .run(),
       );
       invalidateCachedBackend(db, record.clerkUserId);
     }),
-    remove: Effect.fn("Backends.remove")(function* (db, clerkUserId) {
-      yield* Effect.promise(() => db.prepare("DELETE FROM user_backends WHERE clerk_user_id = ?1").bind(clerkUserId).run());
+    setVersion: Effect.fn("Backends.setVersion")(function* (db, clerkUserId, backendOrigin, version) {
+      const now = yield* Clock.currentTimeMillis;
+      // Narrow on purpose: writing the whole record back could undo a backend change made since it was read.
+      yield* Effect.promise(() =>
+        db
+          .prepare("UPDATE user_backends SET deployed_version = ?1, updated_at = ?2 WHERE clerk_user_id = ?3 AND backend_origin = ?4")
+          .bind(version, now, clerkUserId, backendOrigin)
+          .run(),
+      );
       invalidateCachedBackend(db, clerkUserId);
+    }),
+    remove: Effect.fn("Backends.remove")(function* (db, clerkUserId) {
+      const removed = yield* Effect.promise(() =>
+        db.prepare("DELETE FROM user_backends WHERE clerk_user_id = ?1 RETURNING backend_origin").bind(clerkUserId).first<{ backend_origin: string }>(),
+      );
+      invalidateCachedBackend(db, clerkUserId);
+      return removed?.backend_origin ?? null;
     }),
     recordEvent: Effect.fn("Backends.recordEvent")(function* (db, event) {
       const now = yield* Clock.currentTimeMillis;

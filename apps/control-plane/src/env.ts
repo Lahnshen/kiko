@@ -2,6 +2,8 @@ export interface ControlPlaneEnv {
   readonly ASSETS: Fetcher;
   readonly AUTH_DB: D1Database;
   readonly CONNECT_JOBS: DurableObjectNamespace<import("./ConnectJob.js").ConnectJob>;
+  /** One relay per server linked by the setup command, named by its relay id (see ServerRelay). */
+  readonly SERVER_RELAY: DurableObjectNamespace<import("./ServerRelay.js").ServerRelay>;
   readonly CLERK_JWKS_URL: string;
   readonly CLERK_ISSUER: string;
   readonly CF_OAUTH_CLIENT_ID: string;

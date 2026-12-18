@@ -12,7 +12,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons"
 import { useFlash } from "~/hooks/useFlash"
-import { MAIN_THREAD_ID } from "@kiko/protocol"
+import { isRelayOrigin, MAIN_THREAD_ID } from "@kiko/protocol"
 import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, type ReactElement, useEffect, useMemo, useRef, useState } from "react"
 import { Checkbox, Input, Select, Switch, Textarea } from "~/components/ui/controls"
@@ -435,8 +435,10 @@ function ScheduledTaskModalForm({
   const localTz = useMemo(() => getLocalTimezoneLabel(), [])
 
   const webhookPreviewUrl = useMemo(() => {
+    const storedOrigin = getBackendConfig()?.backendOrigin
+    if (storedOrigin && isRelayOrigin(storedOrigin)) return null
     const backendOrigin =
-      getBackendConfig()?.backendOrigin?.replace(/\/+$/, "") ||
+      storedOrigin?.replace(/\/+$/, "") ||
       (typeof window !== "undefined" && window.location?.origin ? window.location.origin : "")
     const slug =
       webhookSlugFromTarget(initialDraft?.watchTarget) ??
@@ -481,6 +483,7 @@ function ScheduledTaskModalForm({
   )
 
   const handleCopyWebhook = async () => {
+    if (webhookPreviewUrl === null) return
     try {
       await navigator.clipboard.writeText(webhookPreviewUrl)
       flashCopiedWebhook(true)
@@ -871,6 +874,10 @@ function ScheduledTaskModalForm({
                   <AppIcon icon={Message01Icon} size={14} strokeWidth={1.5} className="shrink-0 text-muted" />
                   <span>Runs when an incoming Telegram message arrives on your connected surface.</span>
                 </div>
+              ) : webhookPreviewUrl === null ? (
+                <div className="rounded-[var(--yk-radius-card)] bg-[var(--yk-group-band)] px-3 py-2 text-footnote text-secondary">
+                  Webhooks need a public address, which a computer linked with the setup command doesn't have. Connect your server by its HTTPS address to use them.
+                </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="min-w-0 flex-1 truncate rounded-[var(--yk-radius-pill)] border-0 bg-[var(--yk-bg-field)] px-3 py-1.5 font-mono text-caption text-secondary">
@@ -1012,7 +1019,11 @@ function ScheduledTaskModalForm({
             ) : (
               <div className="flex items-center gap-1.5 text-caption text-muted">
                 <AppIcon icon={Globe02Icon} size={14} strokeWidth={1.5} className="shrink-0" />
-                <span className="truncate">Runs in the cloud, even when the app is closed</span>
+                <span className="truncate">
+                  {getBackendConfig()?.kind === "self_hosted"
+                    ? "Runs on your server while it's on, even when the app is closed"
+                    : "Runs in the cloud, even when the app is closed"}
+                </span>
               </div>
             )}
           </div>

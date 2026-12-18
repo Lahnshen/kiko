@@ -26,9 +26,16 @@
     }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "CONNECT_JOBS", "class_name": "ConnectJob" }]
+    "bindings": [
+      { "name": "CONNECT_JOBS", "class_name": "ConnectJob" },
+      // One per server linked by the self-host setup command: carries its traffic over the WebSocket it keeps open.
+      { "name": "SERVER_RELAY", "class_name": "ServerRelay" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ConnectJob"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ConnectJob"] },
+    { "tag": "v2", "new_sqlite_classes": ["ServerRelay"] }
+  ],
   "analytics_engine_datasets": [{ "binding": "RUM", "dataset": "kiko_rum" }],
   "assets": {
     "directory": "../web/dist",

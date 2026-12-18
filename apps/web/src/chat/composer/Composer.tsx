@@ -101,8 +101,9 @@ import { isChunkLoadError, reloadOnceForChunkLoadError } from "~/lib/chunkReload
 import { limits } from "~/lib/limits"
 import { reconnectNow } from "~/backend/calls"
 import { openSignIn, refreshBackend } from "~/backend/actions"
+import { useKikoAuth } from "~/backend/auth-react"
 import { reportAndNull } from "~/lib/expected"
-import { isConnected, phaseCopy } from "~/backend/connection-model"
+import { isConnected, phaseCopy, type BackendPlace } from "~/backend/connection-model"
 import { createEdgeChatWarmer } from "~/backend/edge-chat-warm"
 import { toast } from "~/components/ui/toast"
 import { updateBackend } from "~/lib/cloudflare-onboarding"
@@ -529,6 +530,8 @@ function useMainPaneFileDrop(
 
 const ConnectionNotice = memo(function ConnectionNotice() {
   const connection = useConnection()
+  const auth = useKikoAuth()
+  const place: BackendPlace = !auth.enabled ? "this_server" : auth.backend?.kind === "self_hosted" ? "own_server" : "cloudflare"
   const [now, setNow] = useState(() => Date.now())
   const [updating, setUpdating] = useState(false)
   // A backoff shows a live countdown: tick once a second while it lasts.
@@ -540,7 +543,7 @@ const ConnectionNotice = memo(function ConnectionNotice() {
     return () => window.clearInterval(timer)
   }, [connection])
 
-  const copy = phaseCopy(connection, now)
+  const copy = phaseCopy(connection, now, place)
   if (!copy) return null
   const act = () => {
     switch (copy.action?.kind) {

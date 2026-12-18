@@ -23,6 +23,7 @@ import {
   isWebSocketUpgrade,
   resolveRequestOwner,
 } from "./access.js";
+import { isSameOriginRequest, sessionCookie, verifySession } from "./session.js";
 
 /** Why a request was refused. `reason` is a stable code (`invalid_access_key`, `jwt_expired`, ...). */
 export class AccessDenied extends Schema.TaggedError<AccessDenied, { readonly brand: unique symbol }>()("AccessDenied", {
@@ -82,7 +83,7 @@ function jwtReason(error: Jwt.JwtError): string {
 
 /**
  * Who a backend request is from: the deployed access key (`Authorization: Bearer`, or the `kiko.auth.*` WebSocket
- * subprotocol), or a Cloudflare Access JWT. Built once per isolate; Access key sets are
+ * subprotocol), a same-origin session cookie minted from that key, or a Cloudflare Access JWT. Built once per isolate; Access key sets are
  * fetched on first use and cached with a TTL, a cooldown and refetch on an unknown `kid` (`Jwks.makeRemote`).
  */
 export class AccessVerifier extends Context.Service<
@@ -165,7 +166,15 @@ export const layer = Layer.effect(
         if (presented && constantTimeEqual(yield* Effect.promise(() => accessKeyDigest(presented)), expected)) {
           return keyOwner;
         }
-        if (!env.ACCESS_TEAM_DOMAIN) return yield* new AccessDenied({ reason: "invalid_access_key" });
+        // A browser on the backend's own origin (self-hosted) carries the session it traded the key for.
+        const session = presented ? null : sessionCookie(request);
+        if (session !== null && isSameOriginRequest(request)) {
+          const now = yield* Clock.currentTimeMillis;
+          if (yield* Effect.promise(() => verifySession(session, accessKey, now))) return keyOwner;
+        }
+        if (!env.ACCESS_TEAM_DOMAIN) {
+          return yield* new AccessDenied({ reason: session !== null ? "invalid_session" : "invalid_access_key" });
+        }
       }
       const teamDomain = env.ACCESS_TEAM_DOMAIN?.trim();
       const aud = env.ACCESS_AUD?.trim();

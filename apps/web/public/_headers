@@ -22,6 +22,8 @@
   Cache-Control: no-cache
 /build-meta.json
   Cache-Control: no-cache
+/selfhost/*
+  Cache-Control: no-cache
 /brand/*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 /*

@@ -1,18 +1,23 @@
-import { GatewayRefusal, KIKO_GATEWAY_HEADER } from "@kiko/protocol";
+import { GatewayRefusal, isRelayOrigin, KIKO_GATEWAY_HEADER, selfHostedOrigin } from "@kiko/protocol";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { ControlPlaneEnv } from "./env.js";
 import * as GatewaySession from "./GatewaySession.js";
+import { fetchBackend } from "./ServerRelay.js";
 
 /** Backend paths app.kiko.works passes through to the signed-in user's own backend: all of `/api` but its own, and `/ws`. */
 export const isGatewayPath = (pathname: string): boolean =>
   (pathname.startsWith("/api/") && !pathname.startsWith("/api/control/")) ||
   pathname === "/ws";
 
-/** A backend origin the gateway forwards to: a Worker on workers.dev, as every deploy creates. */
-const FORWARDABLE_ORIGIN = /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/;
+/**
+ * A backend origin the gateway forwards to: public HTTPS, as every deploy's workers.dev origin is and as a self-hosted
+ * server must be, or a server linked through the relay. The session names it only after the control plane probed or
+ * linked it, so this is a second line of defence.
+ */
+export const isForwardableOrigin = (origin: string): boolean => isRelayOrigin(origin) || selfHostedOrigin(origin) === origin;
 
 /** The sandbox every backend response opens in: scripts and forms run, but never with app.kiko.works' origin. */
 const BACKEND_CONTENT_SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
@@ -117,14 +122,13 @@ export const forward = Effect.fn("Gateway.forward")(function* (request: Request,
     backend = session.value;
     cacheSession(cookie, masterKey, backend, now);
   }
-  if (!FORWARDABLE_ORIGIN.test(backend.origin)) return refuse("no_backend", 404);
+  if (!isForwardableOrigin(backend.origin)) return refuse("no_backend", 404);
 
   const startedAt = yield* Clock.currentTimeMillis;
   const answered = yield* Effect.tryPromise({
     try: () =>
       // A pass-through forwards the raw request, its streamed body and a WebSocket upgrade, which HttpClient does not model.
-      // @effect-diagnostics-next-line globalFetchInEffect:off
-      fetch(`${backend.origin}${url.pathname}${url.search}`, {
+      fetchBackend(env, backend.origin, `${url.pathname}${url.search}`, {
         method: request.method,
         headers: upstreamHeaders(request.headers, backend.key),
         body: request.method === "GET" || request.method === "HEAD" ? null : request.body,

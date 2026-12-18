@@ -1,0 +1,14 @@
+# Build context is the repository root; keep it to what the server and web builds read.
+**/node_modules
+**/.git
+.git
+**/dist
+**/.split-dist
+**/.wrangler
+**/coverage
+**/.dev.vars*
+**/kiko-data
+**/*.log
+tock-audits
+plan
+package-plan

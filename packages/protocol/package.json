@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./work-log/*": "./src/work-log/*.ts",
     "./capped-body": "./src/capped-body.ts",
+    "./relay": "./src/relay.ts",
     "./surface": "./src/surface/index.ts",
     "./html-render": "./src/html-render.ts",
     "./visual": "./src/visual/index.ts",

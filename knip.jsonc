@@ -18,6 +18,9 @@
       // build-server-packs.ts passes these specifiers as strings to esbuild stdin, so knip cannot see the imports.
       "ignoreDependencies": ["defu", "es-toolkit", "rou3", "ufo", "valibot"]
     },
+    "apps/selfhost": {
+      "entry": ["src/main.ts", "scripts/*.ts", "test/**/*.test.ts", "test/**/*.node.ts", "e2e/**/*.test.ts"]
+    },
     "apps/artifacts": {
       "entry": [
         "src/main.tsx",

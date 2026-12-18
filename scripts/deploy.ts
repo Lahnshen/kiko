@@ -50,6 +50,8 @@ step("web build (chunk-cycle guard)", ["bun", "run", "build"])
 step("budget", ["bun", "run", "budget"])
 step("boot closure denylist", ["bun", "run", "boot-closure"])
 step("headless backend bundle", ["bun", "run", "--cwd", "apps/server", "build:headless"])
+// The setup command's download (/install.sh and selfhost/kiko-selfhost.tar.gz), from the backend build just made.
+step("self-host bundle", ["bun", "apps/selfhost/scripts/pack.ts"])
 step("backend startup budget", ["bun", "scripts/startup-budget.ts"])
 
 const buildMeta = JSON.parse(readFileSync(join(DIST, "build-meta.json"), "utf8")) as { buildId?: string }

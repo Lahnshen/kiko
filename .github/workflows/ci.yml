@@ -31,6 +31,9 @@ jobs:
       - run: bun run --cwd apps/server build
       - run: bun run verify:reconnect --split
         timeout-minutes: 4
+      # The self-hosted runner: the same builds on workerd with a data directory, cookie sign-in and a restart.
+      - run: bun run --cwd apps/selfhost test:e2e
+        timeout-minutes: 4
       - name: Start the server on the demo model
         run: |
           printf 'DEV_ALLOW_ANON=1\nVAULT_MASTER_KEY=ci-%s\n' "$RANDOM$RANDOM$RANDOM" > apps/server/.dev.vars

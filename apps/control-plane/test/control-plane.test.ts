@@ -637,7 +637,8 @@ describe("the /api gateway", () => {
 
   it("answers its own refusals, typed and marked as the gateway's", async () => {
     await stored("user_gw_gone", "https://gone.fake-sub.workers.dev");
-    await stored("user_gw_foreign", "https://evil.example.com");
+    // Plain HTTP is never forwarded, whatever a session says.
+    await stored("user_gw_foreign", "http://evil.example.com");
     await stored("user_gw_ok", "https://yuki.fake-sub.workers.dev");
     const ok = await sessionOf("user_gw_ok");
     const [iv, sealed] = ok.slice("__Host-kiko_gw=".length).split(".");
@@ -684,6 +685,106 @@ describe("the /api gateway", () => {
         "kiko_gw_exp=; Path=/; Secure; SameSite=Strict; Max-Age=0",
       ]);
     }
+  });
+});
+
+describe("self-hosted backends", () => {
+  const connectSelfHosted = (user: string, origin: string, accessKey = "self-hosted-key") =>
+    control(user, "/api/control/backend/self-hosted", { method: "POST", body: JSON.stringify({ origin, accessKey }) });
+  const refusal = async (res: Response) => [res.status, ((await res.json()) as { code?: string }).code];
+
+  it("connects a server by its public address and key, and the gateway forwards to it with that key", async () => {
+    // A pasted sign-in link carries a path and the key in its fragment: only the origin is kept.
+    const res = await connectSelfHosted("user_self", "https://kiko.selfhost.test/#kiko-key=abc", "  self-hosted-key \n");
+    expect(res.status).toBe(200);
+    const { backend } = (await res.json()) as { backend: Record<string, unknown> };
+    expect(backend).toEqual({
+      backendOrigin: "https://kiko.selfhost.test",
+      kind: "self_hosted",
+      cfAccountId: null,
+      cfSubdomain: null,
+      workerName: null,
+      r2Enabled: true,
+      maxFileBytes: 31457280,
+      deployedVersion: "0.4.0",
+      latestVersion: testEnv.KIKO_SERVER_VERSION,
+      updateAvailable: false,
+      updatedAt: expect.any(Number),
+    });
+    const cookies = res.headers.getSetCookie();
+    expect(cookies[0]).toMatch(/^__Host-kiko_gw=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Strict/);
+    expect(await storedKey("user_self")).toBe("self-hosted-key");
+    expect(await deployEvents("user_self")).toEqual([
+      { action: "connect", ok: 1, fault: null, detail: "self_hosted https://kiko.selfhost.test v0.4.0 r2=true" },
+    ]);
+
+    const synced = (await (await control("user_self", "/api/control/backend")).json()) as { backend: { kind: string } };
+    expect(synced.backend.kind).toBe("self_hosted");
+
+    const echoed = await worker.fetch(
+      new Request("https://app.kiko.works/api/v1/echo?x=1", { headers: { cookie: cookies[0]!.split(";")[0]! } }),
+      testEnv,
+    );
+    expect(await echoed.json()).toMatchObject({
+      host: "kiko.selfhost.test",
+      path: "/api/v1/echo?x=1",
+      authorization: "Bearer self-hosted-key",
+      cookie: null,
+    });
+  });
+
+  it("refuses an address the cloud cannot reach, and stores nothing", async () => {
+    const answers = await Promise.all(
+      [
+        "http://kiko.selfhost.test",
+        "https://localhost:8787",
+        "https://kiko.local",
+        "https://192.168.1.20",
+        "https://100.101.102.103",
+        "https://[::1]:8787",
+        "https://app.kiko.works",
+        "https://user:pass@kiko.selfhost.test",
+        "not a url",
+      ].map(async (origin) => refusal(await connectSelfHosted("user_self_bad", origin))),
+    );
+    expect(answers).toEqual(Array.from({ length: 9 }, () => [400, "invalid_origin"]));
+    expect(await storedKey("user_self_bad")).toBeNull();
+  });
+
+  it("tells the user what is wrong with a server it cannot use", async () => {
+    expect(await refusal(await connectSelfHosted("user_self_down", "https://down.selfhost.test"))).toEqual([400, "unreachable"]);
+    expect(await refusal(await connectSelfHosted("user_self_blog", "https://blog.selfhost.test"))).toEqual([400, "not_a_kiko_server"]);
+    expect(await refusal(await connectSelfHosted("user_self_key", "https://kiko.selfhost.test", "wrong-key"))).toEqual([400, "invalid_access_key"]);
+
+    await fake({ selfHostedProtocol: 3 });
+    expect(await refusal(await connectSelfHosted("user_self_old", "https://kiko.selfhost.test"))).toEqual([400, "server_outdated"]);
+    await fake({ selfHostedProtocol: 5 });
+    expect(await refusal(await connectSelfHosted("user_self_new", "https://kiko.selfhost.test"))).toEqual([400, "app_outdated"]);
+
+    // The gateway never follows a redirect, so the probe does not either.
+    await fake({ selfHostedProtocol: 4, selfHostedRedirects: true });
+    expect(await refusal(await connectSelfHosted("user_self_moved", "https://kiko.selfhost.test"))).toEqual([400, "redirected"]);
+    expect((await fake()).redirectsFollowed).toBe(0);
+
+    for (const user of ["user_self_down", "user_self_blog", "user_self_key", "user_self_old", "user_self_new", "user_self_moved"]) {
+      expect(await storedKey(user)).toBeNull();
+    }
+    expect(await deployEvents("user_self_key")).toEqual([
+      { action: "connect", ok: 0, fault: "user", detail: "self_hosted invalid_access_key" },
+    ]);
+  });
+
+  it("replaces a Cloudflare backend, which only a deploy can update", async () => {
+    await connectSelfHosted("user_self_switch", "https://kiko.selfhost.test");
+    const record = await controlRuntime.runPromise(
+      Effect.flatMap(Backends.Backends, (backends) => backends.get(testEnv.AUTH_DB, testEnv.CONTROL_PLANE_MASTER_KEY, "user_self_switch")),
+    );
+    expect(record).not.toBeNull();
+    expect(Backends.toConnected({ ...record!, deployedVersion: "0.0.1" }, "9.9.9").updateAvailable).toBe(false);
+    expect(Backends.toConnected({ ...record!, cfAccountId: "acc", deployedVersion: "0.0.1" }, "9.9.9")).toMatchObject({
+      kind: "cloudflare",
+      updateAvailable: true,
+    });
   });
 });
 

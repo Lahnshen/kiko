@@ -19,6 +19,8 @@ import type { AuthState } from "~/backend/AuthSession"
 import { retireL0Paint } from "~/lib/l0"
 import { markOnboardingDone } from "~/lib/onboarding-flag"
 import { ConnectJobPanel } from "./ConnectJobPanel"
+import { SelfHostedSetup } from "./SelfHostedSetup"
+import { backendAddress, backendName } from "~/backend/backend-display"
 import {
   CF_TOKEN_TEMPLATE_URL,
   clearPendingConnectJob,
@@ -267,6 +269,7 @@ export function OnboardingOverlay({
   const [cfPhase, setCfPhase] = useState<"idle" | "redirecting" | "exchanging" | "deploying" | "choose_account">("idle")
   const [cfError, setCfError] = useState<string | null>(null)
   const [tokenMode, setTokenMode] = useState(false)
+  const [serverMode, setServerMode] = useState(false)
   const [cfTokenDraft, setCfTokenDraft] = useState("")
   const [pendingGrant, setPendingGrant] = useState<{
     readonly accessToken: string
@@ -280,6 +283,10 @@ export function OnboardingOverlay({
     clearPendingConnectJob()
     setConnectJobId(null)
     void refreshBackend().then(() => setStep(1))
+  }, [refreshBackend])
+  const finishLinkedServer = useCallback(async () => {
+    await refreshBackend()
+    setStep(1)
   }, [refreshBackend])
   const startOverConnectJob = useCallback(() => {
     clearPendingConnectJob()
@@ -451,6 +458,7 @@ export function OnboardingOverlay({
     setWakeWarning(null)
     setExpandedProvider(null)
     setTokenMode(false)
+    setServerMode(false)
   }
 
   const handleConnectCloudflare = async () => {
@@ -678,8 +686,12 @@ export function OnboardingOverlay({
                 {!isSignedIn
                   ? "She’s asleep for now. Sign in and she’ll start waking up."
                   : backend
-                    ? "Your private Cloudflare backend is connected and ready."
-                    : "Connect your Cloudflare account so Yuki runs privately on your own Worker and SQLite."}
+                    ? backend.kind === "self_hosted"
+                      ? "Your own Kiko server is connected and ready."
+                      : "Your private Cloudflare backend is connected and ready."
+                    : serverMode
+                      ? "Yuki can run on your own computer or server instead."
+                      : "Connect your Cloudflare account so Yuki runs privately on your own Worker and SQLite."}
               </p>
 
               {authNotice && <SignInNotice notice={authNotice} />}
@@ -798,10 +810,10 @@ export function OnboardingOverlay({
                     <span className="size-2 shrink-0 rounded-full bg-[var(--yk-green)]" />
                     <div className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-footnote font-medium text-primary">
-                        {backend.workerName || "kiko"}
+                        {backendName(backend)}
                       </span>
                       <span className="truncate font-mono text-caption text-muted">
-                        {backend.backendOrigin}
+                        {backendAddress(backend)}
                       </span>
                     </div>
                   </div>
@@ -813,6 +825,16 @@ export function OnboardingOverlay({
                     Continue
                   </button>
                 </div>
+              ) : serverMode ? (
+                <SelfHostedSetup
+                  getToken={getToken}
+                  onLinked={finishLinkedServer}
+                  onConnected={() => setStep(1)}
+                  onBack={() => {
+                    setServerMode(false)
+                    setCfError(null)
+                  }}
+                />
               ) : tokenMode ? (
                 <div className="flex flex-col gap-2.5">
                   <a
@@ -893,6 +915,16 @@ export function OnboardingOverlay({
                     className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-[var(--yk-radius-pill)] border-0 bg-transparent text-footnote font-medium text-secondary transition-colors duration-base hover:bg-hover hover:text-primary"
                   >
                     Or paste a Cloudflare API token
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setServerMode(true)
+                      setCfError(null)
+                    }}
+                    className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-[var(--yk-radius-pill)] border-0 bg-transparent text-footnote font-medium text-secondary transition-colors duration-base hover:bg-hover hover:text-primary"
+                  >
+                    Or use your own computer or server
                   </button>
                 </div>
               )}

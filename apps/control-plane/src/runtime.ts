@@ -8,6 +8,7 @@ import * as ClerkVerifier from "./ClerkVerifier.js";
 import * as Cloudflare from "./Cloudflare.js";
 import * as ComposioCatalog from "./ComposioCatalog.js";
 import * as Reachability from "./Reachability.js";
+import * as SelfHosted from "./SelfHosted.js";
 import * as ServerBundle from "./ServerBundle.js";
 
 /** The control plane isolate's one runtime, shared by the Worker entry and the ConnectJob objects it hosts. */
@@ -17,6 +18,7 @@ export const controlRuntime = ManagedRuntime.make(
     Cloudflare.layer,
     ComposioCatalog.layer,
     Reachability.layer,
+    SelfHosted.layer,
     ServerBundle.layer,
     Backends.layer,
   ).pipe(

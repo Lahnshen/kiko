@@ -1,3 +1,4 @@
+import { BackendKind } from "@kiko/protocol"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
@@ -10,6 +11,10 @@ import { withStorage } from "~/lib/web-storage"
 /** The signed-in user's backend, as the control plane hands it over and localStorage keeps it. */
 export const StoredBackend = Schema.Struct({
   backendOrigin: Schema.String,
+  /** A Cloudflare deploy or the user's own server; configs stored before self-hosting have none and are Cloudflare. */
+  kind: Schema.optionalKey(BackendKind),
+  /** A server linked by the setup command: the computer it runs on. */
+  serverName: Schema.optionalKey(Schema.String),
   /** The Clerk user this backend belongs to. A config is only ever used for that user. */
   clerkUserId: Schema.String,
   cfAccountId: Schema.NullOr(Schema.String),

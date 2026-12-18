@@ -1,4 +1,4 @@
-import { CURRENT_RELEASE, KIKO_API } from "@kiko/protocol"
+import { CURRENT_RELEASE, KIKO_API, selfHostedUpdateCommand } from "@kiko/protocol"
 import { Skeleton } from "~/components/ui/skeleton"
 import {
   Alert02Icon,
@@ -59,6 +59,9 @@ import {
 import { useWorkspaceStore, type SettingsSectionId } from "~/state/workspace-store"
 import { reconnectNow } from "~/backend/calls"
 import { reloadPage } from "~/lib/reload"
+import { forgetRememberedScreen } from "~/lib/l0"
+import { signOutOfServer } from "~/backend/server-session"
+import { backendAddress, backendName, isLinkedServer } from "~/backend/backend-display"
 
 interface NavItem {
   readonly id: SettingsSectionId
@@ -449,6 +452,15 @@ export function SettingsDialog() {
     } finally {
       setDisconnectingBackend(false)
     }
+  }
+
+  /** Ends this browser's session on a self-hosted server, and drops what it remembered from it, cached screens included. */
+  const handleSignOutOfServer = async () => {
+    clearQueries()
+    forgetRememberedScreen()
+    setSettingsOpen(false)
+    await signOutOfServer()
+    reloadPage("signed-out")
   }
 
   const handleSignOut = async () => {
@@ -1393,8 +1405,11 @@ export function SettingsDialog() {
                     Your backend
                   </h3>
                   <p className="mt-0 mb-4 text-footnote text-secondary">
-                    Yuki runs on a private Cloudflare Worker and SQLite Durable Object inside your
-                    own account.
+                    {!authEnabled
+                      ? "Yuki runs on this Kiko server, which keeps all of its data on its own disk."
+                      : backend?.kind === "self_hosted"
+                        ? "Yuki runs on a Kiko server you host yourself, reached through app.kiko.works."
+                        : "Yuki runs on a private Cloudflare Worker and SQLite Durable Object inside your own account."}
                   </p>
 
                   <div className="mb-4 flex items-center justify-between gap-4 rounded-[var(--yk-radius-modal)] bg-control p-4">
@@ -1411,22 +1426,33 @@ export function SettingsDialog() {
                       <div className="flex min-w-0 flex-col gap-1">
                         <span className="flex items-center gap-2 text-body font-medium text-primary">
                           <span className="size-2 shrink-0 rounded-full bg-[var(--yk-green)]" />
-                          <span className="truncate">{backend.workerName || "kiko"}</span>
+                          <span className="truncate">
+                            {backendName(backend)}
+                          </span>
                         </span>
                         <span className="truncate font-mono text-caption text-secondary">
-                          {backend.backendOrigin}
+                          {backendAddress(backend)}
                         </span>
                         <span className="text-caption text-muted">
                           Version {backend.deployedVersion ?? "unknown"}
-                          {backend.updateAvailable && backend.latestVersion
-                            ? ` — ${backend.latestVersion} available`
-                            : " — up to date"}
+                          {backend.kind === "self_hosted"
+                            ? isLinkedServer(backend)
+                              ? " — to update, run this on that computer:"
+                              : " — you update it on your server"
+                            : backend.updateAvailable && backend.latestVersion
+                              ? ` — ${backend.latestVersion} available`
+                              : " — up to date"}
                         </span>
+                        {isLinkedServer(backend) && (
+                          <code className="font-mono text-caption wrap-anywhere text-secondary select-all">
+                            {selfHostedUpdateCommand(window.location.origin)}
+                          </code>
+                        )}
                       </div>
                     ) : (
                       <div className="flex flex-col gap-1">
                         <span className="text-body font-medium text-primary">
-                          {authEnabled ? "No backend connected" : "Local backend"}
+                          {authEnabled ? "No backend connected" : "This server"}
                         </span>
                         <span className="font-mono text-caption text-secondary">
                           {authEnabled ? "Complete onboarding to deploy your Worker." : window.location.origin}
@@ -1466,6 +1492,16 @@ export function SettingsDialog() {
                         </button>
                       )}
                     </div>
+                  )}
+
+                  {!authEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOutOfServer()}
+                      className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[var(--yk-radius-pill)] border-0 bg-control px-3 text-footnote font-medium text-secondary hover:bg-control-hover hover:text-primary"
+                    >
+                      Sign out of this server
+                    </button>
                   )}
 
                   {authEnabled && backend && (

@@ -119,7 +119,8 @@ describe("SlateRouter.extractSlateSubdomain", () => {
 describe("SlateRouter registry", () => {
   it("validates forwardable origins and removes apps for the owning user", async () => {
     const slug = "router-registry-1";
-    expect(await register(slug, { backendOrigin: "https://evil.example.com" })).toBeNull();
+    expect(await register(slug, { backendOrigin: "http://evil.example.com" })).toBeNull();
+    expect(await register(slug, { backendOrigin: "https://localhost:8787" })).toBeNull();
     expect(await register(slug, { backendOrigin: "https://a.b.workers.dev/" })).toBeNull();
     expect(
       await run(

@@ -308,4 +308,6 @@ export const HttpBodies = {
   codemode: Schema.Struct({ code: NonEmpty, params: optional(Schema.Record(Schema.String, Schema.Unknown)) }),
   sessionConfigure: Schema.Struct({ model: optional(NonEmpty), thinkingLevel: optional(ThinkingLevel) }),
   chat: Schema.Struct({ text: NonEmpty, sessionId: optional(NonEmpty), model: optional(NonEmpty), thinkingLevel: optional(ThinkingLevel) }),
+  /** `POST /api/v1/auth/session`: a browser on the backend's own origin trades the access key for a session cookie. */
+  sessionLogin: Schema.Struct({ accessKey: NonEmptyText(512) }),
 }

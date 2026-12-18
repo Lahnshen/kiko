@@ -25,6 +25,11 @@ interface FakeState {
   deletes: number
   clerkRotated: boolean
   clerkOutageFetches: number
+  /** The self-hosted server at `kiko.selfhost.test`: its key, its protocol, and whether its health redirects. */
+  selfHostedKey: string
+  selfHostedProtocol: number
+  selfHostedRedirects: boolean
+  redirectsFollowed: number
 }
 
 export const API_TOKEN = "cf-api-token"
@@ -52,6 +57,10 @@ const initial = (): FakeState => ({
   deletes: 0,
   clerkRotated: false,
   clerkOutageFetches: 0,
+  selfHostedKey: "self-hosted-key",
+  selfHostedProtocol: 4,
+  selfHostedRedirects: false,
+  redirectsFollowed: 0,
 })
 
 let state = initial()
@@ -114,9 +123,26 @@ export async function fakeOutbound(request: Request): Promise<Response> {
     }
     return Response.json({ Status: 0, Answer: [{ type: 1, data: "104.21.0.1" }] })
   }
+  // A reverse proxy whose Kiko server is not running.
+  if (url.host === "down.selfhost.test") return outage()
+  if (url.host === "blog.selfhost.test") return new Response("<html><body>My blog</body></html>", { headers: { "content-type": "text/html" } })
+  if (url.host === "moved.selfhost.test") {
+    state.redirectsFollowed += 1
+    return Response.json({ ok: true })
+  }
+  if (url.host === "kiko.selfhost.test" && url.pathname === "/api/v1/health") {
+    if (state.selfHostedRedirects) return new Response(null, { status: 301, headers: { location: "https://moved.selfhost.test/api/v1/health" } })
+    return Response.json({ ok: true, version: "0.4.0", protocol: state.selfHostedProtocol, capabilities: { r2: true, maxFileBytes: 31457280, email: false, headless: false } })
+  }
+  if (url.host === "kiko.selfhost.test" && url.pathname === "/api/v1/auth") {
+    return request.headers.get("authorization") === `Bearer ${state.selfHostedKey}`
+      ? Response.json({ ok: true })
+      : Response.json({ ok: false, error: "unauthorized", reason: "invalid_access_key" }, { status: 401 })
+  }
   // What Cloudflare answers for a workers.dev name with no Worker behind it (measured on a real deleted Worker).
   if (url.host === "gone.fake-sub.workers.dev") return new Response("error code: 1016", { status: 530 })
-  if (url.host.endsWith(".workers.dev") && (url.pathname === "/api/v1/echo" || url.pathname.startsWith("/api/files"))) {
+  const echoes = url.host.endsWith(".workers.dev") || url.host === "kiko.selfhost.test"
+  if (echoes && (url.pathname === "/api/v1/echo" || url.pathname.startsWith("/api/files"))) {
     return Response.json(
       {
         host: url.host,

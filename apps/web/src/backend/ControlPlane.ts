@@ -1,4 +1,14 @@
-import { CloudflareAccount, CONTROL_API, ConnectedBackend, ConnectJob, ControlPlaneHealth, DeployFault } from "@kiko/protocol"
+import {
+  CloudflareAccount,
+  CONTROL_API,
+  ConnectedBackend,
+  ConnectJob,
+  ControlPlaneHealth,
+  DeployFault,
+  SelfHostedPairing,
+  SelfHostedPairingStatus,
+  type SelfHostedConnectBody,
+} from "@kiko/protocol"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
@@ -83,6 +93,12 @@ export class ControlPlane extends Context.Service<
     readonly connect: (token: string, request: ConnectRequest) => Effect.Effect<string, ControlPlaneError>
     readonly probeToken: (token: string, cfApiToken: string) => Effect.Effect<readonly CloudflareAccount[], ControlPlaneError>
     readonly deploy: (token: string, request: DeployRequest) => Effect.Effect<void, ControlPlaneError>
+    /** Connects a server the user runs themselves, once the control plane reached it and it accepted the key. */
+    readonly connectSelfHosted: (token: string, request: SelfHostedConnectBody) => Effect.Effect<void, ControlPlaneError>
+    /** A fresh one-time code for the self-host setup command; replaces the user's unspent one. */
+    readonly createPairing: (token: string) => Effect.Effect<SelfHostedPairing, ControlPlaneError>
+    /** How far the setup command with that code got. */
+    readonly pairingStatus: (token: string, pairingId: string) => Effect.Effect<SelfHostedPairingStatus, ControlPlaneError>
     readonly disconnect: (token: string) => Effect.Effect<void, ControlPlaneError>
     /** Ends the gateway session cookie; needs no Clerk token, which sign-out has already dropped. */
     readonly signout: Effect.Effect<void, ControlPlaneError>
@@ -162,10 +178,34 @@ export const layer = Layer.effect(
       Effect.map(call("probeToken", authorized(HttpClientRequest.post("/api/control/cloudflare/probe-token"), token, { cfApiToken }), ProbeAnswer), (answer) => answer.accounts)
     const deploy = (token: string, request: DeployRequest) =>
       Effect.asVoid(call("deploy", authorized(HttpClientRequest.post("/api/control/cloudflare/deploy"), token, request), Answer))
+    const connectSelfHosted = (token: string, request: SelfHostedConnectBody) =>
+      Effect.asVoid(call("connectSelfHosted", authorized(HttpClientRequest.post(CONTROL_API.selfHosted()), token, request), Answer))
+    const createPairing = (token: string) =>
+      call("createPairing", authorized(HttpClientRequest.post(CONTROL_API.selfHostedPairing()), token, {}), SelfHostedPairing)
+    const pairingStatus = (token: string, pairingId: string) =>
+      call(
+        "pairingStatus",
+        authorized(HttpClientRequest.get(CONTROL_API.selfHostedPairing(), { urlParams: { id: pairingId } }), token),
+        SelfHostedPairingStatus,
+      )
     const disconnect = (token: string) => Effect.asVoid(call("disconnect", authorized(HttpClientRequest.delete("/api/control/backend"), token), Answer))
 
     const signout = Effect.asVoid(call("signout", HttpClientRequest.post(CONTROL_API.signout()), Answer))
 
-    return ControlPlane.of({ health, backend, job, chooseAccount, retryJob, connect, probeToken, deploy, disconnect, signout })
+    return ControlPlane.of({
+      health,
+      backend,
+      job,
+      chooseAccount,
+      retryJob,
+      connect,
+      probeToken,
+      deploy,
+      connectSelfHosted,
+      createPairing,
+      pairingStatus,
+      disconnect,
+      signout,
+    })
   }),
 )

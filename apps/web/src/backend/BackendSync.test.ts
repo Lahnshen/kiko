@@ -55,6 +55,9 @@ const fakeControlPlane = (remote: {
     connect: () => Effect.die("unused"),
     probeToken: () => Effect.die("unused"),
     deploy: () => Effect.die("unused"),
+    connectSelfHosted: () => Effect.die("unused"),
+    createPairing: () => Effect.die("unused"),
+    pairingStatus: () => Effect.die("unused"),
     disconnect: () => Effect.die("unused"),
     signout: Effect.sync(() => {
       calls.push("signout")

@@ -1,0 +1,29 @@
+{
+  "name": "@kiko/selfhost",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Run Kiko's backend on a VPS or your own computer, on workerd instead of Cloudflare.",
+  "bin": {
+    "kiko-selfhost": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "bun test test/ && node --test test/*.node.ts",
+    "pack": "bun scripts/pack.ts",
+    "test:e2e": "bun test e2e/ --timeout 120000"
+  },
+  "dependencies": {
+    "@kiko/protocol": "workspace:*",
+    "miniflare": "5.20261216.0",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/ws": "8.5.10"
+  }
+}

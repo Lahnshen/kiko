@@ -9,6 +9,7 @@ export type ReloadReason =
   | "onboarding-restarted"
   | "sign-in-unavailable"
   | "backend-switched"
+  | "signed-out"
 
 export function reloadPage(reason: ReloadReason): void {
   if (

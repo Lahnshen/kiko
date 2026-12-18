@@ -1,0 +1,33 @@
+# Kiko on a VPS with automatic HTTPS. Point your domain's DNS at the server, then from the repository root:
+#   KIKO_DOMAIN=kiko.example.com docker compose -f apps/selfhost/docker-compose.yml up -d --build
+#   docker compose -f apps/selfhost/docker-compose.yml logs kiko   # the access key and sign-in link
+services:
+  kiko:
+    build:
+      context: ../..
+      dockerfile: apps/selfhost/Dockerfile
+    restart: unless-stopped
+    environment:
+      KIKO_PUBLIC_URL: https://${KIKO_DOMAIN:?set KIKO_DOMAIN to your domain}
+      # DEFAULT_TIMEZONE: Europe/London
+    volumes:
+      - kiko-data:/data
+    expose:
+      - "8787"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${KIKO_DOMAIN} --to kiko:8787
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+    depends_on:
+      - kiko
+
+volumes:
+  kiko-data:
+  caddy-data:

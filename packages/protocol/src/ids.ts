@@ -178,6 +178,7 @@ export const KIKO_ROUTES = {
 export const KIKO_API = {
   health: () => "/api/v1/health",
   auth: () => "/api/v1/auth",
+  session: () => "/api/v1/auth/session",
   wsTicket: () => "/api/v1/auth/ws-ticket",
   ws: () => "/ws",
   files: () => "/api/v1/files",

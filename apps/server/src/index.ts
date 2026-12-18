@@ -17,17 +17,20 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import {
+  accessKeyDigest,
+  configuredAccessKey,
   DEFAULT_LOCAL_OWNER,
   isWebSocketUpgrade,
   resolveRequestOwner,
 } from "./security/access.js";
+import { isSameOriginRequest, mintSession, sessionClearCookie, sessionSetCookie } from "./security/session.js";
 import * as AccessVerifier from "./security/AccessVerifier.js";
 import { corsPreflight, withCors } from "./security/cors.js";
 import { workerRuntime } from "./security/runtime.js";
 import { attempt } from "./http/boundary.js";
 import { decodePathId, parseJsonBody, readCappedOr413 } from "./lib/http.js";
 import { collectServerTiming, formatServerTiming } from "./lib/server-timing.js";
-import { sha256Hex } from "./lib/crypto.js";
+import { constantTimeEqual, sha256Hex } from "./lib/crypto.js";
 import { isInvalidBackupError } from "./files/backup-shared.js";
 import {
   handleAuthenticatedPackageRequest,
@@ -305,6 +308,32 @@ const handleHtmlVisual = Effect.fn("Worker.visual")(function* (request: Request,
   return response;
 });
 
+/**
+ * `/api/auth/session`: a browser on this backend's own origin (self-hosted) signs in with the access key and gets an
+ * HttpOnly session cookie (`POST`), or signs out (`DELETE`). Cross-origin callers are refused, so no other site can
+ * sign a browser in or out.
+ */
+const handleSession = Effect.fn("Worker.session")(function* (request: Request, env: Env, nowMs: number) {
+  if (request.method !== "POST" && request.method !== "DELETE") return null;
+  const noStore = { "cache-control": "no-store" };
+  if (!request.headers.get("origin") || !isSameOriginRequest(request)) {
+    return Response.json({ ok: false, error: "cross_origin" }, { status: 403, headers: noStore });
+  }
+  if (request.method === "DELETE") {
+    return Response.json({ ok: true }, { headers: { ...noStore, "set-cookie": sessionClearCookie(request) } });
+  }
+  const accessKey = configuredAccessKey(env);
+  if (!accessKey) return Response.json({ ok: false, error: "session_unavailable" }, { status: 404, headers: noStore });
+  const parsed = yield* parseJsonBody(request, HttpBodies.sessionLogin, 4 * 1024);
+  if (!parsed.ok) return parsed.response;
+  const [expected, presented] = yield* Effect.promise(() =>
+    Promise.all([accessKeyDigest(accessKey), accessKeyDigest(parsed.value.accessKey.trim())]),
+  );
+  if (!constantTimeEqual(presented, expected)) return unauthorized("invalid_access_key");
+  const token = yield* Effect.promise(() => mintSession(accessKey, nowMs));
+  return Response.json({ ok: true }, { headers: { ...noStore, "set-cookie": sessionSetCookie(request, token) } });
+});
+
 /** Routes behind authentication, for `owner`. */
 const handleAuthed = Effect.fn("Worker.authed")(function* (
   request: Request,
@@ -502,6 +531,11 @@ const route = Effect.fn("Worker.fetch")(function* (request: Request, env: Env, c
   const nowMs = yield* Clock.currentTimeMillis;
   const publicResponse = yield* handlePublic(request, url, env, nowMs);
   if (publicResponse) return publicResponse;
+
+  if (url.pathname === "/api/auth/session") {
+    const sessionResponse = yield* handleSession(request, env, nowMs);
+    if (sessionResponse) return sessionResponse;
+  }
 
   const verifier = yield* AccessVerifier.AccessVerifier;
   const auth = yield* Effect.result(verifier.verify(request, env));

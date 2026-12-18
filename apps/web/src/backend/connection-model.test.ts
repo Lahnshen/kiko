@@ -64,3 +64,37 @@ describe("phaseCopy", () => {
     )
   })
 })
+
+describe("phaseCopy for a server the user runs", () => {
+  const blocked = (reason: ConnectionBlockedError["reason"]): ConnectionPhase => ({
+    _tag: "Blocked",
+    error: new ConnectionBlockedError({ reason }),
+  })
+
+  it("never offers a one-click update the control plane cannot do", () => {
+    expect(phaseCopy(blocked("unsupported_version"), 0)?.action?.kind).toBe("update")
+    expect(phaseCopy(blocked("unsupported_version"), 0, "own_server")?.action?.kind).toBe("retry")
+    expect(phaseCopy(blocked("unsupported_version"), 0, "this_server")?.action?.kind).toBe("retry")
+  })
+
+  it("asks for the access key on the server itself, and for a reconnect through app.kiko.works", () => {
+    expect(phaseCopy(blocked("unauthorized"), 0, "this_server")).toMatchObject({ title: "Sign in to your server", action: null })
+    expect(phaseCopy(blocked("unauthorized"), 0, "own_server")?.detail).toMatch(/connect it again/)
+  })
+
+  it("says an unreachable server is usually the computer it runs on", () => {
+    const offline: ConnectionPhase = {
+      _tag: "Backoff",
+      error: new ConnectionTransientError({ reason: "network" }),
+      retryAtMs: 3_000,
+      attempt: 2,
+    }
+    expect(phaseCopy(offline, 0, "own_server")).toMatchObject({ title: "Can't reach your server", action: { kind: "retry" } })
+    expect(phaseCopy(offline, 0, "own_server")?.detail).toMatch(/on, awake and online\. Retrying in 3 s\./)
+    expect(phaseCopy(offline, 0)?.title).toBe("Can't reach your backend")
+  })
+
+  it("keeps the shared copy where nothing differs", () => {
+    expect(phaseCopy(blocked("app_outdated"), 0, "own_server")).toEqual(phaseCopy(blocked("app_outdated"), 0))
+  })
+})

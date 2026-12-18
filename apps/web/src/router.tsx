@@ -33,6 +33,7 @@ const LazyOnboardingOverlay = lazyChunk(
   (m) => m.OnboardingOverlay,
 )
 const LazyAppShell = lazyChunk(loadAppShell, (m) => m.AppShell)
+const LazyServerSignIn = lazyChunk(() => import("~/shell/ServerSignIn"), (m) => m.ServerSignIn)
 const LazyLightboxHost = lazyChunk(() =>
   import("~/chat/transcript/Lightbox").then((m) => ({ default: m.LightboxHost })),
 )
@@ -207,6 +208,13 @@ function MainAppLayout({ pathname }: { readonly pathname: string }) {
                 </Suspense>
               </ErrorBoundary>
             </div>
+          )}
+
+          {/* A self-hosted server serves this app itself and signs browsers in with its access key. */}
+          {!auth.enabled && (
+            <Suspense fallback={null}>
+              <LazyServerSignIn />
+            </Suspense>
           )}
 
           {(needsOnboarding || revealPhase !== "idle") && (

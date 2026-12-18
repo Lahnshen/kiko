@@ -1,4 +1,4 @@
-import { isTimeZone, type CloudflareAccount } from "@kiko/protocol"
+import { isTimeZone, type CloudflareAccount, type SelfHostedPairing, type SelfHostedPairingStatus } from "@kiko/protocol"
 import * as Effect from "effect/Effect"
 import { ControlPlane, ControlPlaneError } from "~/backend/ControlPlane"
 import { runtime } from "~/lib/runtime"
@@ -231,6 +231,33 @@ export async function deployCloudflareBackend(
   await refreshBackend()
 }
 
+/**
+ * Connects a Kiko server the user runs themselves (a VPS, or a computer behind a tunnel). The control plane reaches it
+ * from the cloud and checks the key before storing it, so a refusal names what to fix.
+ */
+export async function connectSelfHostedBackend(clerkToken: string, origin: string, accessKey: string): Promise<void> {
+  await controlPlane((plane) => plane.connectSelfHosted(clerkToken, { origin: origin.trim(), accessKey: accessKey.trim() }))
+  await refreshBackend()
+}
+
+/** Starts a setup command for this account: the command to show, with its one-time code, and when it expires. */
+export async function createSelfHostedPairing(clerkToken: string): Promise<SelfHostedPairing> {
+  return controlPlane((plane) => plane.createPairing(clerkToken))
+}
+
+/** How far the setup command got: not run yet, linked and starting, connected, or expired. */
+export async function selfHostedPairingStatus(clerkToken: string, pairingId: string): Promise<SelfHostedPairingStatus> {
+  return controlPlane((plane) =>
+    plane.pairingStatus(clerkToken, pairingId).pipe(
+      // A command the account no longer has was replaced by a newer one (another tab, say): its code is dead.
+      Effect.catchIf(
+        (error) => error.status === 404,
+        () => Effect.succeed<SelfHostedPairingStatus>({ state: "expired" }),
+      ),
+    ),
+  )
+}
+
 /** Forgets the backend and drops client caches keyed by package/assets from the previous backend. */
 export async function forgetBackend(): Promise<void> {
   forgetRememberedScreen()
@@ -250,6 +277,7 @@ export async function disconnectBackend(clerkToken: string): Promise<void> {
 export async function updateBackend(): Promise<void> {
   const token = await getAuthToken()
   const backend = getBackendConfig()
+  if (backend?.kind === "self_hosted") throw new Error("Update Kiko on your server, then retry.")
   if (!token || !backend?.cfAccountId) throw new Error("Sign in to update your backend.")
   await deployCloudflareBackend(token, { accountId: backend.cfAccountId, ...(backend.workerName ? { workerName: backend.workerName } : {}) })
 }
