@@ -2,7 +2,7 @@ import { fauxAssistantMessage, fauxText, type FauxResponseStep } from "@earendil
 import { newChatId } from "@kiko/protocol";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { connect, type Message, until } from "./support/rpc.js";
+import { connect, sideRepliesOff, type Message, until } from "./support/rpc.js";
 
 const textOf = (message: Message) =>
   typeof message.content === "string"
@@ -68,6 +68,8 @@ describe("chat.send with an operationId", () => {
   it("delivers sends queued behind a running turn once each, in order, when they are replayed", async () => {
     const model = gatedModel();
     const kiko = await connect("send-once-queued@test", model.responses);
+    // Pins the queue path a busy send takes when mid-run side replies are off.
+    await sideRepliesOff("send-once-queued@test");
     const chat = newChatId();
     const feed = await kiko.chat(chat);
     await kiko.call("chat.send", { sessionId: chat, text: "one", operationId: "op-1" });

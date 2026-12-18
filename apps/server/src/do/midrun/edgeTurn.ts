@@ -83,10 +83,20 @@ const PROGRESS_ARGS_CHARS = 300;
 const TABLE = "kiko_midrun_edge";
 const ready = new WeakSet<SqlStorage>();
 
+/** Creates the table on the first write only: a chat that never holds anything mid-run never pays for it. */
 const ensureTable = (sql: SqlStorage): void => {
   if (ready.has(sql)) return;
   sql.exec(`CREATE TABLE IF NOT EXISTS ${TABLE} (session TEXT PRIMARY KEY, record TEXT NOT NULL)`);
   ready.add(sql);
+};
+
+/** A row, or nothing when there is none or the table was never created. */
+const readRow = (sql: SqlStorage, session: string): string | undefined => {
+  try {
+    return sql.exec<{ record: string }>(`SELECT record FROM ${TABLE} WHERE session = ?`, session).toArray()[0]?.record;
+  } catch {
+    return undefined;
+  }
 };
 
 const isItem = (value: unknown): value is MidRunInboxItem => {
@@ -143,9 +153,9 @@ const read = (sql: SqlStorage, session: string): EdgeTurnRecord | undefined => {
   const memory = memoryOf(sql);
   const cached = memory.get(session);
   if (cached !== undefined) return cached ?? undefined;
-  ensureTable(sql);
-  const row = sql.exec<{ record: string }>(`SELECT record FROM ${TABLE} WHERE session = ?`, session).toArray()[0];
-  const record = row ? decode(row.record) : undefined;
+  const row = readRow(sql, session);
+  const record = row === undefined ? undefined : decode(row);
+  if (record) storedOf(sql).set(session, row!);
   memory.set(session, record ?? null);
   return record;
 };
@@ -180,8 +190,7 @@ const write = (sql: SqlStorage, record: EdgeTurnRecord): void => {
 const remove = (sql: SqlStorage, session: string): void => {
   memoryOf(sql).set(session, null);
   const stored = storedOf(sql);
-  // A row read back after a restart is not in `stored`; delete unconditionally then, it is rare.
-  ensureTable(sql);
+  if (!stored.has(session)) return;
   sql.exec(`DELETE FROM ${TABLE} WHERE session = ?`, session);
   stored.delete(session);
 };

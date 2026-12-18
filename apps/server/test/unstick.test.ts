@@ -3,7 +3,7 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { TockDO } from "../src/do/index.js";
-import { connect, pendingAsk, until, type Message } from "./support/rpc.js";
+import { connect, pendingAsk, sideRepliesOff, until, type Message } from "./support/rpc.js";
 import { RunState } from "../src/do/RunState.js";
 
 const ask = () => fauxAssistantMessage([fauxToolCall("ask_owner", { kind: "question", question: "Which?" })], { stopReason: "toolUse" });
@@ -37,6 +37,8 @@ describe("a send always takes over the chat", () => {
   it("folds sends a stuck run left queued into the next turn instead of replaying a turn per message", async () => {
     const owner = "unstick-backlog@test";
     const kiko = await connect(owner, [ask(), fauxAssistantMessage(fauxText("All of it, at once.")), fauxAssistantMessage(fauxText("never"))]);
+    // Pins the take-over path a busy send takes when mid-run side replies are off.
+    await sideRepliesOff(owner);
     const sessionId = newChatId();
     await kiko.chat(sessionId);
     const first = (await kiko.call("chat.send", { sessionId, text: "ask me", operationId: "op-ask" })) as { session: string };

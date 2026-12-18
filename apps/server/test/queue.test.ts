@@ -1,15 +1,23 @@
 import { newChatId } from "@kiko/protocol";
 import { describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
-import { connect, pendingAsk, until, type Message } from "./support/rpc.js";
+import { connect, sideRepliesOff, pendingAsk, until, type Message } from "./support/rpc.js";
 
 const askBranch = () =>
   fauxAssistantMessage([fauxToolCall("ask_owner", { kind: "question", question: "Which branch?", options: ["main", "release/2.4"] })], { stopReason: "toolUse" });
 const userTexts = (list: Message[]) => list.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content));
 
+
+/** These tests pin the queue path a busy send takes when mid-run side replies are off. */
+const connectQueued: typeof connect = async (owner, responses) => {
+  const kiko = await connect(owner, responses);
+  await sideRepliesOff(owner);
+  return kiko;
+};
+
 describe("queued sends", () => {
   it("acks by operationId, dedupes a resend, and lists queued sends by id", async () => {
-    const kiko = await connect("queue-ack@test", [askBranch(), fauxAssistantMessage(fauxText("Queued handled."))]);
+    const kiko = await connectQueued("queue-ack@test", [askBranch(), fauxAssistantMessage(fauxText("Queued handled."))]);
     const sessionId = newChatId();
     const feed = await kiko.chat(sessionId);
     await kiko.call("chat.send", { sessionId, text: "pick a branch", operationId: "op-first" });
@@ -31,7 +39,7 @@ describe("queued sends", () => {
   });
 
   it("a send while the run waits on an ask ends that run, clears the ask and runs the message as the next turn", async () => {
-    const kiko = await connect("queue-ends-ask@test", [askBranch(), fauxAssistantMessage(fauxText("Stopped, as you asked."))]);
+    const kiko = await connectQueued("queue-ends-ask@test", [askBranch(), fauxAssistantMessage(fauxText("Stopped, as you asked."))]);
     const sessionId = newChatId();
     await kiko.chat(sessionId);
     await kiko.call("chat.send", { sessionId, text: "help me pick a branch", operationId: "op-ask" });
@@ -51,7 +59,7 @@ describe("queued sends", () => {
   });
 
   it("answers the ask first when the picks and a message go together, and keeps the message", async () => {
-    const kiko = await connect("queue-ask@test", [askBranch(), fauxAssistantMessage(fauxText("Based on main.")), fauxAssistantMessage(fauxText("Running the long job."))]);
+    const kiko = await connectQueued("queue-ask@test", [askBranch(), fauxAssistantMessage(fauxText("Based on main.")), fauxAssistantMessage(fauxText("Running the long job."))]);
     const sessionId = newChatId();
     const feed = await kiko.chat(sessionId);
     await kiko.call("chat.send", { sessionId, text: "help me pick a branch", operationId: "op-ask" });
@@ -70,7 +78,7 @@ describe("queued sends", () => {
   });
 
   it("Stop aborts the run but keeps the queued send, which then runs", async () => {
-    const kiko = await connect("queue-abort@test", [askBranch(), fauxAssistantMessage(fauxText("Second answered."))]);
+    const kiko = await connectQueued("queue-abort@test", [askBranch(), fauxAssistantMessage(fauxText("Second answered."))]);
     const sessionId = newChatId();
     await kiko.chat(sessionId);
     await kiko.call("chat.send", { sessionId, text: "help me pick a branch", operationId: "op-run" });
@@ -84,7 +92,7 @@ describe("queued sends", () => {
   });
 
   it("Stop on a chat waiting on an ask settles the ask for every surface", async () => {
-    const kiko = await connect("queue-abort-ask@test", [askBranch()]);
+    const kiko = await connectQueued("queue-abort-ask@test", [askBranch()]);
     const sessionId = newChatId();
     const feed = await kiko.chat(sessionId);
     await kiko.call("chat.send", { sessionId, text: "help me pick a branch", operationId: "op-ask" });

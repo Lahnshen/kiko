@@ -95,6 +95,17 @@ export async function scriptModel(owner: string, responses: FauxResponseStep[]):
 }
 
 /**
+ * Turns mid-run side replies off for one owner's DO (`KIKO_MIDRUN_REPLIES=off`), for tests that pin the queue and
+ * take-over path a busy send takes without them.
+ */
+export async function sideRepliesOff(owner: string): Promise<void> {
+  const stub = testEnv.TOCK_DO.get(testEnv.TOCK_DO.idFromName(owner)) as DurableObjectStub<TockDO>;
+  await runInDurableObject(stub, async (instance) => {
+    (instance as unknown as { env: { KIKO_MIDRUN_REPLIES?: string } }).env.KIKO_MIDRUN_REPLIES = "off";
+  });
+}
+
+/**
  * A socket that speaks the RPC group the way the web app does: `RpcClient.makeProtocolSocket` over the accepted
  * websocket, JSON frames, and every method callable by its tag. The template is `writes.test.ts`.
  */
