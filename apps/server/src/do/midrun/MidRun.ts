@@ -296,6 +296,7 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
       lastSent = now;
       lastBody = body;
       // Fire-and-forget on the hub's own scheduler: a slow socket never holds the model stream.
+      // oxlint-disable-next-line kiko/effect-run-at-boundary -- called from pi-ai's promise stream reader, not an Effect
       Effect.runForkWith(services)(hub.sideReply(send.threadId, send.operationId, body));
     };
 
