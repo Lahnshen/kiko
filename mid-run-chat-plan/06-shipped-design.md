@@ -13,7 +13,8 @@ Tracing the code changed the plan. pi already has the two primitives the plan re
 | New dual-stream `ChatStreaming.midrunId` | `ChatStreaming.midrun: Record<operationId, string \| null>` | Optional field; older clients ignore it. Server never bumps `rev` for it, so the main answer's stream is untouched. |
 | `Steer now` / `Cancel` for handoffs | The existing `QueueStrip` | A handoff waits in `pi.inbox` until the tool round ends, so it is already a queued send. |
 
-Out of scope for v1: the HTTP `/api/chat` edge loop (not the web app's path), recursive side replies in subagent sessions.
+Out of scope for v1: recursive side replies in subagent sessions. Edge-loop turns are covered below: they are the web
+app's default path for a message sent to an idle chat.
 
 ## Data shapes (`packages/protocol/src/midrun.ts`)
 
@@ -42,7 +43,33 @@ MidRunEntryData = { operationId, text, reply, route, status, at, repliedAt }
      user's text plus a note of what the side reply already said;
    - `stop`: ends the run like the Stop button;
    - failure or timeout: status `failed`, route forced to `handoff`. A message is never dropped.
+   - side model: `backgroundModel` setting, else `BACKGROUND_MODEL`, else the chat's own model. A reasoning model is
+     asked for `reasoning: "low"` (the floor every provider accepts; `"minimal"` is rejected by some) with 1600 tokens.
 4. `chat.abort` aborts in-flight side replies for that session; their entries land as `cancelled` and nothing is handed off.
+
+## Edge-loop turns (`apps/server/src/do/midrun/edgeTurn.ts`)
+
+The web app sends a message in an idle chat over `POST /api/chat/stream`: the model loop runs in the Worker, the DO only
+leases the turn and receives the whole transcript slice when it ends. pi never sees the run, so `whenBusy: "steer"` and
+appending the exchange right away are both impossible (the exchange would land before the turn's own messages).
+
+- `prepareTockTurnLease` records the live turn per session (in memory; a row only once it holds something, so a lease
+  stays write-free). `chat.send` looks it up under the browser's chat id and the pi session id; a live record makes the
+  session busy.
+- Side reply: same responder; its context is the record (the turn's message, elapsed time, the last hop's tool calls
+  and results). The finished exchange, and for a handoff the message, go into the record's ordered inbox.
+- At every tool-hop boundary the edge loop calls `takeMidRunInbox` (reporting progress) and writes the items into its
+  slice in place: a `midrun` slice entry becomes the `kiko.midrun` entry, a `user` entry with `steerOf` becomes a
+  `kiko.midrun.steer` entry and is sent to the model before its next call. `stop` ends the loop there.
+- When the slice commits (or `releaseTurnLease` for a turn with no output), whatever the loop never took is settled:
+  exchanges appended after the turn, handoffs (unless stopped or aborted) and held sends started as a follow-up run.
+- A send the side path does not take (slash command, bare stop word) is held until the turn ends (`mode: "edge-queued"`),
+  as the browser used to hold it. A bare stop word also ends the turn at its next hop. Stop (`chat.abort`, which the
+  browser now also calls when it aborts an edge stream) withdraws untaken handoffs.
+- A side reply that finishes after the turn committed falls back to the pi path (append now; a handoff starts a run).
+- A record silent for 5 minutes (Worker died) is settled as aborted on the next send.
+- The browser outbox no longer waits on an edge stream: a send for a chat whose edge turn is live goes to `chat.send` at
+  once; one whose edge turn is still starting waits until the stream connects, so it cannot race the lease.
 
 ## Client (zero new UI)
 
@@ -54,9 +81,11 @@ MidRunEntryData = { operationId, text, reply, route, status, at, repliedAt }
 
 ## Invariants the verification proves
 
-1. A side send during a run never ends that run (`live.run.taskId` unchanged, final answer still arrives).
+1. A side send during a run never ends that run (`live.run.first` unchanged, final answer still arrives).
 2. Every side send yields exactly one `kiko.midrun` entry, placed on its operationId.
 3. A handoff reaches the main agent (its final answer reflects it).
 4. Stop during a pending handoff leaves no new run.
 5. The model-visible transcript never contains a `kiko.midrun` entry.
 6. Reload (fresh subscribe) shows the exchange in order.
+7. On an edge turn, the exchange sits between the turn's tool results and its final answer, and a handoff is obeyed by
+   the same turn.
