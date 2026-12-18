@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { initialChatState } from "@kiko/client/state/chat"
 import type { AssistantMessage } from "@kiko/protocol"
-import { createEdgeSendBridge, isChatEligibleForEdgeStream } from "./edge-send-bridge"
+import { createEdgeSendBridge, isChatEligibleForEdgeStream, outboxRoute } from "./edge-send-bridge"
 
 function sseResponse(chunks: readonly string[], headers?: Record<string, string>): Response {
   const encoder = new TextEncoder()
@@ -243,6 +243,14 @@ describe("edge-send-bridge", () => {
         queued: [{ operationId: "q1", text: "steer" }],
       }),
     ).toBe(false)
+  })
+
+  it("routes outbox sends to edge, wait, or backend by eligibility and live streaming state", () => {
+    expect(outboxRoute({ eligible: true, streaming: false, connected: false })).toBe("edge")
+    expect(outboxRoute({ eligible: false, streaming: false, connected: false })).toBe("backend")
+    expect(outboxRoute({ eligible: true, streaming: true, connected: false })).toBe("wait")
+    expect(outboxRoute({ eligible: true, streaming: true, connected: true })).toBe("backend")
+    expect(outboxRoute({ eligible: false, streaming: true, connected: true })).toBe("backend")
   })
 
   it("aborts an in-flight edge stream cleanly when a steering send arrives on the same session", async () => {

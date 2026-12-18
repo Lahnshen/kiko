@@ -159,7 +159,19 @@ function settleSends(state: ChatState, freshEntries?: readonly EntryRecord[] | u
       }
     }
   }
+  const midRunOps = new Set<string>()
+  for (let at = state.entries.length - 1, left = RECENT_SCAN_LIMIT; at >= 0 && left > 0; at--, left--) {
+    const operationId = midRunEntryData(state.entries[at]!)?.operationId
+    if (operationId !== undefined) midRunOps.add(operationId)
+  }
+  if (freshEntries && freshEntries.length > 0) {
+    for (let at = freshEntries.length - 1, left = RECENT_SCAN_LIMIT; at >= 0 && left > 0; at--, left--) {
+      const operationId = midRunEntryData(freshEntries[at]!)?.operationId
+      if (operationId !== undefined) midRunOps.add(operationId)
+    }
+  }
   const sends = state.sends.filter((send) => {
+    if (midRunOps.has(send.operationId)) return false
     const entry = state.placed[send.operationId]
     if (entry !== undefined && ids.has(entry)) return false
     const normalized = normalizeSendText(send.text)

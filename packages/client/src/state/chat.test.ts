@@ -660,6 +660,18 @@ describe("mid-run side replies", () => {
     expect(state.sideReplies).toEqual({})
   })
 
+  it("settles a send whose operationId lands in a kiko.midrun entry and keeps others", () => {
+    let settled = applyLocalEvent(initial, { type: "send", operationId: "op1", text: "hey", at: 1 })
+    settled = applyLocalEvent(settled, { type: "acked", operationId: "op1" })
+    settled = applyServerEvent(settled, { type: "update", seq: 1, entries: [midrunEntry("op1")] })
+    expect(pendingSends(settled)).toEqual([])
+
+    let kept = applyLocalEvent(initial, { type: "send", operationId: "op1", text: "hey", at: 1 })
+    kept = applyLocalEvent(kept, { type: "acked", operationId: "op1" })
+    kept = applyServerEvent(kept, { type: "update", seq: 1, entries: [midrunEntry("op2")] })
+    expect(pendingSends(kept)).toEqual([{ id: "op1", text: "hey", status: "sending" }])
+  })
+
   it("hides queued handoffs from pendingSends", () => {
     const state = applyServerEvent(initial, {
       type: "update",

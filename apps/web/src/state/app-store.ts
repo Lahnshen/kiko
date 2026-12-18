@@ -53,7 +53,7 @@ import { markOnce } from "~/lib/rum"
 import { threadIdFromPath } from "~/lib/thread-path"
 import { callBackend, isBackendConnected, subscribeBackend } from "~/backend/calls"
 import { isConnected, RequestError, type ConnectionPhase } from "~/backend/connection-model"
-import { createEdgeSendBridge, isChatEligibleForEdgeStream } from "~/backend/edge-send-bridge"
+import { createEdgeSendBridge, isChatEligibleForEdgeStream, outboxRoute } from "~/backend/edge-send-bridge"
 import { runtime } from "~/lib/runtime"
 import type { ChatStatus } from "~/lib/status"
 import { mergeSessions } from "./sessions"
@@ -1894,6 +1894,7 @@ function parseThinkingLevel(value: string | undefined): ThinkingLevel | undefine
 
 /** Sends not yet received by the backend, oldest first. IndexedDB mirrors it so a reload resends them. */
 let outbox: readonly Outgoing[] = []
+const detached = new Set<string>()
 let draining = false
 const RESEND_AFTER_MS = 1_000
 const connectionLatch = Latch.makeUnsafe(false)
@@ -1911,7 +1912,7 @@ async function deliverOutgoing(item: Outgoing): Promise<"settled" | "resend"> {
     const thinkingLevel = parseThinkingLevel(item.thinkingLevel ?? override?.thinkingLevel)
     const currentChat = chatOf(item.sessionId)
     const pendingCount = useAppStore.getState().pendingAsksByThread[item.sessionId]?.length ?? 0
-    if (isChatEligibleForEdgeStream(currentChat, pendingCount)) {
+    if (isChatEligibleForEdgeStream(currentChat, pendingCount) && !edgeSendBridge.isStreaming(item.sessionId)) {
       const edgeOutcome = await edgeSendBridge.send({
         sessionId: item.sessionId,
         text: item.text,
@@ -1989,7 +1990,27 @@ async function drainOutbox(): Promise<void> {
         await runtime.runPromise(Latch.await(connectionLatch))
         continue
       }
-      const next = outbox[0]!
+      const next = outbox.find((item) => !detached.has(item.id))
+      if (!next) break
+      const pendingCount = useAppStore.getState().pendingAsksByThread[next.sessionId]?.length ?? 0
+      const route = outboxRoute({
+        eligible: isChatEligibleForEdgeStream(chatOf(next.sessionId), pendingCount),
+        streaming: edgeSendBridge.isStreaming(next.sessionId),
+        connected: edgeSendBridge.isConnectedStreaming(next.sessionId),
+      })
+      if (route === "edge") {
+        detached.add(next.id)
+        void deliverOutgoing(next).then((result) => {
+          detached.delete(next.id)
+          if (result === "resend") setTimeout(() => void drainOutbox(), RESEND_AFTER_MS)
+          else void drainOutbox()
+        })
+        continue
+      }
+      if (route === "wait") {
+        await runtime.runPromise(Effect.sleep(250))
+        continue
+      }
       if ((await deliverOutgoing(next)) === "resend") {
         await runtime.runPromise(Effect.sleep(RESEND_AFTER_MS))
       }
@@ -2034,6 +2055,7 @@ export async function abortThread(sessionId: string): Promise<void> {
     markChatDirty(sessionId)
   }
   if (abortedEdge) {
+    void callBackend("chat.abort", { sessionId }).catch(() => undefined)
     streamChat(sessionId, true)
     void refreshSessions()
     return

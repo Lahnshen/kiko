@@ -39,6 +39,23 @@ export function isChatEligibleForEdgeStream(chat: ChatState, pendingAsksCount = 
   return true
 }
 
+/**
+ * Where an outbox send should be delivered.
+ * - `"edge"`: stateless `/api/chat/stream` when the chat is idle and eligible.
+ * - `"wait"`: this session's edge turn is starting but has not connected yet; its lease may not
+ *   exist, so a `chat.send` now could race it.
+ * - `"backend"`: `chat.send` — either the chat is not edge-eligible, or a live edge turn is
+ *   streaming and the server will answer beside it (side reply) or hold until the turn ends.
+ */
+export function outboxRoute(input: {
+  readonly eligible: boolean
+  readonly streaming: boolean
+  readonly connected: boolean
+}): "edge" | "wait" | "backend" {
+  if (input.streaming) return input.connected ? "backend" : "wait"
+  return input.eligible ? "edge" : "backend"
+}
+
 function canUseSameOriginEdgeFetch(fetchImpl: EdgeChatStreamFetch | undefined): boolean {
   if (fetchImpl) return true
   if (typeof globalThis.fetch !== "function") return false
