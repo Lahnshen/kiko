@@ -1,4 +1,4 @@
-import type { AssistantMessage, ThinkingLevel } from "@kiko/protocol"
+import type { AssistantMessage, LiveState, ThinkingLevel, ToolSlot } from "@kiko/protocol"
 import type { ChatState } from "@kiko/client/state/chat"
 import {
   streamChatViaEdge,
@@ -17,6 +17,8 @@ export interface EdgeSendAttemptInput {
   readonly thinkingLevel?: ThinkingLevel
   readonly timestamp: number
   readonly onMessage: (message: AssistantMessage) => void
+  /** A tool call of the turn finished (the DO or the edge ran it). */
+  readonly onToolResult?: (toolCallId: string) => void
   readonly signal?: AbortSignal
   readonly fetchImpl?: EdgeChatStreamFetch
 }
@@ -94,6 +96,22 @@ function buildStreamingMessage(
     ...(model ? { model } : {}),
     ...(errorMessage ? { errorMessage } : {}),
   } as AssistantMessage
+}
+
+/**
+ * An edge turn drawn as the live run it is: the server logs no run for it until its slice commits, so without this the
+ * transcript showed the streamed message as a finished answer, its tool calls folded away, and no running tool row.
+ * Every tool call is running until its result arrives.
+ */
+export function edgeLiveState(runId: string, message: AssistantMessage | null, doneToolCallIds: ReadonlySet<string>): LiveState {
+  const tools = (message?.content ?? []).flatMap((block): ToolSlot[] =>
+    block.type === "toolCall" ? [{ callId: block.id, name: block.name, status: doneToolCallIds.has(block.id) ? "done" : "running" }] : [],
+  )
+  return {
+    run: { taskId: runId, turns: 1 },
+    ...(message ? { generation: { attempt: 1, message } } : {}),
+    ...(tools.length > 0 ? { tools } : {}),
+  }
 }
 
 /** Manages browser-side stateless `/api/chat/stream` delivery, abort handles, and 404/501 backoff. */
@@ -189,6 +207,7 @@ export function createEdgeSendBridge(options?: {
           if (text.length > 0) pendingTextSeparator = true
           break
         case "tool_result":
+          input.onToolResult?.(delta.id)
           break
         case "circuit_breaker":
           errorMessage = `circuit_breaker: ${delta.reason}`

@@ -55,6 +55,7 @@ import {
 } from "../contracts";
 import type { ThreadPendingApproval } from "../state/threadRequests";
 import type { TimelineLatestRun } from "../timeline/MessagesTimeline.logic";
+import { edgeTurnPromptId } from "./edgeTurn";
 
 /** What Kiko's server sends for one chat: the stored entries, the live run and the recorded step times. */
 export interface KikoTimelineSource {
@@ -1669,6 +1670,18 @@ export function kikoTimelineInput(source: KikoTimelineSource): KikoTimelineInput
   // The message that just finished keeps its place until its entry lands, also while the next one streams.
   if (source.parting && unsaved(source.parting) && source.parting.timestamp !== generation?.message?.timestamp) {
     assistant(source.parting, "parting", false, false, "parting");
+  }
+  const edgePromptId = edgeTurnPromptId(source.live?.run?.taskId);
+  if (edgePromptId !== null) {
+    // The prompt is still a pending send: the run starts with it, and the timer counts from its send.
+    flushErrors("settled");
+    runId = RunId.make(`run:${edgePromptId}`);
+    runStartedAt = null;
+    attemptStartedAt = null;
+    steeredFromRunId = null;
+    attemptOrdinal = 1;
+    attemptStartIndex = totalItemCount() + 1;
+    lastStop = undefined;
   }
   if (generation?.message && unsaved(generation.message)) {
     assistant(generation.message, "live", true, false, "live");

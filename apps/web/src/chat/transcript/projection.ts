@@ -18,6 +18,7 @@ import {
 } from "@kiko/client/timeline/session-logic"
 import type { ChatMessage } from "@kiko/client/timeline/types"
 import type { Pending } from "@kiko/client/tock/pending"
+import { edgeTurnPromptId } from "@kiko/client/tock/edgeTurn"
 import type { KikoTimelineInput } from "@kiko/client/tock/turnItems"
 import { threadTimelineInput, withoutAnswered } from "~/state/thread-timeline"
 
@@ -161,21 +162,20 @@ export function createTimelineProjector(): TimelineProjector {
         visibleTurnItems: stableTurnItems(rawInput.visibleTurnItems),
       }
 
+      // An edge turn's prompt opens the run drawn from its stream, so it sits by its send time, above that run.
+      const edgePromptId = edgeTurnPromptId(source.live?.run?.taskId)
+      const edgePrompt = edgePromptId === null ? undefined : source.pending.find((item) => item.id === edgePromptId)
+      const anchoredMessages: readonly ChatMessage[] =
+        edgePrompt === undefined ? NO_OPTIMISTIC_MESSAGES : [userMessage(edgePrompt, edgePromptAt(sentAt(edgePrompt.id, now), source.live), false)]
       const optimisticMessages: readonly ChatMessage[] =
         source.pending.length === 0
           ? NO_OPTIMISTIC_MESSAGES
           : source.pending.flatMap((item): ChatMessage[] => {
-              const createdAt = new Date(sentAt(item.id, now)).toISOString()
-              const user: ChatMessage = {
-                id: MessageId.make(item.id),
-                role: "user",
-                text: item.text,
-                runId: null,
-                createdAt,
-                updatedAt: createdAt,
-                streaming: false,
-                ...(item.status === "placed" ? { inputIntent: "steer" as const } : {}),
-              }
+              if (item === edgePrompt) return []
+              const at = sentAt(item.id, now)
+              const createdAt = new Date(at).toISOString()
+              // A send made while the chat works is a message beside the run from the start, never a new turn.
+              const user = userMessage(item, at, item.status === "placed" || item.midRun === true)
               if (typeof item.sideReply !== "string" || item.sideReply.length === 0) return [user]
               return [
                 user,
@@ -184,9 +184,10 @@ export function createTimelineProjector(): TimelineProjector {
                   role: "assistant",
                   text: item.sideReply,
                   runId: null,
+                  sideExchange: true,
                   createdAt,
                   updatedAt: createdAt,
-                  streaming: true,
+                  streaming: item.sideReplyDone !== true,
                 },
               ]
             })
@@ -196,6 +197,7 @@ export function createTimelineProjector(): TimelineProjector {
           visibleTurnItems: input.visibleTurnItems,
           attempts: input.attempts,
           optimisticMessages,
+          anchoredMessages,
           attachmentUrlById: input.attachmentUrlById,
         },
         entriesProjection,
@@ -206,7 +208,8 @@ export function createTimelineProjector(): TimelineProjector {
         source.online &&
         source.pending.some((item) => item.status === "sending" || item.status === "queued")
       const isWorking = input.isWorking || sending
-      const optimisticStartedAt = optimisticMessages[optimisticMessages.length - 1]?.createdAt ?? null
+      // The turn runs from the first message still on its way; a later one sent beside it does not restart the clock.
+      const optimisticStartedAt = anchoredMessages[0]?.createdAt ?? optimisticMessages[0]?.createdAt ?? null
       const activeTurnStartedAt =
         input.activeTurnStartedAt ??
         (isWorking ? (optimisticStartedAt ?? source.fallbackActiveTurnStartedAt ?? null) : null)
@@ -257,6 +260,26 @@ export function createTimelineProjector(): TimelineProjector {
         liveAnswerPreview,
       }
     },
+  }
+}
+
+/** The prompt went out before anything its turn streamed: the bridge stamps the turn with the send's own time. */
+function edgePromptAt(seenAt: number, live: LiveState | null): number {
+  const streamedAt = live?.generation?.message?.timestamp
+  return streamedAt === undefined ? seenAt : Math.min(seenAt, streamedAt - 1)
+}
+
+function userMessage(item: Pending, at: number, beside: boolean): ChatMessage {
+  const createdAt = new Date(at).toISOString()
+  return {
+    id: MessageId.make(item.id),
+    role: "user",
+    text: item.text,
+    runId: null,
+    createdAt,
+    updatedAt: createdAt,
+    streaming: false,
+    ...(beside ? { inputIntent: "steer" as const, sideExchange: true as const } : {}),
   }
 }
 

@@ -45,6 +45,7 @@ import {
   type ChatState,
 } from "@kiko/client/state/chat"
 import type { Pending as PendingSend } from "@kiko/client/tock/pending"
+import { EDGE_TURN_PREFIX } from "@kiko/client/tock/edgeTurn"
 import { chatStatus, isWorking as workingNow } from "@kiko/client/tock/status"
 import { assistantCitationsToPlainText } from "@kiko/client/shared/assistantCitations"
 import { idb } from "~/lib/idb"
@@ -53,7 +54,7 @@ import { markOnce } from "~/lib/rum"
 import { threadIdFromPath } from "~/lib/thread-path"
 import { callBackend, isBackendConnected, subscribeBackend } from "~/backend/calls"
 import { isConnected, RequestError, type ConnectionPhase } from "~/backend/connection-model"
-import { createEdgeSendBridge, isChatEligibleForEdgeStream, outboxRoute } from "~/backend/edge-send-bridge"
+import { createEdgeSendBridge, edgeLiveState, isChatEligibleForEdgeStream, outboxRoute } from "~/backend/edge-send-bridge"
 import { runtime } from "~/lib/runtime"
 import type { ChatStatus } from "~/lib/status"
 import { mergeSessions } from "./sessions"
@@ -656,7 +657,7 @@ export function samePendingList(a: readonly PendingSend[], b: readonly PendingSe
   for (let i = 0; i < a.length; i++) {
     const x = a[i]!
     const y = b[i]!
-    if (x.id !== y.id || x.status !== y.status || x.text !== y.text || x.sideReply !== y.sideReply) {
+    if (x.id !== y.id || x.status !== y.status || x.text !== y.text || x.sideReply !== y.sideReply || x.midRun !== y.midRun || x.sideReplyDone !== y.sideReplyDone) {
       return false
     }
   }
@@ -727,7 +728,7 @@ function flushChats(): void {
       const prevLS = (nextLiveStructure ?? prev.liveStructure)[id] ?? EMPTY_LIVE_STRUCTURE
       const loaded = fresh.has(id) || chat.entries.length > 0
       const rf = readFromMap.get(id) ?? null
-      const nextPending = pendingSends(chat)
+      const nextPending = withAcceptedEdgePrompt(pendingSends(chat), edgeTurns.get(id))
       const hotPartial = hotPartialSessions.has(id)
 
       // Only allocate a new committed snapshot when committed fields actually changed!
@@ -759,12 +760,14 @@ function flushChats(): void {
         }
       }
 
-      const resolvedLive = liveView(chat)
+      // An edge turn streaming here is drawn as the live run it is, until the server's own state takes over.
+      const edgeLive = chat.live?.run === undefined ? edgeLiveOf(id, chat) : null
+      const resolvedLive = edgeLive ?? liveView(chat)
       const streamingMsg = chat.streaming.message
       const streamingRev = chat.streaming.rev
       const streamingOutputs = chat.streaming.outputs
-      const parting = partingAnswer(chat)
-      const runActive = chat.live?.run !== undefined
+      const parting = edgeLive ? null : partingAnswer(chat)
+      const runActive = chat.live?.run !== undefined || edgeLive !== null
 
       const lChanged =
         prevL.live !== resolvedLive ||
@@ -1900,6 +1903,41 @@ const RESEND_AFTER_MS = 1_000
 const connectionLatch = Latch.makeUnsafe(false)
 const edgeSendBridge = createEdgeSendBridge({ baseUrl: "" })
 
+/**
+ * Edge turns this tab is streaming, by session: the run id they are drawn under and their finished tool calls. The
+ * server logs no run for an edge turn until its slice commits, so the transcript draws one from here meanwhile.
+ */
+const edgeTurns = new Map<string, EdgeTurn>()
+
+interface EdgeTurn {
+  readonly operationId: string
+  /** The chat's last entry when the turn began: a different one means the turn's own slice has landed. */
+  readonly lastEntryId: string | undefined
+  readonly done: Set<string>
+  /** The edge loop has answered: the prompt is taken, no longer on its way. */
+  accepted: boolean
+  cache?: { readonly message: unknown; readonly done: number; readonly landed: boolean; readonly live: LiveState }
+}
+
+/** Once the edge loop streams, its prompt is placed: it stops reading "Sending…" while its slice is uncommitted. */
+function withAcceptedEdgePrompt(pending: readonly PendingSend[], turn: EdgeTurn | undefined): readonly PendingSend[] {
+  if (!turn?.accepted) return pending
+  return pending.map((item) => (item.id === turn.operationId && item.status === "sending" ? { ...item, status: "placed" } : item))
+}
+
+/** The live run an edge turn is drawn as, the same object while nothing changed (see `edgeLiveState`). */
+function edgeLiveOf(sessionId: string, chat: ChatState): LiveState | null {
+  const turn = edgeTurns.get(sessionId)
+  if (!turn) return null
+  const message = chat.streaming.message
+  // A committed slice lands the prompt's entry; from then on the run is the one the entries open.
+  const landed = chat.entries.at(-1)?.id !== turn.lastEntryId
+  if (turn.cache && turn.cache.message === message && turn.cache.done === turn.done.size && turn.cache.landed === landed) return turn.cache.live
+  const live = edgeLiveState(landed ? `edge-turn:${turn.operationId}` : `${EDGE_TURN_PREFIX}${turn.operationId}`, message, turn.done)
+  turn.cache = { message, done: turn.done.size, landed, live }
+  return live
+}
+
 const settleOutgoing = (item: Outgoing) => {
   outbox = outbox.filter((queued) => queued.id !== item.id)
   void idb.del("outbox", item.id)
@@ -1913,6 +1951,9 @@ async function deliverOutgoing(item: Outgoing): Promise<"settled" | "resend"> {
     const currentChat = chatOf(item.sessionId)
     const pendingCount = useAppStore.getState().pendingAsksByThread[item.sessionId]?.length ?? 0
     if (isChatEligibleForEdgeStream(currentChat, pendingCount) && !edgeSendBridge.isStreaming(item.sessionId)) {
+      const edgeTurn: EdgeTurn = { operationId: item.id, lastEntryId: currentChat.entries.at(-1)?.id, done: new Set<string>(), accepted: false }
+      edgeTurns.set(item.sessionId, edgeTurn)
+      markChatDirty(item.sessionId)
       const edgeOutcome = await edgeSendBridge.send({
         sessionId: item.sessionId,
         text: item.text,
@@ -1921,6 +1962,7 @@ async function deliverOutgoing(item: Outgoing): Promise<"settled" | "resend"> {
         ...(thinkingLevel ? { thinkingLevel } : {}),
         timestamp: item.at,
         onMessage: (message) => {
+          edgeTurn.accepted = true
           const liveChat = chatOf(item.sessionId)
           chats.set(item.sessionId, {
             ...liveChat,
@@ -1932,6 +1974,13 @@ async function deliverOutgoing(item: Outgoing): Promise<"settled" | "resend"> {
           })
           markChatDirty(item.sessionId)
         },
+        onToolResult: (toolCallId) => {
+          edgeTurn.done.add(toolCallId)
+          markChatDirty(item.sessionId)
+        },
+      }).finally(() => {
+        if (edgeTurns.get(item.sessionId) === edgeTurn) edgeTurns.delete(item.sessionId)
+        markChatDirty(item.sessionId)
       })
       if (edgeOutcome.kind === "completed" || edgeOutcome.alreadyExecuted) {
         if (chats.has(item.sessionId)) {
