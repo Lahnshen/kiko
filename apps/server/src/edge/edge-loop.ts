@@ -1,6 +1,6 @@
 import type {
-  EdgeLeaseDoStub, EdgeToolBatchRequest, EdgeToolBatchResult, PendingDoToolCall, TurnLeaseProviderRequest,
-  TurnLeaseResponse, TurnSliceCommit, TurnSliceEntry, TurnSliceToolResult,
+  EdgeLeaseDoStub, EdgeToolBatchRequest, EdgeToolBatchResult, MidRunInboxResult, PendingDoToolCall,
+  TurnLeaseProviderRequest, TurnLeaseResponse, TurnSliceCommit, TurnSliceEntry, TurnSliceToolResult,
 } from "../do/edge-lease.js";
 export type { EdgeToolBatchRequest, EdgeToolBatchResult } from "../do/edge-lease.js";
 import type { WorkerEnv } from "../worker-env.js";
@@ -205,6 +205,7 @@ function parseJsonRecord(raw: string): Record<string, unknown> | null {
 function appendOpenAiMessages(body: Record<string, unknown>, entries: readonly TurnSliceEntry[]): Record<string, unknown> {
   const messages = Array.isArray(body.messages) ? [...body.messages] : [];
   for (const entry of entries) {
+    if (entry.role === "midrun") continue;
     if (entry.role === "assistant") {
       const calls = entry.toolCalls ?? [];
       if (entry.content.length === 0 && calls.length === 0) continue;
@@ -217,6 +218,8 @@ function appendOpenAiMessages(body: Record<string, unknown>, entries: readonly T
       });
     } else if (entry.role === "tool") {
       messages.push({ role: "tool", tool_call_id: entry.toolCallId ?? "tool", ...(entry.toolName ? { name: entry.toolName } : {}), content: entry.content });
+    } else if (entry.role === "user" && entry.steerOf !== undefined) {
+      messages.push({ role: "user", content: entry.content });
     }
   }
   return { ...body, messages };
@@ -224,6 +227,7 @@ function appendOpenAiMessages(body: Record<string, unknown>, entries: readonly T
 function appendAnthropicMessages(body: Record<string, unknown>, entries: readonly TurnSliceEntry[]): Record<string, unknown> {
   const messages = Array.isArray(body.messages) ? [...body.messages] : [];
   for (const entry of entries) {
+    if (entry.role === "midrun") continue;
     if (entry.role === "assistant") {
       const calls = entry.toolCalls ?? [];
       const blocks: Record<string, unknown>[] = [];
@@ -235,6 +239,11 @@ function appendAnthropicMessages(body: Record<string, unknown>, entries: readonl
       const last = messages[messages.length - 1];
       if (isRecord(last) && last.role === "user" && Array.isArray(last.content)) messages[messages.length - 1] = { ...last, content: [...last.content, block] };
       else messages.push({ role: "user", content: [block] });
+    } else if (entry.role === "user" && entry.steerOf !== undefined) {
+      const block = { type: "text", text: entry.content };
+      const last = messages[messages.length - 1];
+      if (isRecord(last) && last.role === "user" && Array.isArray(last.content)) messages[messages.length - 1] = { ...last, content: [...last.content, block] };
+      else messages.push({ role: "user", content: [block] });
     }
   }
   return { ...body, messages };
@@ -243,11 +252,14 @@ function appendResponsesInput(body: Record<string, unknown>, entries: readonly T
   const existing = body.input;
   const input: unknown[] = Array.isArray(existing) ? [...existing] : typeof existing === "string" ? [{ role: "user", content: existing }] : [];
   for (const entry of entries) {
+    if (entry.role === "midrun") continue;
     if (entry.role === "assistant") {
       if (entry.content) input.push({ role: "assistant", content: entry.content });
       for (const call of entry.toolCalls ?? []) input.push({ type: "function_call", call_id: toolCallId(call), name: call.name, arguments: call.arguments });
     } else if (entry.role === "tool") {
       input.push({ type: "function_call_output", call_id: entry.toolCallId ?? "tool", output: entry.content });
+    } else if (entry.role === "user" && entry.steerOf !== undefined) {
+      input.push({ role: "user", content: entry.content });
     }
   }
   return { ...body, input };
@@ -255,6 +267,7 @@ function appendResponsesInput(body: Record<string, unknown>, entries: readonly T
 function appendGeminiContents(body: Record<string, unknown>, entries: readonly TurnSliceEntry[]): Record<string, unknown> {
   const contents = Array.isArray(body.contents) ? [...body.contents] : [];
   for (const entry of entries) {
+    if (entry.role === "midrun") continue;
     if (entry.role === "assistant") {
       const calls = entry.toolCalls ?? [];
       if (!entry.content && calls.length === 0) continue;
@@ -264,6 +277,10 @@ function appendGeminiContents(body: Record<string, unknown>, entries: readonly T
       contents.push({ role: "model", parts });
     } else if (entry.role === "tool") {
       contents.push({ role: "user", parts: [{ functionResponse: { name: entry.toolName ?? "tool", response: { result: entry.content } } }] });
+    } else if (entry.role === "user" && entry.steerOf !== undefined) {
+      const last = contents[contents.length - 1];
+      if (isRecord(last) && last.role === "user" && Array.isArray(last.parts)) contents[contents.length - 1] = { ...last, parts: [...last.parts, { text: entry.content }] };
+      else contents.push({ role: "user", parts: [{ text: entry.content }] });
     }
   }
   return { ...body, contents };
@@ -434,8 +451,22 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
   let settleLoop!: (value: LoopOutcome) => void;
   const loopSettled = new Promise<LoopOutcome>((resolve) => { settleLoop = resolve; });
   const commitWork = loopSettled.then(async (outcome) => {
-    if (outcome.aborted && outcome.totalText.length === 0 && outcome.entries.length <= 1) return;
-    if (typeof leaseStub.commitTurnSlice !== "function") return;
+    const releaseLease = async () => {
+      try {
+        await leaseStub.releaseTurnLease?.({
+          leaseId: lease.leaseId, turnId: lease.turnId, sessionId: lease.sessionId,
+          commitToken: lease.commitToken, aborted: outcome.aborted,
+        });
+      } catch { /* Best-effort: the DO settles expired turns on its own. */ }
+    };
+    if (outcome.aborted && outcome.totalText.length === 0 && outcome.entries.length <= 1) {
+      await releaseLease();
+      return;
+    }
+    if (typeof leaseStub.commitTurnSlice !== "function") {
+      await releaseLease();
+      return;
+    }
     const commit: TurnSliceCommit = {
       leaseId: lease.leaseId, turnId: lease.turnId, sessionId: lease.sessionId, seq: 0, entries: outcome.entries,
       commitToken: lease.commitToken, aborted: outcome.aborted, summary: outcome.summary,
@@ -535,6 +566,36 @@ export async function runStatelessMultiStepLoop(input: RunStatelessMultiStepLoop
             }));
             emit({ type: "edge_hop", hop: hopCount, toolResults: publicResults });
             if (hopCount >= maxToolHops) { emit({ type: "edge_circuit_breaker", circuitBreaker: "max_tool_hops", hops: hopCount }); break; }
+            if (typeof leaseStub.takeMidRunInbox === "function") {
+              let inbox: MidRunInboxResult = { items: [], stop: false };
+              try {
+                inbox = await leaseStub.takeMidRunInbox({
+                  leaseId: lease.leaseId, turnId: lease.turnId, sessionId: lease.sessionId,
+                  commitToken: lease.commitToken, hop: hopCount,
+                  progress: {
+                    tools: orderedResults.map((result) => {
+                      const call = summary.toolCalls.find((candidate) => toolCallId(candidate) === result.id);
+                      const output = result.ok
+                        ? typeof result.output === "string" ? result.output : JSON.stringify(result.output) ?? ""
+                        : String(errorResult(result));
+                      return { name: result.name, args: call?.arguments ?? "", ok: result.ok, output };
+                    }),
+                    text: summary.text,
+                  },
+                });
+              } catch {
+                inbox = { items: [], stop: false };
+              }
+              for (const item of inbox.items) {
+                if (item.type === "side") entries.push({ role: "midrun", content: "", midrun: item.data });
+                else if (item.type === "steer") entries.push({ role: "user", content: item.text, steerOf: item.operationId });
+              }
+              if (inbox.stop) {
+                anyAborted = true;
+                emit({ type: "edge_stopped", hop: hopCount });
+                break;
+              }
+            }
             const built = await buildNextRequest(
               builder, { providerRequest, originalBody, body: currentBody, entries, hop: hopCount, summary, toolResults: publicResults },
               currentUrl, currentHeaders, ticketPayload,
