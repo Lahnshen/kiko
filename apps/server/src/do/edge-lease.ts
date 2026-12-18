@@ -10,7 +10,7 @@ import {
 } from "../edge/io-ticket.js";
 import { extractNotifiableMentions, listSubscriptionsForSource } from "../channels/ChannelMessaging.js";
 import { Conversations } from "../channels/Conversations.js";
-import { Threads } from "../channels/Threads.js";
+import { isThreadId, Threads } from "../channels/Threads.js";
 import { Memory } from "../memory/Memory.js";
 import type { Env } from "../env.js";
 import { allowedSpec, chatModelSpec, resolveModel } from "../runtime/model-spec.js";
@@ -35,6 +35,7 @@ import type {
 import { setMetaValue } from "./session-meta.js";
 import { beginEdgeTurn, endEdgeTurn, takeEdgeInbox, type MidRunInboxItem } from "./midrun/edgeTurn.js";
 import { settleEdgeTurn } from "./midrun/MidRun.js";
+import { sendSession } from "./handlers/chat-session.js";
 
 /** The edge loop's hop-boundary call: report progress, take what was sent mid-turn (see `midrun/edgeTurn.ts`). */
 export interface MidRunInboxRequest {
@@ -570,7 +571,11 @@ const leaseCache = new Map<string, TurnLeaseResponse>();
 /** Builds and records a turn lease on TockDO from the live model, vault and settings without starting the lifecycle. */
 export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(function* (request: TurnLeaseRequest, env: Env, edgeTools?: EdgeToolSchemaInput) {
   const instance = yield* DoInstance; const models = yield* Models; const settings = yield* Settings; const memory = yield* Memory; yield* models.ready();
-  const owner = request.owner.trim() || instance.owner(); const sessionId = request.sessionId === "root" ? ROOT_SESSION : request.sessionId;
+  const owner = request.owner.trim() || instance.owner();
+  // The browser leases a turn by its chat id; resolve it to the chat's pi session exactly as chat.send does, or the
+  // slice would commit to a fresh conversation the chat never shows.
+  const threadOfRequest = isThreadId(request.sessionId) ? request.sessionId : undefined;
+  const sessionId = request.sessionId === "root" ? ROOT_SESSION : threadOfRequest !== undefined ? yield* sendSession(threadOfRequest) : request.sessionId;
   const cfg = yield* settings.get(); const spec = allowedSpec(env, request.model) ?? chatModelSpec(env, cfg.model);
   const model = resolveModel(models.registry, spec, env);
   const auth = model ? yield* Effect.promise(() => models.registry.getAuth(model)).pipe(Effect.orElseSucceed(() => undefined)) : undefined;
@@ -596,7 +601,7 @@ export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(
   const systemPromptDigest = yield* Effect.promise(async () => { try { return systemPrompt.trim() ? (await putTemplate(instance.ctx.storage.sql, systemPrompt, templateNow)).digest : undefined; } catch { return undefined; } });
   const wireTools = typeof edgeTools === "function" ? edgeTools(api) : edgeTools?.toolSchemas(api) ?? [];
   const payload = buildEdgeProviderPayload({ api, modelId, maxTokens: model?.maxTokens ?? 4096, text: request.text, systemPrompt, history: edgeHistoryMessages(historyEntries, 20), tools: wireTools });
-  const lease = yield* prepareTurnLease({ ...request, owner, sessionId }, {
+  const lease = yield* prepareTurnLease({ ...request, owner, sessionId, ...(request.threadId === undefined && threadOfRequest !== undefined ? { threadId: threadOfRequest } : {}) }, {
     masterKey: env.VAULT_MASTER_KEY ?? "", vault: yield* Vault,
     resolveExistingLease: (opId) => Effect.sync(() => leaseCache.get(`${owner}:${opId}`) ?? null),
     recordLease: (lease, opId) => Effect.sync(() => { if (opId) leaseCache.set(`${owner}:${opId}`, lease); }),
