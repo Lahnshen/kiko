@@ -617,6 +617,12 @@ export class TockDO extends DurableObject<Env> {
     const executeTool = (call: EdgeLease.PendingDoToolCall) => this.edgeTools.executeTool(call, { sessionId: request.sessionId });
     return this.started(EdgeLease.executeEdgeToolBatch(request, { owner, masterKey, executeTool }));
   }
+  async takeMidRunInbox?(request: EdgeLease.MidRunInboxRequest): Promise<EdgeLease.MidRunInboxResult> {
+    return this.started(EdgeLease.takeTockMidRunInbox(request, this.env));
+  }
+  async releaseTurnLease?(request: EdgeLease.ReleaseTurnLeaseRequest): Promise<void> {
+    return this.started(EdgeLease.releaseTockTurnLease(request, this.env));
+  }
   async commitTurnSlice?(commit: EdgeLease.TurnSliceCommit): Promise<EdgeLease.TurnSliceCommitResult> {
     return this.started(EdgeLease.commitTockTurnSlice(commit, this.env));
   }

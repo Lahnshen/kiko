@@ -18,8 +18,10 @@ import { requestedModel, SessionOps } from "../SessionOps.js";
 import { publicEntries, publicEntryById, publicWindow } from "../stream-diff.js";
 import { StreamHub } from "../StreamHub.js";
 import { boundSession, sendSession, sessionOf, takeOverAndFoldBacklog } from "./chat-session.js";
-import { midRunEnabled, sendMode } from "../midrun/decide.js";
-import { abortSideReplies, replyBeside, sideReceipt } from "../midrun/MidRun.js";
+import { ROOT_SESSION } from "agents/harness/pi";
+import { isBareStop, midRunEnabled, sendMode } from "../midrun/decide.js";
+import { claimEdgeSend, edgeTurnHandled, expireEdgeTurns, findEdgeTurn, queueEdgeFollowUp, stopEdgeTurn } from "../midrun/edgeTurn.js";
+import { abortSideReplies, replyBeside, settleEdgeTurn, sideReceipt } from "../midrun/MidRun.js";
 import { Models } from "../../runtime/Models.js";
 import { Settings } from "../../storage/Settings.js";
 import { Vault } from "../../storage/Vault.js";
@@ -174,6 +176,15 @@ export async function hydrateEntryCasOutputs(entry: EntryRecord, cas: CasR2Store
   return (await mapCas(entry, cas, entry.kind.toLowerCase().includes("tool"))) as EntryRecord;
 }
 
+/**
+ * The keys a session's edge turn may be recorded under: the browser leases edge turns by its own chat id, while
+ * `chat.send` resolves the pi session.
+ */
+const edgeKeys = (requested: string | undefined, session: string): readonly string[] => [
+  requested === undefined || requested === "root" ? ROOT_SESSION : requested,
+  session,
+];
+
 export const chatHandlers = {
   "chat.send": Effect.fn("Rpc.chat.send")(function* (payload: Payload<"chat.send">) {
     const state = yield* DoState;
@@ -187,10 +198,12 @@ export const chatHandlers = {
       state,
       session,
       Effect.gen(function* () {
+        const sql = (yield* DoInstance).ctx.storage.sql;
+        const keys = edgeKeys(payload.sessionId, session);
         if (payload.operationId !== undefined) {
           const earlier = yield* earlierReceipt(session, payload.operationId);
           if (Option.isSome(earlier)) return { ...earlier.value, sessionId: session, queued: yield* hub.announceQueue(session).pipe(asRpcFailure) };
-          if (yield* sideReceipt(session, payload.operationId)) {
+          if (edgeTurnHandled(sql, keys, payload.operationId) || (yield* sideReceipt(session, payload.operationId))) {
             return { operationId: payload.operationId, session, accepted: false, sessionId: session, mode: "side" as const, queued: yield* hub.announceQueue(session).pipe(asRpcFailure) };
           }
         }
@@ -204,8 +217,11 @@ export const chatHandlers = {
         const latestAnsweredAt = allAsks.reduce((max, item) => (item.answered ? Math.max(max, item.answeredAt ?? 0) : max), 0);
         // Only treat a send as paired with an ask answer when NO unanswered asks remain in the batch.
         const answeredAsk = !hasUnansweredAsk && latestAnsweredAt > 0 && now - latestAnsweredAt < ANSWER_SEND_WINDOW_MS;
+        // An edge turn whose Worker died without committing: settle what it held before deciding anything.
+        for (const left of expireEdgeTurns(sql, keys, now)) yield* settleEdgeTurn(left, true);
+        const edge = findEdgeTurn(sql, keys, now);
         const live = yield* hub.conversationDoc(session, "pi.live").pipe(Effect.orElseSucceed(() => undefined));
-        const busy = (live as { run?: unknown } | undefined)?.run !== undefined || state.runningSessions.has(session);
+        const busy = (live as { run?: unknown } | undefined)?.run !== undefined || state.runningSessions.has(session) || edge !== undefined;
         const env = yield* Effect.serviceOption(DoEnv);
         const mode = sendMode({
           busy,
@@ -215,14 +231,32 @@ export const chatHandlers = {
         });
         if (mode === "side" && payload.operationId !== undefined) {
           // Answered beside the running work, which keeps going; the reply and any handoff happen off this request.
+          if (edge !== undefined) claimEdgeSend(sql, edge.session, payload.operationId, now, { piSession: session, threadId });
           const sideContext = yield* Effect.context<DoEnv | DoInstance | DoState | Models | RunState | SessionOps | Settings | StreamHub | Threads | Vault>();
           yield* (yield* DoWork).start(
-            replyBeside({ session, threadId, operationId: payload.operationId, text: payload.text }).pipe(
+            replyBeside({
+              session,
+              threadId,
+              operationId: payload.operationId,
+              text: payload.text,
+              ...(edge !== undefined ? { edgeSession: edge.session } : {}),
+            }).pipe(
               Effect.provideContext(sideContext),
               Effect.catchCause((cause) => state.warn(`midrun:${session}`, "side reply crashed", cause)),
             ),
           );
           return { operationId: payload.operationId, session, accepted: true, sessionId: session, mode, queued: yield* hub.announceQueue(session).pipe(asRpcFailure) };
+        }
+        if (edge !== undefined) {
+          // An edge turn cannot take this send now and nothing may run beside it: it runs when the turn ends, as a
+          // queued send would. A bare stop word also ends the turn at its next hop boundary.
+          const operationId = payload.operationId ?? `edge-follow-up:${now}`;
+          queueEdgeFollowUp(sql, edge.session, now, { operationId, text: payload.text }, { piSession: session, threadId });
+          if (isBareStop(payload.text)) {
+            stopEdgeTurn(sql, edge.session, now);
+            yield* abortSideReplies(session);
+          }
+          return { operationId, session, accepted: true, sessionId: session, mode: "edge-queued" as const, queued: yield* hub.announceQueue(session).pipe(asRpcFailure) };
         }
         const receipt = yield* waking(
           state,
@@ -281,8 +315,11 @@ export const chatHandlers = {
     if (session === undefined) return { aborted: false };
     const aborted = yield* promised(() => harness.abort({ session, operationId: payload.operationId }));
     if (payload.operationId === undefined) {
-      // Stop also stops side replies in flight, so none of them hands work to a run the user just stopped.
+      // Stop also stops side replies in flight, so none of them hands work to a run the user just stopped, and ends
+      // an edge turn at its next hop boundary with every handoff it has not taken withdrawn.
       yield* abortSideReplies(session);
+      const now = yield* Clock.currentTimeMillis;
+      for (const key of edgeKeys(payload.sessionId, session)) stopEdgeTurn((yield* DoInstance).ctx.storage.sql, key, now);
       const runs = yield* RunState;
       yield* runs.clearSessionAsks(session);
       if ((yield* hub.queuedSends(session).pipe(asRpcFailure)).length > 0) {

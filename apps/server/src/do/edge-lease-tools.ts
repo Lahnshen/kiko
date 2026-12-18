@@ -2,7 +2,7 @@ import { ROOT_SESSION } from "agents/harness/pi";
 import { BACKGROUND_CONTEXT, awaitWithContext, withAbortSignal } from "@earendil-works/chord/context";
 import type { AssistantMessage, JsonObject } from "@earendil-works/pi-ai";
 import { AssistantEntry, UserEntry, type Conversation, type ConversationId, type EntryRecord, type Extension, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
-import { MAIN_THREAD_ID } from "@kiko/protocol";
+import { MAIN_THREAD_ID, MIDRUN_ENTRY_KIND, MIDRUN_STEER_KIND, type MidRunEntryData } from "@kiko/protocol";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -36,7 +36,8 @@ export interface TurnSliceToolResult {
 }
 
 export interface TurnSliceEntry {
-  readonly role: "user" | "assistant" | "tool";
+  /** `midrun`: a mid-run side exchange written into the slice where it happened; display only, never model-visible. */
+  readonly role: "user" | "assistant" | "tool" | "midrun";
   readonly content: string;
   readonly reasoning?: string;
   readonly toolCallId?: string;
@@ -44,6 +45,13 @@ export interface TurnSliceEntry {
   readonly toolCalls?: readonly AccumulatedToolCall[];
   readonly finishReason?: string | null;
   readonly usage?: LlmTokenUsage | null;
+  /**
+   * role `user` only: the mid-run send this message hands into the turn (its operationId). Persisted as a
+   * `kiko.midrun.steer` entry, which the model reads and the transcript hides.
+   */
+  readonly steerOf?: string;
+  /** role `midrun` only: the exchange, persisted as a `kiko.midrun` entry. */
+  readonly midrun?: MidRunEntryData;
 }
 
 export interface TurnSliceCommit {
@@ -157,6 +165,12 @@ function buildEdgeSliceDraft(entry: TurnSliceEntry, at: number): EdgeSliceDraft 
       }],
     };
   }
+  if (entry.role === "midrun") {
+    return { kind: MIDRUN_ENTRY_KIND, data: { ...entry.midrun } };
+  }
+  if (entry.role === "user" && entry.steerOf !== undefined) {
+    return { kind: MIDRUN_STEER_KIND, data: { operationId: entry.steerOf }, model: [{ role: "user", content: entry.content, timestamp: at }] };
+  }
   if (entry.role === "user") {
     return { kind: UserEntry.kind, model: [{ role: "user", content: entry.content, timestamp: at }] };
   }
@@ -206,7 +220,7 @@ export async function commitEdgeSliceEntries(input: CommitEdgeSliceEntriesInput)
       const entry = entries[index]!;
       const draft = drafts[index]! as never;
       if (entry.role === "assistant") await tx.appendEntry(AssistantEntry, conv.id, draft);
-      else if (entry.role === "user") await tx.appendEntry(UserEntry, conv.id, draft);
+      else if (entry.role === "user" && entry.steerOf === undefined) await tx.appendEntry(UserEntry, conv.id, draft);
       else await tx.appendEntry(conv.id, draft);
     }
     return entries.length;

@@ -33,6 +33,36 @@ import type {
   PendingDoToolCall, TurnSliceToolResult, WarmTurnContextRequest, WarmTurnContextResult,
 } from "./edge-lease-tools.js";
 import { setMetaValue } from "./session-meta.js";
+import { beginEdgeTurn, endEdgeTurn, takeEdgeInbox, type MidRunInboxItem } from "./midrun/edgeTurn.js";
+import { settleEdgeTurn } from "./midrun/MidRun.js";
+
+/** The edge loop's hop-boundary call: report progress, take what was sent mid-turn (see `midrun/edgeTurn.ts`). */
+export interface MidRunInboxRequest {
+  readonly leaseId: string;
+  readonly turnId: string;
+  readonly sessionId: string;
+  readonly commitToken: string;
+  readonly hop: number;
+  readonly progress?: {
+    readonly tools: readonly { readonly name: string; readonly args: string; readonly ok: boolean; readonly output: string }[];
+    readonly text: string;
+  };
+}
+
+/** Items to write into the slice now, in order; `stop` ends the loop before its next model call. */
+export interface MidRunInboxResult {
+  readonly items: readonly MidRunInboxItem[];
+  readonly stop: boolean;
+}
+
+/** Ends an edge turn that commits no slice (aborted before any output), so the DO settles what was sent during it. */
+export interface ReleaseTurnLeaseRequest {
+  readonly leaseId: string;
+  readonly turnId: string;
+  readonly sessionId: string;
+  readonly commitToken: string;
+  readonly aborted: boolean;
+}
 
 export * from "./edge-lease-tools.js";
 
@@ -233,6 +263,8 @@ export interface CommitLivingDeltaDeps {
 /** Optional edge-lease RPC methods that TockDO can expose by delegating to this module. */
 export interface EdgeLeaseDoStub {
   readonly prepareTurnLease?: (request: TurnLeaseRequest) => Promise<TurnLeaseResponse>;
+  readonly takeMidRunInbox?: (request: MidRunInboxRequest) => Promise<MidRunInboxResult>;
+  readonly releaseTurnLease?: (request: ReleaseTurnLeaseRequest) => Promise<void>;
   readonly commitTurnSlice?: (commit: TurnSliceCommit) => Promise<TurnSliceCommitResult>;
   readonly commitLivingDelta?: (delta: LivingDeltaCommit) => Promise<LivingDeltaCommitResult>;
   readonly warmTurnContext?: (request: WarmTurnContextRequest) => Promise<WarmTurnContextResult>;
@@ -564,12 +596,52 @@ export const prepareTockTurnLease = Effect.fn("EdgeLease.prepareTockTurnLease")(
   const systemPromptDigest = yield* Effect.promise(async () => { try { return systemPrompt.trim() ? (await putTemplate(instance.ctx.storage.sql, systemPrompt, templateNow)).digest : undefined; } catch { return undefined; } });
   const wireTools = typeof edgeTools === "function" ? edgeTools(api) : edgeTools?.toolSchemas(api) ?? [];
   const payload = buildEdgeProviderPayload({ api, modelId, maxTokens: model?.maxTokens ?? 4096, text: request.text, systemPrompt, history: edgeHistoryMessages(historyEntries, 20), tools: wireTools });
-  return yield* prepareTurnLease({ ...request, owner, sessionId }, {
+  const lease = yield* prepareTurnLease({ ...request, owner, sessionId }, {
     masterKey: env.VAULT_MASTER_KEY ?? "", vault: yield* Vault,
     resolveExistingLease: (opId) => Effect.sync(() => leaseCache.get(`${owner}:${opId}`) ?? null),
     recordLease: (lease, opId) => Effect.sync(() => { if (opId) leaseCache.set(`${owner}:${opId}`, lease); }),
     buildProviderRequest: () => Effect.succeed({ providerRequest: { url, method: "POST", headers, body: JSON.stringify(payload), providerId, modelId }, ...(extraGrants.length > 0 ? { extraGrants } : {}), warmedContext: { modelId, providerId, ...(systemPromptDigest !== undefined ? { systemPromptDigest } : {}) }, edgeStatelessTools: EDGE_STATELESS_TOOLS, maxToolHops: 12 }),
   });
+  // From here until its slice commits, the session is busy with this turn: a send gets a side reply (midrun/edgeTurn).
+  // A replayed lease (same clientOpId) may belong to a turn that already committed: never revive its record.
+  if (lease.deduplicated !== true) {
+    beginEdgeTurn(instance.ctx.storage.sql, { leaseId: lease.leaseId, turnId: lease.turnId, session: sessionId, text: request.text, at: templateNow });
+  }
+  return lease;
+});
+
+/** The commit token proves the caller holds this lease; expiry does not matter for a turn still reporting in. */
+const ownsLease = (token: string, masterKey: string, leaseId: string, sessionId: string) =>
+  Effect.promise(() => verifyCommitToken(token, masterKey, 0)).pipe(
+    Effect.map((payload) => payload !== null && payload.leaseId === leaseId && payload.sessionId === sessionId),
+  );
+
+const edgeSessionKey = (sessionId: string): string => (!sessionId.trim() || sessionId === "root" ? ROOT_SESSION : sessionId);
+
+/** Hands the edge loop what was sent during its turn, in order, at a hop boundary; see `midrun/edgeTurn.ts`. */
+export const takeTockMidRunInbox = Effect.fn("EdgeLease.takeTockMidRunInbox")(function* (request: MidRunInboxRequest, env: Env) {
+  const instance = yield* DoInstance;
+  const session = edgeSessionKey(request.sessionId);
+  if (!(yield* ownsLease(request.commitToken, env.VAULT_MASTER_KEY ?? "", request.leaseId, session))) {
+    return { items: [], stop: false } satisfies MidRunInboxResult;
+  }
+  const at = yield* Clock.currentTimeMillis;
+  return takeEdgeInbox(instance.ctx.storage.sql, {
+    session,
+    leaseId: request.leaseId,
+    turnId: request.turnId,
+    at,
+    ...(request.progress ? { progress: { hop: request.hop, ...request.progress } } : {}),
+  }) satisfies MidRunInboxResult;
+});
+
+/** Settles an edge turn that ends without a slice, as a commit would. */
+export const releaseTockTurnLease = Effect.fn("EdgeLease.releaseTockTurnLease")(function* (request: ReleaseTurnLeaseRequest, env: Env) {
+  const instance = yield* DoInstance;
+  const session = edgeSessionKey(request.sessionId);
+  if (!(yield* ownsLease(request.commitToken, env.VAULT_MASTER_KEY ?? "", request.leaseId, session))) return;
+  const left = endEdgeTurn(instance.ctx.storage.sql, { session, leaseId: request.leaseId });
+  if (left) yield* settleEdgeTurn(left, request.aborted);
 });
 
 /** Verifies the commit token and idempotently appends the streamed slice into the session's pi transcript. */
@@ -594,8 +666,17 @@ export const commitTockTurnSlice = Effect.fn("EdgeLease.commitTockTurnSlice")(fu
     owner,
     masterKey,
     persistEntries,
-    foldThreadMeta: (c) => (newlyPersisted ? foldEdgeThreadMeta(threads, c, now) : Effect.void),
+    // Mid-run exchanges and handoff copies are not the thread's conversation: keep them out of its summary.
+    foldThreadMeta: (c) =>
+      newlyPersisted
+        ? foldEdgeThreadMeta(threads, { ...c, entries: c.entries.filter((e) => e.role !== "midrun" && e.steerOf === undefined) }, now)
+        : Effect.void,
   });
+  if (res.ok && (!commit.pendingDoTools || commit.pendingDoTools.length === 0)) {
+    // The turn is over: settle what was sent during it and never written into the slice (midrun/edgeTurn).
+    const left = endEdgeTurn(sql, { session: edgeSessionKey(commit.sessionId), leaseId: commit.leaseId });
+    if (left) yield* settleEdgeTurn(left, commit.aborted === true);
+  }
   const isTerminalEdgeTurn =
     newlyPersisted &&
     !commit.aborted &&

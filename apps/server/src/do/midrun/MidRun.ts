@@ -24,6 +24,7 @@ import { RunState } from "../RunState.js";
 import { SessionOps } from "../SessionOps.js";
 import { StreamHub } from "../StreamHub.js";
 import { buildSidePrompt, handoffText, RouteParser, SIDE_SYSTEM_PROMPT, type SideTool } from "./decide.js";
+import { activeEdgeTurn, pushEdgeExchange, type EdgeTurnLeftovers, type EdgeTurnRecord } from "./edgeTurn.js";
 
 /** No first token by then: the side reply gives up and hands the message to the running work. */
 export const SIDE_FIRST_BYTE_MS = 8_000;
@@ -206,6 +207,22 @@ export interface SideSend {
   readonly threadId: string;
   readonly operationId: string;
   readonly text: string;
+  /** Set when the busy work is an edge-loop turn: the key of its record in `edgeTurn.ts`. */
+  readonly edgeSession?: string;
+}
+
+/** What the side responder knows about an edge turn: its message, and what its last hop did. */
+function edgeContext(record: EdgeTurnRecord, now: number): { readonly lines: string[]; readonly elapsedS: number } {
+  const lines = [`User: ${record.text}`];
+  const progress = record.progress;
+  if (progress) {
+    if (progress.text.trim()) lines.push(`Kiko: ${progress.text.trim()}`);
+    for (const tool of progress.tools) {
+      lines.push(`Kiko called tool ${tool.name}${tool.args ? ` with ${tool.args}` : ""}.`);
+      lines.push(`Tool ${tool.name} ${tool.ok ? "returned" : "failed"}: <untrusted_tool_output>${tool.output}</untrusted_tool_output>`);
+    }
+  }
+  return { lines, elapsedS: Math.max(0, (now - record.startedAt) / 1000) };
 }
 
 /**
@@ -214,7 +231,8 @@ export interface SideSend {
  */
 export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) {
   const state = yield* DoState;
-  const { harness } = yield* DoInstance;
+  const instance = yield* DoInstance;
+  const { harness } = instance;
   const hub = yield* StreamHub;
   const ops = yield* SessionOps;
   const runs = yield* RunState;
@@ -240,13 +258,19 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
       { concurrency: "unbounded" },
     );
     const live = (liveDoc ?? null) as LiveState | null;
+    // An edge turn is not in pi: its message and progress live in its edge record until the turn commits.
+    const edge = send.edgeSession === undefined ? undefined : activeEdgeTurn(instance.ctx.storage.sql, send.edgeSession, at);
+    const edgeNow = edge ? edgeContext(edge, at) : undefined;
     const recent = recentLines([...(page.items as readonly RawEntry[])].reverse());
     const pendingAsks = asks.filter((ask) => !ask.answered).map((ask) => `${ask.ask.kind}: ${ask.ask.question}`);
     const promptOf = (withLiveOutput: boolean) =>
       buildSidePrompt({
-        recent,
-        ...(withLiveOutput ? { partialAnswer: partialAnswerOf(live) } : {}),
-        tools: withLiveOutput ? liveTools(live) : liveTools(live).map(({ name }) => ({ name })),
+        recent: edgeNow
+          ? [...recent, ...(withLiveOutput ? edgeNow.lines : edgeNow.lines.filter((line) => !line.startsWith("Tool ")))]
+          : recent,
+        ...(withLiveOutput && !edgeNow ? { partialAnswer: partialAnswerOf(live) } : {}),
+        ...(edgeNow ? { runElapsedS: edgeNow.elapsedS } : {}),
+        tools: edgeNow ? [] : withLiveOutput ? liveTools(live) : liveTools(live).map(({ name }) => ({ name })),
         pendingAsks,
         message: send.text,
       });
@@ -312,7 +336,26 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
     if (reply) broadcast(reply, true);
     if (!outcome.ok && !cancelled) yield* state.warn(`midrun:${send.session}`, "side reply failed, handing off", outcome.reason);
 
-    const data: MidRunEntryData = { operationId: send.operationId, text: send.text, reply, route, status, at, repliedAt: yield* Clock.currentTimeMillis };
+    const repliedAt = yield* Clock.currentTimeMillis;
+    const data: MidRunEntryData = { operationId: send.operationId, text: send.text, reply, route, status, at, repliedAt };
+    // A Stop that landed while the reply was finishing still wins: nothing is handed off after it.
+    const stoppedNow = ctrl.signal.aborted && ctrl.signal.reason === ("user" satisfies AbortReason);
+
+    // During an edge turn the exchange joins the turn's own slice at its next hop boundary, in place; a handoff rides
+    // along as a user message the model reads before its next call. Once the turn has ended, settle it as for pi.
+    if (
+      send.edgeSession !== undefined &&
+      pushEdgeExchange(instance.ctx.storage.sql, send.edgeSession, repliedAt, {
+        side: data,
+        ...(route === "handoff" && !stoppedNow
+          ? { steer: { operationId: midRunHandoffOperationId(send.operationId), text: handoffText(send.text, reply) } }
+          : {}),
+        stop: route === "stop" && !stoppedNow,
+      })
+    ) {
+      return data;
+    }
+
     yield* hub.ensureSessionWatch(send.session).pipe(Effect.ignore);
     const entryId = yield* pi(() => harness.conversation(send.session)).pipe(
       Effect.flatMap((conv) =>
@@ -325,8 +368,8 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
     if (entryId === undefined) yield* hub.sideReply(send.threadId, send.operationId, null);
     else yield* hub.change(send.threadId, { placed: [{ operationId: send.operationId, entryId }] });
 
-    // A Stop that landed while the reply was being stored still wins: nothing is handed off after it.
-    const stopped = ctrl.signal.aborted && ctrl.signal.reason === ("user" satisfies AbortReason);
+    // A Stop that landed while the reply was being stored still wins too.
+    const stopped = stoppedNow || (ctrl.signal.aborted && ctrl.signal.reason === ("user" satisfies AbortReason));
     if (route === "handoff" && !stopped) {
       yield* ops.wake({
         sessionId: send.session,
@@ -342,4 +385,62 @@ export const replyBeside = Effect.fn("MidRun.reply")(function* (send: SideSend) 
     }
     return data;
   }).pipe(Effect.ensuring(Effect.sync(release)));
+});
+
+/**
+ * Settles what an edge turn left when it ended: exchanges the loop never wrote into its slice are appended after it,
+ * then handoffs (unless the turn was stopped or aborted) and held sends start a follow-up run, in order.
+ */
+export const settleEdgeTurn = Effect.fn("MidRun.settleEdgeTurn")(function* (left: EdgeTurnLeftovers, aborted: boolean) {
+  const bound = left.bound;
+  if (!bound || (left.items.length === 0 && left.followUps.length === 0)) return;
+  const state = yield* DoState;
+  const { harness } = yield* DoInstance;
+  const hub = yield* StreamHub;
+  const ops = yield* SessionOps;
+  const threadId = bound.threadId ?? bound.piSession;
+  const sides = left.items.flatMap((item) => (item.type === "side" ? [item.data] : []));
+  if (sides.length > 0) {
+    yield* hub.ensureSessionWatch(bound.piSession).pipe(Effect.ignore);
+    const placed = yield* pi(() => harness.conversation(bound.piSession)).pipe(
+      Effect.flatMap((conv) =>
+        pi(() =>
+          conv.commit(async (tx) => {
+            const ids: { operationId: string; entryId: string }[] = [];
+            for (const data of sides) {
+              const entry = await tx.appendEntry(conv.id, { kind: MIDRUN_ENTRY_KIND, data: { ...data } });
+              ids.push({ operationId: data.operationId, entryId: String(entry.id) });
+            }
+            return ids;
+          }, BACKGROUND_CONTEXT),
+        ),
+      ),
+      Effect.tapError((cause) => state.warn(`midrun:edge:${bound.piSession}`, "could not store side exchanges after an edge turn", cause)),
+      Effect.orElseSucceed(() => [] as { operationId: string; entryId: string }[]),
+    );
+    if (placed.length > 0) yield* hub.change(threadId, { placed });
+  }
+  const withdrawn = left.stop || aborted;
+  const wakes = [
+    ...(withdrawn
+      ? []
+      : left.items.flatMap((item) =>
+          item.type === "steer"
+            ? [{ text: item.text, operationId: item.operationId, entry: { kind: MIDRUN_STEER_KIND, data: { operationId: item.operationId.replace(/:handoff$/, "") } } }]
+            : [],
+        )),
+    ...left.followUps.map((followUp) => ({ text: followUp.text, operationId: followUp.operationId, entry: undefined })),
+  ];
+  for (const wake of wakes) {
+    yield* ops
+      .wake({
+        sessionId: bound.piSession,
+        threadId: bound.threadId,
+        text: wake.text,
+        operationId: wake.operationId,
+        ...(wake.entry ? { entry: wake.entry } : {}),
+      })
+      .pipe(Effect.catchCause((cause) => state.warn(`midrun:edge:${bound.piSession}`, "could not start an edge follow-up", cause)));
+  }
+  if (wakes.length > 0) yield* hub.announceQueue(bound.piSession).pipe(Effect.ignore);
 });
