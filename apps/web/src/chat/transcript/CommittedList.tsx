@@ -45,7 +45,6 @@ import { L0_HOLD_ATTRIBUTE, retireL0Paint } from "~/lib/l0"
 import { installColumnSlide, installRowGlide, resetMotionForReflow } from "./stream-motion"
 import { cn } from "~/lib/utils"
 import {
-  HISTORY_ON_OPEN,
   useConnection,
   useAppStore,
   historyPageMs,
@@ -218,31 +217,14 @@ const TIMELINE_MAINTAIN_VISIBLE_CONTENT_POSITION = {
 } as const
 
 /**
- * History is loaded ahead of the reader instead of behind a "load earlier" button. A chat that opens loads five C4 pages
- * (its cache on disk already holds whatever was loaded before). While scrolling up, the runway left above the reader is
- * compared with what the next page needs: HISTORY_AHEAD_SCREENS of margin plus the distance the current upward speed
- * covers in two page round trips (measured per backend). Whenever the runway is shorter, pages chain back to back.
+ * Older history is fetched on demand as the reader scrolls upward toward the top of the loaded window, never
+ * eagerly prepended onto the live list immediately after first paint (which shifts rows and flashes the viewport).
  * Rows outside DRAW_DISTANCE_PX of the viewport are not rendered, so a long chat costs what is near the screen.
  */
-const HISTORY_AHEAD_SCREENS = 4
+const HISTORY_AHEAD_SCREENS = 2
 const HISTORY_AHEAD_ENTRIES = 120
-const DRAW_DISTANCE_PX = 1_200
-
-/**
- * Quiet, zero-jump loading placeholder (no fake chat bubbles that flash and jump away on hydrate).
- */
-function TranscriptSkeleton({ label }: { readonly label: string }) {
-  return (
-    <div
-      aria-busy="true"
-      aria-label={label}
-      className="mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-col gap-3 px-4"
-    >
-      <div className="tk-skel h-9 w-2/5 self-end rounded-2xl" />
-      <div className="tk-skel h-20 w-3/5 rounded-2xl" />
-    </div>
-  )
-}
+const INITIAL_DRAW_DISTANCE_PX = 200
+const DRAW_DISTANCE_PX = 800
 
 /**
  * CRITICAL PERFORMANCE & PARITY INVARIANT (mirrors T3 Code's MessagesTimeline.tsx):
@@ -749,13 +731,21 @@ export const CommittedList = memo(function CommittedList({
     scheduleMinimapRefresh()
   }, [onRowsResize, scheduleMinimapRefresh])
 
+  const userScrolledUpRef = useRef(false)
+  const [scrollMotion] = useState(() => ({ top: 0, at: 0, speed: 0 }))
+
   const handleListLoadWithMinimap = useCallback(() => {
     setLaidOutSession(sessionId)
     onRowsResize?.()
     const viewport = internalListRef.current?.getScrollableNode()
-    if (viewport) measureTimelineGutter(viewport)
-    scheduleMinimapRefresh()
-  }, [measureTimelineGutter, onRowsResize, scheduleMinimapRefresh, sessionId])
+    if (viewport) {
+      scrollMotion.top = viewport.scrollTop
+      scrollMotion.at = performance.now()
+      scrollMotion.speed = 0
+      measureTimelineGutter(viewport)
+    }
+    refreshMinimapRef.current()
+  }, [measureTimelineGutter, onRowsResize, scrollMotion, sessionId])
 
   const renderItem = useCallback(
     ({ item }: { readonly item: MessagesTimelineRow }) => {
@@ -792,32 +782,33 @@ export const CommittedList = memo(function CommittedList({
     [listHeaderContent, topPadding, hasOlder],
   )
 
-  const listEmpty = useMemo(
-    () => (committed.error || committed.loaded ? null : <TranscriptSkeleton label="Loading messages" />),
-    [committed.error, committed.loaded],
-  )
+  // Honest empty canvas while a cold thread loads — no fake message bubbles.
+  const listEmpty = null
 
-  // History ahead of the reader: a page or five once the chat is open, two more whenever the top comes near.
-  // Background only: never gate the visible screen or call chat.history before the socket is connected
-  // (callBackend would otherwise wait up to WAIT_OPEN = 5s while the first screen is already usable).
+  // History loads strictly on upward scroll intent so opening/reloading at the bottom never mutates index 0.
   const entryCount = committed.entries.length
-  const initialHistoryNeeded =
-    online && committed.loaded && hasOlder && entryCount < HISTORY_ON_OPEN
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- starts loading this chat's older history once its window is in, so scrolling up never waits
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- resets upward-scroll gate when switching threads
   useEffect(() => {
-    if (!initialHistoryNeeded) return
-    void prefetchHistory(sessionId, HISTORY_ON_OPEN)
-  }, [initialHistoryNeeded, sessionId])
+    userScrolledUpRef.current = false
+    scrollMotion.top = 0
+    scrollMotion.at = 0
+    scrollMotion.speed = 0
+  }, [scrollMotion, sessionId])
+
   const loadAhead = useCallback(() => {
-    if (online && hasOlder) void prefetchHistory(sessionId, entryCount + HISTORY_AHEAD_ENTRIES)
+    if (online && hasOlder && userScrolledUpRef.current) {
+      void prefetchHistory(sessionId, entryCount + HISTORY_AHEAD_ENTRIES)
+    }
   }, [entryCount, hasOlder, online, sessionId])
 
   // Upward speed in px/ms, smoothed; with the page round trip it sets how much runway the reader needs.
-  const [scrollMotion] = useState(() => ({ top: 0, at: 0, speed: 0 }))
   const runwayShort = useCallback(
     (viewport: HTMLElement) => {
       const now = performance.now()
       const dt = now - scrollMotion.at
+      if (scrollMotion.at > 0 && viewport.scrollTop < scrollMotion.top - 4) {
+        userScrolledUpRef.current = true
+      }
       if (dt > 0 && dt < 250) {
         const upward = Math.max(0, (scrollMotion.top - viewport.scrollTop) / dt)
         scrollMotion.speed = scrollMotion.speed * 0.6 + upward * 0.4
@@ -826,6 +817,7 @@ export const CommittedList = memo(function CommittedList({
       }
       scrollMotion.top = viewport.scrollTop
       scrollMotion.at = now
+      if (!userScrolledUpRef.current) return false
       const runway = HISTORY_AHEAD_SCREENS * viewport.clientHeight + scrollMotion.speed * 2 * historyPageMs()
       return viewport.scrollTop < runway
     },
@@ -836,9 +828,24 @@ export const CommittedList = memo(function CommittedList({
     if (viewport && hasOlder && runwayShort(viewport)) loadAhead()
   }, [hasOlder, loadAhead, runwayShort])
   keepRunwayRef.current = keepRunway
-  // A page that lands while the reader is still short of runway asks for the next one straight away.
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- re-checks the scroll runway after each history page lands so pages chain while the reader keeps scrolling up
-  useEffect(keepRunway, [entryCount, keepRunway])
+  // Catch upward wheel intent even when the viewport is already pinned at scrollTop === 0 on a short window.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- passive wheel listener enables on-demand older-history paging
+  useEffect(() => {
+    if (!viewportElement || !hasOlder) return
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY >= 0) return
+      userScrolledUpRef.current = true
+      const runway = HISTORY_AHEAD_SCREENS * viewportElement.clientHeight
+      if (viewportElement.scrollTop < runway) loadAhead()
+    }
+    viewportElement.addEventListener("wheel", onWheel, { passive: true })
+    return () => viewportElement.removeEventListener("wheel", onWheel)
+  }, [hasOlder, loadAhead, viewportElement])
+  // A page that lands while the reader is actively scrolling up chains straight away.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- re-checks the scroll runway after each history page lands while the reader scrolls up
+  useEffect(() => {
+    if (userScrolledUpRef.current) keepRunway()
+  }, [entryCount, keepRunway])
 
   const combinedFooter = useMemo(() => listFooter, [listFooter])
 
@@ -860,9 +867,55 @@ export const CommittedList = memo(function CommittedList({
 
   const viewportHeight = viewportElement?.clientHeight ?? 1
 
-  // index.html's skeleton of this screen stays up until the full first window (not just a hot suffix) is laid
-  // out and the list has settled, then fades into it. No partial transcript flash, no scroll jump.
+  // If a disjoint server snapshot replaces the entire row set (e.g. stream reset), bump the list key so
+  // LegendList mounts cleanly at initialScrollAtEnd instead of rendering blank frames at a stale scrollTop.
+  const disjointEpochRef = useRef<{ sessionId: string; epoch: number; keys: ReadonlySet<string> }>({
+    sessionId,
+    epoch: 0,
+    keys: new Set(),
+  })
+  const prevEpoch = disjointEpochRef.current
+  if (prevEpoch.sessionId !== sessionId) {
+    disjointEpochRef.current = {
+      sessionId,
+      epoch: 0,
+      keys: new Set(rows.map((row) => row.id)),
+    }
+  } else if (rows.length > 0) {
+    const nextKeys = new Set(rows.map((row) => row.id))
+    let overlaps = prevEpoch.keys.size === 0
+    if (!overlaps) {
+      for (const key of nextKeys) {
+        if (prevEpoch.keys.has(key)) {
+          overlaps = true
+          break
+        }
+      }
+    }
+    disjointEpochRef.current = {
+      sessionId,
+      epoch: overlaps ? prevEpoch.epoch : prevEpoch.epoch + 1,
+      keys: nextKeys,
+    }
+  }
+  const listKey = `list:${sessionId}:${disjointEpochRef.current.epoch}`
+
+  // Calm fade-in ONLY when a cold/uncached thread transitions from empty to loaded after L0 is gone.
+  const coldSessionRef = useRef<{ sessionId: string; startedCold: boolean }>({
+    sessionId,
+    startedCold: rows.length === 0 && typeof window !== "undefined" && !window.__kikoL0,
+  })
+  if (coldSessionRef.current.sessionId !== sessionId) {
+    coldSessionRef.current = {
+      sessionId,
+      startedCold: rows.length === 0 && typeof window !== "undefined" && !window.__kikoL0,
+    }
+  }
+  const calmColdReveal = coldSessionRef.current.startedCold && rows.length > 0
+
+  // index.html's calm structural shell stays up until the initial transcript has laid out, then fades once.
   const [laidOutSession, setLaidOutSession] = useState<string | null>(null)
+  const [expandedDrawSession, setExpandedDrawSession] = useState<string | null>(null)
   const canReleaseL0 =
     !restoring &&
     !showEmptyState &&
@@ -871,21 +924,21 @@ export const CommittedList = memo(function CommittedList({
     committed.loaded &&
     rows.length > 0 &&
     laidOutSession === sessionId
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- holds the L0 paint until the list has committed its first complete layout
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- holds the L0 shell until the list has committed its first complete layout
   useEffect(() => {
     if (l0ReleasedSession === sessionId || !canReleaseL0) return
-    let first = 0
-    let second = 0
-    first = requestAnimationFrame(() => {
-      second = requestAnimationFrame(() => setL0ReleasedSession(sessionId))
-    })
-    return () => {
-      cancelAnimationFrame(first)
-      cancelAnimationFrame(second)
-    }
+    const frame = requestAnimationFrame(() => setL0ReleasedSession(sessionId))
+    return () => cancelAnimationFrame(frame)
   }, [canReleaseL0, l0ReleasedSession, sessionId, rows.length])
+  // Keep initial mount fast by rendering only the visible viewport + small margin first, then widen drawDistance on idle.
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- widens LegendList overscan buffer on idle after first reveal
+  useEffect(() => {
+    if (laidOutSession !== sessionId || expandedDrawSession === sessionId) return
+    const timer = window.setTimeout(() => setExpandedDrawSession(sessionId), 180)
+    return () => window.clearTimeout(timer)
+  }, [expandedDrawSession, laidOutSession, sessionId])
   const holdL0 = !committed.error && (restoring || (!showEmptyState && l0ReleasedSession !== sessionId))
-  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fades the inline L0 boot paint once this transcript stops holding it
+  // oxlint-disable-next-line kiko-web/no-unreasoned-state-sync -- fades the inline L0 boot shell once this transcript stops holding it
   useLayoutEffect(() => {
     if (!holdL0) retireL0Paint()
   }, [holdL0])
@@ -899,9 +952,15 @@ export const CommittedList = memo(function CommittedList({
 
   return (
     <TimelineRowCtx value={rowCtx}>
-      <div className="@container/timeline relative min-h-0 flex-1" {...(holdL0 ? { [L0_HOLD_ATTRIBUTE]: "" } : {})}>
+      <div
+        className={cn(
+          "@container/timeline relative min-h-0 flex-1",
+          calmColdReveal && "animate-[tk-calm-fade_120ms_cubic-bezier(0.165,0.84,0.44,1)_both]",
+        )}
+        {...(holdL0 ? { [L0_HOLD_ATTRIBUTE]: "" } : {})}
+      >
         <LegendList<MessagesTimelineRow>
-          key={`list:${sessionId}`}
+          key={listKey}
           ref={attachList}
           data={rows}
           extraData={rowCtx}
@@ -911,7 +970,7 @@ export const CommittedList = memo(function CommittedList({
           estimatedItemSize={120}
           initialScrollAtEnd={!initialPosition}
           initialScrollIndex={initialPosition}
-          drawDistance={DRAW_DISTANCE_PX}
+          drawDistance={expandedDrawSession === sessionId ? DRAW_DISTANCE_PX : INITIAL_DRAW_DISTANCE_PX}
           onStartReached={loadAhead}
           onStartReachedThreshold={HISTORY_AHEAD_SCREENS}
           maintainScrollAtEnd={followEnd ? TIMELINE_MAINTAIN_SCROLL_AT_END : false}

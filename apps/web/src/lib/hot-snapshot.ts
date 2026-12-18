@@ -6,9 +6,9 @@ import { isStorageRefused, withStorage } from "./web-storage"
 
 const HOT_SNAPSHOT_KEY = "kiko:l0:v2"
 const HOT_SNAPSHOT_VERSION = 1
-export const HOT_SNAPSHOT_MAX_BYTES = 48 * 1024
+export const HOT_SNAPSHOT_MAX_BYTES = 96 * 1024
 const HOT_SNAPSHOT_MAX_SESSIONS = 25
-const HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES = 12
+const HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES = 36
 const HOT_SNAPSHOT_MIN_ACTIVE_ENTRIES = 4
 const MAX_TITLE_CHARS = 120
 const MAX_PREVIEW_CHARS = 160
@@ -48,6 +48,8 @@ export interface HotSnapshot {
   /** The backend origin these rows came from; a snapshot is painted only while that backend is the configured one. */
   readonly owner?: string
   readonly sessions: readonly HotSessionSummary[]
+  /** Unlisted MAIN_THREAD_ID metadata (per-thread model/thinking config) so the composer matches on Frame 0. */
+  readonly mainMeta?: Readonly<Record<string, unknown>>
   /** Compact newest entries of the active thread, painted alongside sessions on cold boot. */
   readonly activeThread?: HotThreadSnapshot
 }
@@ -57,6 +59,7 @@ export interface HotSnapshotInput {
   readonly savedAt?: number
   readonly owner?: string
   readonly sessions: readonly HotSessionSummary[]
+  readonly mainMeta?: Readonly<Record<string, unknown>> | null
   readonly activeThread?: HotThreadSnapshot
 }
 
@@ -75,6 +78,7 @@ function isHotSnapshot(value: unknown): value is HotSnapshot {
   if (value.schemaVersion !== CACHE_SCHEMA_VERSION || typeof value.savedAt !== "number") return false
   if (value.owner !== undefined && typeof value.owner !== "string") return false
   if (!Array.isArray(value.sessions) || !value.sessions.every(isHotSessionSummary)) return false
+  if (value.mainMeta !== undefined && !Predicate.isObject(value.mainMeta)) return false
   if (value.activeThread !== undefined) {
     const activeThread = value.activeThread
     if (!Predicate.isObject(activeThread) || typeof activeThread.id !== "string" || !Array.isArray(activeThread.entries)) return false
@@ -198,14 +202,39 @@ const compactStream = (stream: HotThreadSnapshot["stream"]): HotThreadSnapshot["
   return undefined
 }
 
+const isUserTurnEntry = (entry: unknown): boolean => {
+  if (!Predicate.isObject(entry) || !Array.isArray(entry.model)) return false
+  return entry.model.some((message) => Predicate.isObject(message) && message.role === "user")
+}
+
+function alignSliceStart(entries: readonly unknown[], rawStart: number): number {
+  if (rawStart <= 0 || rawStart >= entries.length) return Math.max(0, rawStart)
+  if (isUserTurnEntry(entries[rawStart])) return rawStart
+  // Prefer stepping slightly further back (up to 6 entries) to include the user message starting this turn
+  // so Frame 0 never slices mid-turn and exposes raw ungrouped reasoning text.
+  const backLimit = Math.max(0, rawStart - 6)
+  for (let i = rawStart - 1; i >= backLimit; i--) {
+    if (isUserTurnEntry(entries[i])) return i
+  }
+  const forwardLimit = Math.min(entries.length - HOT_SNAPSHOT_MIN_ACTIVE_ENTRIES, rawStart + 6)
+  for (let i = rawStart + 1; i <= forwardLimit; i++) {
+    if (isUserTurnEntry(entries[i])) return i
+  }
+  return rawStart
+}
+
 function compactActiveThread(thread: HotThreadSnapshot): HotThreadSnapshot | null {
   if (typeof thread.id !== "string" || !Array.isArray(thread.entries)) return null
-  const sliced = thread.entries.length > HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES
+  const rawStart = Math.max(0, thread.entries.length - HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES)
+  const start = rawStart > 0 ? alignSliceStart(thread.entries, rawStart) : 0
+  const sliced = start > 0
   const entries = thread.entries
-    .slice(-HOT_SNAPSHOT_MAX_ACTIVE_ENTRIES)
+    .slice(start)
     .map(compactEntry)
     .filter((entry) => entry !== undefined)
-  const stream = sliced ? undefined : compactStream(thread.stream)
+  // Always keep the stream cursor: a sliced tail is still exact at `stream.seq` with `hasOlder: true`,
+  // allowing chat.subscribe to resume with `synced` instead of flashing a full snapshot replacement.
+  const stream = compactStream(thread.stream)
   const hasOlder = sliced ? true : thread.hasOlder
   const steps =
     thread.steps && Predicate.isObject(thread.steps) && Object.keys(thread.steps).length > 0
@@ -220,13 +249,14 @@ function compactActiveThread(thread: HotThreadSnapshot): HotThreadSnapshot | nul
   }
 }
 
-/** Serialize snapshot within the strict 48 KB UTF-8 budget, trimming least-critical fields first if needed. */
+/** Serialize snapshot within the strict 96 KB UTF-8 budget, trimming least-critical fields first if needed. */
 export function serializeHotSnapshot(input: HotSnapshotInput): string {
   let sessions: HotSessionSummary[] = input.sessions.slice(0, HOT_SNAPSHOT_MAX_SESSIONS).map((s) => ({
     ...s,
     title: clip(s.title, MAX_TITLE_CHARS),
     ...(typeof s.preview === "string" ? { preview: clip(s.preview, MAX_PREVIEW_CHARS) } : {}),
   }))
+  const mainMeta = input.mainMeta && Predicate.isObject(input.mainMeta) ? input.mainMeta : undefined
   let activeThread = input.activeThread ? compactActiveThread(input.activeThread) : null
 
   const build = (): HotSnapshot => ({
@@ -235,13 +265,14 @@ export function serializeHotSnapshot(input: HotSnapshotInput): string {
     savedAt: input.savedAt ?? Date.now(),
     ...(input.owner !== undefined ? { owner: input.owner } : {}),
     sessions,
+    ...(mainMeta !== undefined ? { mainMeta } : {}),
     ...(activeThread ? { activeThread } : {}),
   })
 
   let serialized = JSON.stringify(build())
   if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
 
-  // 0. Drop step timing metadata first if the snapshot exceeds the 48 KB budget.
+  // 0. Drop step timing metadata first if the snapshot exceeds the budget.
   if (activeThread?.steps) {
     const { steps: _droppedSteps, ...rest } = activeThread
     activeThread = rest
@@ -249,10 +280,9 @@ export function serializeHotSnapshot(input: HotSnapshotInput): string {
     if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
   }
 
-  // 1. Shrink the active thread from the front, keeping at least the 4 newest entries.
+  // 1. Shrink the active thread from the front, keeping at least the 4 newest entries and preserving its stream cursor.
   while (activeThread && activeThread.entries.length > HOT_SNAPSHOT_MIN_ACTIVE_ENTRIES) {
-    const { stream: _droppedStream, ...rest } = activeThread
-    activeThread = { ...rest, entries: activeThread.entries.slice(1), hasOlder: true }
+    activeThread = { ...activeThread, entries: activeThread.entries.slice(1), hasOlder: true }
     serialized = JSON.stringify(build())
     if (byteLength(serialized) <= HOT_SNAPSHOT_MAX_BYTES) return serialized
   }

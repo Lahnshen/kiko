@@ -95,8 +95,8 @@ describe("hot snapshot active thread", () => {
     expect(readHotSnapshot(storageWith(JSON.stringify({ ...base, activeThread: "nope" })))).toBeNull()
   })
 
-  it("keeps at most the newest 12 active thread entries", () => {
-    const entries = Array.from({ length: 20 }, (_, i) => ({
+  it("keeps at most the newest 36 active thread entries while preserving the stream cursor and mainMeta", () => {
+    const entries = Array.from({ length: 50 }, (_, i) => ({
       id: `e${i}`,
       kind: "message",
       model: [{ role: "user", content: `entry-${i}` }],
@@ -105,31 +105,36 @@ describe("hot snapshot active thread", () => {
       serializeHotSnapshot({
         savedAt: 1,
         sessions: [{ id: "main", title: "Yuki", updatedAt: 1 }],
-        activeThread: { id: "main", entries },
+        mainMeta: { config: { model: "iceman-contributor-free", thinkingLevel: "medium" } },
+        activeThread: { id: "main", stream: { streamId: "stream-9", seq: 42 }, entries },
       }),
     )
+    expect(hot.mainMeta).toEqual({ config: { model: "iceman-contributor-free", thinkingLevel: "medium" } })
+    expect(hot.activeThread?.stream).toEqual({ streamId: "stream-9", seq: 42 })
+    expect(hot.activeThread?.hasOlder).toBe(true)
     expect(hot.activeThread?.entries.map((entry) => (entry as { id: string }).id)).toEqual(
-      entries.slice(-12).map((entry) => entry.id),
+      entries.slice(-36).map((entry) => entry.id),
     )
   })
 
-  it("stays within the 48 KB budget by shrinking activeThread entries from the front, down to 4", () => {
-    const entries = Array.from({ length: 12 }, (_, i) => ({
+  it("stays within the 96 KB budget by shrinking activeThread entries from the front, down to 4", () => {
+    const entries = Array.from({ length: 24 }, (_, i) => ({
       id: `e${i}`,
       kind: "message",
-      model: [{ role: "user", content: `${i}:${"a".repeat(4500)}` }],
+      model: [{ role: "user", content: `${i}:${"a".repeat(5000)}` }],
     }))
     const serialized = serializeHotSnapshot({
       savedAt: 1,
       sessions: [{ id: "main", title: "Yuki", updatedAt: 1 }],
-      activeThread: { id: "main", entries },
+      activeThread: { id: "main", stream: { streamId: "stream-9", seq: 42 }, entries },
     })
     expect(bytes(serialized)).toBeLessThanOrEqual(HOT_SNAPSHOT_MAX_BYTES)
     const hot = decode(serialized)
     const kept = hot.activeThread?.entries ?? []
     expect(kept.length).toBeGreaterThanOrEqual(4)
-    expect(kept.length).toBeLessThan(12)
-    expect(kept.at(-1)).toMatchObject({ id: "e11" })
+    expect(kept.length).toBeLessThan(24)
+    expect(hot.activeThread?.stream).toEqual({ streamId: "stream-9", seq: 42 })
+    expect(kept.at(-1)).toMatchObject({ id: "e23" })
     expect(kept.map((entry) => (entry as { id: string }).id)).toEqual(
       entries.slice(-kept.length).map((entry) => entry.id),
     )
@@ -139,7 +144,7 @@ describe("hot snapshot active thread", () => {
     const entries = Array.from({ length: 8 }, (_, i) => ({
       id: `e${i}`,
       kind: "message",
-      model: [{ role: "user", content: `${i}:${"b".repeat(15_000)}` }],
+      model: [{ role: "user", content: `${i}:${"b".repeat(30_000)}` }],
     }))
     const serialized = serializeHotSnapshot({
       savedAt: 1,
@@ -158,7 +163,7 @@ describe("hot snapshot active thread", () => {
       title: "t",
       updatedAt: 1,
       preview: "p".repeat(160),
-      needs: "n".repeat(1_850),
+      needs: "n".repeat(3_780),
     }))
     const serialized = serializeHotSnapshot({
       savedAt: 1,
@@ -178,7 +183,7 @@ describe("hot snapshot active thread", () => {
       title: "t",
       updatedAt: 1,
       preview: "p".repeat(160),
-      needs: "n".repeat(3_000),
+      needs: "n".repeat(5_500),
     }))
     const serialized = serializeHotSnapshot({ savedAt: 1, sessions })
     expect(bytes(serialized)).toBeLessThanOrEqual(HOT_SNAPSHOT_MAX_BYTES)

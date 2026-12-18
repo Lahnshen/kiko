@@ -1,5 +1,5 @@
 import { SystemEntry } from "@earendil-works/pi-durable";
-import { entryWindow, OAuthNeedsData, WINDOW_MAX_ENTRIES } from "@kiko/protocol";
+import { entryWindow, OAuthNeedsData, WINDOW_MAX_ENTRIES, WINDOW_TURN_OVERFLOW_ENTRIES } from "@kiko/protocol";
 import type { AssistantMessage, EntryRecord, LiveState, PendingAskItem } from "@kiko/protocol";
 import * as Schema from "effect/Schema";
 import { decodeJsonOr } from "../platform/Json.js";
@@ -92,14 +92,20 @@ export function publicEntryById(entries: readonly RawEntry[], id: string): Entry
 }
 
 /** Project one extra visible entry so entryWindow can still report hasOlder. */
-export function publicWindow(entries: readonly RawEntry[], before?: string, limit?: number) {
+export function publicWindow(
+  entries: readonly RawEntry[],
+  before?: string,
+  limit?: number,
+  options?: { readonly alignToTurn?: boolean | undefined },
+) {
   const end = before === undefined ? entries.length : entries.findIndex((e) => String(e.id) === before && isPublic(e));
+  const scanLimit = options?.alignToTurn ? WINDOW_MAX_ENTRIES + WINDOW_TURN_OVERFLOW_ENTRIES : WINDOW_MAX_ENTRIES;
   const tail: EntryRecord[] = [];
-  for (let i = end - 1; i >= 0 && tail.length <= WINDOW_MAX_ENTRIES; i--) {
+  for (let i = end - 1; i >= 0 && tail.length <= scanLimit; i--) {
     const entry = entries[i]!;
     if (isPublic(entry)) tail.push(asPublic(entry));
   }
-  return entryWindow(tail.reverse(), { limit });
+  return entryWindow(tail.reverse(), { limit, ...(options?.alignToTurn ? { alignToTurn: true } : {}) });
 }
 
 export const loggedLive = (live: LiveState | null): LiveState | null => {

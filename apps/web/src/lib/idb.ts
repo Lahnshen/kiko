@@ -44,6 +44,7 @@ export const idb = {
         schemaVersion: null,
         cacheTrusted: false,
         sessions: [],
+        mainMeta: null,
         olderSettled: null,
         outbox: [],
         activeThread: activeThreadId ? { sessionId: activeThreadId, meta: null, entries: [] } : null,
@@ -65,8 +66,16 @@ export const idb = {
   putThreadHeights: (sessionId: string, heights: Readonly<Record<string, number>>) =>
     dispatch<void>({ kind: "putThreadHeights", sessionId, heights }, undefined),
 
-  putSessions: (sessions: readonly unknown[], olderSettled?: unknown) =>
-    dispatch<void>({ kind: "putSessions", sessions, ...(olderSettled !== undefined ? { olderSettled } : {}) }, undefined),
+  putSessions: (sessions: readonly unknown[], olderSettled?: unknown, mainMeta?: unknown) =>
+    dispatch<void>(
+      {
+        kind: "putSessions",
+        sessions,
+        ...(olderSettled !== undefined ? { olderSettled } : {}),
+        ...(mainMeta !== undefined ? { mainMeta } : {}),
+      },
+      undefined,
+    ),
 
   putOutbox: (key: string, value: unknown) => dispatch<void>({ kind: "putOutbox", key, value }, undefined),
 

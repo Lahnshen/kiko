@@ -45,6 +45,7 @@ export interface BootSnapshotResult<TSession = unknown, TOutbox = unknown, TEntr
   readonly schemaVersion: number | null
   readonly cacheTrusted: boolean
   readonly sessions: readonly TSession[]
+  readonly mainMeta: unknown | null
   readonly olderSettled: unknown | null
   readonly outbox: readonly TOutbox[]
   readonly activeThread: {
@@ -73,7 +74,7 @@ export type StorageOp =
   | { readonly kind: "appendEntries"; readonly sessionId: string; readonly entries: readonly unknown[]; readonly options?: AppendEntriesOptions }
   | { readonly kind: "getThreadTail"; readonly sessionId: string; readonly limit?: number }
   | { readonly kind: "putThreadHeights"; readonly sessionId: string; readonly heights: Readonly<Record<string, number>> }
-  | { readonly kind: "putSessions"; readonly sessions: readonly unknown[]; readonly olderSettled?: unknown }
+  | { readonly kind: "putSessions"; readonly sessions: readonly unknown[]; readonly olderSettled?: unknown; readonly mainMeta?: unknown }
   | { readonly kind: "putOutbox"; readonly key: string; readonly value: unknown }
   | { readonly kind: "getSchemaVersion" }
   | { readonly kind: "clearThread"; readonly sessionId: string }
@@ -255,6 +256,7 @@ async function adoptOwner(db: IDBDatabase, owner: string): Promise<void> {
   const tx = createTx(db, [...OWNED_STORES, "meta"], "readwrite", "strict")
   for (const store of OWNED_STORES) tx.objectStore(store).clear()
   tx.objectStore("meta").delete("olderSettled")
+  tx.objectStore("meta").delete("mainMeta")
   tx.objectStore("meta").put(owner, "owner")
   await txDone(tx)
 }
@@ -268,6 +270,7 @@ async function execBootSnapshot(db: IDBDatabase, activeThreadId?: string, tailLi
 
   const schemaReq = reqPromise<unknown>(metaStore.get("schemaVersion"))
   const olderReq = reqPromise<unknown>(metaStore.get("olderSettled"))
+  const mainMetaReq = reqPromise<unknown>(metaStore.get("mainMeta"))
   const sessionsReq = reqPromise<unknown[]>(sessionsStore.getAll())
   const outboxReq = reqPromise<unknown[]>(outboxStore.getAll())
 
@@ -289,9 +292,10 @@ async function execBootSnapshot(db: IDBDatabase, activeThreadId?: string, tailLi
     })
   }
 
-  const [rawSchema, olderSettled, sessions, outbox, activeThread] = await Promise.all([
+  const [rawSchema, olderSettled, mainMeta, sessions, outbox, activeThread] = await Promise.all([
     schemaReq,
     olderReq,
+    mainMetaReq,
     sessionsReq,
     outboxReq,
     activePromise,
@@ -302,13 +306,17 @@ async function execBootSnapshot(db: IDBDatabase, activeThreadId?: string, tailLi
     schemaVersion,
     cacheTrusted: schemaVersion === CACHE_SCHEMA_VERSION,
     sessions: sortSessionsDesc(sessions),
+    mainMeta: mainMeta ?? null,
     olderSettled: olderSettled ?? null,
     outbox,
     activeThread,
   }
 }
 
-/** An equal stream ID does not imply a shared prefix. History pages grow at the front. */
+/**
+ * Monotonic write mode: a strictly older stream seq never regresses disk, while a strictly newer stream seq
+ * ALWAYS advances disk even when the live window has fewer entries than an older cached history.
+ */
 export function threadWriteMode(
   existing: ThreadMetaRecord | undefined,
   stream: ThreadStreamCursor | null,
@@ -316,7 +324,14 @@ export function threadWriteMode(
   window?: ChatWindow,
 ): "keep" | "tail" | "replace" {
   if (!existing || (existing.stream?.streamId ?? null) !== (stream?.streamId ?? null)) return "replace"
-  if (stream && existing.stream && stream.seq < existing.stream.seq) return "keep"
+  if (stream && existing.stream) {
+    if (stream.seq < existing.stream.seq) return "keep"
+    if (stream.seq > existing.stream.seq) {
+      if (count < existing.count) return "replace"
+      if (window && window.oldestCursor !== existing.window?.oldestCursor) return "replace"
+      return "tail"
+    }
+  }
   if (count < existing.count) return "keep"
   if (window && window.oldestCursor !== existing.window?.oldestCursor) return "replace"
   return "tail"
@@ -387,7 +402,12 @@ async function execAppendEntries(
   return nextMeta
 }
 
-async function execPutSessions(db: IDBDatabase, sessions: readonly unknown[], olderSettled?: unknown): Promise<void> {
+async function execPutSessions(
+  db: IDBDatabase,
+  sessions: readonly unknown[],
+  olderSettled?: unknown,
+  mainMeta?: unknown,
+): Promise<void> {
   const tx = createTx(db, ["sessions", "meta"], "readwrite", "relaxed")
   const sessionsStore = tx.objectStore("sessions")
   const metaStore = tx.objectStore("meta")
@@ -399,6 +419,9 @@ async function execPutSessions(db: IDBDatabase, sessions: readonly unknown[], ol
   }
   if (olderSettled !== undefined) {
     metaStore.put(olderSettled, "olderSettled")
+  }
+  if (mainMeta !== undefined) {
+    metaStore.put(mainMeta, "mainMeta")
   }
   metaStore.put(CACHE_SCHEMA_VERSION, "schemaVersion")
   await txDone(tx)
@@ -454,6 +477,7 @@ export async function executeStorageOp(op: StorageOp): Promise<unknown> {
           schemaVersion: null,
           cacheTrusted: false,
           sessions: [],
+          mainMeta: null,
           olderSettled: null,
           outbox: [],
           activeThread: op.activeThreadId ? { sessionId: op.activeThreadId, meta: null, entries: [] } : null,
@@ -489,7 +513,7 @@ export async function executeStorageOp(op: StorageOp): Promise<unknown> {
       return execPutThreadHeights(db, op.sessionId, op.heights)
 
     case "putSessions":
-      return execPutSessions(db, op.sessions, op.olderSettled)
+      return execPutSessions(db, op.sessions, op.olderSettled, op.mainMeta)
 
     case "putOutbox": {
       const tx = createTx(db, "outbox", "readwrite", "strict")

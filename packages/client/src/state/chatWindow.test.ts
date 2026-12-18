@@ -60,6 +60,26 @@ describe("entryWindow (C4 bounds)", () => {
     expect(page).toMatchObject({ hasOlder: true, oldestCursor: "e31" })
     expect(entryWindow(chat(150), { before: "e31" })).toMatchObject({ hasOlder: false, oldestCursor: "e1" })
   })
+
+  it("extends initial turn-aligned snapshots back to a user turn boundary and includes at least 2 complete turns", () => {
+    const entries: EntryRecord[] = [
+      user(1, "older turn"),
+      toolResult(2, 100),
+      user(3, "oh damn"),
+      { id: "e4", kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "thinking", thinking: "Responding to user feedback" }, { type: "text", text: "Yeah!" }] }] },
+      user(5, "delete all the files"),
+      ...Array.from({ length: 58 }, (_, i) => toolResult(6 + i, 100)),
+    ]
+    // Unaligned 60-entry cut splits right through the "oh damn" turn, dropping e3 and orphaning e4's thinking.
+    const raw = entryWindow(entries)
+    expect(raw.entries[0]?.id).toBe("e4")
+
+    // Turn-aligned initial snapshot pulls back to include e3 ("oh damn") so both turns arrive intact.
+    const aligned = entryWindow(entries, { alignToTurn: true })
+    expect(aligned.entries[0]?.id).toBe("e3")
+    expect(aligned.hasOlder).toBe(true)
+    expect(aligned.oldestCursor).toBe("e3")
+  })
 })
 
 describe("chat reducer with windows", () => {

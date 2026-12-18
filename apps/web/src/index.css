@@ -2769,6 +2769,21 @@ html[data-right-panel-transition="1"] #main :is(.tk-chip-slide-in, .tk-roll-in, 
   }
 }
 
+@keyframes tk-calm-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-\[tk-calm-fade_120ms_cubic-bezier\(0\.165\,0\.84\,0\.44\,1\)_both\] {
+    animation: none !important;
+  }
+}
+
 /* Zero focus rings or outlines on any interaction (pointer or keyboard). */
 :focus:not(:focus-visible) {
   outline: none !important;

@@ -7,13 +7,14 @@ declare global {
   }
 }
 
-/** Legacy storage key kept for cleanup on sign-out / forget. */
+/** Legacy storage keys kept for cleanup on sign-out / forget. */
 export const REMEMBERED_SCREEN_KEY = "kiko:skeleton:v1"
-/** A part of the screen that is still loading holds the L0 paint up with this attribute. */
+const LEGACY_INSTANT_SCREEN_KEY = "kiko:screen.v1"
+/** A part of the screen that is still loading holds the L0 shell up with this attribute. */
 export const L0_HOLD_ATTRIBUTE = "data-l0-hold"
-/** Safety net while the first screen loads in the background; real readiness releases the paint much earlier. */
+/** Safety net while the first screen loads in the background; real readiness releases the shell much earlier. */
 const L0_HOLD_CAP_MS = 8_000
-/** Fast GPU-composited opacity fade once the real screen underneath is painted. */
+/** Calm compositor-only opacity fade once the real screen underneath is ready. */
 const L0_FADE_MS = 120
 
 let cap: number | undefined
@@ -58,20 +59,14 @@ export function retireL0Paint(force = false): void {
   fadeAway(l0)
 }
 
-/** Removes the snapshot-only stylesheet/font declarations and restores the app beneath the paint layer. */
 function finishRemoval(l0: HTMLElement): void {
   l0.remove()
-  document.getElementById("kiko-instant-style")?.remove()
-  const app = document.getElementById("app")
-  app?.removeAttribute("inert")
-  app?.removeAttribute("aria-hidden")
 }
 
-/** Compositor-only opacity fade (replaces the old 420ms non-composited mask-position sweep). */
+/** Calm compositor-only opacity fade from the structural shell into real interactive React. */
 function fadeAway(l0: HTMLElement): void {
   const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
-  // Never composite two copies of text or leave the live controls inert during the handoff.
-  if (reduced || l0.classList.contains("l0-instant")) {
+  if (reduced) {
     finishRemoval(l0)
     return
   }
@@ -80,5 +75,8 @@ function fadeAway(l0: HTMLElement): void {
 }
 
 export function forgetRememberedScreen(): void {
-  withStorage("local", (store) => store.removeItem(REMEMBERED_SCREEN_KEY))
+  withStorage("local", (store) => {
+    store.removeItem(REMEMBERED_SCREEN_KEY)
+    store.removeItem(LEGACY_INSTANT_SCREEN_KEY)
+  })
 }

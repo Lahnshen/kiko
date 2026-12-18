@@ -4,7 +4,7 @@ import { ControlPlane, ControlPlaneError } from "~/backend/ControlPlane"
 import { runtime } from "~/lib/runtime"
 import { getAuthToken, refreshBackend, forgetBackend as forgetStoredBackend } from "~/backend/actions"
 import { clearSlotBundleCache } from "../packages/runtime/slot-bundle-cache"
-import { clearInstantScreen } from "./instant-screen-key"
+import { forgetRememberedScreen } from "./l0"
 import { getBackendConfig } from "./backend-config"
 import * as Schema from "effect/Schema"
 import { storedJson, withStorage } from "./web-storage"
@@ -233,7 +233,7 @@ export async function deployCloudflareBackend(
 
 /** Forgets the backend and drops client caches keyed by package/assets from the previous backend. */
 export async function forgetBackend(): Promise<void> {
-  clearInstantScreen()
+  forgetRememberedScreen()
   await forgetStoredBackend()
   clearSlotBundleCache()
   if (typeof navigator !== "undefined") {
