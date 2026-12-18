@@ -156,9 +156,21 @@ export async function readSideStream(
 ): Promise<{ readonly ok: boolean; readonly reason?: string }> {
   const firstByte = setTimeout(() => ctrl.abort("timeout" satisfies AbortReason), SIDE_FIRST_BYTE_MS);
   const total = setTimeout(() => ctrl.abort("timeout" satisfies AbortReason), SIDE_TOTAL_MS);
+  // Race every read against the abort, so a stream that stalls without honouring the signal still times out.
+  const aborted = new Promise<"aborted">((resolve) => {
+    if (ctrl.signal.aborted) resolve("aborted");
+    else ctrl.signal.addEventListener("abort", () => resolve("aborted"), { once: true });
+  });
+  const iterator = events[Symbol.asyncIterator]();
   try {
-    for await (const event of events) {
-      if (ctrl.signal.aborted) return { ok: false, reason: String(ctrl.signal.reason ?? "aborted") };
+    for (;;) {
+      const next = await Promise.race([iterator.next(), aborted]);
+      if (next === "aborted" || ctrl.signal.aborted) {
+        void iterator.return?.().catch(() => undefined);
+        return { ok: false, reason: String(ctrl.signal.reason ?? "aborted") };
+      }
+      if (next.done) break;
+      const event = next.value;
       if (event.type === "text_delta" && event.delta) {
         clearTimeout(firstByte);
         onBody(parser.push(event.delta));
